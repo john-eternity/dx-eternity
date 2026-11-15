@@ -14,12 +14,12 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 ### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
 - **OpenAL Soft + EFX Environmental Reverb:** Every dungeon features custom acoustic reverberation profiles.
 - **Dynamic Wall Occlusion:** Sound sources originating behind solid dungeon geometry are dynamically muffled using EFX low-pass filtering while preserving open-air corridor travel.
-- **Surround Sound & Headphone HRTF:** Native 3D positional audio with full support for multichannel speaker layouts and binaural HRTF.
+- **Surround Sound & Headphone HRTF:** Native 3D positional audio with full support for multichannel speakers and binaural HRTF.
 
 ---
 
 ### Dungeon Palette Randomization
-- Dynamically randomizes color palettes across dungeons, introducing distinct environmental variety.
+- Dynamically randomizes color palettes across dungeons.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
 <p align="center">
@@ -74,5 +74,5 @@ Diablo on Hell difficulty drops these three new uniques:
 
 - Restores randomized walking sound effects originally commented out in the 1996 Blizzard North source code.
 - Silences the repetitive Defiler monologue pop-ups upon entering the Hive.
-- Slaying Diablo in single player drops full boss loot and leaves the game session open, allowing you to clean up unfinished quests or explore secondary dungeon branches.
+- Killing Diablo in single player drops full boss loot and leaves the game session open, allowing you to clean up unfinished quests or explore secondary dungeon branches.
 - Town entrance portals to the Catacombs, Caves and Hell are unlocked from the start of a Single Player campaign.
