@@ -30,9 +30,9 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 
 ---
 
-### Dynamic Weather & Environmental Atmosphere (WiP)
+### Dynamic Weather & Environmental Atmosphere
 - **Tristram**: Ambient rain, falling snow and drifting ash particles across town.
-- **Interactive Ground Fog**: Volumetric mist that reacts to  movement.
+- **Interactive Ground Fog**: Volumetric mist that reacts to movement (WiP).
 
 <p align="center"><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"></p>
 
