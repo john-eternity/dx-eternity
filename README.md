@@ -48,7 +48,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 ---
 
 ### New Playable Class: The Vanguard
-The Vanguard is a visual reskin of the cut *Hellfire* Barbarian class, using the Rogue's character model, animations (palette-swapped) and voice lines while retaining the exact Barbarian combat mechanics:
+The Vanguard is a visual reskin of the cut *Hellfire* Barbarian class, using the Rogue's assets (recolored) while retaining the exact Barbarian combat mechanics:
 - **Base Attributes & Scaling:** Starts with high Strength and Vitality caps, moderate Dexterity, and a base Magic cap of 0 (cannot learn spells naturally without gear boosts).
 - **Frontline Weapon Mastery:** Can wield two-handed swords, axes, and maces in one hand alongside an off-hand shield, retaining full shield-blocking mechanics. Bow damage is heavily penalized.
 - **Inherent Defenses:** Gains passive Armor Class scaling per level (+1 AC per level) and natural all-resistance growth (+1% all res every 4 levels).
