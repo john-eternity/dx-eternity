@@ -39,7 +39,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 ---
 
 ### Seamless Dungeon Branches: Hive & Crypt
-*Hellfire's* dungeons are woven directly into the natural labyrinth descent:
+*Hellfire's* dungeons are built straight into the main descent:
 - **The Hive:** Accessible via a downward stairway on **Caves Level 12**.
 - **The Crypt:** Accessible via a descent discovered on **Hell Level 14**.
 - Both branches utilize pure vanilla Diablo I drop and affix tables.
