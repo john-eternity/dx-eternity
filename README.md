@@ -4,7 +4,7 @@
 
 # DX:Eternity
 
-Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, this project brings greater variety, enhanced visuals, and modern audio to vanilla Diablo. Free of unnecessary feature bloat or custom assets, it faithfully preserves the pace and tone of the original.
+Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, this project brings greater variety, enhanced visuals and modern audio to vanilla Diablo. Free of unnecessary feature bloat or custom assets, it faithfully preserves the pace and tone of the original.
 
 
 ---
