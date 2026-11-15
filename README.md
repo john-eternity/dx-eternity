@@ -43,7 +43,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 - **The Hive:** Accessible via a downward stairway on **Caves Level 12**.
 - **The Crypt:** Accessible via a descent discovered on **Hell Level 14**.
 - Both branches utilize pure vanilla Diablo I drop and affix tables.
-- Cartoonish *Hellfire* monsters have been replaced with proper, dark-fantasy D1 counterparts (including Magma Demons, Counselors, Advocates, Drakes, and Blood Knights) while retaining their aggressive projectile and elemental hazard behaviors.
+- Cartoonish *Hellfire* monsters have been replaced with proper, dark-fantasy D1 counterparts (including Magma Demons, Counselors, Advocates, Drakes, and Blood Knights) while keeping their aggressive attacks and  spells.
 
 ---
 
