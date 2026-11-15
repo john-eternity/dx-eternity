@@ -52,7 +52,7 @@ The Vanguard is a visual reskin of the cut Hellfire Barbarian class, using the R
 - **Base Attributes & Scaling:** Starts with high Strength and Vitality caps, moderate Dexterity, and a base Magic cap of 0 (cannot learn spells naturally without gear boosts).
 - **Frontline Weapon Mastery:** Can wield two-handed swords, axes, and maces in one hand alongside an off-hand shield, retaining full shield-blocking mechanics. Bow damage is heavily penalized.
 - **Inherent Defenses:** Gains passive Armor Class scaling per level (+1 AC per level) and natural all-resistance growth (+1% all res every 4 levels).
-- **Active Skill:** Adrenaline (replaces Rage): Temporarily grants a heavy boost to Strength, Dexterity, and Vitality for 12 seconds, followed by an immediate 12-second fatigue penalty (reduced stats) during recovery.
+- **Active Skill - Adrenaline (replaces Rage)**: Temporarily grants a heavy boost to Strength, Dexterity, and Vitality for 12 seconds, followed by an immediate 12-second fatigue penalty (reduced stats) during recovery.
 
 ---
 
