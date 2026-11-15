@@ -55,7 +55,7 @@ Pairs the Rogue’s visuals and voice lines with the cut *Hellfire* Barbarian cl
 ---
 
 ### Hell Difficulty Endgame Drops
-Diablo on **Hell difficulty** drops these three new uniques:
+Diablo on Hell difficulty drops these three new uniques:
 
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
