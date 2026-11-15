@@ -76,9 +76,3 @@ Diablo on Hell difficulty drops these three new uniques:
 - Silences the repetitive Defiler monologue pop-ups upon entering the Hive.
 - Slaying Diablo in single player drops full boss loot and leaves the game session open, allowing you to clean up unfinished quests or explore secondary dungeon branches.
 - Town entrance portals to the Catacombs, Caves and Hell are unlocked from the start of a Single Player campaign.
-
----
-
-## Roadmap / To-Do
-
-- [ ] **Cut Content Restoration:** Restoring select unreleased quests.
