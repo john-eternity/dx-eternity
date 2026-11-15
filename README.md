@@ -47,10 +47,12 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 
 ---
 
-### The Female Barbarian
-Pairs the Rogue’s visuals and voice lines with the cut *Hellfire* Barbarian class mechanics:
-- **Attributes:** High Strength and Vitality caps with zero Magic affinity.
-- **Mastery & Traits:** Full two-handed weapon proficiency (wielding two-handed swords, clubs and axes with one-handed shield blocking mechanics), innate stun/knockback advantages and the active **Rage** skill.
+### New Playable Class: The Vanguard
+The Vanguard is a visual reskin of the cut Hellfire Barbarian class, using the Rogue's character model, animations (palette-swapped) and voice lines while retaining the exact Barbarian combat mechanics:
+- Base Attributes & Scaling: Starts with high Strength and Vitality caps, moderate Dexterity, and a base Magic cap of 0 (cannot learn spells naturally without gear boosts).
+- Frontline Weapon Mastery: Can wield two-handed swords, axes, and maces in one hand alongside an off-hand shield, retaining full shield-blocking mechanics. Bow damage is heavily penalized.
+- Inherent Defenses: Gains passive Armor Class scaling per level (+1 AC per level) and natural all-resistance growth (+1% all res every 4 levels).
+- Active Skill: Adrenaline (replaces Rage): Temporarily grants a heavy boost to Strength, Dexterity, and Vitality for 12 seconds, followed by an immediate 12-second fatigue penalty (reduced stats) during recovery.
 
 ---
 
