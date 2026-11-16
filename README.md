@@ -11,7 +11,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 
 ## Key Features
 ### Dungeon Palette Randomization
-- Dynamically randomizes color palettes across dungeons.
+- Randomized color palettes for each dungeon level from a hand-crafted pool.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
 <p align="center">
