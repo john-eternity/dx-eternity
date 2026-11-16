@@ -157,7 +157,7 @@ bool RunTextPromptDialog(const char *heading, const char *prompt, const char *de
 
 	if (isPassword) {
 		SDL_Rect rectToggle = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 365), 285, 28 };
-		const char *initialToggleText = *maskState ? _("Show / Hide Password: HIDDEN (*)").data() : _("Show / Hide Password: SHOWN").data();
+		const char *initialToggleText = *maskState ? _("Show Password").data() : _("Hide Password").data();
 		auto toggleBtn = std::make_unique<UiArtTextButton>(
 		    initialToggleText,
 		    []() {
@@ -166,7 +166,7 @@ bool RunTextPromptDialog(const char *heading, const char *prompt, const char *de
 			    *sMaskState = !*sMaskState;
 			    sEditPtr->m_masked = *sMaskState;
 			    if (sToggleBtnPtr != nullptr) {
-				    sToggleBtnPtr->SetText(*sMaskState ? _("Show / Hide Password: HIDDEN (*)") : _("Show / Hide Password: SHOWN"));
+				    sToggleBtnPtr->SetText(*sMaskState ? _("Show Password") : _("Hide Password"));
 			    }
 		    },
 		    rectToggle,
@@ -260,7 +260,7 @@ bool RunClosedRealmAccountDialog()
 		dlg.push_back(std::make_unique<UiArtText>(_("Realm Account").data(), rectHeader, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
 		const char *savePassLabel = savePasswordEnabled ? _("Save Password: ON").data() : _("Save Password: OFF").data();
-		const char *maskPassLabel = maskPassword ? _("Show / Hide Password: *").data() : _("Show / Hide Password: ABC").data();
+		const char *maskPassLabel = maskPassword ? _("Show Password").data() : _("Hide Password").data();
 		items.push_back(std::make_unique<UiListItem>(_("Log In"), 0, UiFlags::ColorUiGold));
 		items.push_back(std::make_unique<UiListItem>(_("Create Account"), 1, UiFlags::ColorUiGold));
 		items.push_back(std::make_unique<UiListItem>(_("Change Server IP"), 2, UiFlags::ColorUiGold));
@@ -362,8 +362,8 @@ bool RunClosedRealmAccountDialog()
 			CopyUtf8(passBuf, savedPass, sizeof(passBuf));
 		}
 		const char *passDesc = savePasswordEnabled
-		    ? _("Enter your Closed Realm account password (click Show / Hide Password or press Tab to toggle masking).\n\nWarning: Only save your password on a private machine you trust.").data()
-		    : _("Enter your Closed Realm account password (click Show / Hide Password or press Tab to toggle masking).").data();
+		    ? _("Enter your Closed Realm account password (click Show Password or press Tab to toggle masking).\n\nWarning: Only save your password on a private machine you trust.").data()
+		    : _("Enter your Closed Realm account password (click Show Password or press Tab to toggle masking).").data();
 		if (!RunTextPromptDialog(
 		        isRegister ? _("Create Realm Account").data() : _("Realm Account Login").data(),
 		        _("Enter Password").data(),
@@ -532,17 +532,21 @@ void SelconnSelect(int value)
 bool UiSelectProvider(GameData *gameData)
 {
 	selconn_GameData = gameData;
-	SelconnLoad();
+	provider = SELCONN_REALM;
+	gbIsClosedRealm = true;
 
-	selconn_ReturnValue = true;
-	selconn_EndMenu = false;
-	while (!selconn_EndMenu) {
-		UiClearScreen();
-		UiPollAndRender();
+	if (!RunClosedRealmAccountDialog()) {
+		gbIsClosedRealm = false;
+		return false;
 	}
-	SelconnFree();
 
-	return selconn_ReturnValue;
+	gbIsClosedRealm = true;
+	if (!SNetInitializeProvider(provider, selconn_GameData)) {
+		gbIsClosedRealm = false;
+		return false;
+	}
+
+	return true;
 }
 
 } // namespace devilution

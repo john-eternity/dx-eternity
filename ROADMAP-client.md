@@ -74,7 +74,7 @@
 
 ### Category A: Closed Realm (`instr-client-closed-realm.md` & `dx-eternity-realm`)
 - **A1. Login UX — Password Masking & Save Password (`Source/DiabloUI/multi/selconn.cpp`):**
-  - [x] Mask password text input with standard `*******` by default during Closed Realm Login / Account Creation, with an in-dialog `"Show / Hide Password"` toggle.
+  - [x] Mask password text input with standard `*******` by default during Closed Realm Login / Account Creation, with a compact `"Show Password"` / `"Hide Password"` toggle button that fits cleanly inside the dialog/menu bounds.
   - [x] Add a `"Save Password"` checkbox/toggle in the Closed Realm Login dialog that persists credentials to a simple plaintext `.txt` file in the game directory, accompanied by a warning (`"Warning: Only save your password on a private machine you trust."`).
 - **A2. One-Way Local `.sv` Backup Mirror & Admin `.pack` / `.stash` Exporter (`Section 2 & 2.1`, `Source/pfile.cpp`, `Source/qol/stash.cpp`):**
   - [ ] Write a standard local `.sv` backup copy via `pfile_write_hero()` whenever a verified snapshot is received from the server (`OP_HERO_CREATE_RESP`, `OP_HERO_LOAD_RESP`, or `OP_HERO_SAVE_RESP` with `RealmStatus::OK`), while strictly never reading local `.sv` files in Closed Realm mode.
@@ -99,6 +99,11 @@
   - [ ] Handle `OP_WARDEN_CHALLENGE_REQ` (`0x0501`) -> `OP_WARDEN_CHALLENGE_RESP` (`0x0502`) computing live RAM slice digests (`AllItemsList`, `UniqueItems`, `SpellsData`, `MonstersData`), Cheat Engine / debugger / breakpoint / `.text` / XOR canary anomaly flags, and `SDL_GetTicks64()` clock-skew timestamps.
 - **A10. "Adjust for High Ping" Mode — Non-Blocking Async Oracle, Optimistic Pickup & Adaptive Turn-Buffer (`Section 9`, `Source/realm/realm_async_oracle.cpp`):**
   - [ ] Implement `RealmAsyncOracleQueue` (`QueueAsyncMonsterKill`, `QueueAsyncChestOpen`, `RequestOptimisticItemPickup` with immediate `IS_IGRAB` + `_iDelFlag` and rollback on race loss, `PollAsyncRealmResponses`, and `ComputeRecommendedTurnDelayTicks` scaling lockstep turn delay `1..6` ticks).
+- **A16. Anti-Scam Character Name Validation (`Source/DiabloUI/hero/selhero.cpp`, `Source/pfile.cpp`):**
+  - [x] Reject reserved character names client-side and display `"That character name is reserved or not allowed on Closed Realm."` when rejected.
+- **A20. Promote `"DXE (Closed Realm)"` to Main Menu & Hide `"Multiplayer"` Menu (`Source/DiabloUI/mainmenu.cpp`, `Source/DiabloUI/multi/selconn.cpp`, `Source/menu.cpp`):**
+  - [x] Replace `"Multi Player"` on the Main Menu with `"DXE (Closed Realm)"` directly below `"Single Player"`.
+  - [x] Launch the Closed Realm login/account dialog directly (`gbIsClosedRealm = true`) without showing the old Multiplayer connection selector, and return cleanly to the Main Menu when backing out from Closed Realm login or Hero Select.
 
 ### Category B: Torment Difficulty (`DIFF_TORMENT`) Progression, Bosses & Loot (`Source/levels/trigs.cpp`, `Source/player.cpp`, `Source/monster.cpp`, `Source/items.cpp`, `Source/spells.cpp`)
 - **B1. Traditional Town Shortcut Progression & Stairway Tooltip Fix:**

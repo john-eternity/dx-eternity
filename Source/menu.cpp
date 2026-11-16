@@ -74,6 +74,7 @@ bool InitSinglePlayerMenu()
 bool InitMultiPlayerMenu()
 {
 	gbIsMultiplayer = true;
+	gbIsClosedRealm = true;
 	return InitMenu(SELHERO_CONNECT);
 }
 
