@@ -32,6 +32,7 @@
 #include "inv.h"
 #include "items.h"
 #include "loadsave.h"
+#include "menu.h"
 #include "msg.h"
 #include "multi.h"
 #include "options.h"
@@ -917,11 +918,13 @@ bool RealmClient::LoadStashFromRealm()
 	if (static_cast<realm::RealmStatus>(respHdr.statusCode) != realm::RealmStatus::OK)
 		return false;
 
-	Stash.gold = respHdr.stashGold;
+	Stash.gold = 0;
 	Stash.SetPage(0);
 
 	std::size_t offset = sizeof(realm::StashDataHeader);
-	for (uint16_t i = 0; i < respHdr.itemCount; ++i) {
+	int runningGoldTotal = 0;
+	const uint16_t maxItems = std::min<uint16_t>(respHdr.itemCount, static_cast<uint16_t>(realm::MaxStashItems));
+	for (uint16_t i = 0; i < maxItems; ++i) {
 		if (offset + sizeof(realm::PkItemStruct) > payload.size())
 			break;
 		realm::PkItemStruct wireItem {};
@@ -932,13 +935,48 @@ bool RealmClient::LoadStashFromRealm()
 		CopyRealmToItemPack(wireItem, pk);
 		Item decoded {};
 		UnPackItem(pk, MyPlayer != nullptr ? *MyPlayer : Players[0], decoded, (pk.dwBuff & CF_HELLFIRE) != 0);
-		Stash.stashList.push_back(decoded);
+		if (decoded.isEmpty())
+			continue;
 
-		const unsigned page = i / 100U;
-		const uint8_t slot = static_cast<uint8_t>(i % 100U);
-		const uint8_t gx = slot % 10U;
-		const uint8_t gy = slot / 10U;
-		Stash.stashGrids[page][gx][gy] = static_cast<uint16_t>(Stash.stashList.size());
+		if (decoded._itype == ItemType::Gold) {
+			decoded._ivalue = std::clamp(decoded._ivalue, 1, 5000);
+			if (runningGoldTotal + decoded._ivalue > 300000) {
+				const int allowed = 300000 - runningGoldTotal;
+				if (allowed <= 0)
+					continue;
+				decoded._ivalue = allowed;
+			}
+			runningGoldTotal += decoded._ivalue;
+			SetPlrHandGoldCurs(decoded);
+		}
+
+		const Size itemSize = GetInventorySize(decoded);
+		bool placed = false;
+		for (int gy = 0; gy <= 10 - itemSize.height && !placed; ++gy) {
+			for (int gx = 0; gx <= 10 - itemSize.width && !placed; ++gx) {
+				bool freeSpace = true;
+				for (int dy = 0; dy < itemSize.height && freeSpace; ++dy) {
+					for (int dx = 0; dx < itemSize.width; ++dx) {
+						if (Stash.stashGrids[0][gx + dx][gy + dy] != 0) {
+							freeSpace = false;
+							break;
+						}
+					}
+				}
+				if (!freeSpace)
+					continue;
+
+				decoded.position = Point { gx, gy + itemSize.height - 1 };
+				Stash.stashList.push_back(decoded);
+				const auto cellVal = static_cast<uint16_t>(Stash.stashList.size());
+				for (int dy = 0; dy < itemSize.height; ++dy) {
+					for (int dx = 0; dx < itemSize.width; ++dx) {
+						Stash.stashGrids[0][gx + dx][gy + dy] = cellVal;
+					}
+				}
+				placed = true;
+			}
+		}
 	}
 	Stash.dirty = false;
 	return true;
@@ -951,12 +989,28 @@ bool RealmClient::SaveStashToRealm()
 	if (!EnsureAuthenticatedSession(err))
 		return false;
 
+	Stash.gold = 0;
+	Stash.SetPage(0);
+
 	std::vector<realm::PkItemStruct> wireItems;
+	int runningGoldTotal = 0;
 	for (std::size_t idx = 0; idx < Stash.stashList.size() && wireItems.size() < realm::MaxStashItems; ++idx) {
-		if (Stash.stashList[idx].isEmpty())
+		Item itemCopy = Stash.stashList[idx];
+		if (itemCopy.isEmpty())
 			continue;
+		if (itemCopy._itype == ItemType::Gold) {
+			itemCopy._ivalue = std::clamp(itemCopy._ivalue, 1, 5000);
+			if (runningGoldTotal + itemCopy._ivalue > 300000) {
+				const int allowed = 300000 - runningGoldTotal;
+				if (allowed <= 0)
+					continue;
+				itemCopy._ivalue = allowed;
+			}
+			runningGoldTotal += itemCopy._ivalue;
+			SetPlrHandGoldCurs(itemCopy);
+		}
 		ItemPack pk {};
-		PackItem(pk, Stash.stashList[idx], gbIsHellfire);
+		PackItem(pk, itemCopy, gbIsHellfire);
 		realm::PkItemStruct wire {};
 		CopyItemPackToRealm(pk, wire);
 		wireItems.push_back(wire);
@@ -965,7 +1019,7 @@ bool RealmClient::SaveStashToRealm()
 	realm::StashDataHeader reqHdr {};
 	reqHdr.statusCode = 0;
 	reqHdr.itemCount = static_cast<uint16_t>(wireItems.size());
-	reqHdr.stashGold = Stash.gold;
+	reqHdr.stashGold = 0;
 
 	std::vector<uint8_t> reqBuf(sizeof(reqHdr) + wireItems.size() * sizeof(realm::PkItemStruct));
 	std::memcpy(reqBuf.data(), &reqHdr, sizeof(reqHdr));
@@ -1029,11 +1083,32 @@ bool RealmClient::CreateGame(
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
+	if (activeCharId_ == 0) {
+		uint64_t resolvedCharId = GetSlotCharId(gSaveNumber);
+		if (resolvedCharId == 0) {
+			for (uint64_t slotId : slotCharIds_) {
+				if (slotId != 0) {
+					resolvedCharId = slotId;
+					break;
+				}
+			}
+		}
+		activeCharId_ = resolvedCharId;
+	}
+
+	std::string cleanName = gameName;
+	while (!cleanName.empty() && (cleanName.front() == ' ' || cleanName.front() == '\t' || cleanName.front() == '\r' || cleanName.front() == '\n'))
+		cleanName.erase(cleanName.begin());
+	while (!cleanName.empty() && (cleanName.back() == ' ' || cleanName.back() == '\t' || cleanName.back() == '\r' || cleanName.back() == '\n'))
+		cleanName.pop_back();
+	if (cleanName.size() > 28)
+		cleanName.resize(28);
+
 	realm::GameCreateRequestPayload req {};
 	req.charId = activeCharId_;
-	std::snprintf(req.gameName, sizeof(req.gameName), "%s", gameName.c_str());
+	std::snprintf(req.gameName, sizeof(req.gameName), "%s", cleanName.c_str());
 	std::snprintf(req.password, sizeof(req.password), "%s", gamePassword.c_str());
-	req.difficulty = difficulty;
+	req.difficulty = std::min<uint8_t>(difficulty, DIFF_TORMENT);
 	req.maxPlayers = 4;
 	req.bIsHellfire = 1;
 	req.tickRate = (tickRate >= realm::MinClosedRealmTickRate && tickRate <= realm::MaxClosedRealmTickRate)
@@ -1042,8 +1117,11 @@ bool RealmClient::CreateGame(
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
-	if (!SendAndReceive(realm::RealmOpcode::OP_GAME_CREATE_REQ, &req, sizeof(req), hdr, payload, outError))
+	if (!SendAndReceive(realm::RealmOpcode::OP_GAME_CREATE_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		RealmClientLog("WARN", "GAME_CREATE", "OP_GAME_CREATE_REQ send/recv failed for name='%s' charId=%llu: %s",
+		    req.gameName, static_cast<unsigned long long>(req.charId), outError.c_str());
 		return false;
+	}
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_GAME_CREATE_RESP
 	    || payload.size() < sizeof(realm::GameCreateOrJoinResponsePayload)) {
@@ -1054,12 +1132,18 @@ bool RealmClient::CreateGame(
 	std::memcpy(&outResp, payload.data(), sizeof(outResp));
 	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
 		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
+		RealmClientLog("WARN", "GAME_CREATE", "OP_GAME_CREATE_RESP rejected status=%u (%s) name='%s' charId=%llu diff=%u tickRate=%u",
+		    outResp.statusCode, outError.c_str(), req.gameName, static_cast<unsigned long long>(req.charId),
+		    req.difficulty, req.tickRate);
 		return false;
 	}
 
 	activeGameId_ = outResp.gameId;
 	currentServerFloor_ = 0;
 	floorItemUids_.clear();
+	RealmClientLog("INFO", "GAME_CREATE", "Created gameId=%llu name='%s' seed=0x%08X diff=%u tickRate=%u",
+	    static_cast<unsigned long long>(outResp.gameId), req.gameName, outResp.terrainInitSeed,
+	    outResp.difficulty, outResp.tickRate);
 	return true;
 }
 
@@ -1073,9 +1157,30 @@ bool RealmClient::JoinGame(
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
+	if (activeCharId_ == 0) {
+		uint64_t resolvedCharId = GetSlotCharId(gSaveNumber);
+		if (resolvedCharId == 0) {
+			for (uint64_t slotId : slotCharIds_) {
+				if (slotId != 0) {
+					resolvedCharId = slotId;
+					break;
+				}
+			}
+		}
+		activeCharId_ = resolvedCharId;
+	}
+
+	std::string cleanName = gameName;
+	while (!cleanName.empty() && (cleanName.front() == ' ' || cleanName.front() == '\t' || cleanName.front() == '\r' || cleanName.front() == '\n'))
+		cleanName.erase(cleanName.begin());
+	while (!cleanName.empty() && (cleanName.back() == ' ' || cleanName.back() == '\t' || cleanName.back() == '\r' || cleanName.back() == '\n'))
+		cleanName.pop_back();
+	if (cleanName.size() > 28)
+		cleanName.resize(28);
+
 	realm::GameJoinRequestPayload req {};
 	req.charId = activeCharId_;
-	std::snprintf(req.gameName, sizeof(req.gameName), "%s", gameName.c_str());
+	std::snprintf(req.gameName, sizeof(req.gameName), "%s", cleanName.c_str());
 	std::snprintf(req.password, sizeof(req.password), "%s", gamePassword.c_str());
 
 	realm::RealmPacketHeader hdr {};
@@ -1092,12 +1197,17 @@ bool RealmClient::JoinGame(
 	std::memcpy(&outResp, payload.data(), sizeof(outResp));
 	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
 		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
+		RealmClientLog("WARN", "GAME_JOIN", "OP_GAME_JOIN_RESP rejected status=%u (%s) name='%s' charId=%llu",
+		    outResp.statusCode, outError.c_str(), req.gameName, static_cast<unsigned long long>(req.charId));
 		return false;
 	}
 
 	activeGameId_ = outResp.gameId;
 	currentServerFloor_ = 0;
 	floorItemUids_.clear();
+	RealmClientLog("INFO", "GAME_JOIN", "Joined gameId=%llu name='%s' slot=%u seed=0x%08X diff=%u tickRate=%u",
+	    static_cast<unsigned long long>(outResp.gameId), req.gameName, outResp.playerSlot,
+	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate);
 	return true;
 }
 

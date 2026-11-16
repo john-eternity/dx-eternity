@@ -293,10 +293,53 @@ bool UpdateHeroLevel(_uiheroinfo *pInfo)
 		heroLevel = pInfo->level;
 		heroRank = pInfo->herorank;
 		CopyUtf8(selgame_HeroName, pInfo->name, sizeof(selgame_HeroName));
+		if (provider == SELCONN_REALM) {
+			const uint64_t slotCharId = GetRealmClient().GetSlotCharId(gSaveNumber);
+			if (slotCharId != 0)
+				GetRealmClient().SetActiveCharId(slotCharId);
+		}
 	}
 
 	return true;
 }
+
+namespace {
+
+std::vector<bool> GamelistPasswordProtected;
+
+void TrimRealmGameNameInPlace(char *buf)
+{
+	if (buf == nullptr)
+		return;
+	std::string s(buf);
+	while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
+		s.erase(s.begin());
+	while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+		s.pop_back();
+	CopyUtf8(buf, s, 32);
+}
+
+bool IsValidRealmLobbyGameName(const char *name)
+{
+	if (name == nullptr)
+		return false;
+	const std::size_t len = std::strlen(name);
+	if (len < 2 || len > 28)
+		return false;
+	for (std::size_t i = 0; i < len; ++i) {
+		const auto c = static_cast<unsigned char>(name[i]);
+		const bool isAlphaNum = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+		if (!isAlphaNum && c != '_' && c != '-' && c != ' ')
+			return false;
+	}
+	return true;
+}
+
+void selgame_RealmGameName_Init();
+void selgame_RealmGameName_Select(int value);
+void selgame_RealmGameName_Esc();
+
+} // namespace
 
 void selgame_GameSelection_Select(int value)
 {
@@ -310,8 +353,13 @@ void selgame_GameSelection_Select(int value)
 	selgame_FreeVectors();
 
 	if (value > 2) {
-		CopyUtf8(selgame_Ip, Gamelist[value - 3].name, sizeof(selgame_Ip));
-		selgame_Password_Select(value);
+		const std::size_t listIdx = static_cast<std::size_t>(value - 3);
+		CopyUtf8(selgame_Ip, Gamelist[listIdx].name, sizeof(selgame_Ip));
+		if (provider == SELCONN_REALM && listIdx < GamelistPasswordProtected.size() && GamelistPasswordProtected[listIdx]) {
+			selgame_Password_Init(value);
+		} else {
+			selgame_Password_Select(value);
+		}
 		return;
 	}
 
@@ -456,7 +504,7 @@ bool IsDifficultyAllowed(int value)
 void selgame_Diff_Select(int value)
 {
 	if (!IsDifficultyAllowed(vecSelGameDlgItems[value]->m_value)) {
-		selgame_GameSelection_Select(0);
+		selgame_GameSelection_Select(selgame_selectedGame);
 		return;
 	}
 
@@ -572,12 +620,18 @@ void selgame_Speed_Focus(int value)
 
 void selgame_Speed_Esc()
 {
-	selgame_GameSelection_Select(0);
+	selgame_GameSelection_Select(selgame_selectedGame);
 }
 
 void selgame_Speed_Select(int value)
 {
 	nTickRate = vecSelGameDlgItems[value]->m_value;
+
+	if (provider == SELCONN_REALM) {
+		selgame_Ip[0] = '\0';
+		selgame_RealmGameName_Init();
+		return;
+	}
 
 	if (provider == SELCONN_LOOPBACK || selgame_selectedGame == 1) {
 		selgame_Password_Select(0);
@@ -586,6 +640,76 @@ void selgame_Speed_Select(int value)
 
 	selgame_Password_Init(0);
 }
+
+namespace {
+
+void selgame_RealmGameName_Init()
+{
+	selgame_FreeVectors();
+
+	UiAddBackground(&vecSelGameDialog);
+	UiAddLogo(&vecSelGameDialog);
+
+	const Point uiPosition = GetUIRectangle().position;
+
+	CopyUtf8(
+	    selgame_Description,
+	    WordWrapString(_("Enter a game name (2 to 28 characters: letters, numbers, spaces, '-' or '_')."), DESCRIPTION_WIDTH),
+	    sizeof(selgame_Description));
+
+	SDL_Rect rect1 = { (Sint16)(uiPosition.x + 24), (Sint16)(uiPosition.y + 161), 590, 35 };
+	vecSelGameDialog.push_back(std::make_unique<UiArtText>(_(ConnectionNames[provider]).data(), rect1, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
+
+	SDL_Rect rect2 = { (Sint16)(uiPosition.x + 35), (Sint16)(uiPosition.y + 211), 205, 192 };
+	vecSelGameDialog.push_back(std::make_unique<UiArtText>(_("Description:").data(), rect2, UiFlags::FontSize24 | UiFlags::ColorUiSilver));
+
+	SDL_Rect rect3 = { (Sint16)(uiPosition.x + 35), (Sint16)(uiPosition.y + 256), DESCRIPTION_WIDTH, 192 };
+	vecSelGameDialog.push_back(std::make_unique<UiArtText>(selgame_Description, rect3, UiFlags::FontSize12 | UiFlags::ColorUiSilverDark, 1, 16));
+
+	SDL_Rect rect4 = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 211), 285, 33 };
+	vecSelGameDialog.push_back(std::make_unique<UiArtText>(_("Enter Game Name").data(), rect4, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
+
+	SDL_Rect rect5 = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 314), 285, 33 };
+	vecSelGameDialog.push_back(std::make_unique<UiEdit>(_("Enter Game Name"), selgame_Ip, 28, false, rect5, UiFlags::FontSize24 | UiFlags::ColorUiGold));
+
+	SDL_Rect rect6 = { (Sint16)(uiPosition.x + 299), (Sint16)(uiPosition.y + 427), 140, 35 };
+	vecSelGameDialog.push_back(std::make_unique<UiArtTextButton>(_("OK"), &UiFocusNavigationSelect, rect6, UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
+
+	SDL_Rect rect7 = { (Sint16)(uiPosition.x + 449), (Sint16)(uiPosition.y + 427), 140, 35 };
+	vecSelGameDialog.push_back(std::make_unique<UiArtTextButton>(_("CANCEL"), &UiFocusNavigationEsc, rect7, UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
+
+	UiInitList(nullptr, selgame_RealmGameName_Select, selgame_RealmGameName_Esc, vecSelGameDialog);
+}
+
+void selgame_RealmGameName_Select(int /*value*/)
+{
+	TrimRealmGameNameInPlace(selgame_Ip);
+	if (!IsValidRealmLobbyGameName(selgame_Ip)) {
+		selgame_Free();
+		UiSelOkDialog(
+		    _("Closed Realm (DX:Eternity)").data(),
+		    _("Game name must be 2 to 28 characters and contain only letters, numbers, spaces, '-' or '_'.").data(),
+		    false);
+		selgame_Init();
+		selgame_RealmGameName_Init();
+		return;
+	}
+
+	if (selgame_selectedGame == 1) {
+		std::memset(&selgame_Password, 0, sizeof(selgame_Password));
+		selgame_Password_Select(0);
+		return;
+	}
+
+	selgame_Password_Init(0);
+}
+
+void selgame_RealmGameName_Esc()
+{
+	selgame_GameSpeedSelection();
+}
+
+} // namespace
 
 void selgame_Password_Init(int /*value*/)
 {
@@ -611,7 +735,7 @@ void selgame_Password_Init(int /*value*/)
 	vecSelGameDialog.push_back(std::make_unique<UiArtText>(_("Enter Password").data(), rect4, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
 	// Allow password to be empty only when joining games
-	bool allowEmpty = selgame_selectedGame == 2;
+	bool allowEmpty = selgame_selectedGame >= 2;
 	SDL_Rect rect5 = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 314), 285, 33 };
 	vecSelGameDialog.push_back(std::make_unique<UiEdit>(_("Enter Password"), selgame_Password, 15, allowEmpty, rect5, UiFlags::FontSize24 | UiFlags::ColorUiGold));
 
@@ -639,76 +763,20 @@ static bool IsGameCompatibleWithErrorMessage(const GameData &data)
 	return false;
 }
 
-bool PromptRealmCreateGameName()
-{
-	selgame_Ip[0] = '\0';
-
-	std::vector<std::unique_ptr<UiItemBase>> dlg;
-	bool accepted = false;
-	bool done = false;
-
-	UiAddBackground(&dlg);
-	UiAddLogo(&dlg);
-
-	const Point uiPosition = GetUIRectangle().position;
-
-	SDL_Rect rect1 = { (Sint16)(uiPosition.x + 24), (Sint16)(uiPosition.y + 161), 590, 35 };
-	dlg.push_back(std::make_unique<UiArtText>(_(ConnectionNames[provider]).data(), rect1, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
-
-	SDL_Rect rect2 = { (Sint16)(uiPosition.x + 35), (Sint16)(uiPosition.y + 211), 205, 192 };
-	dlg.push_back(std::make_unique<UiArtText>(_("Description:").data(), rect2, UiFlags::FontSize24 | UiFlags::ColorUiSilver));
-
-	SDL_Rect rect3 = { (Sint16)(uiPosition.x + 35), (Sint16)(uiPosition.y + 256), DESCRIPTION_WIDTH, 192 };
-	dlg.push_back(std::make_unique<UiArtText>(selgame_Description, rect3, UiFlags::FontSize12 | UiFlags::ColorUiSilverDark, 1, 16));
-
-	SDL_Rect rect4 = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 211), 285, 33 };
-	dlg.push_back(std::make_unique<UiArtText>(_("Enter Game Name").data(), rect4, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
-
-	SDL_Rect rect5 = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 314), 285, 33 };
-	dlg.push_back(std::make_unique<UiEdit>(_("Enter Game Name"), selgame_Ip, 28, false, rect5, UiFlags::FontSize24 | UiFlags::ColorUiGold));
-
-	SDL_Rect rect6 = { (Sint16)(uiPosition.x + 299), (Sint16)(uiPosition.y + 427), 140, 35 };
-	dlg.push_back(std::make_unique<UiArtTextButton>(_("OK"), &UiFocusNavigationSelect, rect6, UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
-
-	SDL_Rect rect7 = { (Sint16)(uiPosition.x + 449), (Sint16)(uiPosition.y + 427), 140, 35 };
-	dlg.push_back(std::make_unique<UiArtTextButton>(_("CANCEL"), &UiFocusNavigationEsc, rect7, UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
-
-	static bool *sAccepted = nullptr;
-	static bool *sDone = nullptr;
-	sAccepted = &accepted;
-	sDone = &done;
-
-	UiInitList(
-	    nullptr,
-	    [](int) {
-		    *sAccepted = true;
-		    *sDone = true;
-	    },
-	    []() {
-		    *sAccepted = false;
-		    *sDone = true;
-	    },
-	    dlg);
-
-	while (!done) {
-		UiClearScreen();
-		UiPollAndRender();
-	}
-	UiInitList_clear();
-	return accepted;
-}
-
 void selgame_Password_Select(int /*value*/)
 {
 	char *gamePassword = nullptr;
 	if (selgame_selectedGame == 0)
 		gamePassword = selgame_Password;
-	if (selgame_selectedGame == 2 && strlen(selgame_Password) > 0)
+	if (selgame_selectedGame >= 2 && strlen(selgame_Password) > 0)
 		gamePassword = selgame_Password;
 
 	SDL_ClearError();
 
 	if (provider == SELCONN_REALM) {
+		gfnHeroInfo(UpdateHeroLevel);
+		TrimRealmGameNameInPlace(selgame_Ip);
+
 		if (selgame_selectedGame > 1) {
 			realm::GameCreateOrJoinResponsePayload joinResp {};
 			std::string errMsg;
@@ -743,9 +811,14 @@ void selgame_Password_Select(int /*value*/)
 			return;
 		}
 
-		selgame_FreeVectors();
-		if (!PromptRealmCreateGameName()) {
-			selgame_GameSpeedSelection();
+		if (!IsValidRealmLobbyGameName(selgame_Ip)) {
+			selgame_Free();
+			UiSelOkDialog(
+			    _("Closed Realm (DX:Eternity)").data(),
+			    _("Game name must be 2 to 28 characters and contain only letters, numbers, spaces, '-' or '_'.").data(),
+			    false);
+			selgame_Init();
+			selgame_RealmGameName_Init();
 			return;
 		}
 
@@ -857,6 +930,10 @@ void selgame_Password_Esc()
 {
 	if (selgame_selectedGame == 2)
 		selgame_GameSelection_Select(2);
+	else if (selgame_selectedGame > 2)
+		selgame_GameSelection_Init();
+	else if (provider == SELCONN_REALM)
+		selgame_RealmGameName_Init();
 	else
 		selgame_GameSpeedSelection();
 }
@@ -906,7 +983,9 @@ bool UiSelectGame(GameData *gameData, int *playerId)
 	DvlNet_ClearGamelist();
 
 	if (provider == SELCONN_REALM) {
+		gfnHeroInfo(UpdateHeroLevel);
 		Gamelist.clear();
+		GamelistPasswordProtected.clear();
 		std::vector<realm::GameLobbyInfo> realmGames;
 		std::string errMsg;
 		if (GetRealmClient().ListGames(realmGames, errMsg)) {
@@ -915,7 +994,7 @@ bool UiSelectGame(GameData *gameData, int *playerId)
 				gi.name = rg.gameName;
 				gi.gameData.size = sizeof(GameData);
 				gi.gameData.nDifficulty = static_cast<_difficulty>(rg.difficulty);
-				gi.gameData.nTickRate = 20;
+				gi.gameData.nTickRate = realm::DefaultClosedRealmTickRate;
 				gi.gameData.bRunInTown = 1;
 				gi.gameData.versionMajor = PROJECT_VERSION_MAJOR;
 				gi.gameData.versionMinor = PROJECT_VERSION_MINOR;
@@ -923,6 +1002,7 @@ bool UiSelectGame(GameData *gameData, int *playerId)
 				gi.gameData.programid = GAME_ID;
 				gi.players.emplace_back(fmt::format("{}/{}", rg.currentPlayers, rg.maxPlayers));
 				Gamelist.push_back(std::move(gi));
+				GamelistPasswordProtected.push_back(rg.passwordProtected != 0);
 			}
 		}
 		UiInitGameSelectionList("");

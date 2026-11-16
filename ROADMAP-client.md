@@ -74,20 +74,20 @@
 
 ### Category A: Closed Realm (`instr-client-closed-realm.md` & `dx-eternity-realm`)
 - **A1. Login UX — Password Masking & Save Password (`Source/DiabloUI/multi/selconn.cpp`):**
-  - [ ] Mask password text input with standard `*******` by default during Closed Realm Login / Account Creation, with an in-dialog `"Show / Hide Password"` toggle.
-  - [ ] Add a `"Save Password"` checkbox/toggle in the Closed Realm Login dialog that persists credentials to a simple plaintext `.txt` file in the game directory, accompanied by a warning (`"Warning: Only save your password on a private machine you trust."`).
+  - [x] Mask password text input with standard `*******` by default during Closed Realm Login / Account Creation, with an in-dialog `"Show / Hide Password"` toggle.
+  - [x] Add a `"Save Password"` checkbox/toggle in the Closed Realm Login dialog that persists credentials to a simple plaintext `.txt` file in the game directory, accompanied by a warning (`"Warning: Only save your password on a private machine you trust."`).
 - **A2. One-Way Local `.sv` Backup Mirror & Admin `.pack` / `.stash` Exporter (`Section 2 & 2.1`, `Source/pfile.cpp`, `Source/qol/stash.cpp`):**
   - [ ] Write a standard local `.sv` backup copy via `pfile_write_hero()` whenever a verified snapshot is received from the server (`OP_HERO_CREATE_RESP`, `OP_HERO_LOAD_RESP`, or `OP_HERO_SAVE_RESP` with `RealmStatus::OK`), while strictly never reading local `.sv` files in Closed Realm mode.
   - [ ] Support exporting decrypted `<HeroName>.pack` (`1262`B `PlayerPack`) and `exported.stash` (`StashDataHeader + N*PkItemStruct`) for Admin Web Console (`127.0.0.1:6113`) SP/MP character & stash import.
 - **A3. 1-Page Shared Account Stash (`10x10`, `<= 100` Items), Physical `<= 5,000g` Gold Stacks & `300,000g` Cap (`Section 2.2`, `Source/qol/stash.cpp`):**
-  - [ ] In Closed Realm mode (`gbIsClosedRealm == true`), disable multi-page stash navigation (`kMaxClosedRealmStashPages = 1`) and virtual gold deposit/withdraw buttons so gold is stored traditionally as physical `IDI_GOLD` (`1..5,000g`) piles inside the single `10x10` stash page.
-  - [ ] Enforce `MaxStashItems = 100` and `kMaxClosedRealmStashGold = 300000U` (`CanPlaceItemInClosedRealmStash` / `GetPhysicalStashGoldTotal`) when placing items in Stash and serializing `OP_STASH_SAVE_REQ`.
+  - [x] In Closed Realm mode (`gbIsClosedRealm == true`), disable multi-page stash navigation (`kMaxClosedRealmStashPages = 1`) and virtual gold deposit/withdraw buttons so gold is stored traditionally as physical `IDI_GOLD` (`1..5,000g`) piles inside the single `10x10` stash page.
+  - [x] Enforce `MaxStashItems = 100` and `kMaxClosedRealmStashGold = 300000U` (`CanPlaceItemInClosedRealmStash` / `GetPhysicalStashGoldTotal`) when placing items in Stash and serializing `OP_STASH_SAVE_REQ`.
 - **A4. Lobby Game Search / Filtering (`Section 3 & 3.1`, `Source/DiabloUI/multi/selgame.cpp`, `Source/net/realm_client.cpp`):**
   - [ ] Implement `RealmSearchGames` (`OP_GAME_LIST_REQ` with `GameListFilterRequestPayload`: case-insensitive substring `searchQuery` matching `gameName` or player `heroName`, `difficultyFilter`, `hideFullGames`, and `hidePasswordedGames`) and expose search/filter controls in the Closed Realm lobby UI.
 - **A5. Static Lobby Chat Channels (`#General`, `#Trade`, `#LFG`, `#Torment`) & Slash Commands (`Section 3 & 3.1`, `Source/net/realm_client.cpp`, `Source/DiabloUI/multi/selgame.cpp`):**
   - [ ] Implement `RealmJoinChatChannel` (`OP_CHAT_JOIN_CHANNEL_REQ`), `RealmSendChatMessage` (`OP_CHAT_SEND_REQ`, supporting `/w <HeroName> <msg>`, `/games [search]`, `/who`), and incremental `RealmPollChatFeed` (`OP_CHAT_POLL_REQ` every `500..1000ms`), displaying server-verified sender badges (`heroName`, `heroClass`, `heroLevel`, `CHAT_FLAG_TORMENT_CROWN`).
 - **A6. Server-Oracle Loose Floor Item Suppression, Hell Diablo Anti-Boost Safeguard & Atomic Pickup/Drop Verification (`Section 4`, `Source/items.cpp`, `Source/monster.cpp`):**
-  - [ ] Suppress local `InitItems()` random loose dungeon floor item generation when `gbIsClosedRealm == true` so all dungeon loot originates from server-oracle drops with valid `itemUid` provenance.
+  - [x] Suppress local `InitItems()` random loose dungeon floor item generation when `gbIsClosedRealm == true` so all dungeon loot originates from server-oracle drops with valid `itemUid` provenance.
   - [ ] Implement the Hell Diablo Party Anti-Boost Safeguard on `MT_DIABLO` death on `DIFF_HELL`: if `(highestPartyLevel - MyPlayer->_pLevel) > 10` and `MyPlayer->_pLevel < 32`, do not increment `MyPlayer->pDiabloKillLevel` to `3` and display *"Your level is too far below the party to receive Hell Diablo kill credit"*.
   - [ ] Gate placing picked-up ground items into inventory on `OP_ITEM_PICKUP_RESP == RealmStatus::OK`, and attach returned `ItemDropResponsePayload::dropped.itemUid` to dropped ground items.
 - **A7. Rolling-XOR Shadow Memory Canaries (`Section 5`, `Source/player.h`, `Source/player.cpp`):**

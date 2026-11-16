@@ -918,7 +918,7 @@ void SpawnLoot(Monster &monster, bool sendmsg)
 			SpawnItem(monster, monster.position.tile, sendmsg);
 	} else if (!monster.isPlayerMinion()) {
 		SpawnItem(monster, monster.position.tile, sendmsg);
-		if (monster.type().type == MT_DIABLO && IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT)) {
+		if (!gbIsClosedRealm && monster.type().type == MT_DIABLO && IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT)) {
 			if (GenerateRnd(50) == 0)
 				SpawnUnique(UITEM_KADISFURY, monster.position.tile + Displacement { 1, 1 }, std::nullopt, sendmsg);
 			if (GenerateRnd(50) == 0)

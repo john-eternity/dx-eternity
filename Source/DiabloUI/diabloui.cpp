@@ -908,6 +908,11 @@ void Render(const UiEdit &uiEdit)
 	Rectangle rect = MakeRectangle(uiEdit.m_rect).inset({ 43, 1 });
 
 	const Surface &out = Surface(DiabloUiSurface());
+	if (uiEdit.m_masked) {
+		std::string masked(strlen(uiEdit.m_value), '*');
+		DrawString(out, masked, rect, uiEdit.GetFlags() | UiFlags::TextCursor);
+		return;
+	}
 	DrawString(out, uiEdit.m_value, rect, uiEdit.GetFlags() | UiFlags::TextCursor);
 }
 

@@ -1,6 +1,7 @@
 #include "DiabloUI/hero/selhero.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <random>
@@ -16,6 +17,8 @@
 #include "control.h"
 #include "controls/plrctrls.h"
 #include "menu.h"
+#include "multi.h"
+#include "net/realm_client.h"
 #include "options.h"
 #include "pfile.h"
 #include "utils/language.h"
@@ -307,10 +310,44 @@ void SelheroClassSelectorEsc()
 	SelheroListEsc();
 }
 
+bool IsReservedClosedRealmHeroName(string_view name)
+{
+	if (name.empty())
+		return true;
+
+	std::string lowerName(name.data(), name.size());
+	for (char &ch : lowerName) {
+		ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+	}
+
+	constexpr string_view kReservedWords[] = {
+		"eternity",
+		"diablo",
+		"official",
+		"support",
+		"blizzard",
+		"admin",
+		"moderator",
+		"warden",
+		"system",
+		"staff",
+	};
+
+	for (string_view word : kReservedWords) {
+		if (lowerName.find(word.data(), 0, word.size()) != std::string::npos)
+			return true;
+	}
+
+	return false;
+}
+
 void SelheroNameSelect(int /*value*/)
 {
-	// only check names in multiplayer, we don't care about them in single
-	if (selhero_isMultiPlayer && !UiValidPlayerName(selhero_heroInfo.name)) {
+	if (gbIsClosedRealm && IsReservedClosedRealmHeroName(selhero_heroInfo.name)) {
+		RemoveSelHeroBackground();
+		UiSelOkDialog(title, _("That character name is reserved or not allowed on Closed Realm.").data(), false);
+		AddSelHeroBackground();
+	} else if (selhero_isMultiPlayer && !UiValidPlayerName(selhero_heroInfo.name)) {
 		RemoveSelHeroBackground();
 		UiSelOkDialog(title, _("Invalid name. A name cannot contain spaces, reserved characters, or reserved words.\n").data(), false);
 		AddSelHeroBackground();
@@ -319,7 +356,13 @@ void SelheroNameSelect(int /*value*/)
 			SelheroLoadSelect(1);
 			return;
 		}
-		UiErrorOkDialog(_(/* TRANSLATORS: Error Message */ "Unable to create character."), vecSelHeroDialog);
+		if (gbIsClosedRealm) {
+			RemoveSelHeroBackground();
+			UiSelOkDialog(title, _("That character name is reserved or not allowed on Closed Realm.").data(), false);
+			AddSelHeroBackground();
+		} else {
+			UiErrorOkDialog(_(/* TRANSLATORS: Error Message */ "Unable to create character."), vecSelHeroDialog);
+		}
 	}
 
 	memset(selhero_heroInfo.name, '\0', sizeof(selhero_heroInfo.name));

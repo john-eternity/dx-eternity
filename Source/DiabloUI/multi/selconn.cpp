@@ -1,3 +1,6 @@
+#include <cstdio>
+#include <cstring>
+
 #include <fmt/format.h>
 
 #include "DiabloUI/diabloui.h"
@@ -6,7 +9,9 @@
 #include "options.h"
 #include "stores.h"
 #include "storm/storm_net.hpp"
+#include "utils/file_util.h"
 #include "utils/language.h"
+#include "utils/paths.h"
 #include "utils/utf8.hpp"
 
 namespace devilution {
@@ -37,11 +42,85 @@ void SelconnEsc();
 void SelconnFocus(int value);
 void SelconnSelect(int value);
 
-bool RunTextPromptDialog(const char *heading, const char *prompt, const char *descText, char *buffer, std::size_t maxLen, bool allowEmpty)
+constexpr const char *kSavedCredentialsFilename = "realm_credentials.txt";
+
+void StripTrailingNewline(char *str)
+{
+	if (str == nullptr)
+		return;
+	std::size_t len = std::strlen(str);
+	while (len > 0 && (str[len - 1] == '\r' || str[len - 1] == '\n')) {
+		str[--len] = '\0';
+	}
+}
+
+bool LoadSavedRealmCredentials(char *outUser, std::size_t userSize, char *outPass, std::size_t passSize)
+{
+	if (outUser != nullptr && userSize > 0)
+		outUser[0] = '\0';
+	if (outPass != nullptr && passSize > 0)
+		outPass[0] = '\0';
+
+	const std::string primaryPath = paths::BasePath() + kSavedCredentialsFilename;
+	FILE *fp = OpenFile(primaryPath.c_str(), "rb");
+	if (fp == nullptr) {
+		const std::string fallbackPath = paths::PrefPath() + kSavedCredentialsFilename;
+		fp = OpenFile(fallbackPath.c_str(), "rb");
+	}
+	if (fp == nullptr)
+		return false;
+
+	char line1[64] {};
+	char line2[64] {};
+	const bool hasLine1 = std::fgets(line1, sizeof(line1), fp) != nullptr;
+	const bool hasLine2 = std::fgets(line2, sizeof(line2), fp) != nullptr;
+	std::fclose(fp);
+
+	if (!hasLine1 || !hasLine2)
+		return false;
+
+	StripTrailingNewline(line1);
+	StripTrailingNewline(line2);
+	if (line2[0] == '\0')
+		return false;
+
+	if (outUser != nullptr && userSize > 0)
+		CopyUtf8(outUser, line1, userSize);
+	if (outPass != nullptr && passSize > 0)
+		CopyUtf8(outPass, line2, passSize);
+	return true;
+}
+
+void SaveRealmCredentialsFile(const char *username, const char *password)
+{
+	const std::string primaryPath = paths::BasePath() + kSavedCredentialsFilename;
+	FILE *fp = OpenFile(primaryPath.c_str(), "wb");
+	if (fp == nullptr) {
+		const std::string fallbackPath = paths::PrefPath() + kSavedCredentialsFilename;
+		fp = OpenFile(fallbackPath.c_str(), "wb");
+	}
+	if (fp == nullptr)
+		return;
+
+	std::fprintf(fp, "%s\n%s\n", username != nullptr ? username : "", password != nullptr ? password : "");
+	std::fclose(fp);
+}
+
+void ClearSavedRealmCredentialsFile()
+{
+	const std::string primaryPath = paths::BasePath() + kSavedCredentialsFilename;
+	RemoveFile(primaryPath.c_str());
+	const std::string fallbackPath = paths::PrefPath() + kSavedCredentialsFilename;
+	RemoveFile(fallbackPath.c_str());
+}
+
+bool RunTextPromptDialog(const char *heading, const char *prompt, const char *descText, char *buffer, std::size_t maxLen, bool allowEmpty, bool isPassword = false, bool *ioMaskPassword = nullptr)
 {
 	std::vector<std::unique_ptr<UiItemBase>> dlg;
 	bool accepted = false;
 	bool done = false;
+	bool localMask = true;
+	bool *maskState = (ioMaskPassword != nullptr) ? ioMaskPassword : &localMask;
 
 	LoadBackgroundArt("ui_art\\selgame");
 	UiAddBackground(&dlg);
@@ -65,7 +144,36 @@ bool RunTextPromptDialog(const char *heading, const char *prompt, const char *de
 	dlg.push_back(std::make_unique<UiArtText>(prompt, rectPrompt, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
 	SDL_Rect rectEdit = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 314), 285, 33 };
-	dlg.push_back(std::make_unique<UiEdit>(prompt, buffer, maxLen, allowEmpty, rectEdit, UiFlags::FontSize24 | UiFlags::ColorUiGold));
+	auto editItem = std::make_unique<UiEdit>(prompt, buffer, maxLen, allowEmpty, rectEdit, UiFlags::FontSize24 | UiFlags::ColorUiGold, isPassword && *maskState);
+	UiEdit *editPtr = editItem.get();
+	dlg.push_back(std::move(editItem));
+
+	static UiEdit *sEditPtr = nullptr;
+	static UiArtTextButton *sToggleBtnPtr = nullptr;
+	static bool *sMaskState = nullptr;
+	sEditPtr = editPtr;
+	sToggleBtnPtr = nullptr;
+	sMaskState = maskState;
+
+	if (isPassword) {
+		SDL_Rect rectToggle = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 365), 285, 28 };
+		const char *initialToggleText = *maskState ? _("Show / Hide Password: HIDDEN (*)").data() : _("Show / Hide Password: SHOWN").data();
+		auto toggleBtn = std::make_unique<UiArtTextButton>(
+		    initialToggleText,
+		    []() {
+			    if (sEditPtr == nullptr || sMaskState == nullptr)
+				    return;
+			    *sMaskState = !*sMaskState;
+			    sEditPtr->m_masked = *sMaskState;
+			    if (sToggleBtnPtr != nullptr) {
+				    sToggleBtnPtr->SetText(*sMaskState ? _("Show / Hide Password: HIDDEN (*)") : _("Show / Hide Password: SHOWN"));
+			    }
+		    },
+		    rectToggle,
+		    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize12 | UiFlags::ColorUiSilver);
+		sToggleBtnPtr = toggleBtn.get();
+		dlg.push_back(std::move(toggleBtn));
+	}
 
 	SDL_Rect rectOk = { (Sint16)(uiPosition.x + 299), (Sint16)(uiPosition.y + 427), 140, 35 };
 	dlg.push_back(std::make_unique<UiArtTextButton>(_("OK"), &UiFocusNavigationSelect, rectOk, UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
@@ -92,8 +200,19 @@ bool RunTextPromptDialog(const char *heading, const char *prompt, const char *de
 
 	while (!done) {
 		UiClearScreen();
-		UiPollAndRender();
+		UiPollAndRender([isPassword](SDL_Event &event) -> bool {
+			if (isPassword && event.type == SDL_KEYDOWN && (event.key.keysym.sym == SDLK_TAB || event.key.keysym.sym == SDLK_F2)) {
+				if (sToggleBtnPtr != nullptr) {
+					sToggleBtnPtr->Activate();
+					return true;
+				}
+			}
+			return false;
+		});
 	}
+	sEditPtr = nullptr;
+	sToggleBtnPtr = nullptr;
+	sMaskState = nullptr;
 	UiInitList_clear();
 	ArtBackground = std::nullopt;
 	return accepted;
@@ -101,6 +220,12 @@ bool RunTextPromptDialog(const char *heading, const char *prompt, const char *de
 
 bool RunClosedRealmAccountDialog()
 {
+	char savedUser[32] {};
+	char savedPass[32] {};
+	bool savePasswordEnabled = LoadSavedRealmCredentials(savedUser, sizeof(savedUser), savedPass, sizeof(savedPass));
+	bool maskPassword = true;
+	std::size_t selectedMenuItem = 0;
+
 	while (true) {
 		std::vector<std::unique_ptr<UiListItem>> items;
 		std::vector<std::unique_ptr<UiItemBase>> dlg;
@@ -117,7 +242,7 @@ bool RunClosedRealmAccountDialog()
 		std::snprintf(
 		    infoBuf,
 		    sizeof(infoBuf),
-		    "Server:\n%s:%u\n\nLog in with your Closed Realm account or register a new account.",
+		    "Server:\n%s:%u\n\nWarning: Only save your password on a private machine you trust.",
 		    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
 		    static_cast<unsigned>(*sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112));
 		CopyUtf8(infoBuf, WordWrapString(infoBuf, DESCRIPTION_WIDTH), sizeof(infoBuf));
@@ -134,11 +259,15 @@ bool RunClosedRealmAccountDialog()
 		SDL_Rect rectHeader = { (Sint16)(uiPosition.x + 300), (Sint16)(uiPosition.y + 211), 295, 33 };
 		dlg.push_back(std::make_unique<UiArtText>(_("Realm Account").data(), rectHeader, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
+		const char *savePassLabel = savePasswordEnabled ? _("Save Password: ON").data() : _("Save Password: OFF").data();
+		const char *maskPassLabel = maskPassword ? _("Show / Hide Password: *").data() : _("Show / Hide Password: ABC").data();
 		items.push_back(std::make_unique<UiListItem>(_("Log In"), 0, UiFlags::ColorUiGold));
 		items.push_back(std::make_unique<UiListItem>(_("Create Account"), 1, UiFlags::ColorUiGold));
 		items.push_back(std::make_unique<UiListItem>(_("Change Server IP"), 2, UiFlags::ColorUiGold));
+		items.push_back(std::make_unique<UiListItem>(savePassLabel, 3, UiFlags::ColorUiGold));
+		items.push_back(std::make_unique<UiListItem>(maskPassLabel, 4, UiFlags::ColorUiGold));
 
-		dlg.push_back(std::make_unique<UiList>(items, items.size(), uiPosition.x + 305, (uiPosition.y + 265), 285, 26, UiFlags::AlignCenter | UiFlags::FontSize24));
+		dlg.push_back(std::make_unique<UiList>(items, items.size(), uiPosition.x + 305, (uiPosition.y + 260), 285, 26, UiFlags::AlignCenter | UiFlags::FontSize24));
 
 		SDL_Rect rectOk = { (Sint16)(uiPosition.x + 299), (Sint16)(uiPosition.y + 427), 140, 35 };
 		dlg.push_back(std::make_unique<UiArtTextButton>(_("OK"), &UiFocusNavigationSelect, rectOk, UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
@@ -162,7 +291,10 @@ bool RunClosedRealmAccountDialog()
 			    *sMenuDone = true;
 		    },
 		    dlg,
-		    true);
+		    true,
+		    nullptr,
+		    nullptr,
+		    selectedMenuItem);
 
 		while (!menuDone) {
 			UiClearScreen();
@@ -173,6 +305,22 @@ bool RunClosedRealmAccountDialog()
 
 		if (chosenAction < 0)
 			return false;
+
+		selectedMenuItem = static_cast<std::size_t>(chosenAction);
+
+		if (chosenAction == 4) {
+			maskPassword = !maskPassword;
+			continue;
+		}
+
+		if (chosenAction == 3) {
+			savePasswordEnabled = !savePasswordEnabled;
+			if (!savePasswordEnabled) {
+				savedPass[0] = '\0';
+				ClearSavedRealmCredentialsFile();
+			}
+			continue;
+		}
 
 		if (chosenAction == 2) {
 			char hostBuf[129] {};
@@ -193,7 +341,11 @@ bool RunClosedRealmAccountDialog()
 
 		const bool isRegister = (chosenAction == 1);
 		char userBuf[32] {};
-		CopyUtf8(userBuf, sgOptions.Network.szRealmUsername, sizeof(userBuf));
+		if (savePasswordEnabled && savedUser[0] != '\0') {
+			CopyUtf8(userBuf, savedUser, sizeof(userBuf));
+		} else {
+			CopyUtf8(userBuf, sgOptions.Network.szRealmUsername, sizeof(userBuf));
+		}
 		if (!RunTextPromptDialog(
 		        isRegister ? _("Create Realm Account").data() : _("Realm Account Login").data(),
 		        _("Enter Username").data(),
@@ -205,13 +357,22 @@ bool RunClosedRealmAccountDialog()
 		}
 
 		char passBuf[32] {};
+		if (!isRegister && savePasswordEnabled && savedPass[0] != '\0'
+		    && (savedUser[0] == '\0' || std::strcmp(userBuf, savedUser) == 0)) {
+			CopyUtf8(passBuf, savedPass, sizeof(passBuf));
+		}
+		const char *passDesc = savePasswordEnabled
+		    ? _("Enter your Closed Realm account password (click Show / Hide Password or press Tab to toggle masking).\n\nWarning: Only save your password on a private machine you trust.").data()
+		    : _("Enter your Closed Realm account password (click Show / Hide Password or press Tab to toggle masking).").data();
 		if (!RunTextPromptDialog(
 		        isRegister ? _("Create Realm Account").data() : _("Realm Account Login").data(),
 		        _("Enter Password").data(),
-		        _("Enter your Closed Realm account password.").data(),
+		        passDesc,
 		        passBuf,
 		        24,
-		        false)) {
+		        false,
+		        true,
+		        &maskPassword)) {
 			continue;
 		}
 
@@ -227,6 +388,13 @@ bool RunClosedRealmAccountDialog()
 		if (ok) {
 			CopyUtf8(sgOptions.Network.szRealmUsername, userBuf, sizeof(sgOptions.Network.szRealmUsername));
 			SaveOptions();
+			if (savePasswordEnabled) {
+				CopyUtf8(savedUser, userBuf, sizeof(savedUser));
+				CopyUtf8(savedPass, passBuf, sizeof(savedPass));
+				SaveRealmCredentialsFile(userBuf, passBuf);
+			} else {
+				ClearSavedRealmCredentialsFile();
+			}
 			return true;
 		}
 

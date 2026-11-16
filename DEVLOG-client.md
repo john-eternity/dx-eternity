@@ -1,3 +1,12 @@
+> **[2026-11-16 02:06 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-1 Completed & Built into `misc/dx-eternity.exe` (SHA256: `9c80fd548c6b65f6ac481b6400507b670b01ca6890242a81ef03429cb784da92`):**
+>   1. **CR-SYNC-2 (`Source/monster.cpp`, `Source/items.cpp`):** Gated client-side 2% Hell/Torment Diablo unique drop rolls (`UITEM_KADISFURY`, `UITEM_APOSTATESCROOK`, `UITEM_LOXLEYSBEND`) in `SpawnLoot()` strictly behind `!gbIsClosedRealm` so `OP_MONSTER_DROP_REQ` is the sole authority in Closed Realm. Suppressed local random loose dungeon floor equipment generation in `InitItems()` and `SetupBaseItem()` (`delta == true`) when `gbIsClosedRealm == true` while preserving `AddInitItems()` pre-placed floor potions and deterministic LCG progression.
+>   2. **A16 (`Source/DiabloUI/hero/selhero.cpp`, `Source/pfile.cpp`):** Added case-insensitive client anti-scam character name check rejecting `"eternity"`, `"diablo"`, `"official"`, `"support"`, `"blizzard"`, `"admin"`, `"moderator"`, `"warden"`, `"system"`, and `"staff"`. Verified that if `GetRealmClient().CreateHero(...)` returns `false` / non-OK, the client shows `"That character name is reserved or not allowed on Closed Realm."` and does not advance or create a local hero slot.
+>   3. **A1 (`Source/DiabloUI/multi/selconn.cpp`, `Source/DiabloUI/ui_item.h`, `Source/DiabloUI/diabloui.cpp`):** Masked Closed Realm password input with `'*'` by default during `Log In` and `Create Account`, and added an interactive `"Show / Hide Password"` toggle button (plus `Tab`/`F2` shortcut) in the password dialog and account menu.
+>   4. **A3 (`Source/qol/stash.h`, `Source/qol/stash.cpp`, `Source/net/realm_client.cpp`):** Locked Closed Realm Stash to 1 single `10x10` page (`MaxStashItems = 100`), disabled/masked multi-page navigation arrows and virtual gold withdraw/deposit buttons, enforced physical `IDI_GOLD` stacks (`<= 5,000g` per slot, `<= 300,000g` total across the stash), and set virtual `stashGold = 0` in `OP_STASH_SAVE_REQ`.
+
+---
+
 # DX:Eternity Development Log (DevilutionX 1.5.4 Fork)
 
 **Base Commit:** `9f30593b4c2e706d6d6a66edfbc3aa6ada8861b4` (DevilutionX 1.5.4)  
@@ -641,4 +650,27 @@
     - `Ctrl+Alt+F8`: Sends illegal Town-to-Hell-16 Floor Warp RPC (`currlevel -> 16`) via `OP_FLOOR_TRANSITION_REQ` (`expect ERR_ANOMALY_FLOOR_GATE_VIOLATION = 18`).
     - `Ctrl+Alt+F9`: Sends Forged Ground Item Pickup RPC (`itemUid = 0xDEADBEEF`) via `OP_ITEM_PICKUP_REQ` (`expect ERR_ITEM_NOT_ON_GROUND = 15`).
     - `Ctrl+Alt+F10`: Sends Unbacked Over-Cap Stash Gold Save RPC (`stashGold = 999,999`) via `OP_STASH_SAVE_REQ` (`expect ERR_SAVE_AUDIT_FAILED = 19`).
+
+### 13.6 Closed Realm Create Game (`ERR_MALFORMED_PACKET`) Fix & `"Save Password"` Feature (`Source/DiabloUI/multi/selgame.cpp`, `Source/net/realm_client.cpp`, `Source/DiabloUI/multi/selconn.cpp`)
+- **Closed Realm Create Game Fix (`Source/DiabloUI/multi/selgame.cpp`, `Source/net/realm_client.cpp`):**
+  - Replaced the nested `PromptRealmCreateGameName()` modal event loop (which ran re-entrantly inside `UiPollAndRender()` -> `UiFocusNavigationSelect()`) with a proper non-blocking UI state screen (`selgame_RealmGameName_Init` / `selgame_RealmGameName_Select` / `selgame_RealmGameName_Esc`) entered right after `selgame_Speed_Select()` on Closed Realm (`provider == SELCONN_REALM`).
+  - Added client-side trimming and validation (`IsValidRealmLobbyGameName`, `2..28` characters, `[A-Za-z0-9_ -]`) matching the server's `ValidateLobbyName()` rules before sending `OP_GAME_CREATE_REQ`, preventing 1-character or invalid game names from triggering `ERR_MALFORMED_PACKET` (`"Malformed packet payload"`).
+  - Synced `GetRealmClient().SetActiveCharId(GetRealmClient().GetSlotCharId(gSaveNumber))` in `UpdateHeroLevel()` and added automatic fallback resolution in `RealmClient::CreateGame()` and `RealmClient::JoinGame()` when selecting an existing character from the hero list prior to `pfile_read_player_from_save`.
+- **Closed Realm `"Save Password"` Toggle & Plaintext Persistence (`Source/DiabloUI/multi/selconn.cpp`):**
+  - Added a `"Save Password: ON / OFF"` toggle item to `RunClosedRealmAccountDialog()` accompanied by `"Warning: Only save your password on a private machine you trust."`.
+  - Persists credentials to `realm_credentials.txt` in the game directory (`paths::BasePath() + "realm_credentials.txt"`, with fallback to `paths::PrefPath()`), pre-filling username and password on subsequent logins when enabled and deleting `realm_credentials.txt` immediately when toggled off.
+
+### 13.7 Task Batch C-1: Server-Only Loot Authority (`CR-SYNC-2`), Anti-Scam Name Check (`A16`), Password Masking (`A1`) & 1-Page Physical-Gold Stash (`A3`)
+- **CR-SYNC-2 — Server-Only Loot Oracle Authority (`Source/monster.cpp`, `Source/items.cpp`):**
+  - Explicitly gated the client-side 2% Hell/Torment Diablo unique drop rolls (`UITEM_KADISFURY`, `UITEM_APOSTATESCROOK`, `UITEM_LOXLEYSBEND`) in `SpawnLoot()` behind `!gbIsClosedRealm` in addition to the early `GetRealmClient().HandleMonsterKill()` return.
+  - Suppressed local random loose dungeon floor equipment generation in `InitItems()` and `SetupBaseItem()` (`delta == true`) when `gbIsClosedRealm == true` while preserving `AddInitItems()` pre-placed floor potions (`IDI_MANA` / `IDI_HEAL`) and deterministic LCG seed progression.
+- **A16 — Client-Side Anti-Scam Character Name Validation & Server Rejection Popup (`Source/DiabloUI/hero/selhero.cpp`, `Source/pfile.cpp`):**
+  - Added case-insensitive reserved substring check (`IsReservedClosedRealmHeroName`) rejecting names containing `"eternity"`, `"diablo"`, `"official"`, `"support"`, `"blizzard"`, `"admin"`, `"moderator"`, `"warden"`, `"system"`, or `"staff"`.
+  - When `IsReservedClosedRealmHeroName` triggers or `GetRealmClient().CreateHero(...)` returns `false` / non-OK on Closed Realm, displays `"That character name is reserved or not allowed on Closed Realm."` via `UiSelOkDialog`, clears `hero_names[saveNum]` / `SetSlotCharId(saveNum, 0)`, and returns to character creation without creating a local hero slot.
+- **A1 — Login UX Password Masking (`Source/DiabloUI/multi/selconn.cpp`, `Source/DiabloUI/ui_item.h`, `Source/DiabloUI/diabloui.cpp`):**
+  - Added `m_masked` support to `UiEdit` (rendering `'*'` per character in `diabloui.cpp`) and `SetText()` to `UiArtTextButton`.
+  - Masked password input with `'*'` by default during Closed Realm `Log In` and `Create Account`, and added an interactive `"Show / Hide Password"` toggle button (`Tab` / `F2` or mouse click) inside the password entry dialog as well as in the `RunClosedRealmAccountDialog()` menu list.
+- **A3 — 1-Page Shared Account Stash & Physical Gold Enforcement (`Source/qol/stash.h`, `Source/qol/stash.cpp`, `Source/net/realm_client.cpp`):**
+  - When `gbIsClosedRealm == true`, locked Stash to 1 single `10x10` page (`page = 0`, `MaxStashItems = 100`), disabled and visually masked the multi-page navigation arrows and virtual gold deposit/withdraw buttons, and displayed `GetPhysicalStashGoldTotal()` in the stash gold readout.
+  - Updated `CheckStashPaste()`, `AutoPlaceItemInStash()`, `LoadStashFromRealm()`, and `SaveStashToRealm()` so gold in Closed Realm is stored strictly as physical `IDI_GOLD` stacks (`<= 5,000g` per slot, `<= 300,000g` total across the stash) with virtual `stashGold = 0` in `OP_STASH_SAVE_REQ`.
 

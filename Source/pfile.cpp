@@ -5,6 +5,7 @@
  */
 #include "pfile.h"
 
+#include <cctype>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -733,6 +734,41 @@ uint32_t pfile_ui_get_first_unused_save_num()
 	return saveNum;
 }
 
+namespace {
+
+bool IsReservedClosedRealmNamePfile(string_view name)
+{
+	if (name.empty())
+		return true;
+
+	std::string lowerName(name.data(), name.size());
+	for (char &ch : lowerName) {
+		ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+	}
+
+	constexpr string_view kReservedWords[] = {
+		"eternity",
+		"diablo",
+		"official",
+		"support",
+		"blizzard",
+		"admin",
+		"moderator",
+		"warden",
+		"system",
+		"staff",
+	};
+
+	for (string_view word : kReservedWords) {
+		if (lowerName.find(word.data(), 0, word.size()) != std::string::npos)
+			return true;
+	}
+
+	return false;
+}
+
+} // namespace
+
 bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 {
 	PlayerPack pkplr;
@@ -745,10 +781,20 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 	giNumberOfLevels = 25;
 
 	if (gbIsClosedRealm) {
+		if (IsReservedClosedRealmNamePfile(heroinfo->name)) {
+			hero_names[saveNum][0] = '\0';
+			GetRealmClient().SetSlotCharId(saveNum, 0);
+			return false;
+		}
+
 		realm::HeroSummaryInfo summary {};
 		std::string errMsg;
-		if (!GetRealmClient().CreateHero(heroinfo->name, static_cast<uint8_t>(heroinfo->heroclass), summary, pkplr, errMsg))
+		if (!GetRealmClient().CreateHero(heroinfo->name, static_cast<uint8_t>(heroinfo->heroclass), summary, pkplr, errMsg)
+		    || summary.charId == 0) {
+			hero_names[saveNum][0] = '\0';
+			GetRealmClient().SetSlotCharId(saveNum, 0);
 			return false;
+		}
 
 		GetRealmClient().SetSlotCharId(saveNum, summary.charId);
 		CopyUtf8(hero_names[saveNum], summary.name, sizeof(hero_names[saveNum]));

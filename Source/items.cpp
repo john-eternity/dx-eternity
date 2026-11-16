@@ -33,6 +33,8 @@
 #include "lighting.h"
 #include "minitext.h"
 #include "missiles.h"
+#include "multi.h"
+#include "net/realm_client.h"
 #include "options.h"
 #include "panels/info_box.hpp"
 #include "panels/ui_panels.hpp"
@@ -1589,6 +1591,12 @@ void SetupBaseItem(Point position, _item_indexes idx, bool onlygood, bool sendms
 {
 	if (ActiveItemCount >= MAXITEMS)
 		return;
+	if (gbIsClosedRealm && delta) {
+		Item dummyItem {};
+		int curlv = ItemsGetCurrlevel();
+		SetupAllItems(*MyPlayer, dummyItem, idx, AdvanceRndSeed(), 2 * curlv, 1, onlygood, false, delta);
+		return;
+	}
 
 	int ii = AllocateItem();
 	auto &item = Items[ii];
@@ -2547,24 +2555,26 @@ void InitItems()
 
 	if (!setlevel) {
 		DiscardRandomValues(1);
-		if (Quests[Q_ROCK].IsAvailable())
-			SpawnRock();
-		if (Quests[Q_ANVIL].IsAvailable())
-			SpawnQuestItem(IDI_ANVIL, SetPiece.position.megaToWorld() + Displacement { 11, 11 }, 0, 1, false);
-		if (sgGameInitInfo.bCowQuest != 0 && currlevel == 20)
-			SpawnQuestItem(IDI_BROWNSUIT, { 25, 25 }, 3, 1, false);
-		if (sgGameInitInfo.bCowQuest != 0 && currlevel == 19)
-			SpawnQuestItem(IDI_GREYSUIT, { 25, 25 }, 3, 1, false);
-		// In multiplayer items spawn during level generation to avoid desyncs
-		if (gbIsMultiplayer) {
-			if (Quests[Q_MUSHROOM].IsAvailable())
-				SpawnQuestItem(IDI_FUNGALTM, { 0, 0 }, 5, 1, false);
-			if (currlevel == Quests[Q_VEIL]._qlevel + 1 && Quests[Q_VEIL]._qactive != QUEST_NOTAVAIL)
-				SpawnQuestItem(IDI_GLDNELIX, { 0, 0 }, 5, 1, false);
+		if (!gbIsClosedRealm) {
+			if (Quests[Q_ROCK].IsAvailable())
+				SpawnRock();
+			if (Quests[Q_ANVIL].IsAvailable())
+				SpawnQuestItem(IDI_ANVIL, SetPiece.position.megaToWorld() + Displacement { 11, 11 }, 0, 1, false);
+			if (sgGameInitInfo.bCowQuest != 0 && currlevel == 20)
+				SpawnQuestItem(IDI_BROWNSUIT, { 25, 25 }, 3, 1, false);
+			if (sgGameInitInfo.bCowQuest != 0 && currlevel == 19)
+				SpawnQuestItem(IDI_GREYSUIT, { 25, 25 }, 3, 1, false);
+			// In multiplayer items spawn during level generation to avoid desyncs
+			if (gbIsMultiplayer) {
+				if (Quests[Q_MUSHROOM].IsAvailable())
+					SpawnQuestItem(IDI_FUNGALTM, { 0, 0 }, 5, 1, false);
+				if (currlevel == Quests[Q_VEIL]._qlevel + 1 && Quests[Q_VEIL]._qactive != QUEST_NOTAVAIL)
+					SpawnQuestItem(IDI_GLDNELIX, { 0, 0 }, 5, 1, false);
+			}
 		}
 		if (currlevel > 0 && currlevel != 16)
 			AddInitItems();
-		if (gbIsHellfire && currlevel >= 21 && currlevel <= 23)
+		if (!gbIsClosedRealm && gbIsHellfire && currlevel >= 21 && currlevel <= 23)
 			SpawnNote();
 	}
 
@@ -4556,6 +4566,9 @@ void MakeGoldStack(Item &goldItem, int value)
 
 int ItemNoFlippy()
 {
+	if (ActiveItemCount <= 0)
+		return 0;
+
 	int r = ActiveItems[ActiveItemCount - 1];
 	Items[r].AnimInfo.currentFrame = Items[r].AnimInfo.numberOfFrames - 1;
 	Items[r]._iAnimFlag = false;
