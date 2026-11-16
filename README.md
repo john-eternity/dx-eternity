@@ -75,5 +75,5 @@ Diablo on Hell difficulty drops these three new uniques:
 
 - Restores randomized walking sound effects originally commented out in the 1996 Blizzard North source code.
 - Silences the repetitive Defiler monologue pop-ups upon entering the Hive.
-- Killing Diablo in single player drops full boss loot and leaves the game session open, allowing you to clean up unfinished quests or explore secondary dungeon branches.
+- Killing Diablo in single player drops full boss loot and leaves the game open.
 - Town shortcuts to the Catacombs, Caves and Hell are unlocked from the start of a Single Player campaign.
