@@ -24,11 +24,13 @@
 #include "utils/language.h"
 #include "utils/log.hpp"
 #include "utils/pcx_to_clx.hpp"
+#include "utils/png.h"
 #include "utils/sdl_compat.h"
 #include "utils/sdl_geometry.h"
 #include "utils/sdl_wrap.h"
 #include "utils/str_cat.hpp"
 #include "utils/stubs.h"
+#include "utils/surface_to_clx.hpp"
 #include "utils/utf8.hpp"
 
 #ifdef __SWITCH__
@@ -513,6 +515,10 @@ void UiHandleEvents(SDL_Event *event)
 
 void UiFocusNavigationSelect()
 {
+	if (gUiList != nullptr && SelectedItem < gUiList->m_vecItems.size()
+	    && HasAnyOf(gUiList->GetItem(SelectedItem)->uiFlags, UiFlags::ElementHidden | UiFlags::ElementDisabled)) {
+		return;
+	}
 	UiPlaySelectSound();
 	if (textInputActive) {
 		if (!allowEmptyTextInput && strlen(UiTextInput) == 0) {
@@ -559,10 +565,106 @@ bool IsInsideRect(const SDL_Event &event, const SDL_Rect &rect)
 	return SDL_PointInRect(&point, &rect) == SDL_TRUE;
 }
 
+uint32_t ReadSdlSurfacePixel(const SDL_Surface *surface, int x, int y)
+{
+	const int bpp = surface->format->BytesPerPixel;
+	const auto *p = static_cast<const uint8_t *>(surface->pixels) + y * surface->pitch + x * bpp;
+	switch (bpp) {
+	case 1:
+		return *p;
+	case 2: {
+		uint16_t val = 0;
+		std::memcpy(&val, p, sizeof(val));
+		return val;
+	}
+	case 3:
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+		return (static_cast<uint32_t>(p[0]) << 16) | (static_cast<uint32_t>(p[1]) << 8) | static_cast<uint32_t>(p[2]);
+#else
+		return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16);
+#endif
+	case 4: {
+		uint32_t val = 0;
+		std::memcpy(&val, p, sizeof(val));
+		return val;
+	}
+	default:
+		return 0;
+	}
+}
+
+uint8_t FindClosestUiPaletteIndex(const SDL_Color (&uiPal)[256], uint8_t r, uint8_t g, uint8_t b)
+{
+	uint8_t bestIndex = 0;
+	uint32_t bestDist = UINT32_MAX;
+	for (int idx = 0; idx < 256; ++idx) {
+		if (idx == 250) // Reserve 250 for transparency
+			continue;
+		const int dr = static_cast<int>(r) - static_cast<int>(uiPal[idx].r);
+		const int dg = static_cast<int>(g) - static_cast<int>(uiPal[idx].g);
+		const int db = static_cast<int>(b) - static_cast<int>(uiPal[idx].b);
+		const uint32_t dist = static_cast<uint32_t>(2 * dr * dr + 4 * dg * dg + 3 * db * db);
+		if (dist < bestDist) {
+			bestDist = dist;
+			bestIndex = static_cast<uint8_t>(idx);
+			if (dist == 0)
+				break;
+		}
+	}
+	return bestIndex;
+}
+
+OptionalOwnedClxSpriteList LoadCustomPortraitPNG(const char *pngPath, const SDL_Color (&uiPal)[256])
+{
+	SDL_RWops *rwops = OpenAssetAsSdlRwOps(pngPath);
+	if (rwops == nullptr)
+		return std::nullopt;
+
+	SDL_Surface *pngSurface = IMG_LoadPNG_RW(rwops);
+	SDL_RWclose(rwops);
+	if (pngSurface == nullptr || pngSurface->w <= 0 || pngSurface->h <= 0) {
+		if (pngSurface != nullptr)
+			SDL_FreeSurface(pngSurface);
+		return std::nullopt;
+	}
+
+	constexpr int PortraitWidth = 180;
+	constexpr int PortraitHeight = 76;
+	OwnedSurface palSurface(PortraitWidth, PortraitHeight);
+
+	if (SDL_MUSTLOCK(pngSurface))
+		SDL_LockSurface(pngSurface);
+
+	for (int y = 0; y < PortraitHeight; ++y) {
+		const int srcY = (pngSurface->h == PortraitHeight) ? y : (y * pngSurface->h) / PortraitHeight;
+		for (int x = 0; x < PortraitWidth; ++x) {
+			const int srcX = (pngSurface->w == PortraitWidth) ? x : (x * pngSurface->w) / PortraitWidth;
+			const uint32_t pixel = ReadSdlSurfacePixel(pngSurface, srcX, srcY);
+			uint8_t r = 0;
+			uint8_t g = 0;
+			uint8_t b = 0;
+			uint8_t a = 255;
+			SDL_GetRGBA(pixel, pngSurface->format, &r, &g, &b, &a);
+			if (a < 128) {
+				palSurface[{ x, y }] = 250;
+			} else {
+				palSurface[{ x, y }] = FindClosestUiPaletteIndex(uiPal, r, g, b);
+			}
+		}
+	}
+
+	if (SDL_MUSTLOCK(pngSurface))
+		SDL_UnlockSurface(pngSurface);
+	SDL_FreeSurface(pngSurface);
+
+	return SurfaceToClx(palSurface, 1, 250);
+}
+
 void LoadHeros()
 {
 	constexpr unsigned PortraitHeight = 76;
-	ArtHero = LoadPcxSpriteList("ui_art\\heros", -static_cast<int>(PortraitHeight));
+	SDL_Color heroPal[256] {};
+	ArtHero = LoadPcxSpriteList("ui_art\\heros", -static_cast<int>(PortraitHeight), /*transparentColor=*/std::nullopt, heroPal);
 	if (!ArtHero)
 		return;
 	const uint16_t numPortraits = ClxSpriteList { *ArtHero }.numSprites();
@@ -576,6 +678,23 @@ void LoadHeros()
 	}
 
 	for (size_t i = 0; i <= enum_size<HeroClass>::value; ++i) {
+		if (i == static_cast<size_t>(HeroClass::Barbarian)) {
+			ArtHeroOverrides[i] = LoadCustomPortraitPNG("ui_art\\vanguard.png", heroPal);
+			if (!ArtHeroOverrides[i])
+				ArtHeroOverrides[i] = LoadCustomPortraitPNG("ui_art\\hero5.png", heroPal);
+			if (!ArtHeroOverrides[i])
+				ArtHeroOverrides[i] = LoadPcx("ui_art\\vanguard", /*transparentColor=*/std::nullopt, /*outPalette=*/nullptr, /*logError=*/false);
+			if (!ArtHeroOverrides[i])
+				ArtHeroOverrides[i] = LoadPcx("ui_art\\hero5", /*transparentColor=*/std::nullopt, /*outPalette=*/nullptr, /*logError=*/false);
+			if (ArtHeroOverrides[i])
+				continue;
+		}
+		char pngPath[24];
+		*BufCopy(pngPath, "ui_art\\hero", i, ".png") = '\0';
+		ArtHeroOverrides[i] = LoadCustomPortraitPNG(pngPath, heroPal);
+		if (ArtHeroOverrides[i])
+			continue;
+
 		size_t portraitIdx = (i == static_cast<size_t>(HeroClass::Barbarian)) ? static_cast<size_t>(HeroClass::Rogue) : i;
 		char portraitPath[18];
 		*BufCopy(portraitPath, "ui_art\\hero", portraitIdx) = '\0';
@@ -854,14 +973,21 @@ void Render(const UiList &uiList)
 	for (std::size_t i = listOffset; i < uiList.m_vecItems.size() && (i - listOffset) < ListViewportSize; ++i) {
 		SDL_Rect rect = uiList.itemRect(i - listOffset);
 		const UiListItem &item = *uiList.GetItem(i);
-		if (i == SelectedItem)
+		if (i == SelectedItem && !HasAnyOf(item.uiFlags, UiFlags::ElementDisabled))
 			DrawSelector(rect);
+
+		UiFlags itemFlags = uiList.GetFlags() | item.uiFlags;
+		if (HasAnyOf(item.uiFlags, UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled)) {
+			itemFlags &= ~UiFlags::ColorUiGold;
+			if (!HasAnyOf(item.uiFlags, UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark))
+				itemFlags |= UiFlags::ColorUiSilver;
+		}
 
 		Rectangle rectangle = MakeRectangle(rect);
 		if (item.args.empty())
-			DrawString(out, item.m_text, rectangle, uiList.GetFlags() | item.uiFlags, uiList.GetSpacing());
+			DrawString(out, item.m_text, rectangle, itemFlags, uiList.GetSpacing());
 		else
-			DrawStringWithColors(out, item.m_text, item.args, rectangle, uiList.GetFlags() | item.uiFlags, uiList.GetSpacing());
+			DrawStringWithColors(out, item.m_text, item.args, rectangle, itemFlags, uiList.GetSpacing());
 	}
 }
 
@@ -939,6 +1065,10 @@ bool HandleMouseEventList(const SDL_Event &event, UiList *uiList)
 		return false;
 
 	std::size_t index = uiList->indexAt(event.button.y);
+	if (index + listOffset < uiList->m_vecItems.size()
+	    && HasAnyOf(uiList->GetItem(index + listOffset)->uiFlags, UiFlags::ElementHidden | UiFlags::ElementDisabled)) {
+		return false;
+	}
 	if (event.type == SDL_MOUSEBUTTONDOWN) {
 		uiList->Press(index);
 		return true;

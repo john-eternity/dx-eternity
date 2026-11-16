@@ -369,6 +369,91 @@ void LoadOptions()
 		}
 	}
 
+	// Allow `showrealmmenu=1` (or `showrealmmenu 1`) anywhere in diablo.ini (any section or top/bottom of file,
+	// in either ConfigPath or BasePath) to enable the Main Menu Closed Realm item.
+	{
+		bool foundEnabled = false;
+		bool foundExplicitAny = false;
+		CSimpleIni::TNamesDepend sections;
+		GetIni().GetAllSections(sections);
+		for (const auto &sec : sections) {
+			CSimpleIni::TNamesDepend keys;
+			if (!GetIni().GetAllKeys(sec.pItem, keys))
+				continue;
+			for (const auto &k : keys) {
+				if (k.pItem == nullptr)
+					continue;
+				std::string keyLower = k.pItem;
+				for (char &ch : keyLower) {
+					if (ch >= 'A' && ch <= 'Z')
+						ch = static_cast<char>(ch - 'A' + 'a');
+				}
+				if (keyLower == "showrealmmenu" || keyLower == "show realm menu") {
+					foundExplicitAny = true;
+					if (GetIni().GetBoolValue(sec.pItem, k.pItem, false)) {
+						foundEnabled = true;
+					}
+				}
+			}
+		}
+
+		auto scanRawIniFile = [&](const std::string &iniFilePath) {
+			if (iniFilePath.empty())
+				return;
+			FILE *f = OpenFile(iniFilePath.c_str(), "rb");
+			if (f == nullptr)
+				return;
+			char lineBuf[256];
+			while (std::fgets(lineBuf, sizeof(lineBuf), f) != nullptr) {
+				std::string line = lineBuf;
+				size_t pos = 0;
+				while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t' || line[pos] == '\r' || line[pos] == '\n'))
+					++pos;
+				if (pos >= line.size() || line[pos] == ';' || line[pos] == '#' || line[pos] == '[')
+					continue;
+				std::string lower;
+				for (size_t i = pos; i < line.size(); ++i) {
+					char c = line[i];
+					if (c == ';' || c == '#' || c == '\r' || c == '\n')
+						break;
+					if (c >= 'A' && c <= 'Z')
+						c = static_cast<char>(c - 'A' + 'a');
+					lower.push_back(c);
+				}
+				constexpr string_view kPrefix1 = "showrealmmenu";
+				constexpr string_view kPrefix2 = "show realm menu";
+				size_t valPos = std::string::npos;
+				if (lower.compare(0, kPrefix1.size(), kPrefix1.data()) == 0) {
+					valPos = kPrefix1.size();
+				} else if (lower.compare(0, kPrefix2.size(), kPrefix2.data()) == 0) {
+					valPos = kPrefix2.size();
+				}
+				if (valPos != std::string::npos) {
+					while (valPos < lower.size() && (lower[valPos] == ' ' || lower[valPos] == '\t' || lower[valPos] == '='))
+						++valPos;
+					if (valPos < lower.size()) {
+						foundExplicitAny = true;
+						if (lower[valPos] == '1' || lower.compare(valPos, 4, "true") == 0 || lower.compare(valPos, 2, "on") == 0) {
+							foundEnabled = true;
+						}
+					}
+				}
+			}
+			std::fclose(f);
+		};
+
+		scanRawIniFile(GetIniPath());
+		if (!paths::BasePath().empty()) {
+			scanRawIniFile(paths::BasePath() + std::string("diablo.ini"));
+		}
+		if (!paths::PrefPath().empty()) {
+			scanRawIniFile(paths::PrefPath() + std::string("diablo.ini"));
+		}
+		if (foundExplicitAny) {
+			sgOptions.Gameplay.showRealmMenu.SetValue(foundEnabled);
+		}
+	}
+
 	GetIniValue("Hellfire", "SItem", sgOptions.Hellfire.szItem, sizeof(sgOptions.Hellfire.szItem), "");
 
 	GetIniValue("Network", "Bind Address", sgOptions.Network.szBindAddress, sizeof(sgOptions.Network.szBindAddress), "0.0.0.0");
@@ -1124,6 +1209,7 @@ GameplayOptions::GameplayOptions()
               { FloatingNumbers::Random, N_("Random Angles") },
               { FloatingNumbers::Vertical, N_("Vertical Only") },
           })
+    , showRealmMenu("showrealmmenu", OptionEntryFlags::Invisible, "Show Realm Menu", "Enable DXE (Closed Realm) on the Main Menu.", false)
 {
 	grabInput.SetValueChangedCallback(OptionGrabInputChanged);
 	experienceBar.SetValueChangedCallback(OptionExperienceBarChanged);
@@ -1133,6 +1219,7 @@ std::vector<OptionEntryBase *> GameplayOptions::GetEntries()
 {
 	return {
 		&tickRate,
+		&showRealmMenu,
 		&friendlyFire,
 		&multiplayerFullQuests,
 		&randomizeQuests,

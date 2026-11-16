@@ -104,6 +104,9 @@
 - **A20. Promote `"DXE (Closed Realm)"` to Main Menu & Hide `"Multiplayer"` Menu (`Source/DiabloUI/mainmenu.cpp`, `Source/DiabloUI/multi/selconn.cpp`, `Source/menu.cpp`):**
   - [x] Replace `"Multi Player"` on the Main Menu with `"DXE (Closed Realm)"` directly below `"Single Player"`.
   - [x] Launch the Closed Realm login/account dialog directly (`gbIsClosedRealm = true`) without showing the old Multiplayer connection selector, and return cleanly to the Main Menu when backing out from Closed Realm login or Hero Select.
+- **A21. Gate `"DXE (Closed Realm)"` via `diablo.ini` `showrealmmenu 0/1` (`Source/options.h`, `Source/options.cpp`, `Source/DiabloUI/mainmenu.cpp`, `Source/DiabloUI/diabloui.cpp`):**
+  - [x] Add boolean option `showrealmmenu` (`[Game]` section in `diablo.ini`, default `0` / `false`).
+  - [x] When `showrealmmenu=0`, render `"DXE (Closed Realm)"` visually greyed out (`UiFlags::ColorUiSilver | UiFlags::ElementDisabled`) and non-selectable on the Main Menu; when `showrealmmenu=1`, render and open Closed Realm login normally.
 
 ### Category B: Torment Difficulty (`DIFF_TORMENT`) Progression, Bosses & Loot (`Source/levels/trigs.cpp`, `Source/player.cpp`, `Source/monster.cpp`, `Source/items.cpp`, `Source/spells.cpp`)
 - **B1. Traditional Town Shortcut Progression & Stairway Tooltip Fix:**
@@ -129,8 +132,11 @@
   - [ ] Fix enabling `Headphone Mode (HRTF)` disabling 3D positional sound, and tune HRTF spatial/azimuth accuracy.
 
 ### Category D: Visuals, Palettes & Class Identity (`Source/player.cpp`, `Source/engine/palette.cpp`, `Source/engine/render/weather.cpp`)
-- **D1. Female Barbarian Distinct Color Palette (Black Hair, Grey Armor):**
-  - [ ] Remap the Female Barbarian's in-game sprite/TRN color ramps (`Source/player.cpp` / palette translation) so she has **black hair** and **grey armor**, making her immediately distinguishable from the Rogue at a glance.
+- **D1. Female Vanguard Distinct Color Palette (Black Hair, Grey Armor) & Custom Portrait PNG (`Source/engine/trn.cpp`, `Source/DiabloUI/diabloui.cpp`):**
+  - [x] Remap the Female Vanguard's (`HeroClass::Barbarian`) in-game sprite/TRN color ramps (`GetClassTRN` in `Source/engine/trn.cpp`) so she has **black hair** and **steel/gunmetal grey armor**, making her immediately distinguishable from the Rogue at a glance while preserving skin tones.
+  - [x] Link `HeroClass::Barbarian` (Vanguard) in `LoadHeros()` (`Source/DiabloUI/diabloui.cpp`) to load custom portrait PNG `ui_art\vanguard.png` (via DevilutionX's built-in `SDL_image`/`libpng` `IMG_LoadPNG_RW` + `SurfaceToClx`) with graceful fallback.
+- **D7. Client-Only Class & Skill Display Rename (`Barbarian` -> `"Vanguard"`, `'Rage'` -> `'Adrenaline'`, `Source/playerdat.cpp`, `Source/spelldat.cpp`, `Source/DiabloUI/hero/selhero.cpp`):**
+  - [x] Rename all player-facing UI strings for `HeroClass::Barbarian` from `"Barbarian"` to `"Vanguard"` and rename `SpellID::Rage` from `"Rage"` to `"Adrenaline"`, while keeping internal C++ enums, save structures, and Closed Realm class IDs untouched.
 - **D2. Hell "Lava Wall" Very Dark Grey / Near-Black Palette Variant:**
   - [ ] Allow Hell (`DTYPE_HELL`) randomized palettes (`Source/engine/palette.cpp`) to roll a very dark charcoal-grey / near-black variant for the Hell lava-wall rock ramps (while keeping molten lava/blood river indices red) if not already in the preset pool.
 - **D3. Tristram Weather Session Lock & Heavy Snow Speed Tuning (`Source/engine/render/weather.cpp`):**

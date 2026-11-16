@@ -4,6 +4,7 @@
 #include "DiabloUI/selok.h"
 #include "control.h"
 #include "engine/load_clx.hpp"
+#include "options.h"
 #include "utils/language.h"
 
 namespace devilution {
@@ -18,6 +19,10 @@ _mainmenu_selections MainMenuResult;
 
 void UiMainMenuSelect(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecMenuItems.size())
+		return;
+	if (HasAnyOf(vecMenuItems[value]->uiFlags, UiFlags::ElementDisabled | UiFlags::ElementHidden))
+		return;
 	MainMenuResult = (_mainmenu_selections)vecMenuItems[value]->m_value;
 }
 
@@ -35,8 +40,11 @@ void MainmenuEsc()
 
 void MainmenuLoad(const char *name)
 {
+	const UiFlags realmMenuFlags = *sgOptions.Gameplay.showRealmMenu
+	    ? UiFlags::None
+	    : (UiFlags::ColorUiSilver | UiFlags::ElementDisabled);
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Single Player"), MAINMENU_SINGLE_PLAYER));
-	vecMenuItems.push_back(std::make_unique<UiListItem>(_("DXE (Closed Realm)"), MAINMENU_MULTIPLAYER));
+	vecMenuItems.push_back(std::make_unique<UiListItem>(_("DXE (Closed Realm)"), MAINMENU_MULTIPLAYER, realmMenuFlags));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Settings"), MAINMENU_SETTINGS));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Support"), MAINMENU_SHOW_SUPPORT));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Show Credits"), MAINMENU_SHOW_CREDITS));
