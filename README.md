@@ -10,14 +10,6 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 ---
 
 ## Key Features
-
-### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
-- **OpenAL Soft + EFX Environmental Reverb:** Every dungeon features custom acoustic reverberation profiles.
-- **Dynamic Wall Occlusion:** Sound sources originating behind solid dungeon geometry are dynamically muffled using EFX low-pass filtering while preserving open-air corridor travel.
-- **Surround Sound & Headphone HRTF:** Native 3D positional audio with full support for multichannel speakers and binaural HRTF.
-
----
-
 ### Dungeon Palette Randomization
 - Dynamically randomizes color palettes across dungeons.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
@@ -35,6 +27,13 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 - **Interactive Ground Fog**: Volumetric mist that reacts to movement (WiP).
 
 <p align="center"><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"></p>
+
+---
+
+### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
+- **OpenAL Soft + EFX Environmental Reverb:** Every dungeon features custom acoustic reverberation profiles.
+- **Dynamic Wall Occlusion:** Sound sources originating behind solid dungeon geometry are dynamically muffled using EFX low-pass filtering while preserving open-air corridor travel.
+- **Surround Sound & Headphone HRTF:** Native 3D positional audio with full support for multichannel speakers and binaural HRTF.
 
 ---
 
