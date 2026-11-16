@@ -45,7 +45,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 
 ---
 
-### New Playable Class: The Vanguard
+### New Class: The Vanguard
 The Vanguard is an implementation of the cut *Hellfire* Barbarian, using recolored Rogue assets while retaining the Barbarian's mechanics:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
 - Can wield two-handed weapons in one hand alongside a shield, retaining full shield-blocking mechanics.
