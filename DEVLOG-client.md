@@ -1,12 +1,162 @@
-> **[2026-11-17 01:25 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
-> - **TASK BATCH C-3 + Continuations (D1, A21, A23, A24, D7) Completed & Built into `misc/dx-eternity.exe` (SHA256: `d3edefe092f54fe106361af197fefdb72bed66ccce1bc3a2ca726f11bb84b490`):**
+> **[2026-11-17 04:02 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-3 SURGICAL 2-LOOP FIX (`Beta v0.7g`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `821109018e3920491ebf33a4b017842edfe9156be931b866425e1d90ed54b412`):**
+>   1. **`BuildVanguardLightMailTRN()` (`Source/engine/trn.cpp`) — Fixed Pink Hair, Boots, Bracers & Shield (`PAL16_BEIGE + 7..15`):**
+>      - Kept ONLY `PAL16_BEIGE + 0..6` (`160..166`) at identity for her warm skin/face (`for (int i = 0; i < 7; ++i) trn[PAL16_BEIGE + i] = PAL16_BEIGE + i;`).
+>      - Mapped `PAL16_BEIGE + 7..15` (`167..175`) to Dark Charcoal / Pitch Black (`step = 11 + ((i - 7) * 4) / 8`, `PAL16_GRAY + 11..14` and `0`) so her Default & Mail hair, boots, bracers, and shield leather are dark charcoal/black instead of pink.
+>   2. **`BuildVanguardPlateTRN()` (`Source/engine/trn.cpp`) — Restored 5-Shade Helmet Visor Face (`PAL16_ORANGE + 0..4`):**
+>      - Restored `PAL16_ORANGE + 0..4` (`208..212`) -> `PAL16_BEIGE + 0..4` (`160..164`) for her 5-shade helmet visor face (`for (int i = 0; i < 5; ++i) trn[PAL16_ORANGE + i] = PAL16_BEIGE + i;`) and started the dark ponytail loop at `i = 5` (`for (int i = 5; i < 16; ++i)` -> `PAL16_GRAY + 11..14` and `0`), keeping all other Plate mappings 100% identical to `Beta v0.7f`.
+>   3. **Version String Bumped to `Beta v0.7g` (`Source/diablo.cpp`, `Source/CMakeLists.txt`):** Updated `gszProductName` (`"DX-Eternity Beta v0.7g"`), `gszVersionNumber` (`"Beta v0.7g"`), and `PROJECT_VERSION` (`"Beta v0.7g"`).
+
+> **[2026-11-17 02:46 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-3 FINAL FIX (Split Vanguard TRN Tables + `Beta v0.7f`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `02d6cf5dd6e6c08723e76f1cedddf15247b91cccdaa6d770c812ecd5a0941c25`):**
+>   1. **Split Vanguard TRN in `GetClassTRN(Player &player)` (`Source/engine/trn.cpp`) into `BuildVanguardPlateTRN()` and `BuildVanguardLightMailTRN()`:**
+>      - Dispatches via `const bool isHeavyPlate = (player.InvBody[INVLOC_CHEST]._itype == ItemType::HeavyArmor && player.InvBody[INVLOC_CHEST]._iStatFlag) || ((player._pgfxnum >> 4) == 2);`.
+>      - **`BuildVanguardPlateTRN()` (Heavy Plate `rh*` ONLY):** Preserves `PAL16_BEIGE + 0..4` (`160..164`) at identity and maps only `PAL16_ORANGE + 0..2` (`208..210`) to `PAL16_BEIGE + 0..2` (`160..162`) for her face under the helmet visor; maps `PAL16_ORANGE + 3..15`, `PAL8_ORANGE`, `PAL16_BEIGE + 5..15`, `PAL16_RED`, and `PAL8_RED` to deep charcoal/black (`PAL16_GRAY + 11..14` and `0`) so her Plate ponytail has zero peach stripes; maps all of `PAL16_YELLOW`, `PAL8_YELLOW`, `PAL16_BLUE`, `PAL8_BLUE`, and `PAL16_GRAY` across metallic steel/obsidian (`PAL16_GRAY + 2..14` and `0`).
+>      - **`BuildVanguardLightMailTRN()` (Default/Light `rl*` & Mail `rm*` Armor):** Keeps all 16 shades of `PAL16_BEIGE` (`160..175`) 100% inside the warm human skin ramp (`160..168` at identity, `169..175` gently mapped to warm mid-tan skin `164..169`, never mapping any `PAL16_BEIGE` index to `PAL16_GRAY`) so the shadowed left half of her thighs, her right upper arm, and her Default/Mail face are warm human skin; maps all of `PAL16_YELLOW`, `PAL8_YELLOW`, `PAL16_BLUE`, `PAL8_BLUE`, and `PAL16_GRAY` to metallic steel/chainmail (`PAL16_GRAY + 2..14` and `0`) so shoulder pauldron spikes are metallic grey instead of peach; maps all of `PAL16_ORANGE`, `PAL8_ORANGE`, `PAL16_RED`, and `PAL8_RED` to deep charcoal/black (`PAL16_GRAY + 10..14` and `0`).
+>      - **Exact `BuildVanguardPlateTRN()` and `BuildVanguardLightMailTRN()` Implementation (`Source/engine/trn.cpp`):**
+>        ```cpp
+>        const std::array<uint8_t, 256> &BuildVanguardPlateTRN()
+>        {
+>        	static const std::array<uint8_t, 256> Table = []() {
+>        		std::array<uint8_t, 256> trn {};
+>        		for (int i = 0; i < 256; ++i) {
+>        			trn[i] = static_cast<uint8_t>(i);
+>        		}
+>        
+>        		// 1. Helmet Visor Face Skin:
+>        		// Keep PAL16_BEIGE + 0..4 (160..164) at identity, and map ONLY the 3 brightest
+>        		// helmet-face indices PAL16_ORANGE + 0..2 (208..210) to PAL16_BEIGE + 0..2 (160..162).
+>        		for (int i = 0; i < 3; ++i) {
+>        			trn[PAL16_ORANGE + i] = static_cast<uint8_t>(PAL16_BEIGE + i);
+>        		}
+>        
+>        		// 2. Plate Ponytail & Dark Trim (100% uniform black/charcoal with zero peach stripes):
+>        		for (int i = 3; i < 16; ++i) {
+>        			int step = 11 + ((i - 3) * 4) / 12; // 11..15
+>        			trn[PAL16_ORANGE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 8; ++i) {
+>        			int step = 11 + (i * 4) / 7; // 11..15
+>        			trn[PAL8_ORANGE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 5; i < 16; ++i) {
+>        			int step = 11 + ((i - 5) * 4) / 10; // 11..15
+>        			trn[PAL16_BEIGE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 16; ++i) {
+>        			int step = 11 + (i * 4) / 15; // 11..15
+>        			trn[PAL16_RED + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 8; ++i) {
+>        			int step = 11 + (i * 4) / 7; // 11..15
+>        			trn[PAL8_RED + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        
+>        		// 3. Metal Armor & Shoulder Spikes (100% metallic steel/obsidian):
+>        		for (int i = 0; i < 16; ++i) {
+>        			int step = 3 + (i * 12) / 15; // 3..15
+>        			trn[PAL16_YELLOW + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 8; ++i) {
+>        			int step = 3 + (i * 12) / 7; // 3..15
+>        			trn[PAL8_YELLOW + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 16; ++i) {
+>        			int step = 2 + (i * 13) / 15; // 2..15
+>        			trn[PAL16_BLUE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 8; ++i) {
+>        			int step = 2 + (i * 13) / 7; // 2..15
+>        			trn[PAL8_BLUE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 15; ++i) {
+>        			int step = 2 + (i * 13) / 14; // 2..15
+>        			trn[PAL16_GRAY + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        
+>        		trn[0] = 0;
+>        		trn[255] = 255;
+>        		return trn;
+>        	}();
+>        	return Table;
+>        }
+>        
+>        const std::array<uint8_t, 256> &BuildVanguardLightMailTRN()
+>        {
+>        	static const std::array<uint8_t, 256> Table = []() {
+>        		std::array<uint8_t, 256> trn {};
+>        		for (int i = 0; i < 256; ++i) {
+>        			trn[i] = static_cast<uint8_t>(i);
+>        		}
+>        
+>        		// 1. 100% Warm Human Skin Across Full PAL16_BEIGE (160..175):
+>        		// Keep 160..168 at identity, and gently map 169..175 to warm mid-tan skin 164..169.
+>        		for (int i = 0; i <= 8; ++i) {
+>        			trn[PAL16_BEIGE + i] = static_cast<uint8_t>(PAL16_BEIGE + i);
+>        		}
+>        		for (int i = 9; i < 16; ++i) {
+>        			int skinOffset = 4 + ((i - 9) * 5) / 6; // 4..9 (indices 164..169)
+>        			trn[PAL16_BEIGE + i] = static_cast<uint8_t>(PAL16_BEIGE + skinOffset);
+>        		}
+>        
+>        		// 2. Metal Shoulder Spikes & Chainmail:
+>        		for (int i = 0; i < 16; ++i) {
+>        			int step = 3 + (i * 12) / 15; // 3..15
+>        			trn[PAL16_YELLOW + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 8; ++i) {
+>        			int step = 3 + (i * 12) / 7; // 3..15
+>        			trn[PAL8_YELLOW + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 16; ++i) {
+>        			int step = 2 + (i * 13) / 15; // 2..15
+>        			trn[PAL16_BLUE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 8; ++i) {
+>        			int step = 2 + (i * 13) / 7; // 2..15
+>        			trn[PAL8_BLUE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 15; ++i) {
+>        			int step = 2 + (i * 13) / 14; // 2..15
+>        			trn[PAL16_GRAY + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        
+>        		// 3. Black Hair & Dark Outfit (Corset, Boots, Bracers):
+>        		for (int i = 0; i < 16; ++i) {
+>        			int step = 10 + (i * 5) / 15; // 10..15
+>        			trn[PAL16_ORANGE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 8; ++i) {
+>        			int step = 10 + (i * 5) / 7; // 10..15
+>        			trn[PAL8_ORANGE + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 16; ++i) {
+>        			int step = 10 + (i * 5) / 15; // 10..15
+>        			trn[PAL16_RED + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        		for (int i = 0; i < 8; ++i) {
+>        			int step = 10 + (i * 5) / 7; // 10..15
+>        			trn[PAL8_RED + i] = (step >= 15) ? 0 : static_cast<uint8_t>(PAL16_GRAY + step);
+>        		}
+>        
+>        		trn[0] = 0;
+>        		trn[255] = 255;
+>        		return trn;
+>        	}();
+>        	return Table;
+>        }
+>        ```
+>   2. **Version String Bumped to `Beta v0.7f` (`Source/diablo.cpp`, `Source/CMakeLists.txt`):** Updated `gszProductName` (`"DX-Eternity Beta v0.7f"`), `gszVersionNumber` (`"Beta v0.7f"`), and `PROJECT_VERSION` (`"Beta v0.7f"`).
+
+> **[2026-11-17 02:06 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-3 + Continuations (D1, A21, A23, A24, D7) Cleanly Compiled from C++ Source via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `3c4a497401f3463a5753e347c6a4ce9e426a670d2a7b854c1700e4ab17d08427`):**
 >   1. **D1 — Female Vanguard Recolor Fixes (`Source/engine/trn.cpp` — `BuildVanguardTRN()`):**
 >      - **Extended Warm Skin Range (`+0..+8`):** Extended the preserved warm skin range in `PAL16_BEIGE` (`160..168`) and `PAL16_ORANGE` (`208..215` + `PAL8_ORANGE` `152..155` + `PAL16_YELLOW` `192..196`) so Default (`rl*`), Mail (`rm*`), and Heavy Plate (`rh*`) faces and the curved outer shading of her thighs and arms stay natural warm human skin color instead of turning grey.
->      - **Unified Plate Back Hair (Eliminated Two-Tone Split):** Darkened `PAL16_RED` (`224..239`) and `PAL8_RED` (`136..143`) across `PAL16_GRAY + 10..14` and `0` so the upper half of her Plate hair seamlessly matches the deep charcoal/black lower half (`PAL16_ORANGE + 8..15` / `PAL16_BEIGE + 9..15`).
+>      - **Unified Plate Back Ponytail (Eliminated Two-Tone Split):** Darkened `PAL16_RED` (`224..239`) and `PAL8_RED` (`136..143`) across `PAL16_GRAY + 10..14` and `0` so the upper half of her Plate ponytail seamlessly matches the deep charcoal/black lower half (`PAL16_ORANGE + 8..15` / `PAL16_BEIGE + 9..15`).
 >      - **Smooth 3D Dark-Steel / Obsidian Armor Gradient:** Graded `PAL16_GRAY` (`240..254`), `PAL16_BLUE` (`176..191`), and `PAL16_YELLOW` (`197..207`) smoothly across `PAL16_GRAY + 1..14` (reserving `#000000` only for the final deepest outline step) so her chestplate, chainmail, and corset retain visible 3D relief.
 >   2. **A23 — Default & Max Vertical Resolution Capped at 600p (`Source/options.cpp`, `Source/utils/display.cpp`):** Set `DEFAULT_WIDTH = 800`, `DEFAULT_HEIGHT = 600`, clamped loaded `diablo.ini` heights `> 600` down to `600p`, and filtered out any resolution above `600p` in `OptionEntryResolution::CheckResolutionsAreInitialized()`.
 >   3. **A24 — Title Screen Version Bumped to `Beta v0.7e` (`Source/diablo.cpp`, `Source/CMakeLists.txt`):** Updated `gszProductName` (`"DX-Eternity Beta v0.7e"`), `gszVersionNumber` (`"Beta v0.7e"`), and `PROJECT_VERSION` (`"Beta v0.7e"`).
->   4. **A21 (`showrealmmenu 0/1` in `diablo.ini`), D7 (`Barbarian` -> `"Vanguard"`, `'Rage'` -> `'Adrenaline'`), & Custom Vanguard Portrait (`ui_art/vanguard.png`):** Preserved and active in this build.
+>   4. **Clean CMake/Ninja Build & Zero `libwinpthread-1.dll` Dependency:** Rebuilt `misc/dx-eternity.exe` cleanly from C++ source via MinGW-w64 CMake/Ninja (`work_cache/dx-build`) with `libwinpthread.a`, `libstdc++.a`, `libgcc.a`, `libOpenAL32.a`, and `libsodium.a` linked 100% statically (`objdump -p` verified: only Windows system DLLs + `SDL2.dll`).
 
 > **[2026-11-16 03:02 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
 > - **TASK BATCH C-2 Completed & Built into `misc/dx-eternity.exe` (SHA256: `b658335bf2ef3bcd859ee796ad1a1686738cbd27001744716d7e0b08eb664d6b`):**
