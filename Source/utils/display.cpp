@@ -101,7 +101,7 @@ void CalculatePreferredWindowSize(int &width, int &height)
 	if (wFactor > hFactor) {
 		width = mode.w * height / mode.h;
 	} else {
-		height = mode.h * width / mode.w;
+		height = std::min(mode.h * width / mode.w, 600);
 	}
 }
 

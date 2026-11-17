@@ -39,11 +39,12 @@
 namespace devilution {
 
 #ifndef DEFAULT_WIDTH
-#define DEFAULT_WIDTH 640
+#define DEFAULT_WIDTH 800
 #endif
 #ifndef DEFAULT_HEIGHT
-#define DEFAULT_HEIGHT 480
+#define DEFAULT_HEIGHT 600
 #endif
+constexpr int MaxVerticalResolution = 600;
 #ifndef DEFAULT_AUDIO_SAMPLE_RATE
 #define DEFAULT_AUDIO_SAMPLE_RATE 48000
 #endif
@@ -797,7 +798,13 @@ OptionEntryResolution::OptionEntryResolution()
 }
 void OptionEntryResolution::LoadFromIni(string_view category)
 {
-	size = { GetIniInt(category.data(), "Width", DEFAULT_WIDTH), GetIniInt(category.data(), "Height", DEFAULT_HEIGHT) };
+	int width = GetIniInt(category.data(), "Width", DEFAULT_WIDTH);
+	int height = GetIniInt(category.data(), "Height", DEFAULT_HEIGHT);
+	if (height > MaxVerticalResolution) {
+		width = (height > 0) ? (width * MaxVerticalResolution / height) : DEFAULT_WIDTH;
+		height = MaxVerticalResolution;
+	}
+	size = { width, height };
 }
 void OptionEntryResolution::SaveToIni(string_view category) const
 {
@@ -853,12 +860,12 @@ void OptionEntryResolution::CheckResolutionsAreInitialized() const
 #endif
 
 	if (supportsAnyResolution && sizes.size() == 1) {
-		// Attempt to provide sensible options for 4:3 and the native aspect ratio
+		// Attempt to provide sensible options for 4:3 and the native aspect ratio (capped at 600p)
 		const int width = sizes[0].width;
 		const int height = sizes[0].height;
-		const int commonHeights[] = { 480, 540, 720, 960, 1080, 1440, 2160 };
+		const int commonHeights[] = { 480, 540, 600 };
 		for (int commonHeight : commonHeights) {
-			if (commonHeight > height)
+			if (commonHeight > height || commonHeight > MaxVerticalResolution)
 				break;
 			sizes.emplace_back(Size { commonHeight * 4 / 3, commonHeight });
 			if (commonHeight * width % height == 0)
@@ -866,12 +873,18 @@ void OptionEntryResolution::CheckResolutionsAreInitialized() const
 		}
 	}
 	// Ensures that the ini specified resolution is present in resolution list even if it doesn't match a monitor resolution (for example if played in window mode)
-	sizes.push_back(this->size);
+	if (this->size.height <= MaxVerticalResolution)
+		sizes.push_back(this->size);
 	// Ensures that the platform's preferred default resolution is always present
 	sizes.emplace_back(Size { DEFAULT_WIDTH, DEFAULT_HEIGHT });
 	// Ensures that the vanilla Diablo resolution is present on systems that would support it
 	if (supportsAnyResolution)
 		sizes.emplace_back(Size { 640, 480 });
+
+	// Competitive Balance Cap: filter out any resolution with vertical height > 600p
+	sizes.erase(std::remove_if(sizes.begin(), sizes.end(),
+	                [](const Size &s) { return s.height > MaxVerticalResolution; }),
+	    sizes.end());
 
 #ifndef USE_SDL1
 	if (*sgOptions.Graphics.fitToScreen) {
