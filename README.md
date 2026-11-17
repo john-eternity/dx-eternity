@@ -36,7 +36,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 - Account stash backed by real-time gold ledgers and atomic cross-container anti-dupe checks across inventory, stash, and alternate characters.
 - Server-Authoritative Drops: Monster and chest loot rolls are executed server-side via a protected RealmSecretSalt, making drop injection and spoofing impossible.
 - Authoritative Shop RPCs: Vendor inventories, item repairs, and 100k stat elixirs are minted and deducted via server-side RPC validation.
-- Absorbs ~200ms network jitter alongside non-blocking async drop queues to eliminate multiplayer hitching over unstable internet connections.
+- Absorbs ~200ms network jitter alongside non-blocking async drop queues to eliminate hitching over unstable internet connections.
 - Server enforces strict single-hit ceilings, sustained DPS caps, boss Time-To-Kill (TTK) floors, and topological dungeon progression gates.
 - Tile-Velocity Cadence Checks: Continuous movement verification audits packet timestamps against legal grid-traversal limits, instantly neutralizing teleportation and desync exploits.
 - Runtime Memory Attestation: Periodic server pushes scan client RAM slices for modified core tables, hardware breakpoints, Cheat Engine hooks, and clock-skew speedhacks (>1.20x).
