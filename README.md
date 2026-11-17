@@ -28,7 +28,7 @@ By decoupling game simulation from the realm, client hardware handles local dung
 
 ---
 
-### Dynamic Weather & Environmental Atmosphere
+###  Weather & Environmental Effects
 - **Tristram**: Ambient rain, falling snow and drifting ash particles across town.
 - **Interactive Ground Fog**: Volumetric mist that reacts to movement (WiP).
 
