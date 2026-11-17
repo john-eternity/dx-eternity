@@ -34,6 +34,13 @@ By decoupling game simulation from the realm, client hardware handles local dung
 
 ---
 
+### Dynamic Weather & Environmental Atmosphere
+- **Tristram**: Ambient rain, falling snow and drifting ash particles across town.
+- **Interactive Ground Fog**: Volumetric mist that reacts to movement (WiP).
+
+<p align="center"><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"></p>
+
+---
 
 ### Dungeon Palette Randomization
 - Randomized color palettes for each dungeon level from a hand-crafted pool.
@@ -46,13 +53,6 @@ By decoupling game simulation from the realm, client hardware handles local dung
 </p>
 
 ---
-
-### Dynamic Weather & Environmental Atmosphere
-- **Tristram**: Ambient rain, falling snow and drifting ash particles across town.
-- **Interactive Ground Fog**: Volumetric mist that reacts to movement (WiP).
-
-<p align="center"><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"></p>
-
 
 ### Seamless Dungeon Branches: Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
