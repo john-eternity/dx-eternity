@@ -13,6 +13,9 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 
 
 ### Closed Realm Server (in development)
+A hybrid closed-realm architecture designed to eliminate save editing, item duplication, and drop manipulation while maintaining low hosting overhead.
+By decoupling game simulation from state authority, client hardware handles local dungeon pathfinding and rendering while the server acts as an authoritative turn relay, loot oracle, character vault, and real-time anti-cheat auditor.
+<!--
 - Zero local save files. Characters persist directly into SQLite3 WAL storage, eliminating trainer and client memory modifications.
 - Account stash backed by real-time gold ledgers and atomic cross-container anti-dupe checks across inventory, stash, and alternate characters.
 - Server-Authoritative Drops: Monster and chest loot rolls are executed server-side via a protected RealmSecretSalt, making drop injection and spoofing impossible.
@@ -21,6 +24,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 - Server enforces strict single-hit ceilings, sustained DPS caps, boss Time-To-Kill (TTK) floors, and topological dungeon progression gates.
 - Tile-Velocity Cadence Checks: Continuous movement verification audits packet timestamps against legal grid-traversal limits, instantly neutralizing teleportation and desync exploits.
 - Runtime Memory Attestation: Periodic server pushes scan client RAM slices for modified core tables, hardware breakpoints, Cheat Engine hooks, and clock-skew speedhacks (>1.20x).
+-->
 
 ### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
 - Custom reverberation for every dungeon.
