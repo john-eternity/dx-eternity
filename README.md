@@ -64,7 +64,7 @@ By decoupling game simulation from the realm, client hardware handles local dung
 
 ---
 
-### New Class: The Vanguard
+### The Vanguard Class
 The Vanguard is an implementation of the cut *Hellfire* Barbarian, using recolored Rogue assets while retaining the Barbarian's mechanics:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
 - Can wield two-handed weapons in one hand alongside a shield, retaining full shield-blocking mechanics.
