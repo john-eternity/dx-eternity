@@ -13,7 +13,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 
 
 ### Closed Realm Server (in development)
-A hybrid closed-realm architecture designed to eliminate save editing, item duplication, and drop manipulation while maintaining low hosting overhead.
+A hybrid closed-realm architecture designed to eliminate save editing, item duplication and drop manipulation while maintaining low hosting overhead.
 By decoupling game simulation from state authority, client hardware handles local dungeon pathfinding and rendering while the server acts as an authoritative turn relay, loot oracle, character vault, and real-time anti-cheat auditor.
 <!--
 - Zero local save files. Characters persist directly into SQLite3 WAL storage, eliminating trainer and client memory modifications.
