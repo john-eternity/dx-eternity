@@ -45,7 +45,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 ---
 
 ### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
-- Custom reverberation for every dungeon .
+- Custom reverberation for every dungeon.
 - 3D positional audio with full support for multichannel speakers and HRTF.
 
 ---
@@ -55,7 +55,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 - **The Hive:** Accessible via stairway on **Caves Level 12**.
 - **The Crypt:** Accessible via stairway on **Hell Level 14**.
 - Both branches utilize pure vanilla Diablo I drop and affix tables.
-- Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and  spells.
+- Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells.
 
 ---
 
