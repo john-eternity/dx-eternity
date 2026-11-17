@@ -28,12 +28,6 @@ By decoupling game simulation from the realm, client hardware handles local dung
 
 ---
 
-### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
-- Custom reverberation for every dungeon.
-- 3D positional audio with full support for multichannel speakers and HRTF.
-
----
-
 ### Dynamic Weather & Environmental Atmosphere
 - **Tristram**: Ambient rain, falling snow and drifting ash particles across town.
 - **Interactive Ground Fog**: Volumetric mist that reacts to movement (WiP).
@@ -60,6 +54,13 @@ By decoupling game simulation from the realm, client hardware handles local dung
 - **The Crypt:** Accessible via stairway on **Hell Level 14**.
 - Pure vanilla Diablo I drop and affix tables in both dungenos.
 - Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells.
+
+---
+
+
+### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
+- Custom reverberation for every dungeon.
+- 3D positional audio with full support for multichannel speakers and HRTF.
 
 ---
 
