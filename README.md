@@ -69,7 +69,7 @@ The Vanguard is an implementation of the cut *Hellfire* Barbarian, using recolor
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
 - Can wield two-handed weapons in one hand alongside a shield, retaining full shield-blocking mechanics.
 - Gains passive +1 AC per level and +1% all res every 4 levels.
-- Active Skill - **Adrenaline** (replaces Rage): Grants a 12-second boost to STR, DEX & VIT followed by an immediate 12-second fatigue (reduced stats).
+- Active Skill - **Adrenaline** (replaces Rage): Grants a 12-second buff to STR, DEX & VIT followed by an immediate 12-second fatigue (reduced stats).
 
 ---
 
