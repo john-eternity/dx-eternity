@@ -45,7 +45,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 ---
 
 ### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
-- Every dungeon features custom acoustic reverberation profiles.
+- Custom reverberation for every dungeon .
 - 3D positional audio with full support for multichannel speakers and HRTF.
 
 ---
