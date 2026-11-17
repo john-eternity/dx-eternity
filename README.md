@@ -10,6 +10,25 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 ---
 
 ## Key Features
+
+
+### Closed Realm Server (in development)
+- Zero local save files. Characters persist directly into SQLite3 WAL storage, eliminating trainer and client memory modifications.
+- Account stash backed by real-time gold ledgers and atomic cross-container anti-dupe checks across inventory, stash, and alternate characters.
+- Server-Authoritative Drops: Monster and chest loot rolls are executed server-side via a protected RealmSecretSalt, making drop injection and spoofing impossible.
+- Authoritative Shop RPCs: Vendor inventories, item repairs, and 100k stat elixirs are minted and deducted via server-side RPC validation.
+- Absorbs ~200ms network jitter alongside non-blocking async drop queues to eliminate hitching over unstable internet connections.
+- Server enforces strict single-hit ceilings, sustained DPS caps, boss Time-To-Kill (TTK) floors, and topological dungeon progression gates.
+- Tile-Velocity Cadence Checks: Continuous movement verification audits packet timestamps against legal grid-traversal limits, instantly neutralizing teleportation and desync exploits.
+- Runtime Memory Attestation: Periodic server pushes scan client RAM slices for modified core tables, hardware breakpoints, Cheat Engine hooks, and clock-skew speedhacks (>1.20x).
+
+### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
+- Custom reverberation for every dungeon.
+- 3D positional audio with full support for multichannel speakers and HRTF.
+
+---
+
+
 ### Dungeon Palette Randomization
 - Randomized color palettes for each dungeon level from a hand-crafted pool.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
@@ -28,24 +47,6 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 
 <p align="center"><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"></p>
 
-
-### Closed Realm Server (in development)
-- Server verifies untampered client executables via BLAKE2b-256 HMAC challenge-response before negotiating encrypted per-session packet keys.
-- Argon2id password hashing, single-active-session enforcement
-- Zero local save files. Characters persist directly into SQLite3 WAL storage, eliminating trainer and client memory modifications.
-- Account stash backed by real-time gold ledgers and atomic cross-container anti-dupe checks across inventory, stash, and alternate characters.
-- Server-Authoritative Drops: Monster and chest loot rolls are executed server-side via a protected RealmSecretSalt, making drop injection and spoofing impossible.
-- Authoritative Shop RPCs: Vendor inventories, item repairs, and 100k stat elixirs are minted and deducted via server-side RPC validation.
-- Absorbs ~200ms network jitter alongside non-blocking async drop queues to eliminate hitching over unstable internet connections.
-- Server enforces strict single-hit ceilings, sustained DPS caps, boss Time-To-Kill (TTK) floors, and topological dungeon progression gates.
-- Tile-Velocity Cadence Checks: Continuous movement verification audits packet timestamps against legal grid-traversal limits, instantly neutralizing teleportation and desync exploits.
-- Runtime Memory Attestation: Periodic server pushes scan client RAM slices for modified core tables, hardware breakpoints, Cheat Engine hooks, and clock-skew speedhacks (>1.20x).
-
-### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
-- Custom reverberation for every dungeon.
-- 3D positional audio with full support for multichannel speakers and HRTF.
-
----
 
 ### Seamless Dungeon Branches: Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
