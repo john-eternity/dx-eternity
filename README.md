@@ -48,7 +48,7 @@ By decoupling game simulation from the realm, client hardware handles local dung
 
 ---
 
-### Seamless Dungeon Branches: Hive & Crypt
+### Seamless Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
 - **The Hive:** Accessible via stairway on **Caves Level 12**.
 - **The Crypt:** Accessible via stairway on **Hell Level 14**.
