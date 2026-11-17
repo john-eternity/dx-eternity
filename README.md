@@ -26,6 +26,8 @@ By decoupling game simulation from state authority, client hardware handles loca
 - Runtime Memory Attestation: Periodic server pushes scan client RAM slices for modified core tables, hardware breakpoints, Cheat Engine hooks, and clock-skew speedhacks (>1.20x).
 -->
 
+---
+
 ### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
 - Custom reverberation for every dungeon.
 - 3D positional audio with full support for multichannel speakers and HRTF.
