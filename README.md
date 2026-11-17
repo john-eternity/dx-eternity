@@ -54,7 +54,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 *Hellfire's* dungeons are built straight into the labirynth:
 - **The Hive:** Accessible via stairway on **Caves Level 12**.
 - **The Crypt:** Accessible via stairway on **Hell Level 14**.
-- Both branches utilize pure vanilla Diablo I drop and affix tables.
+- Pure vanilla Diablo I drop and affix tables in both dungenos.
 - Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells.
 
 ---
