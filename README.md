@@ -29,7 +29,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 <p align="center"><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"></p>
 
 <!-- 
-### Closed Realm Server
+### Closed Realm Server (in development)
 - Server verifies untampered client executables via BLAKE2b-256 HMAC challenge-response before negotiating encrypted per-session packet keys.
 - Argon2id password hashing, single-active-session enforcement
 - Zero local save files. Characters persist directly into SQLite3 WAL storage, eliminating trainer and client memory modifications.
