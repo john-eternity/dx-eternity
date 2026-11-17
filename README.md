@@ -28,7 +28,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 
 <p align="center"><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"></p>
 
-<!-- 
+
 ### Closed Realm Server (in development)
 - Server verifies untampered client executables via BLAKE2b-256 HMAC challenge-response before negotiating encrypted per-session packet keys.
 - Argon2id password hashing, single-active-session enforcement
@@ -42,7 +42,6 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, t
 - Runtime Memory Attestation: Periodic server pushes scan client RAM slices for modified core tables, hardware breakpoints, Cheat Engine hooks, and clock-skew speedhacks (>1.20x).
 -->
 
----
 
 ### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
 - Custom reverberation for every dungeon.
