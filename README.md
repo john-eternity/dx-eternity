@@ -60,7 +60,7 @@ character vault and real-time anti-cheat auditor.
 
 ### 3D Spatial Audio, EFX Dungeon Reverb & Binaural HRTF
 - Custom reverberation for every dungeon.
-- 3D positional audio with full support for multichannel speakers and HRTF.
+- Surround sound with full support for multichannel speakers and HRTF.
 
 ---
 
