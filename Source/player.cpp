@@ -43,6 +43,7 @@
 #include "spells.h"
 #include "stores.h"
 #include "towners.h"
+#include "utils/clx_decode.hpp"
 #include "utils/language.h"
 #include "utils/log.hpp"
 #include "utils/str_cat.hpp"
@@ -2169,6 +2170,218 @@ void LoadPlrGFX(Player &player, player_graphic graphic)
 	*fmt::format_to(pszName, R"(plrgfx\{0}\{1}\{1}{2})", path, string_view(prefix, 3), szCel) = 0;
 	const uint16_t animationWidth = GetPlayerSpriteWidth(cls, graphic, animWeaponId);
 	animationData.sprites = LoadCl2Sheet(pszName, animationWidth);
+	if (player._pClass == HeroClass::Barbarian && (player._pgfxnum >> 4) == 0 && animationData.sprites) {
+		// D1: Female Vanguard Golden Blonde Hair on Light/No Armor (rl*) ONLY via Head-Region Decoupling.
+		// Decouples her hair pixels at the top of her head from her thigh-high boots, shin straps, and leather corset/belt.
+		auto remapHairColor = [](uint8_t c) -> uint8_t {
+			if (c >= PAL16_ORANGE && c <= PAL16_ORANGE + 15) {
+				int i = c - PAL16_ORANGE;
+				int step = 1 + (i * 12) / 15; // 1..13 -> 193..205
+				return static_cast<uint8_t>(PAL16_YELLOW + step);
+			}
+			if (c >= PAL8_ORANGE && c <= PAL8_ORANGE + 7) {
+				int i = c - PAL8_ORANGE;
+				int step = 1 + (i * 5) / 7; // 1..6 -> 145..150
+				return static_cast<uint8_t>(PAL8_YELLOW + step);
+			}
+			if (c >= PAL16_BEIGE + 7 && c <= PAL16_BEIGE + 15) {
+				int i = c - PAL16_BEIGE;
+				int step = 6 + ((i - 7) * 8) / 8; // 6..14 -> 198..206
+				return static_cast<uint8_t>(PAL16_YELLOW + step);
+			}
+			return c;
+		};
+		auto isHairCandidate = [](uint8_t c) -> bool {
+			return (c >= PAL16_ORANGE && c <= PAL16_ORANGE + 15)
+			    || (c >= PAL8_ORANGE && c <= PAL8_ORANGE + 7)
+			    || (c >= PAL16_BEIGE + 7 && c <= PAL16_BEIGE + 15);
+		};
+		auto isWarmSkin = [](uint8_t c) -> bool {
+			return (c >= PAL16_BEIGE && c <= PAL16_BEIGE + 6);
+		};
+
+		ClxSpriteSheet sheet = *animationData.sprites;
+		for (uint16_t dir = 0; dir < 8; ++dir) {
+			ClxSpriteList list = sheet[dir];
+			const uint16_t numFrames = list.numSprites();
+			for (uint16_t frameIdx = 0; frameIdx < numFrames; ++frameIdx) {
+				if (graphic == player_graphic::Death && frameIdx > 4)
+					continue;
+				ClxSprite sprite = list[frameIdx];
+				const int w = sprite.width();
+				const int h = sprite.height();
+				if (w <= 0 || h <= 0)
+					continue;
+
+				// Pass 1: Decode frame into temporary 2D grid (yFromTop = 0 at top, h-1 at bottom) to locate her head/hair cluster.
+				int minBodyY = h;
+				int maxBodyY = -1;
+				int sumBodyX = 0;
+				int countBody = 0;
+
+				const uint8_t *srcPtr = sprite.pixelData();
+				const uint8_t *srcEnd = srcPtr + sprite.pixelDataSize();
+				int pIdx = 0;
+				while (srcPtr < srcEnd) {
+					uint8_t val = *srcPtr++;
+					if (!IsClxOpaque(val)) {
+						pIdx += val;
+					} else if (IsClxOpaqueFill(val)) {
+						int len = GetClxOpaqueFillWidth(val);
+						uint8_t c = *srcPtr++;
+						if (c != 0) {
+							for (int k = 0; k < len; ++k) {
+								int cur = pIdx + k;
+								int yTop = (h - 1) - (cur / w);
+								int x = cur % w;
+								minBodyY = std::min(minBodyY, yTop);
+								maxBodyY = std::max(maxBodyY, yTop);
+								sumBodyX += x;
+								++countBody;
+							}
+						}
+						pIdx += len;
+					} else {
+						int len = GetClxOpaquePixelsWidth(val);
+						for (int k = 0; k < len; ++k) {
+							uint8_t c = *srcPtr++;
+							if (c != 0) {
+								int cur = pIdx + k;
+								int yTop = (h - 1) - (cur / w);
+								int x = cur % w;
+								minBodyY = std::min(minBodyY, yTop);
+								maxBodyY = std::max(maxBodyY, yTop);
+								sumBodyX += x;
+								++countBody;
+							}
+						}
+						pIdx += len;
+					}
+				}
+
+				if (countBody == 0 || maxBodyY <= minBodyY)
+					continue;
+
+				const int bodyHeight = maxBodyY - minBodyY + 1;
+				const int bodyCenterX = sumBodyX / countBody;
+				// Upper 35% of character body height is the strict maximum vertical extent for head/hair.
+				const int upperCutY = minBodyY + (bodyHeight * 35) / 100;
+
+				// Pass 1b: Locate warm face/neck skin (160..166) or central head/hair cluster in the upper body.
+				int minSkinY = h;
+				int sumHeadX = 0;
+				int countHead = 0;
+				int minHairY = h;
+
+				srcPtr = sprite.pixelData();
+				pIdx = 0;
+				while (srcPtr < srcEnd) {
+					uint8_t val = *srcPtr++;
+					if (!IsClxOpaque(val)) {
+						pIdx += val;
+					} else if (IsClxOpaqueFill(val)) {
+						int len = GetClxOpaqueFillWidth(val);
+						uint8_t c = *srcPtr++;
+						if (isWarmSkin(c) || isHairCandidate(c)) {
+							for (int k = 0; k < len; ++k) {
+								int cur = pIdx + k;
+								int yTop = (h - 1) - (cur / w);
+								int x = cur % w;
+								if (yTop <= upperCutY && std::abs(x - bodyCenterX) <= 14) {
+									if (isWarmSkin(c)) {
+										minSkinY = std::min(minSkinY, yTop);
+										sumHeadX += x * 2;
+										countHead += 2;
+									} else {
+										minHairY = std::min(minHairY, yTop);
+										sumHeadX += x;
+										++countHead;
+									}
+								}
+							}
+						}
+						pIdx += len;
+					} else {
+						int len = GetClxOpaquePixelsWidth(val);
+						for (int k = 0; k < len; ++k) {
+							uint8_t c = *srcPtr++;
+							if (isWarmSkin(c) || isHairCandidate(c)) {
+								int cur = pIdx + k;
+								int yTop = (h - 1) - (cur / w);
+								int x = cur % w;
+								if (yTop <= upperCutY && std::abs(x - bodyCenterX) <= 14) {
+									if (isWarmSkin(c)) {
+										minSkinY = std::min(minSkinY, yTop);
+										sumHeadX += x * 2;
+										countHead += 2;
+									} else {
+										minHairY = std::min(minHairY, yTop);
+										sumHeadX += x;
+										++countHead;
+									}
+								}
+							}
+						}
+						pIdx += len;
+					}
+				}
+
+				if (countHead == 0)
+					continue;
+
+				const int headCenterX = sumHeadX / countHead;
+				int headTopY = (minHairY < h) ? minHairY : minBodyY;
+				if (minSkinY < h) {
+					// Clamp headTopY to at most 10 pixels above topmost face/neck skin so overhead spell particles never pull it up.
+					headTopY = std::max(headTopY, minSkinY - 10);
+				}
+				const int hairMinY = headTopY;
+				const int hairMaxY = std::min(upperCutY, headTopY + 17);
+				const int hairMinX = headCenterX - 11;
+				const int hairMaxX = headCenterX + 11;
+
+				// Pass 2: In-place remap of hair pixels strictly inside [hairMinX..hairMaxX] x [hairMinY..hairMaxY].
+				uint8_t *mutPtr = const_cast<uint8_t *>(sprite.pixelData());
+				const uint8_t *mutEnd = mutPtr + sprite.pixelDataSize();
+				pIdx = 0;
+				while (mutPtr < mutEnd) {
+					uint8_t val = *mutPtr++;
+					if (!IsClxOpaque(val)) {
+						pIdx += val;
+					} else if (IsClxOpaqueFill(val)) {
+						int len = GetClxOpaqueFillWidth(val);
+						uint8_t c = *mutPtr;
+						if (isHairCandidate(c)) {
+							// Check if fill midpoint lies inside the head/hair bounding box.
+							int mid = pIdx + (len / 2);
+							int yTop = (h - 1) - (mid / w);
+							int x = mid % w;
+							if (yTop >= hairMinY && yTop <= hairMaxY && x >= hairMinX && x <= hairMaxX) {
+								*mutPtr = remapHairColor(c);
+							}
+						}
+						++mutPtr;
+						pIdx += len;
+					} else {
+						int len = GetClxOpaquePixelsWidth(val);
+						for (int k = 0; k < len; ++k) {
+							uint8_t c = mutPtr[k];
+							if (isHairCandidate(c)) {
+								int cur = pIdx + k;
+								int yTop = (h - 1) - (cur / w);
+								int x = cur % w;
+								if (yTop >= hairMinY && yTop <= hairMaxY && x >= hairMinX && x <= hairMaxX) {
+									mutPtr[k] = remapHairColor(c);
+								}
+							}
+						}
+						mutPtr += len;
+						pIdx += len;
+					}
+				}
+			}
+		}
+	}
 	std::optional<std::array<uint8_t, 256>> trn = GetClassTRN(player);
 	if (trn) {
 		ClxApplyTrans(*animationData.sprites, trn->data());

@@ -14,13 +14,13 @@ namespace net {
 int loopback::create(std::string /*addrstr*/)
 {
 	IsLoopback = !gbIsClosedRealm;
-	return plr_single;
+	return gbIsClosedRealm ? MyPlayerId : plr_single;
 }
 
 int loopback::join(std::string /*addrstr*/)
 {
 	IsLoopback = !gbIsClosedRealm;
-	return plr_single;
+	return gbIsClosedRealm ? MyPlayerId : plr_single;
 }
 
 bool loopback::SNetReceiveMessage(uint8_t *sender, void **data, uint32_t *size)
@@ -29,7 +29,7 @@ bool loopback::SNetReceiveMessage(uint8_t *sender, void **data, uint32_t *size)
 		return false;
 	message_last = message_queue.front();
 	message_queue.pop();
-	*sender = plr_single;
+	*sender = gbIsClosedRealm ? static_cast<uint8_t>(MyPlayerId) : plr_single;
 	*size = message_last.size();
 	*data = message_last.data();
 	return true;
@@ -37,7 +37,7 @@ bool loopback::SNetReceiveMessage(uint8_t *sender, void **data, uint32_t *size)
 
 bool loopback::SNetSendMessage(int dest, void *data, unsigned int size)
 {
-	if (dest == plr_single || dest == SNPLAYER_ALL) {
+	if (dest == plr_single || dest == MyPlayerId || dest == SNPLAYER_ALL) {
 		auto *rawMessage = reinterpret_cast<unsigned char *>(data);
 		buffer_t message(rawMessage, rawMessage + size);
 		message_queue.push(message);

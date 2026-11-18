@@ -61,6 +61,8 @@ public:
 	void SetSlotCharId(uint32_t saveNum, uint64_t charId);
 	uint64_t GetSlotCharId(uint32_t saveNum) const;
 	void ClearSlotCharIds();
+	void CacheSlotHeroPack(uint32_t saveNum, const PlayerPack &pack);
+	bool GetFallbackHeroPack(uint32_t saveNum, uint64_t charId, PlayerPack &outPack);
 	void SetActiveCharId(uint64_t charId) { activeCharId_ = charId; }
 	uint64_t GetActiveCharId() const { return activeCharId_; }
 	uint64_t GetActiveGameId() const { return activeGameId_; }
@@ -73,7 +75,8 @@ public:
 
 	void NotifyFloorTransition(uint8_t targetFloor, Point pos);
 	bool HandleMonsterKill(const Monster &monster, bool sendmsg);
-	bool HandleChestOpen(const Object &chest, bool sendLootMsg);
+	bool RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, uint8_t chestQuality, uint16_t objectIndex, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
+	bool HandleChestOpen(const Object &chest, bool sendLootMsg, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
 	bool NotifyItemPickup(const Item &item);
 	bool NotifyItemDrop(const Item &item, Point pos);
 
@@ -115,6 +118,9 @@ private:
 	std::string username_;
 
 	std::array<uint64_t, 64> slotCharIds_ {};
+	std::array<bool, 64> slotHasCachedPack_ {};
+	std::array<PlayerPack, 64> slotHeroPacks_ {};
+	std::array<realm::HeroSummaryInfo, 64> slotHeroSummaries_ {};
 	uint64_t activeCharId_ = 0;
 	uint64_t activeGameId_ = 0;
 	uint8_t currentServerFloor_ = 0;
@@ -140,6 +146,7 @@ private:
 RealmClient &GetRealmClient();
 
 void RealmClientLog(const char *severity, const char *category, const char *fmt, ...);
+void RealmTraceLog(const char *fmt, ...);
 
 #ifdef REALM_CHAOS_TEST
 void RunRealmChaosExploitTest(int exploitId);

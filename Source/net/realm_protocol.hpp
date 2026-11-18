@@ -496,6 +496,16 @@ struct MonsterDropRequestPayload {
 };
 static_assert(sizeof(MonsterDropRequestPayload) == 28, "MonsterDropRequestPayload must be 28 bytes");
 
+enum class DungeonContainerType : uint8_t {
+	ChestStandard = 0,   // Standard / Small / Medium / Large Chests (uses chestQuality = 0..2)
+	Barrel = 1,          // Barrels / Urns / Pods (OBJ_BARREL, OBJ_BARRELEX, OBJ_POD, OBJ_URN)
+	Sarcophagus = 2,     // Sarcophagi (OBJ_SARC)
+	WeaponRack = 3,      // Weapon Racks (OBJ_WEAPONRACK)
+	ArmorStand = 4,      // Armor Stands (OBJ_ARMORSTAND)
+	DecapitatedBody = 5, // Decapitated Bodies / Skeletons / Corpses (OBJ_DECAP, OBJ_TNUDEM1..4, OBJ_TORTURE1..5, OBJ_PEDISTAL)
+	BookshelfOrTome = 6, // Bookshelves / Bookcases / Tomes (OBJ_BOOKCASE, OBJ_BOOKCANDLE, OBJ_BOOKSTAND, OBJ_LIBBOOK)
+};
+
 struct ChestDropRequestPayload {
 	uint64_t gameId;
 	uint8_t currlevel;
@@ -503,7 +513,8 @@ struct ChestDropRequestPayload {
 	uint8_t tileY;
 	uint8_t chestQuality;
 	uint16_t objectIndex;
-	uint16_t reserved;
+	uint8_t containerType;
+	uint8_t reserved;
 };
 static_assert(sizeof(ChestDropRequestPayload) == 16, "ChestDropRequestPayload must be 16 bytes");
 

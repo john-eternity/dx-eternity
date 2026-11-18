@@ -181,15 +181,8 @@ std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player)
 	case HeroClass::Bard:
 		path = "plrgfx\\bard.trn";
 		break;
-	case HeroClass::Barbarian: {
-		if (LoadOptionalFileInMem("plrgfx\\vanguard.trn", &trn[0], 256)
-		    || LoadOptionalFileInMem("plrgfx\\barbarian.trn", &trn[0], 256)) {
-			return trn;
-		}
-		const bool isHeavyPlate = (player.InvBody[INVLOC_CHEST]._itype == ItemType::HeavyArmor && player.InvBody[INVLOC_CHEST]._iStatFlag)
-		    || ((player._pgfxnum >> 4) == 2);
-		return isHeavyPlate ? BuildVanguardPlateTRN() : BuildVanguardLightMailTRN();
-	}
+	case HeroClass::Barbarian:
+		return std::nullopt;
 	}
 
 #ifdef _DEBUG

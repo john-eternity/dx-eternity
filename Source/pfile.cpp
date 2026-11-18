@@ -800,9 +800,25 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 		CopyUtf8(hero_names[saveNum], summary.name, sizeof(hero_names[saveNum]));
 
 		Player &player = Players[0];
-		UnPackPlayer(pkplr, player);
-		RemoveAllInvalidItems(player);
-		CalcPlrInv(player, false);
+		// If the server returned a minimally-initialized RealmPlayerPack without starting gear, initialize via CreatePlayer
+		const bool hasNoEquippedWeapon = (pkplr.InvBody[INVLOC_HAND_LEFT].idx == 0xFFFF && pkplr.InvBody[INVLOC_HAND_RIGHT].idx == 0xFFFF);
+		if (hasNoEquippedWeapon && pkplr._pNumInv == 0) {
+			CreatePlayer(player, heroinfo->heroclass);
+			CopyUtf8(player._pName, summary.name, PlayerNameLength);
+			PackPlayer(pkplr, player);
+			std::string saveErr;
+			GetRealmClient().SaveHero(summary.charId, pkplr, saveErr);
+		} else {
+			UnPackPlayer(pkplr, player);
+			if (player._pMaxHP <= 0 || player._pHitPoints <= 0) {
+				CreatePlayer(player, heroinfo->heroclass);
+				CopyUtf8(player._pName, summary.name, PlayerNameLength);
+				PackPlayer(pkplr, player);
+			}
+			RemoveAllInvalidItems(player);
+			CalcPlrInv(player, false);
+		}
+		GetRealmClient().CacheSlotHeroPack(saveNum, pkplr);
 		Game2UiPlayer(player, heroinfo, false);
 		GetRealmClient().WriteLocalCharacterBackup(pkplr);
 		return true;
@@ -848,20 +864,42 @@ bool pfile_delete_save(_uiheroinfo *heroInfo)
 
 void pfile_read_player_from_save(uint32_t saveNum, Player &player)
 {
-	PlayerPack pkplr;
+	PlayerPack pkplr {};
 	if (gbIsClosedRealm) {
 		std::string errMsg;
 		uint64_t charId = GetRealmClient().GetSlotCharId(saveNum);
 		if (charId == 0)
 			charId = GetRealmClient().GetActiveCharId();
-		if (!GetRealmClient().LoadHero(charId, pkplr, errMsg))
-			app_fatal(_("Unable to load character from Closed Realm"));
+		RealmTraceLog("[3] pfile_read_player_from_save saveNum=%u charId=%llu",
+		    static_cast<unsigned>(saveNum), static_cast<unsigned long long>(charId));
+		if (!GetRealmClient().LoadHero(charId, pkplr, errMsg)) {
+			RealmTraceLog("[3] LoadHero failed (%s) -> attempting cached fallback pack", errMsg.c_str());
+			if (!GetRealmClient().GetFallbackHeroPack(saveNum, charId, pkplr)) {
+				CreatePlayer(player, HeroClass::Warrior);
+				if (saveNum < MAX_CHARACTERS && hero_names[saveNum][0] != '\0')
+					CopyUtf8(player._pName, hero_names[saveNum], PlayerNameLength);
+				PackPlayer(pkplr, player);
+			}
+		}
 
 		gbValidSaveFile = false;
+		RealmTraceLog("[5] UnPackPlayer start: name='%s' class=%d lvl=%d",
+		    pkplr.pName, static_cast<int>(pkplr.pClass), static_cast<int>(pkplr.pLevel));
 		UnPackPlayer(pkplr, player);
+		if (player._pMaxHP <= 0 || player._pHitPoints <= 0) {
+			const auto fallbackClass = (pkplr.pClass >= 0 && pkplr.pClass <= static_cast<int8_t>(HeroClass::Barbarian))
+			    ? static_cast<HeroClass>(pkplr.pClass)
+			    : HeroClass::Warrior;
+			CreatePlayer(player, fallbackClass);
+			if (pkplr.pName[0] != '\0')
+				CopyUtf8(player._pName, pkplr.pName, PlayerNameLength);
+		}
 		RemoveAllInvalidItems(player);
 		CalcPlrInv(player, false);
+		GetRealmClient().CacheSlotHeroPack(saveNum, pkplr);
 		GetRealmClient().WriteLocalCharacterBackup(pkplr);
+		RealmTraceLog("[5] UnPackPlayer & CalcPlrInv complete: hp=%d/%d lvl=%d",
+		    player._pHitPoints >> 6, player._pMaxHP >> 6, static_cast<int>(player._pLevel));
 		return;
 	}
 

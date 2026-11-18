@@ -119,7 +119,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.7g";
+char gszProductName[64] = "DX-Eternity Beta v0.7i";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -144,7 +144,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.7g";
+char gszVersionNumber[64] = "Beta v0.7i";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -159,6 +159,8 @@ bool was_ui_init = false;
 
 void StartGame(interface_mode uMsg)
 {
+	if (gbIsClosedRealm)
+		RealmTraceLog("[4] StartGame(uMsg=%d) entering ShowProgress", static_cast<int>(uMsg));
 	CalcViewportGeometry();
 	cineflag = false;
 	InitCursor();
@@ -2756,6 +2758,10 @@ void DisableInputEventHandler(const SDL_Event &event, uint16_t modState)
 
 void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 {
+	if (gbIsClosedRealm)
+		RealmTraceLog("[4b] LoadGameLevel start: firstflag=%d lvldir=%d currlevel=%u leveltype=%d MyPlayerId=%d",
+		    firstflag ? 1 : 0, static_cast<int>(lvldir), static_cast<unsigned>(currlevel),
+		    static_cast<int>(leveltype), MyPlayerId);
 	_music_id neededTrack = GetLevelMusic(leveltype);
 	ClearFloatingNumbers();
 	OnWeatherLevelLoad(firstflag, leveltype);
@@ -3037,6 +3043,9 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	ResetGroundFogLevel();
 	if (gbIsClosedRealm && MyPlayer != nullptr) {
 		GetRealmClient().NotifyFloorTransition(currlevel, MyPlayer->position.tile);
+		RealmTraceLog("[6] Tristram / Level %u Loaded OK (pos=%d,%d hp=%d/%d)",
+		    static_cast<unsigned>(currlevel), MyPlayer->position.tile.x, MyPlayer->position.tile.y,
+		    MyPlayer->_pHitPoints >> 6, MyPlayer->_pMaxHP >> 6);
 	}
 	CompleteProgress();
 
