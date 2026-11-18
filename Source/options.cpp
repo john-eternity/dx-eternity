@@ -370,11 +370,12 @@ void LoadOptions()
 		}
 	}
 
-	// Allow `showrealmmenu=1` (or `showrealmmenu 1`) anywhere in diablo.ini (any section or top/bottom of file,
-	// in either ConfigPath or BasePath) to enable the Main Menu Closed Realm item.
+	// Allow `showrealmmenu=0/1` and `showmpmenu=0/1` anywhere in diablo.ini (including [Eternity], [Game], or top/bottom of file)
 	{
-		bool foundEnabled = false;
-		bool foundExplicitAny = false;
+		bool foundRealmEnabled = false;
+		bool foundRealmExplicitAny = false;
+		bool foundMpEnabled = false;
+		bool foundMpExplicitAny = false;
 		CSimpleIni::TNamesDepend sections;
 		GetIni().GetAllSections(sections);
 		for (const auto &sec : sections) {
@@ -390,9 +391,14 @@ void LoadOptions()
 						ch = static_cast<char>(ch - 'A' + 'a');
 				}
 				if (keyLower == "showrealmmenu" || keyLower == "show realm menu") {
-					foundExplicitAny = true;
+					foundRealmExplicitAny = true;
 					if (GetIni().GetBoolValue(sec.pItem, k.pItem, false)) {
-						foundEnabled = true;
+						foundRealmEnabled = true;
+					}
+				} else if (keyLower == "showmpmenu" || keyLower == "show mp menu") {
+					foundMpExplicitAny = true;
+					if (GetIni().GetBoolValue(sec.pItem, k.pItem, false)) {
+						foundMpEnabled = true;
 					}
 				}
 			}
@@ -421,21 +427,36 @@ void LoadOptions()
 						c = static_cast<char>(c - 'A' + 'a');
 					lower.push_back(c);
 				}
-				constexpr string_view kPrefix1 = "showrealmmenu";
-				constexpr string_view kPrefix2 = "show realm menu";
+				constexpr string_view kRealmPrefix1 = "showrealmmenu";
+				constexpr string_view kRealmPrefix2 = "show realm menu";
+				constexpr string_view kMpPrefix1 = "showmpmenu";
+				constexpr string_view kMpPrefix2 = "show mp menu";
 				size_t valPos = std::string::npos;
-				if (lower.compare(0, kPrefix1.size(), kPrefix1.data()) == 0) {
-					valPos = kPrefix1.size();
-				} else if (lower.compare(0, kPrefix2.size(), kPrefix2.data()) == 0) {
-					valPos = kPrefix2.size();
+				bool isMpKey = false;
+				if (lower.compare(0, kRealmPrefix1.size(), kRealmPrefix1.data()) == 0) {
+					valPos = kRealmPrefix1.size();
+				} else if (lower.compare(0, kRealmPrefix2.size(), kRealmPrefix2.data()) == 0) {
+					valPos = kRealmPrefix2.size();
+				} else if (lower.compare(0, kMpPrefix1.size(), kMpPrefix1.data()) == 0) {
+					valPos = kMpPrefix1.size();
+					isMpKey = true;
+				} else if (lower.compare(0, kMpPrefix2.size(), kMpPrefix2.data()) == 0) {
+					valPos = kMpPrefix2.size();
+					isMpKey = true;
 				}
 				if (valPos != std::string::npos) {
 					while (valPos < lower.size() && (lower[valPos] == ' ' || lower[valPos] == '\t' || lower[valPos] == '='))
 						++valPos;
 					if (valPos < lower.size()) {
-						foundExplicitAny = true;
-						if (lower[valPos] == '1' || lower.compare(valPos, 4, "true") == 0 || lower.compare(valPos, 2, "on") == 0) {
-							foundEnabled = true;
+						const bool isTrue = (lower[valPos] == '1' || lower.compare(valPos, 4, "true") == 0 || lower.compare(valPos, 2, "on") == 0);
+						if (isMpKey) {
+							foundMpExplicitAny = true;
+							if (isTrue)
+								foundMpEnabled = true;
+						} else {
+							foundRealmExplicitAny = true;
+							if (isTrue)
+								foundRealmEnabled = true;
 						}
 					}
 				}
@@ -450,8 +471,11 @@ void LoadOptions()
 		if (!paths::PrefPath().empty()) {
 			scanRawIniFile(paths::PrefPath() + std::string("diablo.ini"));
 		}
-		if (foundExplicitAny) {
-			sgOptions.Gameplay.showRealmMenu.SetValue(foundEnabled);
+		if (foundRealmExplicitAny) {
+			sgOptions.Gameplay.showRealmMenu.SetValue(foundRealmEnabled);
+		}
+		if (foundMpExplicitAny) {
+			sgOptions.Gameplay.showMpMenu.SetValue(foundMpEnabled);
 		}
 	}
 
@@ -488,6 +512,8 @@ void SaveOptions()
 	}
 
 	SetIniValue("Hellfire", "SItem", sgOptions.Hellfire.szItem);
+	SetIniValue("Eternity", "showrealmmenu", *sgOptions.Gameplay.showRealmMenu);
+	SetIniValue("Eternity", "showmpmenu", *sgOptions.Gameplay.showMpMenu);
 
 	SetIniValue("Network", "Bind Address", sgOptions.Network.szBindAddress);
 	SetIniValue("Network", "Previous Game ID", sgOptions.Network.szPreviousZTGame);
@@ -1223,6 +1249,7 @@ GameplayOptions::GameplayOptions()
               { FloatingNumbers::Vertical, N_("Vertical Only") },
           })
     , showRealmMenu("showrealmmenu", OptionEntryFlags::Invisible, "Show Realm Menu", "Enable DXE (Closed Realm) on the Main Menu.", false)
+    , showMpMenu("showmpmenu", OptionEntryFlags::Invisible, "Show MP Menu", "Enable standard Multiplayer on the Main Menu.", false)
 {
 	grabInput.SetValueChangedCallback(OptionGrabInputChanged);
 	experienceBar.SetValueChangedCallback(OptionExperienceBarChanged);
@@ -1233,6 +1260,7 @@ std::vector<OptionEntryBase *> GameplayOptions::GetEntries()
 	return {
 		&tickRate,
 		&showRealmMenu,
+		&showMpMenu,
 		&friendlyFire,
 		&multiplayerFullQuests,
 		&randomizeQuests,

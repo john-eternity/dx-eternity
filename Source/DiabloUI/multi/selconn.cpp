@@ -532,21 +532,33 @@ void SelconnSelect(int value)
 bool UiSelectProvider(GameData *gameData)
 {
 	selconn_GameData = gameData;
-	provider = SELCONN_REALM;
-	gbIsClosedRealm = true;
+	if (gbIsClosedRealm) {
+		provider = SELCONN_REALM;
+		if (!RunClosedRealmAccountDialog()) {
+			gbIsClosedRealm = false;
+			return false;
+		}
 
-	if (!RunClosedRealmAccountDialog()) {
-		gbIsClosedRealm = false;
-		return false;
+		gbIsClosedRealm = true;
+		if (!SNetInitializeProvider(provider, selconn_GameData)) {
+			gbIsClosedRealm = false;
+			return false;
+		}
+
+		return true;
 	}
 
-	gbIsClosedRealm = true;
-	if (!SNetInitializeProvider(provider, selconn_GameData)) {
-		gbIsClosedRealm = false;
-		return false;
-	}
+	SelconnLoad();
 
-	return true;
+	selconn_ReturnValue = true;
+	selconn_EndMenu = false;
+	while (!selconn_EndMenu) {
+		UiClearScreen();
+		UiPollAndRender();
+	}
+	SelconnFree();
+
+	return selconn_ReturnValue;
 }
 
 } // namespace devilution

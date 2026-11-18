@@ -1,11 +1,21 @@
-> **[2026-11-17 04:02 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
-> - **TASK BATCH C-3 SURGICAL 2-LOOP FIX (`Beta v0.7g`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `821109018e3920491ebf33a4b017842edfe9156be931b866425e1d90ed54b412`):**
->   1. **`BuildVanguardLightMailTRN()` (`Source/engine/trn.cpp`) — Fixed Pink Hair, Boots, Bracers & Shield (`PAL16_BEIGE + 7..15`):**
->      - Kept ONLY `PAL16_BEIGE + 0..6` (`160..166`) at identity for her warm skin/face (`for (int i = 0; i < 7; ++i) trn[PAL16_BEIGE + i] = PAL16_BEIGE + i;`).
->      - Mapped `PAL16_BEIGE + 7..15` (`167..175`) to Dark Charcoal / Pitch Black (`step = 11 + ((i - 7) * 4) / 8`, `PAL16_GRAY + 11..14` and `0`) so her Default & Mail hair, boots, bracers, and shield leather are dark charcoal/black instead of pink.
->   2. **`BuildVanguardPlateTRN()` (`Source/engine/trn.cpp`) — Restored 5-Shade Helmet Visor Face (`PAL16_ORANGE + 0..4`):**
->      - Restored `PAL16_ORANGE + 0..4` (`208..212`) -> `PAL16_BEIGE + 0..4` (`160..164`) for her 5-shade helmet visor face (`for (int i = 0; i < 5; ++i) trn[PAL16_ORANGE + i] = PAL16_BEIGE + i;`) and started the dark ponytail loop at `i = 5` (`for (int i = 5; i < 16; ++i)` -> `PAL16_GRAY + 11..14` and `0`), keeping all other Plate mappings 100% identical to `Beta v0.7f`.
->   3. **Version String Bumped to `Beta v0.7g` (`Source/diablo.cpp`, `Source/CMakeLists.txt`):** Updated `gszProductName` (`"DX-Eternity Beta v0.7g"`), `gszVersionNumber` (`"Beta v0.7g"`), and `PROJECT_VERSION` (`"Beta v0.7g"`).
+> **[2026-11-18 02:06 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-3 (`Beta v0.7g` — Black & Gold Vanguard `.TRN` + `showmpmenu=0/1` + Discord Rich Presence Fix) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `837745a61d978798d65991291e0f9cfe5d5f8b81980e3f1f437041beaa0663c5`):**
+>   1. **D1 — Female Vanguard "Black & Gold" `.TRN` Without Skin/Boot Bleed (`Source/engine/trn.cpp`):**
+>      - **`BuildVanguardLightMailTRN()` (Default/Light `rl*` & Mail `rm*`):**
+>        - Kept ALL of `160–175` (`PAL16_BEIGE`), `208–223` (`PAL16_ORANGE`), and `152–159` (`PAL8_ORANGE`) at **100% IDENTITY** (`trn[i] = i`) so her face, arms, and thighs retain 100% natural Diablo 1 skin and her boots/straps/hair retain natural dark leather with zero grey thighs and zero pink boots.
+>        - Kept ALL of `PAL16_YELLOW` (`192–207`) and `PAL8_YELLOW` (`144–151`) at **100% IDENTITY** (`trn[i] = i`) so her shoulder pauldron spikes, buckles, and trim are rich Metallic Gold.
+>        - Mapped `PAL16_RED` (`224–239`) and `PAL8_RED` (`136–143`) to `PAL16_GRAY + 9..14`, `PAL16_BLUE` (`176–191`) and `PAL8_BLUE` (`128–135`) to `PAL16_GRAY + 6..13`, and `PAL16_GRAY` (`240–254`) to `PAL16_GRAY + 4..14` for Obsidian Black armor & cloth trim while preserving dark shadow outlines (`250–254`).
+>      - **`BuildVanguardPlateTRN()` (Heavy Plate `rh*`):**
+>        - Kept `160–164` (`PAL16_BEIGE + 0..4`) at identity and mapped `208–212` (`PAL16_ORANGE + 0..4`, 5 shades) to `PAL16_BEIGE + 0..4` (`160..164`) for her helmet visor face.
+>        - Mapped `213–223` (`PAL16_ORANGE + 5..15`), `152–159` (`PAL8_ORANGE`), and `165–175` (`PAL16_BEIGE + 5..15`) to deep charcoal/black (`PAL16_GRAY + 11..14` and `0`) for 100% black loose hair on Plate back.
+>        - Kept ALL of `PAL16_YELLOW` (`192–207`) and `PAL8_YELLOW` (`144–151`) at **100% IDENTITY** (`trn[i] = i`) for Metallic Gold shoulder spikes & plate trim.
+>        - Mapped `PAL16_RED`, `PAL8_RED`, `PAL16_BLUE`, `PAL8_BLUE`, and `PAL16_GRAY` (`240–254`) to dark obsidian steel (`PAL16_GRAY + 5..14`).
+>   2. **A21 Extension — Added `showmpmenu=0/1` to `diablo.ini` (`Source/options.h`, `Source/options.cpp`, `Source/DiabloUI/diabloui.h`, `Source/DiabloUI/mainmenu.cpp`, `Source/menu.cpp`, `Source/DiabloUI/multi/selconn.cpp`):**
+>      - Added `showMpMenu` (`showmpmenu=0` default written under `[Eternity]` alongside `showrealmmenu=0` on first launch, and read from `[Eternity]`, `[Game]`, or anywhere in `diablo.ini`).
+>      - When `showmpmenu=0` (default), standard `"Multi Player"` is hidden on the Main Menu; when `showmpmenu=1`, `"Multi Player"` is shown and enabled on the Main Menu and opens the standard multiplayer connection selector.
+>   3. **Discord Rich Presence Integration Restored (`-DDISCORD_INTEGRATION=ON`):**
+>      - Enabled `-DDISCORD_INTEGRATION=ON` in `CMakeLists.txt` and `work_cache/dx-build`, compiling `Source/discord/discord.cpp` (`-DDISCORD`) and linking `discord` + `discord_game_sdk.dll` (`objdump -p` verified).
+>   4. **Version String Confirmed at `Beta v0.7g` (`Source/diablo.cpp`, `Source/CMakeLists.txt`):** `gszProductName = "DX-Eternity Beta v0.7g"`, `gszVersionNumber = "Beta v0.7g"`.
 
 > **[2026-11-17 02:46 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
 > - **TASK BATCH C-3 FINAL FIX (Split Vanguard TRN Tables + `Beta v0.7f`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `02d6cf5dd6e6c08723e76f1cedddf15247b91cccdaa6d770c812ecd5a0941c25`):**

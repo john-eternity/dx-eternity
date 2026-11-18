@@ -44,7 +44,10 @@ void MainmenuLoad(const char *name)
 	    ? UiFlags::None
 	    : (UiFlags::ColorUiSilver | UiFlags::ElementDisabled);
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Single Player"), MAINMENU_SINGLE_PLAYER));
-	vecMenuItems.push_back(std::make_unique<UiListItem>(_("DXE (Closed Realm)"), MAINMENU_MULTIPLAYER, realmMenuFlags));
+	vecMenuItems.push_back(std::make_unique<UiListItem>(_("DXE (Closed Realm)"), MAINMENU_CLOSED_REALM, realmMenuFlags));
+	if (*sgOptions.Gameplay.showMpMenu) {
+		vecMenuItems.push_back(std::make_unique<UiListItem>(_("Multi Player"), MAINMENU_MULTIPLAYER));
+	}
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Settings"), MAINMENU_SETTINGS));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Support"), MAINMENU_SHOW_SUPPORT));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Show Credits"), MAINMENU_SHOW_CREDITS));
@@ -70,7 +73,9 @@ void MainmenuLoad(const char *name)
 		vecMainMenuDialog.push_back(std::make_unique<UiArtText>(_("Shareware").data(), rect1, UiFlags::FontSize30 | UiFlags::ColorUiSilver | UiFlags::AlignCenter, 8));
 	}
 
-	vecMainMenuDialog.push_back(std::make_unique<UiList>(vecMenuItems, vecMenuItems.size(), uiPosition.x + 64, (uiPosition.y + 192), 510, 43, UiFlags::FontSize42 | UiFlags::ColorUiGold | UiFlags::AlignCenter, 5));
+	const int itemHeight = (vecMenuItems.size() > 6) ? 38 : 43;
+	const int itemSpacing = (vecMenuItems.size() > 6) ? 3 : 5;
+	vecMainMenuDialog.push_back(std::make_unique<UiList>(vecMenuItems, vecMenuItems.size(), uiPosition.x + 64, (uiPosition.y + 192), 510, itemHeight, UiFlags::FontSize42 | UiFlags::ColorUiGold | UiFlags::AlignCenter, itemSpacing));
 
 	SDL_Rect rect2 = { 17, (Sint16)(gnScreenHeight - 36), 605, 21 };
 	vecMainMenuDialog.push_back(std::make_unique<UiArtText>(name, rect2, UiFlags::FontSize12 | UiFlags::ColorUiSilverDark));

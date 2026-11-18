@@ -74,6 +74,13 @@ bool InitSinglePlayerMenu()
 bool InitMultiPlayerMenu()
 {
 	gbIsMultiplayer = true;
+	gbIsClosedRealm = false;
+	return InitMenu(SELHERO_CONNECT);
+}
+
+bool InitClosedRealmMenu()
+{
+	gbIsMultiplayer = true;
 	gbIsClosedRealm = true;
 	return InitMenu(SELHERO_CONNECT);
 }
@@ -167,6 +174,10 @@ void mainmenu_loop()
 			break;
 		case MAINMENU_MULTIPLAYER:
 			if (!InitMultiPlayerMenu())
+				done = true;
+			break;
+		case MAINMENU_CLOSED_REALM:
+			if (!InitClosedRealmMenu())
 				done = true;
 			break;
 		case MAINMENU_ATTRACT_MODE:

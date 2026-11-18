@@ -622,8 +622,10 @@ struct GameplayOptions : OptionCategoryBase {
 	OptionEntryInt<int> numFullRejuPotionPickup;
 	/** @brief Enable floating numbers. */
 	OptionEntryEnum<FloatingNumbers> enableFloatingNumbers;
-	/** @brief Enable DXE (Closed Realm) on the Main Menu (showrealmmenu in [Game]). */
+	/** @brief Enable DXE (Closed Realm) on the Main Menu (showrealmmenu in [Eternity]/[Game]). */
 	OptionEntryBoolean showRealmMenu;
+	/** @brief Enable standard Multiplayer on the Main Menu (showmpmenu in [Eternity]/[Game]). */
+	OptionEntryBoolean showMpMenu;
 };
 
 struct ControllerOptions : OptionCategoryBase {
