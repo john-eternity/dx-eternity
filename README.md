@@ -74,7 +74,7 @@ The Vanguard is an implementation of the cut *Hellfire* Barbarian, using recolor
 ---
 
 ### Hell Difficulty Endgame Drops
-Diablo on Hell difficulty drops these three new uniques:
+Diablo on Hell difficulty drops these three new uniques (to be balanced):
 
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
