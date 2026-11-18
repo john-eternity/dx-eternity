@@ -79,7 +79,7 @@ Diablo on Hell difficulty drops these three new uniques:
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
 | **Kadi's Fury** | Broad Sword | `+100% To Hit`, `+175% Damage`, `Fastest Attack`, `+4–16 Lightning Damage`, $\color{yellow}\text{Faster Walk}$, `Resist All: -30%`, `Indestructable` |
-| **Omen** | War Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`,  $\color{yellow}\text{10% chance on strike to unleash an apocalypse}$ |
+| **Omen** | War Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`,  $\color{yellow}\text{\10% chance on strike to unleash an apocalypse}$ |
 | **Loxley** | Long War Bow | `Knocks Target Back`, `+40 to Dexterity`, `+30 to Maximum Damage`, `Steals 5% Mana (works on ranged hits)`, `-40% Light Radius`, `-50 to Maximum Life`, `15% chance to release an acid pool on hit` |
 
 ---
