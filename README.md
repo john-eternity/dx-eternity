@@ -36,7 +36,7 @@ By decoupling game simulation from the realm, client hardware handles local dung
 
 ---
 
-### Dungeon Palette Randomization
+### New Dungeon Color Palettes
 - Randomized color palettes for each dungeon level from a hand-crafted pool.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
