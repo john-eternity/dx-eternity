@@ -38,6 +38,7 @@
 #include "utils/endian.hpp"
 #include "utils/language.h"
 #include "utils/stdcompat/algorithm.hpp"
+#include "utils/utf8.hpp"
 
 namespace devilution {
 
@@ -332,15 +333,17 @@ void LoadItemData(LoadHelper &file, Item &item)
 	else
 		item._iDamAcFlags = ItemSpecialEffectHf::None;
 
-	if (item._iMagical == ITEM_QUALITY_UNIQUE) {
+	if (!item.isEmpty() && item._iMagical == ITEM_QUALITY_UNIQUE) {
 		if (item._iUid == UITEM_KADISFURY) {
 			item._iCurs = ITEM_MAGSWORD;
 			item._iDurability = DUR_INDESTRUCTIBLE;
 			item._iMaxDur = DUR_INDESTRUCTIBLE;
-		} else if (item._iUid == UITEM_APOSTATESCROOK) {
+		} else if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == UITEM_APOSTATESCROOK || std::strcmp(item._iIName, "Apostate's Crook") == 0) {
 			item._iCurs = ITEM_LONGSTAFF;
-		} else if (item._iUid == UITEM_LOXLEYSBEND) {
+			CopyUtf8(item._iIName, "Omen", sizeof(item._iIName));
+		} else if (item._iUid == UITEM_LOXLEYSBEND || item._iSeed == UITEM_LOXLEYSBEND || std::strcmp(item._iIName, "Loxley's Bend") == 0) {
 			item._iCurs = ITEM_STLSHRTBOW;
+			CopyUtf8(item._iIName, "Loxley", sizeof(item._iIName));
 		}
 	}
 	UpdateHellfireFlag(item, item._iIName);

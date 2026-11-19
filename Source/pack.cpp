@@ -344,6 +344,13 @@ void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bo
 		item._iMaxCharges = clamp<int>(packedItem.bMCh, 0, item._iMaxCharges);
 		item._iCharges = clamp<int>(packedItem.bCh, 0, item._iMaxCharges);
 		item.dwBuff |= (packedItem.dwBuff & CF_TORMENT);
+		if (!item.isEmpty() && item._iMagical == ITEM_QUALITY_UNIQUE) {
+			if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == UITEM_APOSTATESCROOK || std::strcmp(item._iIName, "Apostate's Crook") == 0) {
+				CopyUtf8(item._iIName, "Omen", sizeof(item._iIName));
+			} else if (item._iUid == UITEM_LOXLEYSBEND || item._iSeed == UITEM_LOXLEYSBEND || std::strcmp(item._iIName, "Loxley's Bend") == 0) {
+				CopyUtf8(item._iIName, "Loxley", sizeof(item._iIName));
+			}
+		}
 	}
 }
 

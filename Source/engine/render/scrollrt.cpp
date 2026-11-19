@@ -33,6 +33,7 @@
 #include "nthread.h"
 #include "options.h"
 #include "panels/charpanel.hpp"
+#include "panels/spell_list.hpp"
 #include "plrmsg.h"
 #include "qol/chatlog.h"
 #include "qol/floatingnumbers.h"
@@ -1242,6 +1243,8 @@ void DrawView(const Surface &out, Point startPosition)
 	}
 	if (spselflag) {
 		DrawSpellList(out);
+	} else {
+		DrawActiveSpellStatusIcons(out);
 	}
 	if (dropGoldFlag) {
 		DrawGoldSplit(out, dropGoldValue);
@@ -1642,7 +1645,8 @@ void DrawAndBlit()
 
 	int hgt = 0;
 	bool drawHealth = IsRedrawComponent(PanelDrawComponent::Health);
-	bool drawMana = IsRedrawComponent(PanelDrawComponent::Mana);
+	bool drawMana = IsRedrawComponent(PanelDrawComponent::Mana)
+	    || (MyPlayer != nullptr && HasActiveSpellTimer(*MyPlayer, MyPlayer->_pRSpell));
 	bool drawControlButtons = IsRedrawComponent(PanelDrawComponent::ControlButtons);
 	bool drawBelt = IsRedrawComponent(PanelDrawComponent::Belt);
 	bool drawChatInput = talkflag;

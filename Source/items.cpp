@@ -2624,7 +2624,23 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	int lmin = 0; // minimum lightning damage
 	int lmax = 0; // maximum lightning damage
 
+	auto refreshRenamedUniqueName = [](Item &item) {
+		if (item.isEmpty() || item._iMagical != ITEM_QUALITY_UNIQUE)
+			return;
+		if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == UITEM_APOSTATESCROOK || std::strcmp(item._iIName, "Apostate's Crook") == 0) {
+			CopyUtf8(item._iIName, "Omen", sizeof(item._iIName));
+		} else if (item._iUid == UITEM_LOXLEYSBEND || item._iSeed == UITEM_LOXLEYSBEND || std::strcmp(item._iIName, "Loxley's Bend") == 0) {
+			CopyUtf8(item._iIName, "Loxley", sizeof(item._iIName));
+		}
+	};
+
+	for (int i = 0; i < player._pNumInv; i++) {
+		refreshRenamedUniqueName(player.InvList[i]);
+	}
+	refreshRenamedUniqueName(player.HoldItem);
+
 	for (auto &item : player.InvBody) {
+		refreshRenamedUniqueName(item);
 		if (!item.isEmpty() && item._iStatFlag) {
 
 			mind += item._iMinDam;
