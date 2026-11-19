@@ -49,6 +49,19 @@ character vault and real-time anti-cheat auditor.
 
 ---
 
+### Reworked Class Skills (to be balanced)
+Active cooldown skills with radial HUD timers:
+
+| Class | Skill | Duration / CD | Effects |
+| :--- | :--- | :--- | :--- |
+| **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +40% AC, +25% All Res (85% cap), -30% damage taken, reflects `2×Lvl` melee damage |
+| **Rogue** | **Deadeye** *(Disarm)* | 10s / 22s | Piercing arrows, 35% crit (2× physical), +50 To-Hit, faster bow speed; traps disarm passively |
+| **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +3 All Spell Levels, -50% mana cost, faster cast, lowers monster immunities to 75% res |
+| **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Unarmed/staff dodge, faster attack & walk speed, life & mana leech |
+| **Vanguard** | **Adrenaline** *(Rage)* | 12s / 20s | `+1.5×Lvl` STR & VIT, `+1×Lvl` DEX, hit-recovery immunity |
+
+---
+
 ### Seamless Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
 - **The Hive:** Accessible via stairway on **Caves Level 12**.
