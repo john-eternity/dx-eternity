@@ -3,7 +3,7 @@
 </p>
 
 # DX:Eternity
-Hellfire done right: instead of cutting out the weird stuff, we’re taking the good parts of Hellfire and bringing them into vanilla.
+Hellfire done right: instead of cutting out the weird stuff, we’re taking the good parts of Hellfire and bringing them into vanilla.\
 Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, this project brings more variety, new visual effects and modern audio to vanilla Diablo. Free of unnecessary feature bloat or custom assets, it faithfully preserves the pace and tone of the original.
 
 
