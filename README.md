@@ -67,8 +67,8 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 
 ### Seamless Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
-- **The Hive:** Accessible via stairway on **Caves Level 12**.
-- **The Crypt:** Accessible via stairway on **Hell Level 14**.
+- **The Hive:** Accessible via stairway down on **Caves Level 12**.
+- **The Crypt:** Accessible via stairway up on **Hell Level 14**.
 - Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells.
 - Pure vanilla Diablo I drop and affix tables in both dungenos.
 ---
