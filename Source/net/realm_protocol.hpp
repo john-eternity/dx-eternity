@@ -36,6 +36,8 @@ constexpr size_t MaxFloorMonsters = 256U;
 constexpr size_t MaxFloorObjects = 128U;
 constexpr size_t MaxChatMessageLength = 160U;
 constexpr size_t MaxChatHistoryBatch = 16U;
+constexpr uint32_t kClosedRealmStatElixirPriceGold = 100000U; // 100,000g per permanent stat elixir (max 1 per player per game)
+constexpr uint32_t kClosedRealmRepairCostPermille = 1000U;    // 1000 = 1.0x standard repair cost
 
 enum RealmChatMessageFlags : uint8_t {
 	CHAT_FLAG_NONE = 0,
@@ -93,6 +95,10 @@ enum class RealmOpcode : uint16_t {
 	OP_ITEM_PICKUP_RESP = 0x0315,
 	OP_ITEM_DROP_REQ = 0x0316,
 	OP_ITEM_DROP_RESP = 0x0317,
+	OP_SHOP_BUY_REQ = 0x0318,
+	OP_SHOP_BUY_RESP = 0x0319,
+	OP_ITEM_REPAIR_REQ = 0x031A,
+	OP_ITEM_REPAIR_RESP = 0x031B,
 
 	// Lobby Static Chat Channels (General / Trade / LFG / Torment) & Whispers (0x04xx)
 	OP_CHAT_JOIN_CHANNEL_REQ = 0x0401,
@@ -140,6 +146,8 @@ enum class RealmStatus : uint16_t {
 	ERR_CHAT_EMPTY_MESSAGE = 28,
 	ERR_WARDEN_INTEGRITY_VIOLATION = 29,
 	ERR_WARDEN_SPEEDHACK_DETECTED = 30,
+	ERR_SHOP_INSUFFICIENT_GOLD = 33,
+	ERR_SHOP_ITEM_INVALID = 34,
 };
 
 enum class WardenMemoryTableId : uint8_t {
@@ -652,6 +660,39 @@ struct WardenVerdictPayload {
 };
 static_assert(sizeof(WardenVerdictPayload) == 16, "WardenVerdictPayload must be 16 bytes");
 
+struct ShopBuyRequestPayload {
+	uint64_t gameId;
+	PkItemStruct item;
+	uint8_t reserved;
+};
+static_assert(sizeof(ShopBuyRequestPayload) == 28, "ShopBuyRequestPayload must be 28 bytes");
+
+struct ShopBuyResponsePayload {
+	uint16_t statusCode;   // RealmStatus::OK, ERR_SHOP_INSUFFICIENT_GOLD, ERR_SHOP_ITEM_INVALID, etc.
+	uint16_t reserved;
+	uint64_t itemUid;      // Newly minted item_ledger UID (InInventoryOrStash)
+	uint32_t goldCost;     // Authoritative gold deducted (100,000 for stat elixirs, _iIvalue for vendor items)
+	int32_t remainingGold; // Authoritative remaining player gold
+	PkItemStruct item;     // Authoritative purchased item
+};
+static_assert(sizeof(ShopBuyResponsePayload) == 39, "ShopBuyResponsePayload must be 39 bytes");
+
+struct ItemRepairRequestPayload {
+	uint64_t gameId;
+	PkItemStruct item;
+	uint8_t isEquippedSlot; // 1 = InvBody equipped slot, 0 = InvList inventory slot
+};
+static_assert(sizeof(ItemRepairRequestPayload) == 28, "ItemRepairRequestPayload must be 28 bytes");
+
+struct ItemRepairResponsePayload {
+	uint16_t statusCode;               // RealmStatus::OK, ERR_SHOP_INSUFFICIENT_GOLD, ERR_SHOP_ITEM_INVALID, etc.
+	uint16_t repairMultiplierPermille; // 1000 = 1.0x standard repair cost
+	uint32_t goldCost;                 // Authoritative gold deducted
+	int32_t remainingGold;             // Authoritative remaining player gold
+	PkItemStruct repairedItem;         // Repaired item (bDur = bMDur)
+};
+static_assert(sizeof(ItemRepairResponsePayload) == 31, "ItemRepairResponsePayload must be 31 bytes");
+
 #pragma pack(pop)
 
 inline const char *StatusToString(RealmStatus status) noexcept
@@ -719,6 +760,10 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Warden runtime memory or module integrity violation";
 	case RealmStatus::ERR_WARDEN_SPEEDHACK_DETECTED:
 		return "Warden Speedhack clock-skew violation";
+	case RealmStatus::ERR_SHOP_INSUFFICIENT_GOLD:
+		return "Not enough gold on realm";
+	case RealmStatus::ERR_SHOP_ITEM_INVALID:
+		return "Shop item rejected by realm";
 	default:
 		return "Unknown realm error";
 	}

@@ -1,3 +1,33 @@
+> **[2026-11-19 06:07 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-9 (`Beta v0.7m` — Closed Realm Catch-Up #2: Server-Authoritative Town NPC Shops, 100,000g Stat Elixirs Max 1/Game, Combined Inventory+Stash Gold, & Griswold Item Repairs `A11`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `b992c41c982b85af1bb25d95febf299d3d7a628b68407be4600eb8479e46e563`):**
+>   1. **Exact Verbatim A11 Wire Protocol (`Source/net/realm_protocol.hpp`):**
+>      - Added `OP_SHOP_BUY_REQ` (`0x0318`), `OP_SHOP_BUY_RESP` (`0x0319`), `OP_ITEM_REPAIR_REQ` (`0x031A`), `OP_ITEM_REPAIR_RESP` (`0x031B`), status codes `ERR_SHOP_INSUFFICIENT_GOLD` (`33`) and `ERR_SHOP_ITEM_INVALID` (`34`) with `StatusToString()` entries, constants `kClosedRealmStatElixirPriceGold = 100000U` and `kClosedRealmRepairCostPermille = 1000U`, and `#pragma pack(push, 1)` structs (`ShopBuyRequestPayload` 28B, `ShopBuyResponsePayload` 39B, `ItemRepairRequestPayload` 28B, `ItemRepairResponsePayload` 31B) with `static_assert` size checks.
+>   2. **Client Shop/Repair RPCs & Combined Gold Pool (`Source/net/realm_client.h`, `Source/net/realm_client.cpp`):**
+>      - Registered `OP_SHOP_BUY_REQ -> OP_SHOP_BUY_RESP` and `OP_ITEM_REPAIR_REQ -> OP_ITEM_REPAIR_RESP` in `GetExpectedResponseOpcode()`.
+>      - Implemented `RealmClient::RequestShopBuy(...)` and `RealmClient::RequestItemRepair(...)` (handling `OP_ERROR_RESPONSE` and status codes, unpacking server-verified items with `RecordGroundItemUid()`, and returning authoritative `goldCost`/`remainingGold`).
+>      - Added `GetClosedRealmTotalGold(const Player &)` (Inventory `_pGold` + physical Page-0 Stash gold stacks via `GetPhysicalStashGoldTotal()`) and `DeductClosedRealmGold(Player &, int)` (deducts partial then full Inventory stacks first, overflows into physical Page-0 Stash `ItemType::Gold` stacks via `Stash.RemoveStashItem()`, recalculates `_pGold = CalculateGold(player)`, and returns whether Stash gold was spent).
+>   3. **Closed Realm Town NPC Shops, 100k Stat Elixirs & Griswold Repairs (`Source/stores.h`, `Source/stores.cpp`):**
+>      - Updated `TotalPlayerGold()` and `TakePlrsMoney()` on Closed Realm to display and deduct from the combined Inventory + 1-page Stash gold pool (immediately persisting via `sfile_write_stash()` whenever Stash gold is spent).
+>      - Priced `IMISC_ELIXSTR`, `IMISC_ELIXMAG`, `IMISC_ELIXDEX`, and `IMISC_ELIXVIT` at `100,000` gold across all vendor lists, affordability checks, and confirmation dialogs on Closed Realm.
+>      - Wired Griswold Basic/Premium (`SmithBuyItem`/`SmithBuyPItem`), Adria (`WitchBuyItem`, advancing `_iSeed` before RPC on infinite slots `< 3`), Pepin (`HealerBuyItem`, advancing `_iSeed` before RPC on infinite slots `< 3`), and Wirt (`BoyBuyItem`) to `RequestShopBuy()`, placing the server-verified item without stripping `_iIdentified`.
+>      - Wired Griswold Repairs (`SmithRepairItem`) to `RequestItemRepair()` with `isEquippedSlot = (i < 0)`, applying server-repaired durability and authoritative gold deduction only on `RealmStatus::OK`.
+>      - Added `TalkID::RealmError` (`StoreRealmError()`) to display concise red error prompts (`"Limit 1 Stat Elixir per game"`, `"Not enough gold on realm"`, etc.) with audio feedback and zero item/gold/durability mutation on rejection. Single Player (`!gbIsClosedRealm`) remains 100% untouched.
+>   4. **Version & Static Packaging (`Beta v0.7m`):**
+>      - Bumped `gszProductName` -> `"DX-Eternity Beta v0.7m"`, `gszVersionNumber` -> `"Beta v0.7m"`, and `PROJECT_VERSION` -> `"Beta v0.7m"`.
+>      - Verified `misc/dx-eternity.exe` static linking (`discord_game_sdk.dll`, `SDL2.dll`, and Windows system DLLs only; zero `libwinpthread-1.dll`).
+>
+> **[2026-11-19 05:29 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-8 (`Beta v0.7l` — Closed Realm Catch-Up #1: 576p Default & Max Vertical Resolution Cap `A23` + Synchronized Closed Realm Town Weather `A15`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `6864eecad685b3664cecd8811f1470fe1c161dbb30b63803c46a25fc80d218bd`):**
+>   1. **TASK 1 (`A23` — 576p Vertical Resolution Default & Ceiling):**
+>      - Exposed shared `MaxVerticalResolution = 576` in `Source/options.h`, lowered default resolution to `768x576` (`DEFAULT_WIDTH` / `DEFAULT_HEIGHT`), and enforced strict proportional clamping (`height <= 576`) on `diablo.ini` load (`OptionEntryResolution::LoadFromIni`), `CalculatePreferredWindowSize()` (both integer scaling and standard fit-to-screen paths), `GetPreferredWindowSize()`, `AdjustToScreenGeometry()`, and `CreateBackBuffer()`.
+>      - Fixed `OptionEntryResolution::CheckResolutionsAreInitialized()` so desktop multi-mode monitors always expose clean 4:3 and native-aspect resolutions up to `576p` (`1024x576` / `768x576`, `540p`, `480p`) while filtering out all resolutions above `576p`.
+>   2. **TASK 2 (`A15` — Synchronized Closed Realm Town Weather):**
+>      - Stored server-supplied `terrainInitSeed` in `RealmClient` (`activeGameSeed_` / `GetActiveGameSeed()`) on `OP_GAME_CREATE_RESP` and `OP_GAME_JOIN_RESP` (reset on `Disconnect()`), and exposed shared `sgdwGameLoops` in `Source/multi.h`.
+>      - Updated `Source/engine/render/weather.cpp` and wired `OnWeatherGameTick()` in `GameLogic()` (`Source/diablo.cpp`): when `gbIsClosedRealm` is active, Town weather type (`Rain`, `Snow`, `Blizzard`, `AshStorm`), 180-second deterministic intensity transitions, Rain lightning/thunder scheduling, and ground-effect timing all derive deterministically from `(terrainInitSeed, sgdwGameLoops)` with an isolated cosmetic PRNG (never touching gameplay `GenerateRnd` or local wall-clock/`SDL_GetTicks` dungeon timers). Single Player weather (`!gbIsClosedRealm`) remains 100% untouched.
+>   3. **Version & Static Packaging (`Beta v0.7l`):**
+>      - Bumped `gszProductName` -> `"DX-Eternity Beta v0.7l"`, `gszVersionNumber` -> `"Beta v0.7l"`, and `PROJECT_VERSION` -> `"Beta v0.7l"`.
+>      - Verified `misc/dx-eternity.exe` (7.8M) static linking (`discord_game_sdk.dll`, `SDL2.dll`, and Windows system DLLs only; zero `libwinpthread-1.dll`).
+>
 > **[2026-11-18 19:58 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
 > - **TASK BATCH C-7 (`Beta v0.7k` — Vanguard `HeroClass::Barbarian` Combat & Adrenaline `SpellID::Rage` Rework `B13` + Unique Item Renames `Omen` / `Loxley`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `10d8c875b787299ee07217408bfa748874ba3aa10466aaf0d8bab65ecdf185d7`):**
 >   1. **Vitality to AC (No-Shield Bonus) (`Source/items.cpp` — `CalcPlrItemVals` / `CalcPlrInv`):**

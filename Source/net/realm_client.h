@@ -66,6 +66,7 @@ public:
 	void SetActiveCharId(uint64_t charId) { activeCharId_ = charId; }
 	uint64_t GetActiveCharId() const { return activeCharId_; }
 	uint64_t GetActiveGameId() const { return activeGameId_; }
+	uint32_t GetActiveGameSeed() const { return activeGameSeed_; }
 	void WriteLocalCharacterBackup(const PlayerPack &pack);
 
 	// Game Session & Oracle Operations
@@ -79,6 +80,20 @@ public:
 	bool HandleChestOpen(const Object &chest, bool sendLootMsg, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
 	bool NotifyItemPickup(const Item &item);
 	bool NotifyItemDrop(const Item &item, Point pos);
+	bool RequestShopBuy(
+	    const Item &vendorItem,
+	    Item &outPurchasedItem,
+	    uint64_t &outItemUid,
+	    uint32_t &outGoldCost,
+	    int32_t &outRemainingGold,
+	    uint16_t &outStatus);
+	bool RequestItemRepair(
+	    const Item &damagedItem,
+	    bool isEquippedSlot,
+	    Item &outRepairedItem,
+	    uint32_t &outGoldCost,
+	    int32_t &outRemainingGold,
+	    uint16_t &outStatus);
 
 	bool SendRawRpc(
 	    realm::RealmOpcode reqOpcode,
@@ -130,6 +145,7 @@ private:
 	std::array<realm::HeroSummaryInfo, 64> slotHeroSummaries_ {};
 	uint64_t activeCharId_ = 0;
 	uint64_t activeGameId_ = 0;
+	uint32_t activeGameSeed_ = 0;
 	uint8_t currentServerFloor_ = 0;
 
 	struct GroundItemKey {
@@ -163,5 +179,8 @@ void RunRealmChaosExploitTest(int exploitId);
 
 void ConvertClientPackToRealmPack(const PlayerPack &src, realm::RealmPlayerPack &dst);
 void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack &dst);
+
+uint32_t GetClosedRealmTotalGold(const Player &player);
+bool DeductClosedRealmGold(Player &player, int goldCost);
 
 } // namespace devilution

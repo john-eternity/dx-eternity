@@ -88,10 +88,19 @@ void CalculatePreferredWindowSize(int &width, int &height)
 		std::swap(mode.w, mode.h);
 	}
 
+	if (height > MaxVerticalResolution) {
+		width = (height > 0) ? ((width * MaxVerticalResolution + height / 2) / height) : 768;
+		height = MaxVerticalResolution;
+	}
+
 	if (*sgOptions.Graphics.integerScaling) {
-		int factor = std::min(mode.w / width, mode.h / height);
+		int factor = std::max(1, std::min(mode.w / std::max(1, width), mode.h / std::max(1, height)));
 		width = mode.w / factor;
 		height = mode.h / factor;
+		if (height > MaxVerticalResolution) {
+			width = (width * MaxVerticalResolution + height / 2) / height;
+			height = MaxVerticalResolution;
+		}
 		return;
 	}
 
@@ -99,9 +108,14 @@ void CalculatePreferredWindowSize(int &width, int &height)
 	float hFactor = (float)mode.h / height;
 
 	if (wFactor > hFactor) {
-		width = mode.w * height / mode.h;
+		width = (mode.w * height + mode.h / 2) / mode.h;
 	} else {
-		height = std::min(mode.h * width / mode.w, 600);
+		height = std::min(mode.h * width / mode.w, MaxVerticalResolution);
+	}
+
+	if (height > MaxVerticalResolution) {
+		width = (width * MaxVerticalResolution + height / 2) / height;
+		height = MaxVerticalResolution;
 	}
 }
 
@@ -181,6 +195,12 @@ void CalculateUIRectangle()
 Size GetPreferredWindowSize()
 {
 	Size windowSize = forceResolution.width != 0 ? forceResolution : *sgOptions.Graphics.resolution;
+	if (windowSize.height > MaxVerticalResolution) {
+		windowSize.width = (windowSize.height > 0)
+		    ? ((windowSize.width * MaxVerticalResolution + windowSize.height / 2) / windowSize.height)
+		    : 768;
+		windowSize.height = MaxVerticalResolution;
+	}
 
 #ifndef USE_SDL1
 	if (*sgOptions.Graphics.upscale && *sgOptions.Graphics.fitToScreen) {
@@ -195,6 +215,12 @@ Size GetPreferredWindowSize()
 
 void AdjustToScreenGeometry(Size windowSize)
 {
+	if (windowSize.height > MaxVerticalResolution) {
+		windowSize.width = (windowSize.height > 0)
+		    ? ((windowSize.width * MaxVerticalResolution + windowSize.height / 2) / windowSize.height)
+		    : 768;
+		windowSize.height = MaxVerticalResolution;
+	}
 	gnScreenWidth = windowSize.width;
 	gnScreenHeight = windowSize.height;
 	CalculateUIRectangle();

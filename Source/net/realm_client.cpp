@@ -276,6 +276,10 @@ realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 		return realm::RealmOpcode::OP_ITEM_PICKUP_RESP;
 	case realm::RealmOpcode::OP_ITEM_DROP_REQ:
 		return realm::RealmOpcode::OP_ITEM_DROP_RESP;
+	case realm::RealmOpcode::OP_SHOP_BUY_REQ:
+		return realm::RealmOpcode::OP_SHOP_BUY_RESP;
+	case realm::RealmOpcode::OP_ITEM_REPAIR_REQ:
+		return realm::RealmOpcode::OP_ITEM_REPAIR_RESP;
 	default:
 		return static_cast<realm::RealmOpcode>(static_cast<uint16_t>(reqOpcode) + 1U);
 	}
@@ -474,6 +478,7 @@ void RealmClient::Disconnect()
 	hasResumeToken_ = false;
 	activeCharId_ = 0;
 	activeGameId_ = 0;
+	activeGameSeed_ = 0;
 	currentServerFloor_ = 0;
 	floorItemUids_.clear();
 	nextSeq_ = 1;
@@ -1308,6 +1313,7 @@ bool RealmClient::CreateGame(
 	}
 
 	activeGameId_ = outResp.gameId;
+	activeGameSeed_ = outResp.terrainInitSeed;
 	currentServerFloor_ = 0;
 	floorItemUids_.clear();
 	RealmTraceLog("[2] CreateGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
@@ -1382,6 +1388,7 @@ bool RealmClient::JoinGame(
 	}
 
 	activeGameId_ = outResp.gameId;
+	activeGameSeed_ = outResp.terrainInitSeed;
 	currentServerFloor_ = 0;
 	floorItemUids_.clear();
 	RealmTraceLog("[2] JoinGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
@@ -1582,6 +1589,259 @@ bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 		}
 	}
 	return true;
+}
+
+bool RealmClient::RequestShopBuy(
+    const Item &vendorItem,
+    Item &outPurchasedItem,
+    uint64_t &outItemUid,
+    uint32_t &outGoldCost,
+    int32_t &outRemainingGold,
+    uint16_t &outStatus)
+{
+	outPurchasedItem.clear();
+	outItemUid = 0;
+	outGoldCost = 0;
+	outRemainingGold = 0;
+	outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_MALFORMED_PACKET);
+
+	if (!gbIsClosedRealm || activeGameId_ == 0 || vendorItem.isEmpty())
+		return false;
+
+	std::lock_guard<std::mutex> lock(mutex_);
+	std::string err;
+	if (!EnsureAuthenticatedSession(err))
+		return false;
+
+	ItemPack pk {};
+	PackItem(pk, vendorItem, gbIsHellfire);
+	if (vendorItem.IDidx != IDI_GOLD && vendorItem.IDidx != IDI_EAR && vendorItem._iIvalue > 0) {
+		pk.wValue = SDL_SwapLE16(static_cast<uint16_t>(std::min<int>(vendorItem._iIvalue, 65535)));
+	}
+
+	realm::ShopBuyRequestPayload req {};
+	req.gameId = activeGameId_;
+	CopyItemPackToRealm(pk, req.item);
+	req.reserved = 0;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_SHOP_BUY_REQ, &req, sizeof(req), hdr, payload, err)) {
+		RealmClientLog("WARN", "SHOP", "OP_SHOP_BUY_REQ transport error: %s", err.c_str());
+		return false;
+	}
+
+	const auto rxOp = static_cast<realm::RealmOpcode>(hdr.opcode);
+	if (rxOp == realm::RealmOpcode::OP_ERROR_RESPONSE && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+		realm::ErrorResponsePayload errResp {};
+		std::memcpy(&errResp, payload.data(), sizeof(errResp));
+		outStatus = errResp.statusCode;
+		RealmClientLog("WARN", "SHOP", "OP_SHOP_BUY_REQ rejected (OP_ERROR_RESPONSE status=%u)", static_cast<unsigned>(outStatus));
+		return false;
+	}
+
+	if (rxOp != realm::RealmOpcode::OP_SHOP_BUY_RESP || payload.size() < sizeof(realm::ShopBuyResponsePayload)) {
+		RealmClientLog("WARN", "SHOP", "OP_SHOP_BUY_REQ unexpected response opcode=0x%04X size=%zu", static_cast<unsigned>(hdr.opcode), payload.size());
+		return false;
+	}
+
+	realm::ShopBuyResponsePayload resp {};
+	std::memcpy(&resp, payload.data(), sizeof(resp));
+	outStatus = resp.statusCode;
+	outItemUid = resp.itemUid;
+	outGoldCost = resp.goldCost;
+	outRemainingGold = resp.remainingGold;
+
+	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+		RealmClientLog("INFO", "SHOP", "OP_SHOP_BUY_RESP rejected status=%u (%s)",
+		    static_cast<unsigned>(resp.statusCode),
+		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
+		return false;
+	}
+
+	ItemPack outPk {};
+	CopyRealmToItemPack(resp.item, outPk);
+	Player fallbackPlayer {};
+	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
+	UnPackItem(outPk, refPlayer, outPurchasedItem, (outPk.dwBuff & CF_HELLFIRE) != 0);
+	if (outPurchasedItem.isEmpty()) {
+		outPurchasedItem = vendorItem;
+		outPurchasedItem._iSeed = SDL_SwapLE32(resp.item.iSeed);
+		outPurchasedItem._iCreateInfo = SDL_SwapLE16(resp.item.iCreateInfo);
+	}
+	if ((resp.item.bId & 1U) != 0U || vendorItem._iIdentified) {
+		outPurchasedItem._iIdentified = true;
+	}
+	RecordGroundItemUid(resp.item, resp.itemUid);
+
+	RealmClientLog("INFO", "SHOP", "OP_SHOP_BUY_RESP OK uid=%llu cost=%u remaining=%d idx=%u seed=0x%08X",
+	    static_cast<unsigned long long>(resp.itemUid),
+	    static_cast<unsigned>(resp.goldCost),
+	    static_cast<int>(resp.remainingGold),
+	    static_cast<unsigned>(resp.item.idx),
+	    static_cast<unsigned>(resp.item.iSeed));
+	return true;
+}
+
+bool RealmClient::RequestItemRepair(
+    const Item &damagedItem,
+    bool isEquippedSlot,
+    Item &outRepairedItem,
+    uint32_t &outGoldCost,
+    int32_t &outRemainingGold,
+    uint16_t &outStatus)
+{
+	outRepairedItem.clear();
+	outGoldCost = 0;
+	outRemainingGold = 0;
+	outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_MALFORMED_PACKET);
+
+	if (!gbIsClosedRealm || activeGameId_ == 0 || damagedItem.isEmpty())
+		return false;
+
+	std::lock_guard<std::mutex> lock(mutex_);
+	std::string err;
+	if (!EnsureAuthenticatedSession(err))
+		return false;
+
+	ItemPack pk {};
+	PackItem(pk, damagedItem, gbIsHellfire);
+	if (damagedItem.IDidx != IDI_GOLD && damagedItem.IDidx != IDI_EAR && damagedItem._iIvalue > 0) {
+		pk.wValue = SDL_SwapLE16(static_cast<uint16_t>(std::min<int>(damagedItem._iIvalue, 65535)));
+	}
+
+	realm::ItemRepairRequestPayload req {};
+	req.gameId = activeGameId_;
+	CopyItemPackToRealm(pk, req.item);
+	req.isEquippedSlot = isEquippedSlot ? 1U : 0U;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_ITEM_REPAIR_REQ, &req, sizeof(req), hdr, payload, err)) {
+		RealmClientLog("WARN", "SHOP", "OP_ITEM_REPAIR_REQ transport error: %s", err.c_str());
+		return false;
+	}
+
+	const auto rxOp = static_cast<realm::RealmOpcode>(hdr.opcode);
+	if (rxOp == realm::RealmOpcode::OP_ERROR_RESPONSE && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+		realm::ErrorResponsePayload errResp {};
+		std::memcpy(&errResp, payload.data(), sizeof(errResp));
+		outStatus = errResp.statusCode;
+		RealmClientLog("WARN", "SHOP", "OP_ITEM_REPAIR_REQ rejected (OP_ERROR_RESPONSE status=%u)", static_cast<unsigned>(outStatus));
+		return false;
+	}
+
+	if (rxOp != realm::RealmOpcode::OP_ITEM_REPAIR_RESP || payload.size() < sizeof(realm::ItemRepairResponsePayload)) {
+		RealmClientLog("WARN", "SHOP", "OP_ITEM_REPAIR_REQ unexpected response opcode=0x%04X size=%zu", static_cast<unsigned>(hdr.opcode), payload.size());
+		return false;
+	}
+
+	realm::ItemRepairResponsePayload resp {};
+	std::memcpy(&resp, payload.data(), sizeof(resp));
+	outStatus = resp.statusCode;
+	outGoldCost = resp.goldCost;
+	outRemainingGold = resp.remainingGold;
+
+	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+		RealmClientLog("INFO", "SHOP", "OP_ITEM_REPAIR_RESP rejected status=%u (%s)",
+		    static_cast<unsigned>(resp.statusCode),
+		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
+		return false;
+	}
+
+	ItemPack outPk {};
+	CopyRealmToItemPack(resp.repairedItem, outPk);
+	Player fallbackPlayer {};
+	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
+	UnPackItem(outPk, refPlayer, outRepairedItem, (outPk.dwBuff & CF_HELLFIRE) != 0);
+	if (outRepairedItem.isEmpty()) {
+		outRepairedItem = damagedItem;
+		outRepairedItem._iDurability = outRepairedItem._iMaxDur;
+	}
+
+	RealmClientLog("INFO", "SHOP", "OP_ITEM_REPAIR_RESP OK cost=%u mult=%u remaining=%d dur=%d/%d",
+	    static_cast<unsigned>(resp.goldCost),
+	    static_cast<unsigned>(resp.repairMultiplierPermille),
+	    static_cast<int>(resp.remainingGold),
+	    outRepairedItem._iDurability,
+	    outRepairedItem._iMaxDur);
+	return true;
+}
+
+uint32_t GetClosedRealmTotalGold(const Player &player)
+{
+	const uint32_t invGold = player._pGold > 0 ? static_cast<uint32_t>(player._pGold) : 0U;
+	return invGold + GetPhysicalStashGoldTotal();
+}
+
+bool DeductClosedRealmGold(Player &player, int goldCost)
+{
+	if (goldCost <= 0)
+		return false;
+
+	int remaining = goldCost;
+
+	auto takeFromInv = [&](bool skipMaxPiles) {
+		for (int i = 0; i < player._pNumInv && remaining > 0; i++) {
+			Item &item = player.InvList[i];
+			if (item._itype != ItemType::Gold || (skipMaxPiles && item._ivalue == MaxGold))
+				continue;
+
+			if (remaining < item._ivalue) {
+				item._ivalue -= remaining;
+				SetPlrHandGoldCurs(item);
+				remaining = 0;
+				break;
+			}
+
+			remaining -= item._ivalue;
+			player.RemoveInvItem(i);
+			i = -1;
+		}
+	};
+
+	takeFromInv(true);
+	if (remaining > 0)
+		takeFromInv(false);
+
+	player._pGold = CalculateGold(player);
+
+	bool spentFromStash = false;
+	if (remaining > 0) {
+		Stash.SetPage(0);
+		auto takeFromStash = [&](bool skipMaxPiles) {
+			for (int i = 0; i < static_cast<int>(Stash.stashList.size()) && remaining > 0; ++i) {
+				Item &stack = Stash.stashList[i];
+				if (stack.isEmpty() || stack._itype != ItemType::Gold)
+					continue;
+				if (skipMaxPiles && stack._ivalue == MaxGold)
+					continue;
+
+				spentFromStash = true;
+				if (remaining < stack._ivalue) {
+					stack._ivalue -= remaining;
+					SetPlrHandGoldCurs(stack);
+					Stash.dirty = true;
+					remaining = 0;
+					break;
+				}
+
+				remaining -= stack._ivalue;
+				Stash.RemoveStashItem(static_cast<StashStruct::StashCell>(i));
+				--i;
+			}
+		};
+
+		takeFromStash(true);
+		if (remaining > 0)
+			takeFromStash(false);
+
+		Stash.gold = 0;
+		if (spentFromStash)
+			Stash.dirty = true;
+	}
+
+	return spentFromStash;
 }
 
 void RealmClient::SetSlotCharId(uint32_t saveNum, uint64_t charId)

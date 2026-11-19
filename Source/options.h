@@ -19,6 +19,8 @@
 
 namespace devilution {
 
+constexpr int MaxVerticalResolution = 576;
+
 enum class StartUpGameMode : uint8_t {
 	/** @brief If hellfire is present, asks the user what game they want to start. */
 	Ask = 0,

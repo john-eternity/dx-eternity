@@ -39,12 +39,11 @@
 namespace devilution {
 
 #ifndef DEFAULT_WIDTH
-#define DEFAULT_WIDTH 800
+#define DEFAULT_WIDTH 768
 #endif
 #ifndef DEFAULT_HEIGHT
-#define DEFAULT_HEIGHT 600
+#define DEFAULT_HEIGHT 576
 #endif
-constexpr int MaxVerticalResolution = 600;
 #ifndef DEFAULT_AUDIO_SAMPLE_RATE
 #define DEFAULT_AUDIO_SAMPLE_RATE 48000
 #endif
@@ -827,7 +826,9 @@ void OptionEntryResolution::LoadFromIni(string_view category)
 	int width = GetIniInt(category.data(), "Width", DEFAULT_WIDTH);
 	int height = GetIniInt(category.data(), "Height", DEFAULT_HEIGHT);
 	if (height > MaxVerticalResolution) {
-		width = (height > 0) ? (width * MaxVerticalResolution / height) : DEFAULT_WIDTH;
+		width = (height > 0) ? ((width * MaxVerticalResolution + height / 2) / height) : DEFAULT_WIDTH;
+		if (width < 640)
+			width = DEFAULT_WIDTH;
 		height = MaxVerticalResolution;
 	}
 	size = { width, height };
@@ -885,17 +886,28 @@ void OptionEntryResolution::CheckResolutionsAreInitialized() const
 	supportsAnyResolution = *sgOptions.Graphics.upscale;
 #endif
 
-	if (supportsAnyResolution && sizes.size() == 1) {
-		// Attempt to provide sensible options for 4:3 and the native aspect ratio (capped at 600p)
-		const int width = sizes[0].width;
-		const int height = sizes[0].height;
-		const int commonHeights[] = { 480, 540, 600 };
+	if (supportsAnyResolution && !sizes.empty()) {
+		// Provide clean 4:3 and native-aspect options up to MaxVerticalResolution (576p)
+		int desktopWidth = sizes[0].width;
+		int desktopHeight = sizes[0].height;
+#ifndef USE_SDL1
+		SDL_DisplayMode desktopMode;
+		if (SDL_GetDesktopDisplayMode(0, &desktopMode) == 0 && desktopMode.w > 0 && desktopMode.h > 0) {
+			desktopWidth = desktopMode.w;
+			desktopHeight = desktopMode.h;
+			if (desktopWidth < desktopHeight) {
+				std::swap(desktopWidth, desktopHeight);
+			}
+		}
+#endif
+		const int commonHeights[] = { 480, 540, MaxVerticalResolution };
 		for (int commonHeight : commonHeights) {
-			if (commonHeight > height || commonHeight > MaxVerticalResolution)
+			if (commonHeight > desktopHeight || commonHeight > MaxVerticalResolution)
 				break;
 			sizes.emplace_back(Size { commonHeight * 4 / 3, commonHeight });
-			if (commonHeight * width % height == 0)
-				sizes.emplace_back(Size { commonHeight * width / height, commonHeight });
+			const int nativeWidth = (commonHeight * desktopWidth + desktopHeight / 2) / desktopHeight;
+			if (nativeWidth >= 640)
+				sizes.emplace_back(Size { nativeWidth, commonHeight });
 		}
 	}
 	// Ensures that the ini specified resolution is present in resolution list even if it doesn't match a monitor resolution (for example if played in window mode)
@@ -907,7 +919,7 @@ void OptionEntryResolution::CheckResolutionsAreInitialized() const
 	if (supportsAnyResolution)
 		sizes.emplace_back(Size { 640, 480 });
 
-	// Competitive Balance Cap: filter out any resolution with vertical height > 600p
+	// Competitive Balance Cap: filter out any resolution with vertical height > 576p
 	sizes.erase(std::remove_if(sizes.begin(), sizes.end(),
 	                [](const Size &s) { return s.height > MaxVerticalResolution; }),
 	    sizes.end());
@@ -918,12 +930,15 @@ void OptionEntryResolution::CheckResolutionsAreInitialized() const
 		if (SDL_GetDesktopDisplayMode(0, &mode) != 0) {
 			ErrSdl();
 		}
+		if (mode.w < mode.h) {
+			std::swap(mode.w, mode.h);
+		}
 		for (auto &size : sizes) {
 			// Ensure that the ini specified resolution remains present in the resolution list
 			if (size.height == this->size.height)
 				size.width = this->size.width;
 			else
-				size.width = size.height * mode.w / mode.h;
+				size.width = (size.height * mode.w + mode.h / 2) / mode.h;
 		}
 	}
 #endif

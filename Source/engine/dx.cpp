@@ -122,6 +122,11 @@ void dx_cleanup()
 
 void CreateBackBuffer()
 {
+	if (gnScreenHeight > MaxVerticalResolution) {
+		gnScreenWidth = static_cast<Uint16>((static_cast<int>(gnScreenWidth) * MaxVerticalResolution + gnScreenHeight / 2) / gnScreenHeight);
+		gnScreenHeight = static_cast<Uint16>(MaxVerticalResolution);
+	}
+
 	if (CanRenderDirectlyToOutputSurface()) {
 		Log("{}", "Will render directly to the SDL output surface");
 		PalSurface = GetOutputSurface();

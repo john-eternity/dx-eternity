@@ -33,6 +33,12 @@ void OnWeatherNewGame();
 void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType);
 
 /**
+ * @brief Advances deterministic Closed Realm Town weather transitions and lightning
+ * scheduling once per GameLogic() tick (20Hz) using the server-supplied session seed.
+ */
+void OnWeatherGameTick();
+
+/**
  * @brief Updates the weather simulation (raindrops, precipitation/steam fog banks,
  * wet ground shimmer, puddle splashes, lightning flashes, delayed thunder claps,
  * and ambient rain audio loops) once per rendered frame in Town.
