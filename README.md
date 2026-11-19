@@ -93,7 +93,7 @@ Reworked from the cut *Hellfire* Barbarian using recolored Rogue assets:
 ---
 
 ### Hell Difficulty Endgame Drops
-Diablo on Hell/Torment difficulties drops these three new uniques (to be balanced):
+Diablo on Hell/Torment difficulties drops these new uniques (to be balanced):
 
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
