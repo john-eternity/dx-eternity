@@ -59,9 +59,8 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 ---
 
 ### The Vanguard Class
-Reworked from the cut *Hellfire* Barbarian using recolored Rogue assets:
+The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
-- Can wield two-handed weapons in one hand alongside a shield.
 - Without a shield: gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons.
 - Gains passive +1 AC per level, +1% all res every 4 levels, and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`).
 - Active Skill - **Adrenaline** (replaces Rage, details below).
