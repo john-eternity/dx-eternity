@@ -83,7 +83,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 ---
 
 ### The Vanguard Class
-The Vanguard is an implementation of the cut *Hellfire* Barbarian, using recolored Rogue assets while retaining the Barbarian's mechanics:
+Reworked from the cut *Hellfire* Barbarian using recolored Rogue assets:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
 - Can wield two-handed weapons in one hand alongside a shield.
 - Without a shield: gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons.
