@@ -53,6 +53,16 @@ character vault and real-time anti-cheat auditor.
 - **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items.
 ---
 
+### The Vanguard Class
+Reworked from the cut *Hellfire* Barbarian using recolored Rogue assets:
+- High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
+- Can wield two-handed weapons in one hand alongside a shield.
+- Without a shield: gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons.
+- Gains passive +1 AC per level, +1% all res every 4 levels, and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`).
+- Active Skill - **Adrenaline** (replaces Rage, details below).
+
+---
+
 ### Reworked Class Skills (WiP)
 Active cooldown skills with radial HUD timers. **Power and cooldown scale exponentially** with level, starting on a 10-minute cooldown and ramping past level 34 into endgame (20–25s cooldown at level 50):
 | Class | Skill | Duration / CD | Effects |
@@ -77,16 +87,6 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 ### Modern Audio (via OpenAL + EFX)
 - Custom reverberation for every dungeon.
 - Surround sound with support for multichannel speakers and headphones (HRTF).
-
----
-
-### The Vanguard Class
-Reworked from the cut *Hellfire* Barbarian using recolored Rogue assets:
-- High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
-- Can wield two-handed weapons in one hand alongside a shield.
-- Without a shield: gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons.
-- Gains passive +1 AC per level, +1% all res every 4 levels, and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`).
-- Active Skill - **Adrenaline** (replaces Rage, details above).
 
 ---
 
