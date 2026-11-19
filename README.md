@@ -49,7 +49,13 @@ character vault and real-time anti-cheat auditor.
 
 ---
 
-### Reworked Class Skills
+
+### Torment Difficulty & Superior Items
+- **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
+- **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items.
+---
+
+### Reworked Class Skills (WiP)
 Active cooldown skills with radial HUD timers (to be balanced):
 
 | Class | Skill | Duration / CD | Effects |
@@ -87,7 +93,7 @@ The Vanguard is an implementation of the cut *Hellfire* Barbarian, using recolor
 ---
 
 ### Hell Difficulty Endgame Drops
-Diablo on Hell difficulty drops these three new uniques (to be balanced):
+Diablo on Hell/Torment difficulties drops these three new uniques (to be balanced):
 
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
@@ -95,10 +101,6 @@ Diablo on Hell difficulty drops these three new uniques (to be balanced):
 | **Omen** | War Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`, $\color{yellow}\text{10\\% chance on strike to unleash an apocalypse}$ |
 | **Loxley** | Long War Bow | `Knocks Target Back`, `+40 to Dexterity`, `+30 to Maximum Damage`, `Steals 5% Mana (works on ranged hits)`, `-40% Light Radius`, `-50 to Maximum Life`, $\color{yellow}\text{15\\% chance to release an acid pool on hit}$ |
 ---
-
-### Torment Difficulty & Superior Items
-- **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
-- **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items.
 
 
 ## Other Gameplay & Polish Changes
