@@ -45,6 +45,13 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 
 ---
 
+### Seamless Hive & Crypt
+*Hellfire's* dungeons are built straight into the labirynth:
+- **The Hive:** Accessible via stairway down on **Caves Level 12**.
+- **The Crypt:** Accessible via stairway up on **Hell Level 14**.
+- Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells.
+- Pure vanilla Diablo I drop and affix tables in both dungenos.
+---
 
 ### Torment Difficulty & Superior Items
 - **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
@@ -71,14 +78,6 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 | **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Unarmed/staff dodge, faster attack & walk speed, life & mana leech |
 | **Vanguard** | **Adrenaline** *(Rage)* | 12s / 20s | `+1.5×Lvl` STR & VIT, `+1×Lvl` DEX, hit-recovery immunity |
 
----
-
-### Seamless Hive & Crypt
-*Hellfire's* dungeons are built straight into the labirynth:
-- **The Hive:** Accessible via stairway down on **Caves Level 12**.
-- **The Crypt:** Accessible via stairway up on **Hell Level 14**.
-- Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells.
-- Pure vanilla Diablo I drop and affix tables in both dungenos.
 ---
 
 
