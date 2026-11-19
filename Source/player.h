@@ -377,6 +377,8 @@ struct Player {
 	uint8_t pDiabloKillLevel;
 	uint16_t wReflections;
 	ItemSpecialEffectHf pDamAcFlags;
+	uint16_t adrenalineActiveTicks = 0;
+	uint16_t adrenalineCooldownTicks = 0;
 
 	void CalcScrolls();
 
@@ -509,8 +511,17 @@ struct Player {
 	int GetMeleeToHit() const
 	{
 		int hper = _pLevel + _pDexterity / 2 + _pIBonusToHit + BaseHitChance;
-		if (_pClass == HeroClass::Warrior)
+		if (_pClass == HeroClass::Warrior) {
 			hper += 20;
+		} else if (_pClass == HeroClass::Barbarian) {
+			const bool hasShield = (!InvBody[INVLOC_HAND_LEFT].isEmpty() && InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield)
+			    || (!InvBody[INVLOC_HAND_RIGHT].isEmpty() && InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield);
+			const bool hasTwoHandWeapon = (!InvBody[INVLOC_HAND_LEFT].isEmpty() && InvBody[INVLOC_HAND_LEFT]._iLoc == ILOC_TWOHAND && InvBody[INVLOC_HAND_LEFT]._itype != ItemType::Bow)
+			    || (!InvBody[INVLOC_HAND_RIGHT].isEmpty() && InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND && InvBody[INVLOC_HAND_RIGHT]._itype != ItemType::Bow);
+			if (!hasShield && hasTwoHandWeapon) {
+				hper += _pStrength / 5;
+			}
+		}
 		return hper;
 	}
 

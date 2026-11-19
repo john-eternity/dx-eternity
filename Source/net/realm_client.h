@@ -91,6 +91,13 @@ public:
 private:
 	bool OpenAndAttestSocket(std::string &outError);
 	bool EnsureAuthenticatedSession(std::string &outError);
+	bool ReceivePacket(
+	    realm::RealmPacketHeader &outHdr,
+	    std::vector<uint8_t> &outPayload,
+	    std::string &outError);
+	void HandleAsyncNotification(
+	    realm::RealmOpcode rxOpcode,
+	    const std::vector<uint8_t> &payload);
 	bool SendAndReceive(
 	    realm::RealmOpcode opcode,
 	    const void *reqPayload,
@@ -147,6 +154,8 @@ RealmClient &GetRealmClient();
 
 void RealmClientLog(const char *severity, const char *category, const char *fmt, ...);
 void RealmTraceLog(const char *fmt, ...);
+const char *GetLastRealmTraceStep() noexcept;
+void InstallDxEternityCrashHandler();
 
 #ifdef REALM_CHAOS_TEST
 void RunRealmChaosExploitTest(int exploitId);

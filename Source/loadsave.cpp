@@ -582,6 +582,9 @@ void LoadPlayer(LoadHelper &file, Player &player)
 	sgGameInitInfo.nDifficulty = static_cast<_difficulty>(file.NextLE<uint32_t>());
 	player.pDamAcFlags = static_cast<ItemSpecialEffectHf>(file.NextLE<uint32_t>());
 	file.Skip(20); // Available bytes
+	player.adrenalineActiveTicks = 0;
+	player.adrenalineCooldownTicks = 0;
+	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	CalcPlrInv(player, false);
 
 	player.executedSpell = player.queuedSpell; // Ensures backwards compatibility
@@ -2364,8 +2367,14 @@ void RemoveEmptyInventory(Player &player)
 {
 	for (int i = InventoryGridCells; i > 0; i--) {
 		int8_t idx = player.InvGrid[i - 1];
-		if (idx > 0 && player.InvList[idx - 1].isEmpty()) {
-			player.RemoveInvItem(idx - 1);
+		if (idx > 0) {
+			if (idx > player._pNumInv || idx > InventoryGridCells) {
+				player.InvGrid[i - 1] = 0;
+			} else if (player.InvList[idx - 1].isEmpty()) {
+				player.RemoveInvItem(idx - 1);
+			}
+		} else if (idx < 0 && (-idx > player._pNumInv || -idx > InventoryGridCells)) {
+			player.InvGrid[i - 1] = 0;
 		}
 	}
 }

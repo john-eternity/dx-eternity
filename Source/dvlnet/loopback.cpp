@@ -14,13 +14,13 @@ namespace net {
 int loopback::create(std::string /*addrstr*/)
 {
 	IsLoopback = !gbIsClosedRealm;
-	return gbIsClosedRealm ? MyPlayerId : plr_single;
+	return plr_single;
 }
 
 int loopback::join(std::string /*addrstr*/)
 {
 	IsLoopback = !gbIsClosedRealm;
-	return gbIsClosedRealm ? MyPlayerId : plr_single;
+	return plr_single;
 }
 
 bool loopback::SNetReceiveMessage(uint8_t *sender, void **data, uint32_t *size)
@@ -29,7 +29,7 @@ bool loopback::SNetReceiveMessage(uint8_t *sender, void **data, uint32_t *size)
 		return false;
 	message_last = message_queue.front();
 	message_queue.pop();
-	*sender = gbIsClosedRealm ? static_cast<uint8_t>(MyPlayerId) : plr_single;
+	*sender = plr_single;
 	*size = message_last.size();
 	*data = message_last.data();
 	return true;
@@ -37,7 +37,7 @@ bool loopback::SNetReceiveMessage(uint8_t *sender, void **data, uint32_t *size)
 
 bool loopback::SNetSendMessage(int dest, void *data, unsigned int size)
 {
-	if (dest == plr_single || dest == MyPlayerId || dest == SNPLAYER_ALL) {
+	if (dest == plr_single || dest == static_cast<int>(MyPlayerId) || dest == SNPLAYER_ALL) {
 		auto *rawMessage = reinterpret_cast<unsigned char *>(data);
 		buffer_t message(rawMessage, rawMessage + size);
 		message_queue.push(message);
@@ -45,11 +45,13 @@ bool loopback::SNetSendMessage(int dest, void *data, unsigned int size)
 	return true;
 }
 
-bool loopback::SNetReceiveTurns(char **data, size_t *size, uint32_t * /*status*/)
+bool loopback::SNetReceiveTurns(char **data, size_t *size, uint32_t *status)
 {
 	for (size_t i = 0; i < Players.size(); ++i) {
 		size[i] = 0;
 		data[i] = nullptr;
+		if (status != nullptr)
+			status[i] = (i == plr_single) ? (PS_CONNECTED | PS_ACTIVE) : 0;
 	}
 	return true;
 }

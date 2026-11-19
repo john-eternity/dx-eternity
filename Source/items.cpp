@@ -2691,17 +2691,6 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 		}
 	}
 
-	if (HasAnyOf(player._pSpellFlags, SpellFlag::RageActive)) {
-		sadd += 2 * player._pLevel;
-		dadd += player._pLevel + player._pLevel / 2;
-		vadd += 2 * player._pLevel;
-	}
-	if (HasAnyOf(player._pSpellFlags, SpellFlag::RageCooldown)) {
-		sadd -= 2 * player._pLevel;
-		dadd -= player._pLevel + player._pLevel / 2;
-		vadd -= 2 * player._pLevel;
-	}
-
 	player._pIMinDam = mind;
 	player._pIMaxDam = maxd;
 	player._pIAC = tac;
@@ -2725,6 +2714,12 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	player._pMagic = std::max(0, madd + player._pBaseMag);
 	player._pDexterity = std::max(0, dadd + player._pBaseDex);
 	player._pVitality = std::max(0, vadd + player._pBaseVit);
+
+	if (player.adrenalineActiveTicks > 0) {
+		player._pStrength += (player._pLevel * 3) / 2;
+		player._pVitality += (player._pLevel * 3) / 2;
+		player._pDexterity += player._pLevel;
+	}
 
 	if (player._pClass == HeroClass::Rogue) {
 		player._pDamageMod = player._pLevel * (player._pStrength + player._pDexterity) / 200;
@@ -2752,13 +2747,19 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 			player._pDamageMod = player._pLevel * player._pStrength / 100;
 		}
 
-		if (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield) {
-			if (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield)
+		const bool hasShield = (!player.InvBody[INVLOC_HAND_LEFT].isEmpty() && player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield)
+		    || (!player.InvBody[INVLOC_HAND_RIGHT].isEmpty() && player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield);
+
+		if (hasShield) {
+			if (!player.InvBody[INVLOC_HAND_LEFT].isEmpty() && player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield)
 				player._pIAC -= player.InvBody[INVLOC_HAND_LEFT]._iAC / 2;
-			else if (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield)
+			else if (!player.InvBody[INVLOC_HAND_RIGHT].isEmpty() && player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield)
 				player._pIAC -= player.InvBody[INVLOC_HAND_RIGHT]._iAC / 2;
-		} else if (IsNoneOf(player.InvBody[INVLOC_HAND_LEFT]._itype, ItemType::Staff, ItemType::Bow) && IsNoneOf(player.InvBody[INVLOC_HAND_RIGHT]._itype, ItemType::Staff, ItemType::Bow)) {
-			player._pDamageMod += player._pLevel * player._pVitality / 100;
+		} else {
+			if (IsNoneOf(player.InvBody[INVLOC_HAND_LEFT]._itype, ItemType::Staff, ItemType::Bow) && IsNoneOf(player.InvBody[INVLOC_HAND_RIGHT]._itype, ItemType::Staff, ItemType::Bow)) {
+				player._pDamageMod += player._pLevel * player._pVitality / 100;
+			}
+			player._pIAC += player._pVitality / 2;
 		}
 		player._pIAC += player._pLevel / 4;
 	} else {
@@ -2776,12 +2777,6 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 		mr += player._pLevel;
 		fr += player._pLevel;
 		lr += player._pLevel;
-	}
-
-	if (HasAnyOf(player._pSpellFlags, SpellFlag::RageCooldown)) {
-		mr -= player._pLevel;
-		fr -= player._pLevel;
-		lr -= player._pLevel;
 	}
 
 	if (HasAnyOf(iflgs, ItemSpecialEffect::ZeroResistance)) {

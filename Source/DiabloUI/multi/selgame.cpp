@@ -798,7 +798,9 @@ void selgame_Password_Select(int /*value*/)
 			m_game_data->bRunInTown = 1;
 			m_game_data->bTheoQuest = 1;
 			m_game_data->bCowQuest = 1;
-			if (SNetJoinGame(selgame_Ip, gamePassword, gdwPlayerId)) {
+			GameData joinInitInfo = *m_game_data;
+			joinInitInfo.swapLE();
+			if (SNetCreateGame(selgame_Ip, gamePassword, reinterpret_cast<char *>(&joinInitInfo), sizeof(joinInitInfo), gdwPlayerId)) {
 				UiInitList_clear();
 				selgame_endMenu = true;
 			} else {
@@ -844,7 +846,7 @@ void selgame_Password_Select(int /*value*/)
 		m_game_data->nDifficulty = nDifficulty;
 		m_game_data->nTickRate = (createResp.tickRate >= realm::MinClosedRealmTickRate && createResp.tickRate <= realm::MaxClosedRealmTickRate)
 		    ? createResp.tickRate
-		    : nTickRate;
+		    : ((nTickRate >= realm::MinClosedRealmTickRate && nTickRate <= realm::MaxClosedRealmTickRate) ? nTickRate : realm::DefaultClosedRealmTickRate);
 		m_game_data->bRunInTown = *sgOptions.Gameplay.runInTown ? 1 : 0;
 		m_game_data->bTheoQuest = *sgOptions.Gameplay.theoQuest ? 1 : 0;
 		m_game_data->bCowQuest = *sgOptions.Gameplay.cowQuest ? 1 : 0;

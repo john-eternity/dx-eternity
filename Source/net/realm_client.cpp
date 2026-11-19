@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -49,6 +50,8 @@ namespace devilution {
 bool gbIsClosedRealm = false;
 
 namespace {
+
+char gLastRealmTraceStep[512] = "Startup";
 
 // Matches Server/net/packet_codec.cpp GetDefaultHandshakeKey()
 constexpr std::array<uint8_t, 32> DefaultHandshakeKey = {
@@ -217,7 +220,9 @@ void UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallba
 	pk.dwBuff = gitem.dwBuff;
 
 	Item tempItem {};
-	UnPackItem(pk, MyPlayer != nullptr ? *MyPlayer : Players[0], tempItem, (gitem.dwBuff & CF_HELLFIRE) != 0);
+	Player fallbackPlayer {};
+	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
+	UnPackItem(pk, refPlayer, tempItem, (gitem.dwBuff & CF_HELLFIRE) != 0);
 	Point pos { gitem.x, gitem.y };
 	if (!InDungeonBounds(pos))
 		pos = fallbackPos;
@@ -338,10 +343,20 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 	dst.destParam1 = src.destParam1;
 	dst.destParam2 = src.destParam2;
 	dst.plrlevel = src.plrlevel < NUMLEVELS ? src.plrlevel : 0;
-	dst.px = src.px;
-	dst.py = src.py;
-	dst.targx = src.targx;
-	dst.targy = src.targy;
+	if (InDungeonBounds({ src.px, src.py })) {
+		dst.px = src.px;
+		dst.py = src.py;
+	} else {
+		dst.px = 75;
+		dst.py = 68;
+	}
+	if (InDungeonBounds({ src.targx, src.targy })) {
+		dst.targx = src.targx;
+		dst.targy = src.targy;
+	} else {
+		dst.targx = dst.px;
+		dst.targy = dst.py;
+	}
 	std::memcpy(dst.pName, src.pName, sizeof(dst.pName));
 	dst.pName[sizeof(dst.pName) - 1] = '\0';
 	dst.pClass = (src.pClass <= static_cast<uint8_t>(HeroClass::Barbarian))
@@ -363,21 +378,36 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 	dst.pMemSpells = src.pMemSpells;
 	for (int i = 0; i < 7; ++i) {
 		CopyRealmToItemPack(src.InvBody[i], dst.InvBody[i]);
-		// Gold (idx == 0) can never be equipped in InvBody; 0-initialized struct slots must be marked empty (0xFFFF)
-		if (dst.InvBody[i].idx == 0 || dst.InvBody[i].idx == 0xFFFF)
+		// Gold (idx == 0) or out-of-range item index can never be equipped in InvBody; mark empty (0xFFFF)
+		if (dst.InvBody[i].idx == 0 || dst.InvBody[i].idx > IDI_LAST)
 			dst.InvBody[i].idx = 0xFFFF;
 	}
 	dst._pNumInv = std::clamp<int8_t>(src._pNumInv, 0, 40);
 	for (int i = 0; i < 40; ++i) {
 		CopyRealmToItemPack(src.InvList[i], dst.InvList[i]);
-		if (i >= dst._pNumInv || (dst.InvList[i].idx == 0 && dst.InvList[i].wValue == 0 && dst.InvList[i].iSeed == 0))
+		if (i >= dst._pNumInv
+		    || dst.InvList[i].idx > IDI_LAST
+		    || (dst.InvList[i].idx == 0 && dst.InvList[i].wValue == 0 && dst.InvList[i].bDur == 0 && dst.InvList[i].iSeed == 0)) {
 			dst.InvList[i].idx = 0xFFFF;
+		} else if (dst.InvList[i].idx == IDI_GOLD) {
+			dst.InvList[i].wValue = std::clamp<uint16_t>(dst.InvList[i].wValue, 1, 5000);
+			dst.InvList[i].bDur = std::clamp<uint8_t>(dst.InvList[i].bDur, 1, 250);
+			if (dst.InvList[i].bMDur < dst.InvList[i].bDur)
+				dst.InvList[i].bMDur = dst.InvList[i].bDur;
+		}
 	}
 	std::memcpy(dst.InvGrid, src.InvGrid, 40);
+	for (int c = 0; c < 40; ++c) {
+		const int v = dst.InvGrid[c];
+		const int absIdx = std::abs(v);
+		if (absIdx > dst._pNumInv || (absIdx > 0 && dst.InvList[absIdx - 1].idx == 0xFFFF)) {
+			dst.InvGrid[c] = 0;
+		}
+	}
 	for (int i = 0; i < 8; ++i) {
 		CopyRealmToItemPack(src.SpdList[i], dst.SpdList[i]);
-		// Belt slots can never hold Gold (idx == 0); 0-initialized belt slots must be marked empty (0xFFFF)
-		if (dst.SpdList[i].idx == 0 || dst.SpdList[i].idx == 0xFFFF)
+		// Belt slots can never hold Gold (idx == 0) or invalid item indices; mark empty (0xFFFF)
+		if (dst.SpdList[i].idx == 0 || dst.SpdList[i].idx > IDI_LAST)
 			dst.SpdList[i].idx = 0xFFFF;
 	}
 	dst.pTownWarps = src.pTownWarps;
@@ -634,6 +664,58 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	return true;
 }
 
+bool RealmClient::ReceivePacket(
+    realm::RealmPacketHeader &outHdr,
+    std::vector<uint8_t> &outPayload,
+    std::string &outError)
+{
+	if (!RecvAllBytes(sock_, reinterpret_cast<uint8_t *>(&outHdr), sizeof(outHdr))) {
+		outError = "Connection closed by Realm server.";
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
+		return false;
+	}
+
+	if (outHdr.magic != realm::ProtocolMagic || outHdr.version != realm::ProtocolVersion || outHdr.payloadLength > realm::MaxPayloadSize) {
+		outError = "Malformed packet header received from Realm server.";
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
+		return false;
+	}
+
+	outPayload.clear();
+	outPayload.resize(outHdr.payloadLength);
+	if (outHdr.payloadLength > 0 && !RecvAllBytes(sock_, outPayload.data(), outHdr.payloadLength)) {
+		outError = "Connection lost while reading Realm payload.";
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
+		return false;
+	}
+
+	uint8_t expectedMac[realm::PacketMacSize] {};
+	ComputePacketMac(outHdr, outPayload.data(), outPayload.size(), trafficKey_, expectedMac);
+	if (sodium_memcmp(expectedMac, outHdr.mac, realm::PacketMacSize) != 0) {
+		outError = "Realm packet MAC verification failed.";
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
+		return false;
+	}
+
+	return true;
+}
+
+void RealmClient::HandleAsyncNotification(
+    realm::RealmOpcode rxOpcode,
+    const std::vector<uint8_t> &payload)
+{
+	RealmTraceLog("[ASYNC_NOTIFY] Absorbed async opcode=0x%04X (len=%zu)",
+	    static_cast<unsigned>(rxOpcode), payload.size());
+}
+
 bool RealmClient::SendAndReceive(
     realm::RealmOpcode opcode,
     const void *reqPayload,
@@ -663,41 +745,9 @@ bool RealmClient::SendAndReceive(
 	}
 
 	const realm::RealmOpcode expectedRespOpcode = GetExpectedResponseOpcode(opcode);
-	for (int recvAttempt = 0; recvAttempt < 64; ++recvAttempt) {
-		if (!RecvAllBytes(sock_, reinterpret_cast<uint8_t *>(&outHdr), sizeof(outHdr))) {
-			outError = "Connection closed by Realm server.";
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
+	for (int recvAttempt = 0; recvAttempt < 128; ++recvAttempt) {
+		if (!ReceivePacket(outHdr, outPayload, outError))
 			return false;
-		}
-
-		if (outHdr.magic != realm::ProtocolMagic || outHdr.version != realm::ProtocolVersion || outHdr.payloadLength > realm::MaxPayloadSize) {
-			outError = "Malformed packet header received from Realm server.";
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
-			return false;
-		}
-
-		outPayload.resize(outHdr.payloadLength);
-		if (outHdr.payloadLength > 0 && !RecvAllBytes(sock_, outPayload.data(), outHdr.payloadLength)) {
-			outError = "Connection lost while reading Realm payload.";
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
-			return false;
-		}
-
-		uint8_t expectedMac[realm::PacketMacSize] {};
-		ComputePacketMac(outHdr, outPayload.data(), outPayload.size(), trafficKey_, expectedMac);
-		if (sodium_memcmp(expectedMac, outHdr.mac, realm::PacketMacSize) != 0) {
-			outError = "Realm packet MAC verification failed.";
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
-			return false;
-		}
 
 		const auto rxOpcode = static_cast<realm::RealmOpcode>(outHdr.opcode);
 		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE
@@ -711,12 +761,10 @@ bool RealmClient::SendAndReceive(
 			return false;
 		}
 
-		// Skip asynchronous server push notifications (e.g., OP_GAME_RELAY_PEERS_NOTIFY 0x032A, OP_CHAT_MSG_NOTIFY 0x0403)
-		// or any out-of-band packet whose opcode does not match expectedRespOpcode
+		// Absorb asynchronous server push notifications (e.g., OP_GAME_RELAY_PEERS_NOTIFY 0x032A,
+		// OP_CHAT_MSG_NOTIFY 0x0403, OP_CHAT_CHANNEL_ROSTER_NOTIFY 0x0407) without overflowing or desyncing.
 		if (rxOpcode != expectedRespOpcode) {
-			RealmTraceLog("[ASYNC_NOTIFY] Drained async opcode=0x%04X (len=%u) while waiting for resp=0x%04X (req=0x%04X)",
-			    static_cast<unsigned>(outHdr.opcode), static_cast<unsigned>(outHdr.payloadLength),
-			    static_cast<unsigned>(expectedRespOpcode), static_cast<unsigned>(opcode));
+			HandleAsyncNotification(rxOpcode, outPayload);
 			continue;
 		}
 
@@ -1047,7 +1095,9 @@ bool RealmClient::LoadStashFromRealm()
 		ItemPack pk {};
 		CopyRealmToItemPack(wireItem, pk);
 		Item decoded {};
-		UnPackItem(pk, MyPlayer != nullptr ? *MyPlayer : Players[0], decoded, (pk.dwBuff & CF_HELLFIRE) != 0);
+		Player fallbackPlayer {};
+		const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
+		UnPackItem(pk, refPlayer, decoded, (pk.dwBuff & CF_HELLFIRE) != 0);
 		if (decoded.isEmpty())
 			continue;
 
@@ -1640,6 +1690,101 @@ bool RealmClient::SendRawRpc(
 	return true;
 }
 
+const char *GetLastRealmTraceStep() noexcept
+{
+	return gLastRealmTraceStep;
+}
+
+#ifdef _WIN32
+namespace {
+
+LONG WINAPI DxEternityUnhandledExceptionFilter(EXCEPTION_POINTERS *exInfo)
+{
+	const DWORD exCode = (exInfo != nullptr && exInfo->ExceptionRecord != nullptr)
+	    ? exInfo->ExceptionRecord->ExceptionCode
+	    : 0;
+	const uintptr_t exAddr = (exInfo != nullptr && exInfo->ExceptionRecord != nullptr)
+	    ? reinterpret_cast<uintptr_t>(exInfo->ExceptionRecord->ExceptionAddress)
+	    : 0;
+	const uintptr_t modBase = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+	const uintptr_t faultOffset = (exAddr >= modBase) ? (exAddr - modBase) : exAddr;
+
+	uint64_t rRip = 0, rRsp = 0, rRbp = 0, rRax = 0, rRbx = 0, rRcx = 0, rRdx = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+	if (exInfo != nullptr && exInfo->ContextRecord != nullptr) {
+		rRip = exInfo->ContextRecord->Rip;
+		rRsp = exInfo->ContextRecord->Rsp;
+		rRbp = exInfo->ContextRecord->Rbp;
+		rRax = exInfo->ContextRecord->Rax;
+		rRbx = exInfo->ContextRecord->Rbx;
+		rRcx = exInfo->ContextRecord->Rcx;
+		rRdx = exInfo->ContextRecord->Rdx;
+	}
+#endif
+
+	char report[1536] {};
+	std::snprintf(report, sizeof(report),
+	    "=== DX:Eternity Crash Report ===\n"
+	    "ExceptionCode:    0x%08lX\n"
+	    "ExceptionAddress: 0x%016llX\n"
+	    "ModuleBase:       0x%016llX\n"
+	    "FaultOffset:      0x%016llX\n"
+	    "RIP=0x%016llX RSP=0x%016llX RBP=0x%016llX\n"
+	    "RAX=0x%016llX RBX=0x%016llX RCX=0x%016llX RDX=0x%016llX\n"
+	    "LastTraceStep:    %s\n",
+	    static_cast<unsigned long>(exCode),
+	    static_cast<unsigned long long>(exAddr),
+	    static_cast<unsigned long long>(modBase),
+	    static_cast<unsigned long long>(faultOffset),
+	    static_cast<unsigned long long>(rRip),
+	    static_cast<unsigned long long>(rRsp),
+	    static_cast<unsigned long long>(rRbp),
+	    static_cast<unsigned long long>(rRax),
+	    static_cast<unsigned long long>(rRbx),
+	    static_cast<unsigned long long>(rRcx),
+	    static_cast<unsigned long long>(rRdx),
+	    GetLastRealmTraceStep());
+
+	const std::string crashPaths[3] = {
+		paths::PrefPath().empty() ? std::string() : (paths::PrefPath() + "dxe_crash.log"),
+		paths::BasePath().empty() ? std::string() : (paths::BasePath() + "dxe_crash.log"),
+		std::string("dxe_crash.log"),
+	};
+	for (const std::string &p : crashPaths) {
+		if (p.empty())
+			continue;
+		std::FILE *fp = std::fopen(p.c_str(), "a");
+		if (fp != nullptr) {
+			std::fputs(report, fp);
+			std::fflush(fp);
+			std::fclose(fp);
+		}
+	}
+
+	char msgBoxBuf[768] {};
+	std::snprintf(msgBoxBuf, sizeof(msgBoxBuf),
+	    "DevilutionX: Eternity encountered an unexpected crash.\n\n"
+	    "Exception: 0x%08lX at offset 0x%llX\n"
+	    "Last Step: %s\n\n"
+	    "Crash details were written to dxe_crash.log.",
+	    static_cast<unsigned long>(exCode),
+	    static_cast<unsigned long long>(faultOffset),
+	    GetLastRealmTraceStep());
+	MessageBoxA(nullptr, msgBoxBuf, "DevilutionX: Eternity Crash", MB_OK | MB_ICONERROR);
+
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
+} // namespace
+#endif
+
+void InstallDxEternityCrashHandler()
+{
+#ifdef _WIN32
+	SetUnhandledExceptionFilter(DxEternityUnhandledExceptionFilter);
+#endif
+}
+
 void RealmTraceLog(const char *fmt, ...)
 {
 	char msgBuf[1024] {};
@@ -1647,6 +1792,8 @@ void RealmTraceLog(const char *fmt, ...)
 	va_start(args, fmt);
 	std::vsnprintf(msgBuf, sizeof(msgBuf), fmt, args);
 	va_end(args);
+
+	std::snprintf(gLastRealmTraceStep, sizeof(gLastRealmTraceStep), "%s", msgBuf);
 
 	const std::time_t nowSec = std::time(nullptr);
 	std::tm tmBuf {};

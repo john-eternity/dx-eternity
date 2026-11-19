@@ -1162,18 +1162,12 @@ void InitMissiles()
 		}
 	}
 
-	if (HasAnyOf(myPlayer._pSpellFlags, SpellFlag::RageActive | SpellFlag::RageCooldown)) {
-		myPlayer._pSpellFlags &= ~SpellFlag::RageActive;
-		myPlayer._pSpellFlags &= ~SpellFlag::RageCooldown;
-		for (auto &missile : Missiles) {
-			if (missile._mitype == MissileID::Rage) {
-				if (missile.sourcePlayer() == MyPlayer) {
-					int missingHP = myPlayer._pMaxHP - myPlayer._pHitPoints;
-					CalcPlrItemVals(myPlayer, true);
-					ApplyPlrDamage(DamageType::Physical, myPlayer, 0, 1, missingHP + missile.var2);
-				}
-			}
-		}
+	const bool hadAdrenaline = myPlayer.adrenalineActiveTicks > 0 || HasAnyOf(myPlayer._pSpellFlags, SpellFlag::RageActive | SpellFlag::RageCooldown);
+	myPlayer.adrenalineActiveTicks = 0;
+	myPlayer.adrenalineCooldownTicks = 0;
+	myPlayer._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
+	if (hadAdrenaline) {
+		CalcPlrInv(myPlayer, false);
 	}
 
 	Missiles.clear();
@@ -2525,19 +2519,15 @@ void AddRage(Missile &missile, AddMissileParameter &parameter)
 {
 	Player &player = Players[missile._misource];
 
-	if (HasAnyOf(player._pSpellFlags, SpellFlag::RageActive | SpellFlag::RageCooldown) || player._pHitPoints <= player._pLevel << 6) {
-		missile._miDelFlag = true;
+	missile._miDelFlag = true;
+	if (player.adrenalineActiveTicks > 0 || player.adrenalineCooldownTicks > 0) {
 		parameter.spellFizzled = true;
 		return;
 	}
 
-	int tmp = 3 * player._pLevel;
-	tmp <<= 7;
-	player._pSpellFlags |= SpellFlag::RageActive;
-	missile.var2 = tmp;
-	int lvl = player._pLevel * 2;
-	missile._mirange = lvl + 10 * missile._mispllvl + 245;
-	CalcPlrItemVals(player, true);
+	player.adrenalineActiveTicks = 240;
+	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
+	CalcPlrInv(player, false);
 	RedrawEverything();
 	player.Say(HeroSpeech::Aaaaargh);
 }
@@ -3881,31 +3871,7 @@ void ProcessFlameWaveControl(Missile &missile)
 
 void ProcessRage(Missile &missile)
 {
-	missile._mirange--;
-
-	if (missile._mirange != 0) {
-		return;
-	}
-
-	Player &player = Players[missile._misource];
-
-	int hpdif = player._pMaxHP - player._pHitPoints;
-
-	if (HasAnyOf(player._pSpellFlags, SpellFlag::RageActive)) {
-		player._pSpellFlags &= ~SpellFlag::RageActive;
-		player._pSpellFlags |= SpellFlag::RageCooldown;
-		int lvl = player._pLevel * 2;
-		missile._mirange = lvl + 10 * missile._mispllvl + 245;
-	} else {
-		player._pSpellFlags &= ~SpellFlag::RageCooldown;
-		missile._miDelFlag = true;
-		hpdif += missile.var2;
-	}
-
-	CalcPlrItemVals(player, true);
-	ApplyPlrDamage(DamageType::Physical, player, 0, 1, hpdif);
-	RedrawEverything();
-	player.Say(HeroSpeech::HeavyBreathing);
+	missile._miDelFlag = true;
 }
 
 void ProcessInferno(Missile &missile)

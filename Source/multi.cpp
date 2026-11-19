@@ -804,7 +804,7 @@ bool NetInit(bool bSinglePlayer)
 		gbSelectProvider = false;
 	}
 	SetRndSeed(sgGameInitInfo.dwSeed);
-	gnTickDelay = 1000 / sgGameInitInfo.nTickRate;
+	gnTickDelay = 1000 / (sgGameInitInfo.nTickRate > 0 ? sgGameInitInfo.nTickRate : 20);
 
 	for (int i = 0; i < NUMLEVELS; i++) {
 		glSeedTbl[i] = AdvanceRndSeed();

@@ -1,3 +1,35 @@
+> **[2026-11-18 19:58 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-7 (`Beta v0.7k` — Vanguard `HeroClass::Barbarian` Combat & Adrenaline `SpellID::Rage` Rework `B13` + Unique Item Renames `Omen` / `Loxley`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `10d8c875b787299ee07217408bfa748874ba3aa10466aaf0d8bab65ecdf185d7`):**
+>   1. **Vitality to AC (No-Shield Bonus) (`Source/items.cpp` — `CalcPlrItemVals` / `CalcPlrInv`):**
+>      - Checks `player.InvBody[INVLOC_HAND_LEFT]` and `INVLOC_HAND_RIGHT` for `ItemType::Shield`; when `HeroClass::Barbarian && !hasShield`, adds `player._pVitality / 2` to `player._pIAC` AFTER `_pVitality` is computed (including gear and active Adrenaline bonuses).
+>   2. **Dynamic Hit Recovery Threshold / Poise (`Source/player.cpp` — `StartPlrHit`):**
+>      - While `player.adrenalineActiveTicks > 0`, Vanguard skips hit recovery completely (stun immune).
+>      - Otherwise, replaces the standard hit-recovery threshold with `poiseThreshold = (player._pLevel + ((player._pStrength + player._pVitality) / 8)) << 6` (matching fixed-point `<< 6` damage scaling).
+>   3. **Strength to To-Hit for Two-Handed Weapons Without Shield (`Source/player.h` — `Player::GetMeleeToHit`):**
+>      - When `HeroClass::Barbarian && !hasShield` with a non-bow `ILOC_TWOHAND` weapon equipped, adds `_pStrength / 5` to `GetMeleeToHit()` (`50 + _pDexterity / 2 + _pStrength / 5 + _pLevel + _pIBonusToHit`), applying consistently to both melee hit rolls (`PlrHitMonst`/`PlrHitPlr`) and the Character Sheet UI To-Hit display (`charpanel.cpp`).
+>   4. **Adrenaline (`SpellID::Rage`) Rework (`Source/player.h`, `Source/player.cpp`, `Source/spells.cpp`, `Source/items.cpp`, `Source/missiles.cpp`, `Source/loadsave.cpp`):**
+>      - Added two transient runtime fields on `Player` (`uint16_t adrenalineActiveTicks = 0`, `uint16_t adrenalineCooldownTicks = 0`), leaving `PkPlayerStruct` and `RealmPlayerPack` binary layouts 100% untouched. Reset to `0` on game load, level init, and death.
+>      - Blocks casting `SpellID::Rage` via `CheckSpell`/`CastSpell` while active or on cooldown; on cast sets `adrenalineActiveTicks = 240` (12s at 20Hz) and calls `CalcPlrInv(player, false)`.
+>      - Ticks down in `ProcessPlayers()`: upon hitting `0`, starts `adrenalineCooldownTicks = 400` (20s post-expiration cooldown) and recalculates derived stats via `CalcPlrInv(player, false)`.
+>      - Applies Adrenaline bonuses strictly as derived stats inside `CalcPlrItemVals`/`CalcPlrInv` (`_pStrength += (_pLevel * 3) / 2`, `_pVitality += (_pLevel * 3) / 2`, `_pDexterity += _pLevel`) without mutating `_pBaseStr`/`_pBaseVit`/`_pBaseDex`, and removes all post-Rage negative stat/resistance/HP penalties.
+>   5. **Unique Item Renames & Version Bump (`Source/itemdat.cpp`, `Source/diablo.cpp`, `Source/CMakeLists.txt`):**
+>      - Renamed `"Apostate's Crook"` -> `"Omen"` and `"Loxley's Bend"` -> `"Loxley"`.
+>      - Bumped version strings to `"DX-Eternity Beta v0.7k"` / `"Beta v0.7k"` and verified static linking (only `SDL2.dll`, `discord_game_sdk.dll`, and Windows system DLLs dynamically linked).
+>
+> **[2026-11-18 19:25 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **TASK BATCH C-6 (`Beta v0.7j` — Revert Vanguard to 100% Original Rogue Skin `D1` + Closed Realm Game-Entry Crash Fix `BUG-CR-02` + Windows Crash Handler `dxe_crash.log`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `9b5c7405bd4e21c902df40d5d1ef52af36741e12beea0fd9686240763f3c3b72`):**
+>   1. **TASK 1 (`D1` Revert — Moved to Post-Realm Queue):**
+>      - Removed the post-decode `ClxSpriteSheet` head-region hair remapping pass in `LoadPlrGFX()` (`Source/player.cpp`) and cleaned up unused Vanguard `.TRN` helper functions in `Source/engine/trn.cpp` while keeping `HeroClass::Barbarian` returning `std::nullopt` in `GetClassTRN()`.
+>      - Female Vanguard uses 100% unmodified default Rogue sprites and palette across Default/Light, Mail, and Heavy Plate.
+>   2. **TASK 2 (`BUG-CR-02` — Closed Realm Game-Entry Crash Vectors Fixed; `CR-SYNC-3` 0x0312 Preserved):**
+>      - **Dynamic Payload Receive & Async Push Draining (`Source/net/realm_client.h`, `Source/net/realm_client.cpp`):** Replaced fixed-size receive assumptions with dynamic `std::vector<uint8_t>` allocation in `RealmClient::ReceivePacket()` (validating header size + BLAKE2b MAC) and added `RealmClient::HandleAsyncNotification()` inside a 128-packet drain loop in `SendAndReceive()` so large async server notifications (`OP_CHAT_CHANNEL_ROSTER_NOTIFY 0x0407`, `OP_CHAT_MSG_NOTIFY 0x0403`, `OP_GAME_RELAY_PEERS_NOTIFY 0x032A`) never corrupt or desync `LoadHero`/`LoadStash` responses.
+>      - **Local Loopback Provider & JoinGame Initialization (`Source/dvlnet/loopback.cpp`, `Source/DiabloUI/multi/selgame.cpp`, `Source/multi.cpp`):** Fixed `loopback` `create`/`join` to always return `plr_single` (`0`), `SNetReceiveMessage` to set `*sender = plr_single`, and `SNetReceiveTurns` to initialize `status[i]` cleanly (`PS_CONNECTED | PS_ACTIVE` for `plr_single`, `0` otherwise); aligned Closed Realm JoinGame with CreateGame via `SNetCreateGame(...)` and guarded `nTickRate` against divide-by-zero (`gnTickDelay`).
+>      - **PlayerPack / Inventory / Empty-Vector Sanitization (`Source/net/realm_client.cpp`, `Source/pack.cpp`, `Source/loadsave.cpp`, `Source/pfile.cpp`):** Clamped `position`, `plrlevel`, `_pNumInv`, gold `wValue`/`bDur`, and `InvBody`/`SpdList`/`InvGrid` slots during `ConvertRealmPackToClientPack()`, `UnPackPlayer()`, and `RemoveEmptyInventory()`, and added `Players.empty()` guards in `UnpackDropAndSpawnFloorItem()`, `LoadStashFromRealm()`, and `pfile_ui_save_create()`.
+>      - **Windows Unhandled Exception Handler (`Source/net/realm_client.cpp`, `Source/diablo.cpp`):** Installed `InstallDxEternityCrashHandler()` at `DiabloMain()` entry (`SetUnhandledExceptionFilter`) writing `ExceptionCode`, `ExceptionAddress`, `ModuleBase`, `FaultOffset`, registers, and `GetLastRealmTraceStep()` to `dxe_crash.log` and displaying a `MessageBoxA`.
+>   3. **Version & Static Build (`Source/diablo.cpp`, `Source/CMakeLists.txt`):**
+>      - Updated all version strings (including `SetApplicationVersions()`) to `"DX-Eternity Beta v0.7j"` / `"Beta v0.7j"`.
+>      - Verified `misc/dx-eternity.exe` statically links GCC/libstdc++/winpthread/OpenAL/libsodium/fmt/png/zlib (only `SDL2.dll`, `discord_game_sdk.dll`, and Windows system DLLs dynamically linked).
+>
 > **[2026-11-18 05:28 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
 > - **TASK BATCH C-5 (`Beta v0.7i` — Female Vanguard Blonde Hair on Light/No Armor ONLY via `.CL2` / `ClxSprite` Head-Region Decoupling `D1` + Closed Realm Dungeon Container Drops `CR-SYNC-3`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `a0fdffe03e541a3ac30ce3e3b4915770dbb705c8c0bb12790f6674b19ec6059c`):**
 >   1. **TASK 1 (`D1`): Female Vanguard Blonde Hair on Light/No Armor (`rl*`) ONLY via In-Memory `.CL2` / `ClxSprite` Head-Region Decoupling (`Source/player.cpp`, `Source/engine/trn.cpp`):**

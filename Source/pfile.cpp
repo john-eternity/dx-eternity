@@ -799,6 +799,8 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 		GetRealmClient().SetSlotCharId(saveNum, summary.charId);
 		CopyUtf8(hero_names[saveNum], summary.name, sizeof(hero_names[saveNum]));
 
+		if (Players.empty())
+			Players.resize(1);
 		Player &player = Players[0];
 		// If the server returned a minimally-initialized RealmPlayerPack without starting gear, initialize via CreatePlayer
 		const bool hasNoEquippedWeapon = (pkplr.InvBody[INVLOC_HAND_LEFT].idx == 0xFFFF && pkplr.InvBody[INVLOC_HAND_RIGHT].idx == 0xFFFF);

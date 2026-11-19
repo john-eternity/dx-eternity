@@ -6,6 +6,7 @@
 #include "pack.h"
 
 #include <cstdint>
+#include <cstdlib>
 
 #include "engine/random.hpp"
 #include "init.h"
@@ -349,6 +350,8 @@ void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bo
 void UnPackPlayer(const PlayerPack &packed, Player &player)
 {
 	Point position { packed.px, packed.py };
+	if (!InDungeonBounds(position))
+		position = { 75, 68 };
 
 	player = {};
 	player._pLevel = clamp<int8_t>(packed.pLevel, 1, MaxCharacterLevel);
@@ -359,7 +362,7 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 	player._pHitPoints = player._pHPBase;
 	player.position.tile = position;
 	player.position.future = position;
-	player.setLevel(clamp<int8_t>(packed.plrlevel, 0, NUMLEVELS));
+	player.setLevel(clamp<int8_t>(packed.plrlevel, 0, NUMLEVELS - 1));
 
 	player._pClass = static_cast<HeroClass>(clamp<uint8_t>(packed.pClass, 0, enum_size<HeroClass>::value - 1));
 
@@ -401,12 +404,15 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 	for (int i = 0; i < NUM_INVLOC; i++)
 		UnPackItem(packed.InvBody[i], player, player.InvBody[i], isHellfire);
 
-	player._pNumInv = packed._pNumInv;
+	player._pNumInv = clamp<int8_t>(packed._pNumInv, 0, InventoryGridCells);
 	for (int i = 0; i < player._pNumInv; i++)
 		UnPackItem(packed.InvList[i], player, player.InvList[i], isHellfire);
 
-	for (int i = 0; i < InventoryGridCells; i++)
-		player.InvGrid[i] = packed.InvGrid[i];
+	for (int i = 0; i < InventoryGridCells; i++) {
+		int8_t cell = packed.InvGrid[i];
+		int absIdx = std::abs(static_cast<int>(cell));
+		player.InvGrid[i] = (absIdx <= player._pNumInv && absIdx <= InventoryGridCells) ? cell : 0;
+	}
 
 	VerifyGoldSeeds(player);
 
