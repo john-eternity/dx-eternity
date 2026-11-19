@@ -49,8 +49,8 @@ character vault and real-time anti-cheat auditor.
 
 ---
 
-### Reworked Class Skills (to be balanced)
-Active cooldown skills with radial HUD timers:
+### Reworked Class Skills
+Active cooldown skills with radial HUD timers (to be balanced):
 
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
