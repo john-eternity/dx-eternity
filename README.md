@@ -56,8 +56,7 @@ character vault and real-time anti-cheat auditor.
 ---
 
 ### Reworked Class Skills (WiP)
-Active cooldown skills with radial HUD timers (to be balanced):
-
+Active cooldown skills with radial HUD timers. Power and cooldown scale exponentially with level—starting modest on a 10-minute cooldown and ramping sharply past level 34 into endgame strength (20–25s cooldown at level 50):
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
 | **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +40% AC, +25% All Res (85% cap), -30% damage taken, reflects `2×Lvl` melee damage |
