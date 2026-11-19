@@ -99,7 +99,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 ---
 
 
-## Other Gameplay & Polish Changes
+## Other Changes
 
 - Restores randomized walking sound effects originally commented out in the 1996 Blizzard North source code.
 - Silences the repetitive Defiler monologue pop-ups upon entering the Hive.
