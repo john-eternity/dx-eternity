@@ -74,7 +74,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 ---
 
 
-### 3D Spatial Audio, EFX Dungeon Reverb & Headphone mode
+### Surround Audio, EFX Dungeon Reverb & Headphone mode
 - Custom reverberation for every dungeon.
 - Surround sound with full support for multichannel speakers and headphones (HRTF).
 
