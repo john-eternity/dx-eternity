@@ -90,7 +90,7 @@ Reworked from the cut *Hellfire* Barbarian using recolored Rogue assets:
 
 ---
 
-### Hell Difficulty Endgame Drops
+### Hell Difficulty Endgame Drop (WiP)
 Diablo on Hell/Torment difficulties drops these new uniques (to be balanced):
 
 | Item | Base | Stats & Mechanics |
