@@ -62,7 +62,7 @@ Reworked from the cut *Hellfire* Barbarian using recolored Rogue assets:
 ---
 
 ### Reworked Class Skills (WiP)
-Active cooldown skills with radial HUD timers. **Power and cooldown scale exponentially** with level, starting on a 10-minute cooldown and ramping past level 34 into endgame (20–25s cooldown at level 50):
+Active cooldown skills with radial HUD timers. **Power and cooldown scale exponentially** with level, starting on a 10-minute cooldown and ramping past level 34 into endgame (20–25s cooldown at level 50, starting once the effect ends):
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
 | **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +40% AC, +25% All Res (85% cap), -30% damage taken, reflects `2×Lvl` melee damage |
