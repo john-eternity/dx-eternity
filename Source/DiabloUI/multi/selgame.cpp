@@ -1,6 +1,10 @@
 #include "DiabloUI/multi/selgame.h"
 
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <cstdint>
+#include <random>
 
 #include <fmt/format.h>
 
@@ -349,6 +353,50 @@ bool IsValidRealmLobbyGameName(const char *name)
 	return true;
 }
 
+constexpr std::array<const char *, 16> DefaultRealmGameAdjectives = {
+	"Abyssal", "Baleful", "Crimson", "Dark",
+	"Demonic", "Dire", "Eldritch", "Endless",
+	"Eternal", "Fell", "Grim", "Hellish",
+	"Infernal", "Primeval", "Unending", "Unholy",
+};
+
+constexpr std::array<const char *, 16> DefaultRealmGameNouns = {
+	"Agony", "Blight", "Carnage", "Chaos",
+	"Despair", "Destruction", "Doom", "Dread",
+	"Fury", "Madness", "Malice", "Oblivion",
+	"Ruin", "Terror", "Torment", "Wrath",
+};
+
+bool EqualsCaseInsensitiveAscii(const std::string &lhs, const std::string &rhs)
+{
+	if (lhs.size() != rhs.size())
+		return false;
+	for (std::size_t i = 0; i < lhs.size(); ++i) {
+		if (std::tolower(static_cast<unsigned char>(lhs[i])) != std::tolower(static_cast<unsigned char>(rhs[i])))
+			return false;
+	}
+	return true;
+}
+
+std::string GenerateDefaultRealmGameName()
+{
+	static std::mt19937 rng(std::random_device {}() ^ static_cast<uint32_t>(SDL_GetPerformanceCounter()));
+	std::uniform_int_distribution<std::size_t> adjDist(0, DefaultRealmGameAdjectives.size() - 1);
+	std::uniform_int_distribution<std::size_t> nounDist(0, DefaultRealmGameNouns.size() - 1);
+	std::uniform_int_distribution<int> numDist(1, 99);
+
+	std::string candidate;
+	for (int attempt = 0; attempt < 16; ++attempt) {
+		candidate = fmt::format("{} {} {}", DefaultRealmGameAdjectives[adjDist(rng)], DefaultRealmGameNouns[nounDist(rng)], numDist(rng));
+		const bool exists = std::any_of(Gamelist.begin(), Gamelist.end(), [&](const GameInfo &entry) {
+			return EqualsCaseInsensitiveAscii(entry.name, candidate);
+		});
+		if (!exists)
+			break;
+	}
+	return candidate;
+}
+
 void selgame_RealmGameName_Init();
 void selgame_RealmGameName_Select(int value);
 void selgame_RealmGameName_Esc();
@@ -659,7 +707,7 @@ void selgame_Speed_Select(int value)
 	nTickRate = vecSelGameDlgItems[value]->m_value;
 
 	if (provider == SELCONN_REALM) {
-		selgame_Ip[0] = '\0';
+		CopyUtf8(selgame_Ip, GenerateDefaultRealmGameName(), sizeof(selgame_Ip));
 		selgame_RealmGameName_Init();
 		return;
 	}

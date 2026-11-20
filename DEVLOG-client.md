@@ -1,3 +1,10 @@
+> **[2026-11-20 15:17 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **Auto-Generated Default Closed Realm Game Name (`Beta v0.7u`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `41acfae41af4b7bb306b8b4dfd8e5f063b93945e6d4a2cfc3c19a4497163850f`):**
+>   1. **Default Closed Realm Game Name Generator (`Source/DiabloUI/multi/selgame.cpp`):**
+>      - Added `GenerateDefaultRealmGameName()` in the anonymous namespace using two `constexpr std::array<const char *, 16>` gothic word pools (`"<Adjective> <Noun> <Number>"`, `1..99`, lengths `11..23 <= 28`), seeded once via `std::mt19937` (`std::random_device{}() ^ static_cast<uint32_t>(SDL_GetPerformanceCounter())`, never touching `GenerateRnd()`), with up to 16 retries on case-insensitive collision against active `Gamelist` entries.
+>      - Pre-filled `selgame_Ip` in `selgame_Speed_Select()` before `selgame_RealmGameName_Init()` without regenerating inside `selgame_RealmGameName_Init()` so canceling back from the password prompt preserves edits; zero changes to `realm_client.cpp` or `realm_protocol.hpp`.
+>   2. **Static Packaging Verified:** Linked statically (`SDL2.dll`, `discord_game_sdk.dll`, and Windows system DLLs only; zero `libwinpthread-1.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `OpenAL32.dll`, or `SDL2_image.dll`).
+>
 > **[2026-11-20 08:35 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
 > - **TASK BATCH B14 (`Beta v0.7u` — New Hell/Torment Diablo Unique Great Axe `Worldbreaker` `UITEM_WORLDBREAKER = 113` + `Kadi's Fury` `25-50` Unresistable Lightning) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `6594c17089ff4a3be62f90fedc921859c15cf33b3d9f21dec1aae49be5f7135b`):**
 >   1. **Worldbreaker (`UITEM_WORLDBREAKER = 113`, `UITYPE_GREATAXE`):**
