@@ -586,7 +586,7 @@ bool DamageWeapon(Player &player, unsigned damageFrequency)
 	return false;
 }
 
-bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false)
+bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, bool isCleaveHit = false)
 {
 	int hper = 0;
 
@@ -752,12 +752,59 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false)
 	} else {
 		if (monster.mode != MonsterMode::Petrified && HasAnyOf(player._pIFlags, ItemSpecialEffect::Knockback))
 			M_GetKnockback(monster);
-		M_StartHit(monster, player, dam);
+		M_StartHit(monster, player, dam, !isCleaveHit);
 	}
 	if (currlevel != 0 && player.apocProcCooldown == 0 && HasUniqueEquipped(player, UITEM_APOSTATESCROOK)) {
-		if (GenerateRnd(100) < 10) {
+		if (GenerateRnd(100) < 10 && TriggerOmenApocalypse(static_cast<int>(player.getId()), monster.position.tile)) {
 			player.apocProcCooldown = 30;
-			TriggerOmenApocalypse(static_cast<int>(player.getId()), monster.position.tile);
+		}
+	}
+	if (!isCleaveHit && HasUniqueEquipped(player, UITEM_WORLDBREAKER)) {
+		const ptrdiff_t primaryMonsterId = &monster - Monsters;
+		int cleavedIds[8] = {};
+		int cleavedCount = 0;
+
+		for (int dy = -1; dy <= 1; dy++) {
+			for (int dx = -1; dx <= 1; dx++) {
+				if (dx == 0 && dy == 0) {
+					continue;
+				}
+				const Point adjPos = player.position.tile + Displacement { dx, dy };
+				if (!InDungeonBounds(adjPos)) {
+					continue;
+				}
+				const int mid = dMonster[adjPos.x][adjPos.y];
+				if (mid <= 0) {
+					continue;
+				}
+				const int adjId = mid - 1;
+				if (adjId == primaryMonsterId || adjId < 0 || static_cast<size_t>(adjId) >= std::size(Monsters)) {
+					continue;
+				}
+				bool alreadyHit = false;
+				for (int i = 0; i < cleavedCount; i++) {
+					if (cleavedIds[i] == adjId) {
+						alreadyHit = true;
+						break;
+					}
+				}
+				if (alreadyHit) {
+					continue;
+				}
+				Monster &adjMonster = Monsters[adjId];
+				if (CanTalkToMonst(adjMonster) || adjMonster.isPlayerMinion() || !adjMonster.isPossibleToHit()) {
+					continue;
+				}
+				if (cleavedCount < static_cast<int>(std::size(cleavedIds))) {
+					cleavedIds[cleavedCount++] = adjId;
+				}
+				PlrHitMonst(player, adjMonster, false, true);
+			}
+		}
+
+		if (currlevel != 0 && player.stoneNovaCooldown == 0 && GenerateRnd(100) < 10) {
+			player.stoneNovaCooldown = 60;
+			TriggerWorldbreakerStoneNova(static_cast<int>(player.getId()));
 		}
 	}
 	return true;
@@ -877,18 +924,19 @@ bool DoAttack(Player &player)
 				didhit = PlrHitObj(player, *object);
 			}
 		}
-		if ((player._pClass == HeroClass::Monk
-		        && (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Staff || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Staff))
-		    || (player._pClass == HeroClass::Bard
-		        && player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Sword && player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Sword)
-		    || (player._pClass == HeroClass::Barbarian
-		        && (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Axe || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Axe
-		            || (((player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Mace && player.InvBody[INVLOC_HAND_LEFT]._iLoc == ILOC_TWOHAND)
-		                    || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Mace && player.InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND)
-		                    || (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Sword && player.InvBody[INVLOC_HAND_LEFT]._iLoc == ILOC_TWOHAND)
-		                    || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Sword && player.InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND))
-		                && !((player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_LEFT]._iStatFlag)
-		                    || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_RIGHT]._iStatFlag)))))) {
+		if (!(didhit && HasUniqueEquipped(player, UITEM_WORLDBREAKER))
+		    && ((player._pClass == HeroClass::Monk
+		            && (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Staff || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Staff))
+		        || (player._pClass == HeroClass::Bard
+		            && player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Sword && player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Sword)
+		        || (player._pClass == HeroClass::Barbarian
+		            && (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Axe || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Axe
+		                || (((player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Mace && player.InvBody[INVLOC_HAND_LEFT]._iLoc == ILOC_TWOHAND)
+		                        || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Mace && player.InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND)
+		                        || (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Sword && player.InvBody[INVLOC_HAND_LEFT]._iLoc == ILOC_TWOHAND)
+		                        || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Sword && player.InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND))
+		                    && !((player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_LEFT]._iStatFlag)
+		                        || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_RIGHT]._iStatFlag))))))) {
 			// playing as a class/weapon with cleave
 			position = player.position.tile + Right(player._pdir);
 			monster = FindMonsterAtPosition(position);
@@ -2537,6 +2585,7 @@ void InitPlayer(Player &player, bool firstTime)
 	player.adrenalineCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
+	player.stoneNovaCooldown = 0;
 	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	if (hadAdrenaline) {
 		CalcPlrInv(player, false);
@@ -2785,6 +2834,7 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 	player.adrenalineCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
+	player.stoneNovaCooldown = 0;
 	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	if (hadAdrenaline) {
 		CalcPlrInv(player, false);
@@ -3111,6 +3161,9 @@ void ProcessPlayers()
 			}
 			if (player.apocProcCooldown > 0) {
 				player.apocProcCooldown--;
+			}
+			if (player.stoneNovaCooldown > 0) {
+				player.stoneNovaCooldown--;
 			}
 
 			if (!PlrDeathModeOK(player) && (player._pHitPoints >> 6) <= 0) {
@@ -3586,23 +3639,34 @@ void PlayDungMsgs()
 	}
 }
 
-bool HasUniqueEquipped(const Player &player, _unique_items uid)
+bool HasUniqueItem(const Item &item, _unique_items uid)
 {
-	const Item &item = player.InvBody[INVLOC_HAND_LEFT];
 	if (item.isEmpty() || item._iMagical != ITEM_QUALITY_UNIQUE || !item._iStatFlag) {
 		return false;
 	}
-	if (item._iUid == uid || item._iSeed == uid) {
+	if (item._iUid == uid || item._iSeed == static_cast<uint32_t>(uid)) {
 		return true;
 	}
 	const std::string_view name(item._iIName);
+	if (uid == UITEM_KADISFURY) {
+		return name == "Kadi's Fury";
+	}
 	if (uid == UITEM_APOSTATESCROOK) {
 		return name == "Omen" || name == "Apostate's Crook";
 	}
 	if (uid == UITEM_LOXLEYSBEND) {
 		return name == "Loxley" || name == "Loxley's Bend";
 	}
+	if (uid == UITEM_WORLDBREAKER) {
+		return name == "Worldbreaker";
+	}
 	return false;
+}
+
+bool HasUniqueEquipped(const Player &player, _unique_items uid)
+{
+	return HasUniqueItem(player.InvBody[INVLOC_HAND_LEFT], uid)
+	    || HasUniqueItem(player.InvBody[INVLOC_HAND_RIGHT], uid);
 }
 
 #ifdef BUILD_TESTING

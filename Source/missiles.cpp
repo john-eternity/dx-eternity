@@ -204,13 +204,14 @@ int ProjectileTrapDamage(Missile &missile)
 bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, MissileID t, DamageType damageType, bool shift)
 {
 	auto &monster = Monsters[monsterId];
+	Player &player = Players[pnum];
+	const bool ignoreLightningRes = (t == MissileID::WeaponExplosion && damageType == DamageType::Lightning && HasUniqueEquipped(player, UITEM_KADISFURY));
 
-	if (!monster.isPossibleToHit() || monster.isImmune(t, damageType))
+	if (!monster.isPossibleToHit() || (!ignoreLightningRes && monster.isImmune(t, damageType)))
 		return false;
 
 	int hit = GenerateRnd(100);
 	int hper = 0;
-	Player &player = Players[pnum];
 	const MissileData &missileData = GetMissileData(t);
 	if (missileData.isArrow()) {
 		hper = player.GetRangedPiercingToHit();
@@ -251,7 +252,7 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 		if (monster.data().monsterClass == MonsterClass::Demon && HasAnyOf(player._pIFlags, ItemSpecialEffect::TripleDemonDamage))
 			dam *= 3;
 	}
-	bool resist = monster.isResistant(t, damageType);
+	bool resist = !ignoreLightningRes && monster.isResistant(t, damageType);
 	if (!shift)
 		dam <<= 6;
 	if (resist)
@@ -307,9 +308,8 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 			}
 		}
 		if (t != MissileID::ApocalypseBoom && t != MissileID::AcidPuddle && player.apocProcCooldown == 0 && HasUniqueEquipped(player, UITEM_APOSTATESCROOK)) {
-			if (GenerateRnd(100) < 10) {
+			if (GenerateRnd(100) < 10 && TriggerOmenApocalypse(pnum, monster.position.tile)) {
 				player.apocProcCooldown = 30;
-				TriggerOmenApocalypse(pnum, monster.position.tile);
 			}
 		}
 	}
@@ -1183,6 +1183,7 @@ void InitMissiles()
 	for (auto &player : Players) {
 		player.acidPoolProcCooldown = 0;
 		player.apocProcCooldown = 0;
+		player.stoneNovaCooldown = 0;
 	}
 	myPlayer._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	if (hadAdrenaline) {
@@ -2813,53 +2814,73 @@ Missile *AddMissile(Point src, Point dst, Direction midir, MissileID mitype,
 	return &missile;
 }
 
-void TriggerOmenApocalypse(int pnum, Point targetTile)
+bool TriggerOmenApocalypse(int pnum, Point targetTile)
 {
 	if (currlevel == 0 || pnum < 0 || pnum >= MAX_PLRS) {
-		return;
+		return false;
 	}
 
 	Player &player = Players[pnum];
-	PlaySfxLoc(LS_APOC, targetTile);
+	int targetIds[5] = {};
+	int targetCount = 0;
 
-	const int minDam = (player._pLevel + 15) * 6;
-	const int maxDam = (player._pLevel + 15) * 10;
-
-	constexpr Displacement CrossOffsets[5] = {
-		{ 0, 0 },
-		{ 1, 0 },
-		{ -1, 0 },
-		{ 0, 1 },
-		{ 0, -1 },
-	};
-
-	for (const Displacement offset : CrossOffsets) {
-		const Point pos = targetTile + offset;
+	Crawl(0, 8, [&](Displacement displacement) {
+		const Point pos = targetTile + displacement;
 		if (!InDungeonBounds(pos) || TileHasAny(dPiece[pos.x][pos.y], TileProperties::Solid)) {
-			continue;
+			return false;
 		}
-
-		const int dmg = minDam + GenerateRnd(maxDam - minDam + 1);
-		if (Missile *boom = AddMissile(pos, pos, player._pdir, MissileID::ApocalypseBoom, TARGET_MONSTERS, pnum, dmg, 15)) {
-			boom->var1 = 1;
+		if (std::max(abs(pos.x - player.position.tile.x), abs(pos.y - player.position.tile.y)) > 9) {
+			return false;
+		}
+		if (!LineClearMissile(player.position.tile, pos)) {
+			return false;
 		}
 
 		const int mid = dMonster[pos.x][pos.y];
 		if (mid == 0) {
-			continue;
+			return false;
 		}
 		const int monsterId = abs(mid) - 1;
 		if (monsterId < 0 || static_cast<size_t>(monsterId) >= std::size(Monsters)) {
-			continue;
-		}
-		Monster &monster = Monsters[monsterId];
-		if ((mid <= 0 && monster.mode != MonsterMode::Petrified)
-		    || monster.isPlayerMinion()
-		    || !monster.isPossibleToHit()) {
-			continue;
+			return false;
 		}
 
-		const int scaledDam = dmg << 6;
+		const Monster &monster = Monsters[monsterId];
+		if ((mid <= 0 && monster.mode != MonsterMode::Petrified)
+		    || monster.isPlayerMinion()
+		    || !monster.isPossibleToHit()
+		    || (monster.hitPoints >> 6) <= 0) {
+			return false;
+		}
+
+		for (int i = 0; i < targetCount; i++) {
+			if (targetIds[i] == monsterId) {
+				return false;
+			}
+		}
+
+		targetIds[targetCount++] = monsterId;
+		return targetCount == 5;
+	});
+
+	if (targetCount == 0) {
+		return false;
+	}
+
+	const int baseDmg = GenerateRndSum(6, player._pLevel) + player._pLevel;
+	const int dmg = (baseDmg * 3) / 2;
+	const int scaledDam = dmg << 6;
+
+	PlaySfxLoc(LS_APOC, targetTile);
+
+	for (int i = 0; i < targetCount; i++) {
+		Monster &monster = Monsters[targetIds[i]];
+		const Point blastPos = monster.position.tile;
+
+		if (Missile *boom = AddMissile(blastPos, blastPos, player._pdir, MissileID::ApocalypseBoom, TARGET_MONSTERS, pnum, dmg, 15)) {
+			boom->var1 = 1;
+		}
+
 		if (&player == MyPlayer) {
 			ApplyMonsterDamage(DamageType::Physical, monster, scaledDam);
 		}
@@ -2871,6 +2892,97 @@ void TriggerOmenApocalypse(int pnum, Point targetTile)
 		if (monster.activeForTicks == 0) {
 			monster.activeForTicks = UINT8_MAX;
 			monster.position.last = player.position.tile;
+		}
+	}
+
+	return true;
+}
+
+void TriggerWorldbreakerStoneNova(int pnum)
+{
+	if (currlevel == 0 || pnum < 0 || pnum >= MAX_PLRS) {
+		return;
+	}
+
+	const Player &player = Players[pnum];
+	int affectedIds[24] = {};
+	int affectedCount = 0;
+	bool playedSfx = false;
+
+	for (int dy = -2; dy <= 2; dy++) {
+		for (int dx = -2; dx <= 2; dx++) {
+			if (dx == 0 && dy == 0) {
+				continue;
+			}
+			if (Missiles.size() >= Missiles.max_size()) {
+				return;
+			}
+
+			const Point pos = player.position.tile + Displacement { dx, dy };
+			if (!InDungeonBounds(pos)) {
+				continue;
+			}
+
+			const int mid = dMonster[pos.x][pos.y];
+			if (mid <= 0) {
+				continue;
+			}
+
+			const int monsterId = mid - 1;
+			if (monsterId < 0 || static_cast<size_t>(monsterId) >= std::size(Monsters)) {
+				continue;
+			}
+
+			bool alreadySeen = false;
+			for (int i = 0; i < affectedCount; i++) {
+				if (affectedIds[i] == monsterId) {
+					alreadySeen = true;
+					break;
+				}
+			}
+			if (alreadySeen) {
+				continue;
+			}
+
+			Monster &monster = Monsters[monsterId];
+			if (monster.isPlayerMinion()
+			    || !monster.isPossibleToHit()
+			    || (monster.hitPoints >> 6) <= 0
+			    || monster.mode == MonsterMode::Petrified
+			    || IsAnyOf(monster.mode, MonsterMode::FadeIn, MonsterMode::FadeOut, MonsterMode::Charge)
+			    || IsAnyOf(monster.type().type, MT_DIABLO, MT_NAKRUL, MT_DEFILER, MT_SKING, MT_CLEAVER, MT_GOLEM)) {
+				continue;
+			}
+
+			if (affectedCount < static_cast<int>(std::size(affectedIds))) {
+				affectedIds[affectedCount++] = monsterId;
+			}
+
+			if (!playedSfx) {
+				PlaySfxLoc(GetSpellData(SpellID::StoneCurse).sSFX, player.position.tile);
+				playedSfx = true;
+			}
+
+			Missiles.emplace_back(Missile {});
+			Missile &missile = Missiles.back();
+			const MissileData &missileData = GetMissileData(MissileID::StoneCurse);
+			missile._mitype = MissileID::StoneCurse;
+			missile._micaster = TARGET_MONSTERS;
+			missile._misource = pnum;
+			missile._midam = 0;
+			missile._mispllvl = 0;
+			missile.position.tile = monster.position.tile;
+			missile.position.start = monster.position.tile;
+			missile._miAnimAdd = 1;
+			missile._miAnimType = missileData.mFileNum;
+			missile._miDrawFlag = missileData.isDrawn();
+			missile._mlid = NO_LIGHT;
+			missile.lastCollisionTargetHash = 0;
+			SetMissDir(missile, 0);
+			missile.var1 = static_cast<int>(monster.mode);
+			missile.var2 = monsterId;
+			missile._mirange = 50; // 2.5 seconds at 20Hz; ProcessStoneCurse cleanly un-petrifies on 0.
+			monster.petrify();
 		}
 	}
 }

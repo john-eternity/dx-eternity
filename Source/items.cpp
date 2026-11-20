@@ -738,7 +738,7 @@ int CalculateToHitBonus(int level)
 
 int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 {
-	if (IsAnyOf(power.type, IPL_ACIDPOOL, IPL_APOCPROC))
+	if (IsAnyOf(power.type, IPL_ACIDPOOL, IPL_APOCPROC, IPL_WORLDBREAKER))
 		return 0;
 
 	g_tormentMaxRoll = (sgGameInitInfo.nDifficulty == DIFF_TORMENT) || ((item.dwBuff & CF_TORMENT) != 0);
@@ -1507,7 +1507,7 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 	for (int j = 0; UniqueItems[j].UIItemId != UITYPE_INVALID; j++) {
 		if (!IsUniqueAvailable(j))
 			continue;
-		if (!recreate && IsAnyOf(j, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND))
+		if (!recreate && IsAnyOf(j, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
 		if (UniqueItems[j].UIItemId == AllItemsList[item.IDidx].iItemId
 		    && lvl >= UniqueItems[j].UIMinLvl
@@ -1534,7 +1534,7 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 
 void GetUniqueItem(const Player &player, Item &item, _unique_items uid)
 {
-	if (uid < 0 || uid > UITEM_LOXLEYSBEND || UniqueItems[uid].UIName == nullptr || UniqueItems[uid].UIItemId == UITYPE_INVALID) {
+	if (uid < 0 || uid > UITEM_WORLDBREAKER || UniqueItems[uid].UIName == nullptr || UniqueItems[uid].UIItemId == UITYPE_INVALID) {
 		item.clear();
 		return;
 	}
@@ -1550,7 +1550,7 @@ void GetUniqueItem(const Player &player, Item &item, _unique_items uid)
 	CopyUtf8(item._iIName, UniqueItems[uid].UIName, sizeof(item._iIName));
 	item._iIvalue = UniqueItems[uid].UIValue;
 
-	if (item._iMiscId == IMISC_UNIQUE || IsAnyOf(uid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND))
+	if (item._iMiscId == IMISC_UNIQUE || IsAnyOf(uid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 		item._iSeed = uid;
 
 	item._iUid = uid;
@@ -1604,7 +1604,7 @@ void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t
 	else if (uper == 1)
 		item._iCreateInfo |= CF_UPER1;
 
-	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND))) {
+	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER)))) {
 		int iblvl = GetItemBLevel(lvl, item._iMiscId, onlygood, uper == 15);
 		if (iblvl != -1) {
 			_unique_items uid = CheckUnique(item, iblvl, uper, recreate);
@@ -1618,7 +1618,7 @@ void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t
 			ItemRndDur(item);
 	} else {
 		if (item._iLoc != ILOC_UNEQUIPABLE) {
-			if (iseed > UITEM_LOXLEYSBEND
+			if (iseed > static_cast<uint32_t>(UITEM_WORLDBREAKER)
 			    || UniqueItems[iseed].UIName == nullptr
 			    || UniqueItems[iseed].UIItemId == UITYPE_INVALID
 			    || AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId) {
@@ -2563,7 +2563,7 @@ uint8_t GetOutlineColor(const Item &item, bool checkReq)
 
 bool IsUniqueAvailable(int i)
 {
-	return gbIsHellfire || i <= 89 || IsAnyOf(i, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND);
+	return gbIsHellfire || i <= 89 || IsAnyOf(i, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER);
 }
 
 void ClearUniqueItemFlags()
@@ -2674,9 +2674,13 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	auto refreshRenamedUniqueName = [](Item &item) {
 		if (item.isEmpty() || item._iMagical != ITEM_QUALITY_UNIQUE)
 			return;
-		if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == UITEM_APOSTATESCROOK || std::strcmp(item._iIName, "Apostate's Crook") == 0) {
+		if (item._iUid == UITEM_KADISFURY || item._iSeed == static_cast<uint32_t>(UITEM_KADISFURY)) {
+			item._iFlags |= ItemSpecialEffect::LightningDamage;
+			item._iLMinDam = 25;
+			item._iLMaxDam = 50;
+		} else if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == static_cast<uint32_t>(UITEM_APOSTATESCROOK) || std::strcmp(item._iIName, "Apostate's Crook") == 0) {
 			CopyUtf8(item._iIName, "Omen", sizeof(item._iIName));
-		} else if (item._iUid == UITEM_LOXLEYSBEND || item._iSeed == UITEM_LOXLEYSBEND || std::strcmp(item._iIName, "Loxley's Bend") == 0) {
+		} else if (item._iUid == UITEM_LOXLEYSBEND || item._iSeed == static_cast<uint32_t>(UITEM_LOXLEYSBEND) || std::strcmp(item._iIName, "Loxley's Bend") == 0) {
 			CopyUtf8(item._iIName, "Loxley", sizeof(item._iIName));
 		}
 	};
@@ -2708,8 +2712,11 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 				spl |= GetSpellBitmask(item._iSpell);
 			}
 
-			if (item._iMagical == ITEM_QUALITY_UNIQUE && item._iUid == UITEM_KADISFURY) {
+			if (item._iMagical == ITEM_QUALITY_UNIQUE && (item._iUid == UITEM_KADISFURY || item._iSeed == static_cast<uint32_t>(UITEM_KADISFURY))) {
 				item._iDamAcFlags |= ItemSpecialEffectHf::FastWalk;
+				item._iFlags |= ItemSpecialEffect::LightningDamage;
+				item._iLMinDam = 25;
+				item._iLMaxDam = 50;
 			}
 			if (item._iMagical == ITEM_QUALITY_NORMAL || item._iIdentified) {
 				bdam += item._iPLDam;
@@ -3366,7 +3373,7 @@ Item *SpawnUnique(_unique_items uid, Point position, std::optional<int> level /*
 	while (AllItemsList[idx].iItemId != UniqueItems[uid].UIItemId)
 		idx++;
 
-	if (sgGameInitInfo.nDifficulty == DIFF_NORMAL || IsAnyOf(uid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND)) {
+	if (sgGameInitInfo.nDifficulty == DIFF_NORMAL || IsAnyOf(uid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER)) {
 		GetItemAttrs(item, static_cast<_item_indexes>(idx), curlv);
 		item._iCreateInfo = curlv;
 		GetUniqueItem(*MyPlayer, item, uid);
@@ -3897,6 +3904,8 @@ bool DoOil(Player &player, int cii)
 		else
 			return fmt::format(fmt::runtime(_("Fire hit damage: {:d}-{:d}")), item._iFMinDam, item._iFMaxDam);
 	case IPL_LIGHTDAM:
+		if (item._iMagical == ITEM_QUALITY_UNIQUE && (item._iUid == UITEM_KADISFURY || item._iSeed == static_cast<uint32_t>(UITEM_KADISFURY)))
+			return _("25-50 unresistable lightning dmg");
 		if (item._iLMinDam == item._iLMaxDam)
 			return fmt::format(fmt::runtime(_("Lightning hit damage: {:d}")), item._iLMinDam);
 		else
@@ -4051,6 +4060,8 @@ bool DoOil(Player &player, int cii)
 		return _("15% chance: Acid Pool on hit");
 	case IPL_APOCPROC:
 		return _("10% chance: 5x Apocalypse on hit");
+	case IPL_WORLDBREAKER:
+		return _("360 cleave; 10% Stone Curse nova");
 	default:
 		return _("Another ability (NW)");
 	}
@@ -4077,7 +4088,7 @@ void DrawUniqueInfo(const Surface &out)
 	for (const auto &power : uitem.powers) {
 		if (power.type == IPL_INVALID)
 			break;
-		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND))
+		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
 		rect.position.y += 2 * 12;
 		DrawString(out, PrintItemPower(power.type, curruitem), rect, UiFlags::ColorWhite | UiFlags::AlignCenter);
@@ -4945,7 +4956,7 @@ StringOrView Item::getName() const
 	} else if (!_iIdentified || _iCreateInfo == 0 || _iMagical == ITEM_QUALITY_NORMAL) {
 		return GetTranslatedItemName(*this);
 	} else if (_iMagical == ITEM_QUALITY_UNIQUE) {
-		if (_iUid >= 0 && _iUid <= UITEM_LOXLEYSBEND && UniqueItems[_iUid].UIName != nullptr)
+		if (_iUid >= 0 && _iUid <= UITEM_WORLDBREAKER && UniqueItems[_iUid].UIName != nullptr)
 			return _(UniqueItems[_iUid].UIName);
 		return string_view(_iIName);
 	} else {

@@ -381,6 +381,7 @@ struct Player {
 	uint16_t adrenalineCooldownTicks = 0;
 	uint8_t acidPoolProcCooldown = 0;
 	uint8_t apocProcCooldown = 0;
+	uint8_t stoneNovaCooldown = 0;
 
 	void CalcScrolls();
 
@@ -874,6 +875,7 @@ void SetPlrDex(Player &player, int v);
 void SetPlrVit(Player &player, int v);
 void InitDungMsgs(Player &player);
 void PlayDungMsgs();
+bool HasUniqueItem(const Item &item, _unique_items uid);
 bool HasUniqueEquipped(const Player &player, _unique_items uid);
 
 } // namespace devilution

@@ -551,6 +551,7 @@ enum item_effect_type : int8_t {
 	IPL_MAXDAM,
 	IPL_ACIDPOOL,
 	IPL_APOCPROC,
+	IPL_WORLDBREAKER,
 	IPL_INVALID = -1,
 };
 

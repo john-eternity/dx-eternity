@@ -925,6 +925,8 @@ void SpawnLoot(Monster &monster, bool sendmsg)
 				SpawnUnique(UITEM_APOSTATESCROOK, monster.position.tile + Displacement { -1, 1 }, std::nullopt, sendmsg);
 			if (GenerateRnd(50) == 0)
 				SpawnUnique(UITEM_LOXLEYSBEND, monster.position.tile + Displacement { 1, -1 }, std::nullopt, sendmsg);
+			if (GenerateRnd(50) == 0)
+				SpawnUnique(UITEM_WORLDBREAKER, monster.position.tile + Displacement { -1, -1 }, std::nullopt, sendmsg);
 		}
 	}
 }
@@ -3700,9 +3702,10 @@ void M_GetKnockback(Monster &monster)
 	StartMonsterGotHit(monster);
 }
 
-void M_StartHit(Monster &monster, int dam)
+void M_StartHit(Monster &monster, int dam, bool playSound)
 {
-	PlayEffect(monster, MonsterSound::Hit);
+	if (playSound)
+		PlayEffect(monster, MonsterSound::Hit);
 
 	if (IsHardHit(monster, dam)) {
 		if (monster.type().type == MT_BLINK) {
@@ -3718,7 +3721,7 @@ void M_StartHit(Monster &monster, int dam)
 	}
 }
 
-void M_StartHit(Monster &monster, const Player &player, int dam)
+void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound)
 {
 	monster.tag(player);
 	if (IsHardHit(monster, dam)) {
@@ -3730,7 +3733,7 @@ void M_StartHit(Monster &monster, const Player &player, int dam)
 		}
 	}
 
-	M_StartHit(monster, dam);
+	M_StartHit(monster, dam, playSound);
 }
 
 void MonsterDeath(Monster &monster, Direction md, bool sendmsg)

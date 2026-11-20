@@ -389,7 +389,8 @@ void AddDiabloApocalypse(Missile &missile, AddMissileParameter &parameter);
 Missile *AddMissile(Point src, Point dst, Direction midir, MissileID mitype,
     mienemy_type micaster, int id, int midam, int spllvl,
     Missile *parent = nullptr, std::optional<_sfx_id> lSFX = std::nullopt);
-void TriggerOmenApocalypse(int pnum, Point targetTile);
+bool TriggerOmenApocalypse(int pnum, Point targetTile);
+void TriggerWorldbreakerStoneNova(int pnum);
 void ProcessElementalArrow(Missile &missile);
 void ProcessArrow(Missile &missile);
 void ProcessGenericProjectile(Missile &missile);

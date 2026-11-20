@@ -334,10 +334,13 @@ void LoadItemData(LoadHelper &file, Item &item)
 		item._iDamAcFlags = ItemSpecialEffectHf::None;
 
 	if (!item.isEmpty() && item._iMagical == ITEM_QUALITY_UNIQUE) {
-		if (item._iUid == UITEM_KADISFURY) {
+		if (item._iUid == UITEM_KADISFURY || item._iSeed == static_cast<uint32_t>(UITEM_KADISFURY)) {
 			item._iCurs = ITEM_MAGSWORD;
 			item._iDurability = DUR_INDESTRUCTIBLE;
 			item._iMaxDur = DUR_INDESTRUCTIBLE;
+			item._iFlags |= ItemSpecialEffect::LightningDamage;
+			item._iLMinDam = 25;
+			item._iLMaxDam = 50;
 		} else if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == UITEM_APOSTATESCROOK || std::strcmp(item._iIName, "Apostate's Crook") == 0) {
 			item._iCurs = ITEM_LONGSTAFF;
 			CopyUtf8(item._iIName, "Omen", sizeof(item._iIName));
@@ -589,6 +592,7 @@ void LoadPlayer(LoadHelper &file, Player &player)
 	player.adrenalineCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
+	player.stoneNovaCooldown = 0;
 	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	CalcPlrInv(player, false);
 
