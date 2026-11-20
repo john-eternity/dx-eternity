@@ -14,6 +14,7 @@
 #include "gmenu.h"
 #include "init.h"
 #include "loadsave.h"
+#include "net/realm_client.h"
 #include "options.h"
 #include "pfile.h"
 #include "qol/floatingnumbers.h"
@@ -111,6 +112,8 @@ void GamemenuPrevious(bool /*bActivate*/)
 
 void GamemenuNewGame(bool /*bActivate*/)
 {
+	FlushClosedRealmExitSave("gamemenu_new_game");
+
 	for (Player &player : Players) {
 		player._pmode = PM_QUIT;
 		player._pInvincible = true;
@@ -189,6 +192,8 @@ void GamemenuGetSpeed()
 			sgOptionsMenu[5].pszStr = _("Speed: Faster").data();
 		else if (sgGameInitInfo.nTickRate >= 30)
 			sgOptionsMenu[5].pszStr = _("Speed: Fast").data();
+		else if (sgGameInitInfo.nTickRate >= 25)
+			sgOptionsMenu[5].pszStr = _("Speed: Fast (x1.25)").data();
 		else if (sgGameInitInfo.nTickRate == 20)
 			sgOptionsMenu[5].pszStr = _("Speed: Normal").data();
 		return;
@@ -337,6 +342,7 @@ void GamemenuSpeed(bool bActivate)
 
 void gamemenu_quit_game(bool bActivate)
 {
+	FlushClosedRealmExitSave("gamemenu_quit_game");
 	GamemenuNewGame(bActivate);
 #ifndef NOEXIT
 	gbRunGameResult = false;

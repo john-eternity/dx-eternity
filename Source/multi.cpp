@@ -19,6 +19,7 @@
 #include "engine/random.hpp"
 #include "engine/world_tile.hpp"
 #include "menu.h"
+#include "net/realm_client.h"
 #include "nthread.h"
 #include "options.h"
 #include "pfile.h"
@@ -737,6 +738,8 @@ void multi_send_zero_packet(size_t pnum, _cmd_id bCmd, const byte *data, size_t 
 
 void NetClose()
 {
+	FlushClosedRealmExitSave("net_close");
+
 	if (!sgbNetInited) {
 		return;
 	}

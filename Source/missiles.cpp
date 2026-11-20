@@ -299,6 +299,21 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 		monster.position.last = player.position.tile;
 	}
 
+	if (currlevel != 0 && pnum >= 0 && pnum < MAX_PLRS) {
+		if (missileData.isArrow() && player.acidPoolProcCooldown == 0 && HasUniqueEquipped(player, UITEM_LOXLEYSBEND)) {
+			if (GenerateRnd(100) < 15) {
+				player.acidPoolProcCooldown = 4;
+				AddMissile(monster.position.tile, monster.position.tile, Direction::South, MissileID::AcidPuddle, TARGET_MONSTERS, pnum, 0, 0);
+			}
+		}
+		if (t != MissileID::ApocalypseBoom && t != MissileID::AcidPuddle && player.apocProcCooldown == 0 && HasUniqueEquipped(player, UITEM_APOSTATESCROOK)) {
+			if (GenerateRnd(100) < 10) {
+				player.apocProcCooldown = 30;
+				TriggerOmenApocalypse(pnum, monster.position.tile);
+			}
+		}
+	}
+
 	return true;
 }
 
@@ -1165,6 +1180,10 @@ void InitMissiles()
 	const bool hadAdrenaline = myPlayer.adrenalineActiveTicks > 0 || HasAnyOf(myPlayer._pSpellFlags, SpellFlag::RageActive | SpellFlag::RageCooldown);
 	myPlayer.adrenalineActiveTicks = 0;
 	myPlayer.adrenalineCooldownTicks = 0;
+	for (auto &player : Players) {
+		player.acidPoolProcCooldown = 0;
+		player.apocProcCooldown = 0;
+	}
 	myPlayer._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	if (hadAdrenaline) {
 		CalcPlrInv(myPlayer, false);
@@ -2295,8 +2314,17 @@ void AddAcid(Missile &missile, AddMissileParameter &parameter)
 void AddAcidPuddle(Missile &missile, AddMissileParameter & /*parameter*/)
 {
 	missile._miLightFlag = true;
-	int monst = missile._misource;
-	missile._mirange = GenerateRnd(15) + 40 * (Monsters[monst].intelligence + 1);
+	if (missile._micaster == TARGET_MONSTERS) {
+		missile._mirange = GenerateRnd(15) + 120;
+		if (missile._misource >= 0 && missile._misource < MAX_PLRS) {
+			missile._midam = 2 + Players[missile._misource]._pLevel / 2;
+		} else {
+			missile._midam = 2;
+		}
+	} else {
+		int monst = missile._misource;
+		missile._mirange = GenerateRnd(15) + 40 * (Monsters[monst].intelligence + 1);
+	}
 	missile._miPreFlag = true;
 }
 
@@ -2529,7 +2557,6 @@ void AddRage(Missile &missile, AddMissileParameter &parameter)
 	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	CalcPlrInv(player, false);
 	RedrawEverything();
-	player.Say(HeroSpeech::Aaaaargh);
 }
 
 void AddItemRepair(Missile &missile, AddMissileParameter & /*parameter*/)
@@ -2786,6 +2813,68 @@ Missile *AddMissile(Point src, Point dst, Direction midir, MissileID mitype,
 	return &missile;
 }
 
+void TriggerOmenApocalypse(int pnum, Point targetTile)
+{
+	if (currlevel == 0 || pnum < 0 || pnum >= MAX_PLRS) {
+		return;
+	}
+
+	Player &player = Players[pnum];
+	PlaySfxLoc(LS_APOC, targetTile);
+
+	const int minDam = (player._pLevel + 15) * 6;
+	const int maxDam = (player._pLevel + 15) * 10;
+
+	constexpr Displacement CrossOffsets[5] = {
+		{ 0, 0 },
+		{ 1, 0 },
+		{ -1, 0 },
+		{ 0, 1 },
+		{ 0, -1 },
+	};
+
+	for (const Displacement offset : CrossOffsets) {
+		const Point pos = targetTile + offset;
+		if (!InDungeonBounds(pos) || TileHasAny(dPiece[pos.x][pos.y], TileProperties::Solid)) {
+			continue;
+		}
+
+		const int dmg = minDam + GenerateRnd(maxDam - minDam + 1);
+		if (Missile *boom = AddMissile(pos, pos, player._pdir, MissileID::ApocalypseBoom, TARGET_MONSTERS, pnum, dmg, 15)) {
+			boom->var1 = 1;
+		}
+
+		const int mid = dMonster[pos.x][pos.y];
+		if (mid == 0) {
+			continue;
+		}
+		const int monsterId = abs(mid) - 1;
+		if (monsterId < 0 || static_cast<size_t>(monsterId) >= std::size(Monsters)) {
+			continue;
+		}
+		Monster &monster = Monsters[monsterId];
+		if ((mid <= 0 && monster.mode != MonsterMode::Petrified)
+		    || monster.isPlayerMinion()
+		    || !monster.isPossibleToHit()) {
+			continue;
+		}
+
+		const int scaledDam = dmg << 6;
+		if (&player == MyPlayer) {
+			ApplyMonsterDamage(DamageType::Physical, monster, scaledDam);
+		}
+		if ((monster.hitPoints >> 6) <= 0) {
+			M_StartKill(monster, player);
+		} else if (monster.type().type != MT_GOLEM) {
+			M_StartHit(monster, player, scaledDam);
+		}
+		if (monster.activeForTicks == 0) {
+			monster.activeForTicks = UINT8_MAX;
+			monster.position.last = player.position.tile;
+		}
+	}
+}
+
 void ProcessElementalArrow(Missile &missile)
 {
 	missile._mirange--;
@@ -2977,7 +3066,45 @@ void ProcessAcidPuddle(Missile &missile)
 {
 	missile._mirange--;
 	int range = missile._mirange;
-	CheckMissileCol(missile, GetMissileData(missile._mitype).damageType(), missile._midam, missile._midam, true, missile.position.tile, false);
+	if (missile._micaster == TARGET_MONSTERS) {
+		if (missile._mimfnum == 0 && (range % 5) == 0 && missile._misource >= 0 && missile._misource < MAX_PLRS && InDungeonBounds(missile.position.tile)) {
+			const int mid = dMonster[missile.position.tile.x][missile.position.tile.y];
+			if (mid != 0) {
+				const int monsterId = abs(mid) - 1;
+				if (monsterId >= 0 && static_cast<size_t>(monsterId) < std::size(Monsters)) {
+					Monster &monster = Monsters[monsterId];
+					Player &player = Players[missile._misource];
+					if ((mid > 0 || monster.mode == MonsterMode::Petrified)
+					    && !monster.isPlayerMinion()
+					    && monster.isPossibleToHit()
+					    && !monster.isImmune(MissileID::AcidPuddle, DamageType::Acid)) {
+						int dam = missile._midam << 6;
+						const bool resist = monster.isResistant(MissileID::AcidPuddle, DamageType::Acid);
+						if (resist) {
+							dam >>= 2;
+						}
+						if (&player == MyPlayer) {
+							ApplyMonsterDamage(DamageType::Acid, monster, dam);
+						}
+						if ((monster.hitPoints >> 6) <= 0) {
+							M_StartKill(monster, player);
+						} else if (resist) {
+							monster.tag(player);
+							PlayEffect(monster, MonsterSound::Hit);
+						} else if (monster.type().type != MT_GOLEM) {
+							M_StartHit(monster, player, dam);
+						}
+						if (monster.activeForTicks == 0) {
+							monster.activeForTicks = UINT8_MAX;
+							monster.position.last = player.position.tile;
+						}
+					}
+				}
+			}
+		}
+	} else {
+		CheckMissileCol(missile, GetMissileData(missile._mitype).damageType(), missile._midam, missile._midam, true, missile.position.tile, false);
+	}
 	missile._mirange = range;
 	if (range == 0) {
 		if (missile._mimfnum != 0) {

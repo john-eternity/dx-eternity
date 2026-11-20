@@ -26,6 +26,7 @@
 #include <unistd.h>
 #endif
 
+#include <SDL.h>
 #include <fmt/format.h>
 #include <sodium.h>
 
@@ -222,7 +223,8 @@ void UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallba
 	Item tempItem {};
 	Player fallbackPlayer {};
 	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
-	UnPackItem(pk, refPlayer, tempItem, (gitem.dwBuff & CF_HELLFIRE) != 0);
+	UnPackItem(pk, refPlayer, tempItem, true);
+	tempItem._iStatFlag = (!Players.empty() && MyPlayerId < Players.size()) ? Players[MyPlayerId].CanUseItem(tempItem) : true;
 	Point pos { gitem.x, gitem.y };
 	if (!InDungeonBounds(pos))
 		pos = fallbackPos;
@@ -238,6 +240,8 @@ void UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallba
 realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 {
 	switch (reqOpcode) {
+	case realm::RealmOpcode::OP_PING:
+		return realm::RealmOpcode::OP_PONG;
 	case realm::RealmOpcode::OP_AUTH_CHALLENGE_REQ:
 		return realm::RealmOpcode::OP_AUTH_CHALLENGE_RESP;
 	case realm::RealmOpcode::OP_ATTEST_HANDSHAKE_REQ:
@@ -301,6 +305,7 @@ void ConvertClientPackToRealmPack(const PlayerPack &src, realm::RealmPlayerPack 
 	dst.targx = src.targx;
 	dst.targy = src.targy;
 	std::memcpy(dst.pName, src.pName, sizeof(dst.pName));
+	dst.pName[sizeof(dst.pName) - 1] = '\0';
 	dst.pClass = src.pClass;
 	dst.pBaseStr = src.pBaseStr;
 	dst.pBaseMag = src.pBaseMag;
@@ -316,14 +321,53 @@ void ConvertClientPackToRealmPack(const PlayerPack &src, realm::RealmPlayerPack 
 	dst.pMaxManaBase = src.pMaxManaBase;
 	std::memcpy(dst.pSplLvl, src.pSplLvl, 37);
 	dst.pMemSpells = src.pMemSpells;
-	for (int i = 0; i < 7; ++i)
+	for (int i = 0; i < 7; ++i) {
 		CopyItemPackToRealm(src.InvBody[i], dst.InvBody[i]);
-	for (int i = 0; i < 40; ++i)
+		if (dst.InvBody[i].idx == 0 || dst.InvBody[i].idx > IDI_LAST)
+			dst.InvBody[i].idx = 0xFFFF;
+	}
+	dst._pNumInv = std::clamp<int8_t>(src._pNumInv, 0, 40);
+	int32_t invGoldSum = 0;
+	for (int i = 0; i < 40; ++i) {
+		if (i >= dst._pNumInv) {
+			dst.InvList[i] = {};
+			dst.InvList[i].idx = 0xFFFF;
+			continue;
+		}
 		CopyItemPackToRealm(src.InvList[i], dst.InvList[i]);
-	dst._pNumInv = src._pNumInv;
+		const bool isZeroEmptyGoldSlot = (dst.InvList[i].idx == IDI_GOLD
+		    && dst.InvList[i].wValue == 0
+		    && dst.InvList[i].bDur == 0
+		    && dst.InvList[i].bId == 0
+		    && dst.InvList[i].iSeed == 0);
+		if (dst.InvList[i].idx > IDI_LAST || isZeroEmptyGoldSlot) {
+			dst.InvList[i] = {};
+			dst.InvList[i].idx = 0xFFFF;
+		} else if (dst.InvList[i].idx == IDI_GOLD) {
+			if (dst.InvList[i].wValue == 0 && dst.InvList[i].bDur > 0)
+				dst.InvList[i].wValue = dst.InvList[i].bDur;
+			dst.InvList[i].wValue = std::clamp<uint16_t>(dst.InvList[i].wValue, 1, 5000);
+			invGoldSum += static_cast<int32_t>(dst.InvList[i].wValue);
+		}
+	}
+	if (dst.pGold != invGoldSum) {
+		RealmTraceLog("[GOLD_AUDIT] ConvertClientPackToRealmPack corrected pGold %d -> %d (name='%s' _pNumInv=%d)",
+		    static_cast<int>(dst.pGold), static_cast<int>(invGoldSum), dst.pName, static_cast<int>(dst._pNumInv));
+		dst.pGold = invGoldSum;
+	}
 	std::memcpy(dst.InvGrid, src.InvGrid, 40);
-	for (int i = 0; i < 8; ++i)
+	for (int c = 0; c < 40; ++c) {
+		const int v = dst.InvGrid[c];
+		const int absIdx = std::abs(v);
+		if (absIdx > dst._pNumInv || (absIdx > 0 && dst.InvList[absIdx - 1].idx == 0xFFFF)) {
+			dst.InvGrid[c] = 0;
+		}
+	}
+	for (int i = 0; i < 8; ++i) {
 		CopyItemPackToRealm(src.SpdList[i], dst.SpdList[i]);
+		if (dst.SpdList[i].idx == 0 || dst.SpdList[i].idx > IDI_LAST)
+			dst.SpdList[i].idx = 0xFFFF;
+	}
 	dst.pTownWarps = src.pTownWarps;
 	dst.pDungMsgs = src.pDungMsgs;
 	dst.pLvlLoad = src.pLvlLoad;
@@ -387,18 +431,26 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 			dst.InvBody[i].idx = 0xFFFF;
 	}
 	dst._pNumInv = std::clamp<int8_t>(src._pNumInv, 0, 40);
+	int32_t invGoldSum = 0;
 	for (int i = 0; i < 40; ++i) {
 		CopyRealmToItemPack(src.InvList[i], dst.InvList[i]);
-		if (i >= dst._pNumInv
-		    || dst.InvList[i].idx > IDI_LAST
-		    || (dst.InvList[i].idx == 0 && dst.InvList[i].wValue == 0 && dst.InvList[i].bDur == 0 && dst.InvList[i].iSeed == 0)) {
+		const bool isZeroEmptyGoldSlot = (dst.InvList[i].idx == IDI_GOLD
+		    && dst.InvList[i].wValue == 0
+		    && dst.InvList[i].bDur == 0
+		    && dst.InvList[i].bId == 0
+		    && dst.InvList[i].iSeed == 0);
+		if (i >= dst._pNumInv || dst.InvList[i].idx > IDI_LAST || isZeroEmptyGoldSlot) {
 			dst.InvList[i].idx = 0xFFFF;
 		} else if (dst.InvList[i].idx == IDI_GOLD) {
+			if (dst.InvList[i].wValue == 0 && dst.InvList[i].bDur > 0)
+				dst.InvList[i].wValue = dst.InvList[i].bDur;
 			dst.InvList[i].wValue = std::clamp<uint16_t>(dst.InvList[i].wValue, 1, 5000);
-			dst.InvList[i].bDur = std::clamp<uint8_t>(dst.InvList[i].bDur, 1, 250);
-			if (dst.InvList[i].bMDur < dst.InvList[i].bDur)
-				dst.InvList[i].bMDur = dst.InvList[i].bDur;
+			invGoldSum += static_cast<int32_t>(dst.InvList[i].wValue);
 		}
+	}
+	if (dst.pGold != invGoldSum) {
+		RealmTraceLog("[GOLD_AUDIT] ConvertRealmPackToClientPack mismatch: name='%s' src.pGold=%d invGoldSum=%d _pNumInv=%d",
+		    dst.pName, static_cast<int>(dst.pGold), static_cast<int>(invGoldSum), static_cast<int>(dst._pNumInv));
 	}
 	std::memcpy(dst.InvGrid, src.InvGrid, 40);
 	for (int c = 0; c < 40; ++c) {
@@ -420,7 +472,7 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 	dst.pBattleNet = src.pBattleNet;
 	dst.pManaShield = src.pManaShield;
 	dst.pDungMsgs2 = src.pDungMsgs2;
-	dst.bIsHellfire = gbIsHellfire ? 1 : 0;
+	dst.bIsHellfire = (src.bIsHellfire != 0 || gbIsHellfire) ? 1 : 0;
 	dst.wReflections = src.wReflections;
 	std::memcpy(dst.pSplLvl2, src.pSplLvl2, sizeof(dst.pSplLvl2));
 	dst.pDiabloKillLevel = src.pDiabloKillLevel;
@@ -448,7 +500,7 @@ RealmClient::~RealmClient()
 
 void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	uint16_t newPort = port != 0 ? port : realm::DefaultRealmPort;
 	const auto colonPos = host.find(':');
 	if (colonPos != std::string::npos) {
@@ -471,7 +523,7 @@ void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 
 void RealmClient::Disconnect()
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	CloseRawSocketHandle(sock_);
 	connected_ = false;
 	authenticated_ = false;
@@ -487,6 +539,7 @@ void RealmClient::Disconnect()
 
 bool RealmClient::OpenAndAttestSocket(std::string &outError)
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	CloseRawSocketHandle(sock_);
 	connected_ = false;
 	authenticated_ = false;
@@ -548,6 +601,8 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 	::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&timeoutMs), sizeof(timeoutMs));
 	BOOL noDelay = TRUE;
 	::setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&noDelay), sizeof(noDelay));
+	BOOL keepAlive = TRUE;
+	::setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char *>(&keepAlive), sizeof(keepAlive));
 	if (::connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) != 0) {
 		::closesocket(s);
 		::freeaddrinfo(res);
@@ -562,6 +617,8 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 		outError = "Failed to create TCP socket.";
 		return false;
 	}
+	int keepAlive = 1;
+	::setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &keepAlive, sizeof(keepAlive));
 	if (::connect(s, res->ai_addr, res->ai_addrlen) != 0) {
 		::close(s);
 		::freeaddrinfo(res);
@@ -572,6 +629,7 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 #endif
 	::freeaddrinfo(res);
 	connected_ = true;
+	lastPacketSentTick_ = SDL_GetTicks();
 
 	// Step 1: Request 32-byte challenge nonce (0-byte payload)
 	realm::RealmPacketHeader respHdr {};
@@ -632,6 +690,7 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 
 bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (connected_ && authenticated_ && sock_ != ~uintptr_t(0))
 		return true;
 
@@ -674,6 +733,7 @@ bool RealmClient::ReceivePacket(
     std::vector<uint8_t> &outPayload,
     std::string &outError)
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!RecvAllBytes(sock_, reinterpret_cast<uint8_t *>(&outHdr), sizeof(outHdr))) {
 		outError = "Connection closed by Realm server.";
 		CloseRawSocketHandle(sock_);
@@ -729,6 +789,7 @@ bool RealmClient::SendAndReceive(
     std::vector<uint8_t> &outPayload,
     std::string &outError)
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	realm::RealmPacketHeader hdr {};
 	hdr.magic = realm::ProtocolMagic;
 	hdr.version = realm::ProtocolVersion;
@@ -773,6 +834,7 @@ bool RealmClient::SendAndReceive(
 			continue;
 		}
 
+		lastPacketSentTick_ = SDL_GetTicks();
 		return true;
 	}
 
@@ -780,9 +842,47 @@ bool RealmClient::SendAndReceive(
 	return false;
 }
 
+bool RealmClient::SendKeepalivePing()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))
+		return false;
+
+	realm::PingPongPayload req {};
+	req.clientTimestampMs = static_cast<uint64_t>(SDL_GetTicks());
+	req.serverTimestampMs = 0;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	const bool ok = SendAndReceive(realm::RealmOpcode::OP_PING, &req, sizeof(req), hdr, payload, err);
+	lastPacketSentTick_ = SDL_GetTicks();
+	if (!ok) {
+		RealmTraceLog("[KEEPALIVE] OP_PING failed activeGameId=%llu err='%s'",
+		    static_cast<unsigned long long>(activeGameId_), err.c_str());
+	}
+	return ok;
+}
+
+void RealmClient::TickKeepalive()
+{
+	if (!gbIsClosedRealm || !connected_ || !authenticated_ || activeGameId_ == 0)
+		return;
+
+	if (++keepaliveTickCounter_ < 20U)
+		return;
+	keepaliveTickCounter_ = 0;
+
+	const uint32_t now = SDL_GetTicks();
+	if (now - lastPacketSentTick_ < 15000U)
+		return;
+
+	SendKeepalivePing();
+}
+
 bool RealmClient::RegisterAccount(const std::string &username, const std::string &password, std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!OpenAndAttestSocket(outError))
 		return false;
 
@@ -823,7 +923,7 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 
 bool RealmClient::LoginAccount(const std::string &username, const std::string &password, std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!OpenAndAttestSocket(outError))
 		return false;
 
@@ -864,7 +964,7 @@ bool RealmClient::LoginAccount(const std::string &username, const std::string &p
 
 bool RealmClient::ListHeroes(std::vector<realm::HeroSummaryInfo> &outHeroes, std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	outHeroes.clear();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
@@ -903,7 +1003,7 @@ bool RealmClient::CreateHero(
     PlayerPack &outPack,
     std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -939,7 +1039,7 @@ bool RealmClient::CreateHero(
 
 bool RealmClient::DeleteHero(uint64_t charId, std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -968,7 +1068,7 @@ bool RealmClient::DeleteHero(uint64_t charId, std::string &outError)
 
 bool RealmClient::LoadHero(uint64_t charId, PlayerPack &outPack, std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	RealmTraceLog("[3a] LoadHero start: charId=%llu", static_cast<unsigned long long>(charId));
 	if (!EnsureAuthenticatedSession(outError)) {
 		RealmTraceLog("[3a] LoadHero EnsureAuthenticatedSession failed: %s", outError.c_str());
@@ -1019,15 +1119,20 @@ bool RealmClient::LoadHero(uint64_t charId, PlayerPack &outPack, std::string &ou
 
 bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	for (std::size_t i = 0; i < slotCharIds_.size(); ++i) {
 		if (slotCharIds_[i] == charId) {
 			slotHeroPacks_[i] = pack;
 			slotHasCachedPack_[i] = true;
 		}
 	}
-	if (!EnsureAuthenticatedSession(outError))
+	if (!EnsureAuthenticatedSession(outError)) {
+		RealmTraceLog("[SAVE] trigger currlevel=%d xp=%u gold=%u activeGameId=%llu status=65534 err='%s'",
+		    static_cast<int>(currlevel), static_cast<unsigned>(pack.pExperience),
+		    static_cast<unsigned>(pack.pGold > 0 ? pack.pGold : 0),
+		    static_cast<unsigned long long>(activeGameId_), outError.c_str());
 		return false;
+	}
 
 	realm::HeroSaveRequestPayload req {};
 	req.charId = charId;
@@ -1035,19 +1140,35 @@ bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string 
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
-	if (!SendAndReceive(realm::RealmOpcode::OP_HERO_SAVE_REQ, &req, sizeof(req), hdr, payload, outError))
+	if (!SendAndReceive(realm::RealmOpcode::OP_HERO_SAVE_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		RealmTraceLog("[SAVE] trigger currlevel=%d xp=%u gold=%u activeGameId=%llu status=65535 rxOp=0x%04X err='%s'",
+		    static_cast<int>(currlevel), static_cast<unsigned>(req.pack.pExperience),
+		    static_cast<unsigned>(req.pack.pGold > 0 ? req.pack.pGold : 0),
+		    static_cast<unsigned long long>(activeGameId_), static_cast<unsigned>(hdr.opcode), outError.c_str());
 		return false;
+	}
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_HERO_SAVE_RESP
 	    || payload.size() < sizeof(realm::HeroSaveResponsePayload)) {
 		outError = "Invalid hero save response.";
+		RealmTraceLog("[SAVE] trigger currlevel=%d xp=%u gold=%u activeGameId=%llu status=65533 rxOp=0x%04X len=%zu",
+		    static_cast<int>(currlevel), static_cast<unsigned>(req.pack.pExperience),
+		    static_cast<unsigned>(req.pack.pGold > 0 ? req.pack.pGold : 0),
+		    static_cast<unsigned long long>(activeGameId_), static_cast<unsigned>(hdr.opcode), payload.size());
 		return false;
 	}
 
 	realm::HeroSaveResponsePayload resp {};
 	std::memcpy(&resp, payload.data(), sizeof(resp));
+	RealmTraceLog("[SAVE] trigger currlevel=%d xp=%u gold=%u activeGameId=%llu status=%u",
+	    static_cast<int>(currlevel), static_cast<unsigned>(req.pack.pExperience),
+	    static_cast<unsigned>(req.pack.pGold > 0 ? req.pack.pGold : 0),
+	    static_cast<unsigned long long>(activeGameId_), static_cast<unsigned>(resp.statusCode));
 	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
 		outError = realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
+		RealmTraceLog("[SAVE_HERO] REJECTED charId=%llu pGold=%d _pNumInv=%d status=%u (%s)",
+		    static_cast<unsigned long long>(charId), static_cast<int>(req.pack.pGold),
+		    static_cast<int>(req.pack._pNumInv), static_cast<unsigned>(resp.statusCode), outError.c_str());
 		Log("Closed Realm SaveHero status={}: {}", resp.statusCode, outError);
 		return false;
 	}
@@ -1056,7 +1177,7 @@ bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string 
 
 bool RealmClient::LoadStashFromRealm()
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	RealmTraceLog("[3b] LoadStashFromRealm start");
 	std::string err;
 	if (!EnsureAuthenticatedSession(err)) {
@@ -1102,9 +1223,10 @@ bool RealmClient::LoadStashFromRealm()
 		Item decoded {};
 		Player fallbackPlayer {};
 		const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
-		UnPackItem(pk, refPlayer, decoded, (pk.dwBuff & CF_HELLFIRE) != 0);
+		UnPackItem(pk, refPlayer, decoded, true);
 		if (decoded.isEmpty())
 			continue;
+		decoded._iStatFlag = (!Players.empty() && MyPlayerId < Players.size()) ? Players[MyPlayerId].CanUseItem(decoded) : true;
 
 		if (decoded._itype == ItemType::Gold) {
 			decoded._ivalue = std::clamp(decoded._ivalue, 1, 5000);
@@ -1152,7 +1274,7 @@ bool RealmClient::LoadStashFromRealm()
 
 bool RealmClient::SaveStashToRealm()
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::string err;
 	if (!EnsureAuthenticatedSession(err))
 		return false;
@@ -1178,7 +1300,7 @@ bool RealmClient::SaveStashToRealm()
 			SetPlrHandGoldCurs(itemCopy);
 		}
 		ItemPack pk {};
-		PackItem(pk, itemCopy, gbIsHellfire);
+		PackItem(pk, itemCopy, true);
 		realm::PkItemStruct wire {};
 		CopyItemPackToRealm(pk, wire);
 		wireItems.push_back(wire);
@@ -1210,8 +1332,10 @@ bool RealmClient::SaveStashToRealm()
 
 bool RealmClient::ListGames(std::vector<realm::GameLobbyInfo> &outGames, std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	outGames.clear();
+	RealmTraceLog("[LOBBY] ListGames sending OP_GAME_LIST_REQ activeGameId=%llu",
+	    static_cast<unsigned long long>(activeGameId_));
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -1247,7 +1371,7 @@ bool RealmClient::CreateGame(
     realm::GameCreateOrJoinResponsePayload &outResp,
     std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -1331,7 +1455,7 @@ bool RealmClient::JoinGame(
     realm::GameCreateOrJoinResponsePayload &outResp,
     std::string &outError)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -1402,7 +1526,7 @@ bool RealmClient::JoinGame(
 
 void RealmClient::NotifyFloorTransition(uint8_t targetFloor, Point pos)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
 		return;
 
@@ -1442,7 +1566,7 @@ uint64_t RealmClient::LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t
 
 bool RealmClient::HandleMonsterKill(const Monster &monster, bool /*sendmsg*/)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
 		return false;
 
@@ -1485,7 +1609,7 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool /*sendmsg*/)
 
 bool RealmClient::RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, uint8_t chestQuality, uint16_t objectIndex, realm::DungeonContainerType containerType)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
 		return false;
 
@@ -1533,7 +1657,7 @@ bool RealmClient::HandleChestOpen(const Object &chest, bool /*sendLootMsg*/, rea
 
 bool RealmClient::NotifyItemPickup(const Item &item)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
 		return true;
 
@@ -1561,12 +1685,12 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 
 bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
 		return true;
 
 	ItemPack pk {};
-	PackItem(pk, item, gbIsHellfire);
+	PackItem(pk, item, true);
 
 	realm::ItemDropRequestPayload req {};
 	req.gameId = activeGameId_;
@@ -1597,26 +1721,51 @@ bool RealmClient::RequestShopBuy(
     uint64_t &outItemUid,
     uint32_t &outGoldCost,
     int32_t &outRemainingGold,
-    uint16_t &outStatus)
+    uint16_t &outStatus,
+    std::string &outError)
 {
 	outPurchasedItem.clear();
 	outItemUid = 0;
 	outGoldCost = 0;
 	outRemainingGold = 0;
 	outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_MALFORMED_PACKET);
+	outError.clear();
 
-	if (!gbIsClosedRealm || activeGameId_ == 0 || vendorItem.isEmpty())
+	if (!gbIsClosedRealm) {
+		outError = "Closed Realm is not active";
 		return false;
+	}
 
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (activeGameId_ == 0) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
+		outError = "No active realm game session";
+		RealmTraceLog("[SHOP_BUY] ABORT activeGameId=0 idx=%d _iIvalue=%d",
+		    static_cast<int>(vendorItem.IDidx), vendorItem._iIvalue);
+		return false;
+	}
+	if (vendorItem.isEmpty() || vendorItem.IDidx == IDI_NONE) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_SHOP_ITEM_INVALID);
+		outError = "Invalid vendor item";
+		RealmTraceLog("[SHOP_BUY] ABORT empty/invalid vendorItem gameId=%llu idx=%d",
+		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(vendorItem.IDidx));
+		return false;
+	}
+
 	std::string err;
-	if (!EnsureAuthenticatedSession(err))
+	if (!EnsureAuthenticatedSession(err)) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_UNAUTHORIZED);
+		outError = !err.empty() ? err : "Realm session disconnected";
+		RealmTraceLog("[SHOP_BUY] AUTH_FAIL gameId=%llu idx=%d err='%s'",
+		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(vendorItem.IDidx), outError.c_str());
 		return false;
+	}
 
 	ItemPack pk {};
-	PackItem(pk, vendorItem, gbIsHellfire);
-	if (vendorItem.IDidx != IDI_GOLD && vendorItem.IDidx != IDI_EAR && vendorItem._iIvalue > 0) {
-		pk.wValue = SDL_SwapLE16(static_cast<uint16_t>(std::min<int>(vendorItem._iIvalue, 65535)));
+	PackItem(pk, vendorItem, true);
+	const int itemPrice = vendorItem._iIvalue > 0 ? vendorItem._iIvalue : vendorItem._ivalue;
+	if (vendorItem.IDidx != IDI_GOLD && vendorItem.IDidx != IDI_EAR && itemPrice > 0) {
+		pk.wValue = SDL_SwapLE16(static_cast<uint16_t>(std::min<int>(itemPrice, 65535)));
 	}
 
 	realm::ShopBuyRequestPayload req {};
@@ -1627,20 +1776,40 @@ bool RealmClient::RequestShopBuy(
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	if (!SendAndReceive(realm::RealmOpcode::OP_SHOP_BUY_REQ, &req, sizeof(req), hdr, payload, err)) {
-		RealmClientLog("WARN", "SHOP", "OP_SHOP_BUY_REQ transport error: %s", err.c_str());
+		const auto rxOp = static_cast<realm::RealmOpcode>(hdr.opcode);
+		if (rxOp == realm::RealmOpcode::OP_ERROR_RESPONSE && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+			realm::ErrorResponsePayload errResp {};
+			std::memcpy(&errResp, payload.data(), sizeof(errResp));
+			errResp.message[sizeof(errResp.message) - 1] = '\0';
+			outStatus = errResp.statusCode;
+			outError = errResp.message[0] != '\0'
+			    ? errResp.message
+			    : realm::StatusToString(static_cast<realm::RealmStatus>(outStatus));
+		} else {
+			outError = !err.empty() ? err : "Realm transport error";
+		}
+		RealmTraceLog("[SHOP_BUY] FAIL op=0x%04X rxOp=0x%04X status=%u gameId=%llu idx=%u ci=0x%04X seed=0x%08X wValue=%u _iIvalue=%d err='%s'",
+		    static_cast<unsigned>(realm::RealmOpcode::OP_SHOP_BUY_REQ),
+		    static_cast<unsigned>(hdr.opcode),
+		    static_cast<unsigned>(outStatus),
+		    static_cast<unsigned long long>(activeGameId_),
+		    static_cast<unsigned>(req.item.idx),
+		    static_cast<unsigned>(req.item.iCreateInfo),
+		    static_cast<unsigned>(req.item.iSeed),
+		    static_cast<unsigned>(req.item.wValue),
+		    vendorItem._iIvalue,
+		    outError.c_str());
+		RealmClientLog("WARN", "SHOP", "OP_SHOP_BUY_REQ failed rxOp=0x%04X status=%u err=%s",
+		    static_cast<unsigned>(hdr.opcode), static_cast<unsigned>(outStatus), outError.c_str());
 		return false;
 	}
 
 	const auto rxOp = static_cast<realm::RealmOpcode>(hdr.opcode);
-	if (rxOp == realm::RealmOpcode::OP_ERROR_RESPONSE && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
-		realm::ErrorResponsePayload errResp {};
-		std::memcpy(&errResp, payload.data(), sizeof(errResp));
-		outStatus = errResp.statusCode;
-		RealmClientLog("WARN", "SHOP", "OP_SHOP_BUY_REQ rejected (OP_ERROR_RESPONSE status=%u)", static_cast<unsigned>(outStatus));
-		return false;
-	}
-
 	if (rxOp != realm::RealmOpcode::OP_SHOP_BUY_RESP || payload.size() < sizeof(realm::ShopBuyResponsePayload)) {
+		outError = fmt::format("Unexpected shop response 0x{:04X}", static_cast<unsigned>(hdr.opcode));
+		RealmTraceLog("[SHOP_BUY] UNEXPECTED_RESP rxOp=0x%04X len=%zu gameId=%llu idx=%u",
+		    static_cast<unsigned>(hdr.opcode), payload.size(),
+		    static_cast<unsigned long long>(activeGameId_), static_cast<unsigned>(req.item.idx));
 		RealmClientLog("WARN", "SHOP", "OP_SHOP_BUY_REQ unexpected response opcode=0x%04X size=%zu", static_cast<unsigned>(hdr.opcode), payload.size());
 		return false;
 	}
@@ -1653,9 +1822,19 @@ bool RealmClient::RequestShopBuy(
 	outRemainingGold = resp.remainingGold;
 
 	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
+		RealmTraceLog("[SHOP_BUY] REJECTED status=%u (%s) gameId=%llu idx=%u ci=0x%04X seed=0x%08X wValue=%u _iIvalue=%d",
+		    static_cast<unsigned>(resp.statusCode),
+		    outError.c_str(),
+		    static_cast<unsigned long long>(activeGameId_),
+		    static_cast<unsigned>(req.item.idx),
+		    static_cast<unsigned>(req.item.iCreateInfo),
+		    static_cast<unsigned>(req.item.iSeed),
+		    static_cast<unsigned>(req.item.wValue),
+		    vendorItem._iIvalue);
 		RealmClientLog("INFO", "SHOP", "OP_SHOP_BUY_RESP rejected status=%u (%s)",
 		    static_cast<unsigned>(resp.statusCode),
-		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
+		    outError.c_str());
 		return false;
 	}
 
@@ -1663,17 +1842,24 @@ bool RealmClient::RequestShopBuy(
 	CopyRealmToItemPack(resp.item, outPk);
 	Player fallbackPlayer {};
 	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
-	UnPackItem(outPk, refPlayer, outPurchasedItem, (outPk.dwBuff & CF_HELLFIRE) != 0);
+	UnPackItem(outPk, refPlayer, outPurchasedItem, true);
 	if (outPurchasedItem.isEmpty()) {
 		outPurchasedItem = vendorItem;
 		outPurchasedItem._iSeed = SDL_SwapLE32(resp.item.iSeed);
 		outPurchasedItem._iCreateInfo = SDL_SwapLE16(resp.item.iCreateInfo);
 	}
+	outPurchasedItem._iStatFlag = (!Players.empty() && MyPlayerId < Players.size()) ? Players[MyPlayerId].CanUseItem(outPurchasedItem) : true;
 	if ((resp.item.bId & 1U) != 0U || vendorItem._iIdentified) {
 		outPurchasedItem._iIdentified = true;
 	}
 	RecordGroundItemUid(resp.item, resp.itemUid);
 
+	RealmTraceLog("[SHOP_BUY] OK uid=%llu cost=%u remaining=%d idx=%u seed=0x%08X",
+	    static_cast<unsigned long long>(resp.itemUid),
+	    static_cast<unsigned>(resp.goldCost),
+	    static_cast<int>(resp.remainingGold),
+	    static_cast<unsigned>(resp.item.idx),
+	    static_cast<unsigned>(resp.item.iSeed));
 	RealmClientLog("INFO", "SHOP", "OP_SHOP_BUY_RESP OK uid=%llu cost=%u remaining=%d idx=%u seed=0x%08X",
 	    static_cast<unsigned long long>(resp.itemUid),
 	    static_cast<unsigned>(resp.goldCost),
@@ -1689,25 +1875,49 @@ bool RealmClient::RequestItemRepair(
     Item &outRepairedItem,
     uint32_t &outGoldCost,
     int32_t &outRemainingGold,
-    uint16_t &outStatus)
+    uint16_t &outStatus,
+    std::string &outError)
 {
 	outRepairedItem.clear();
 	outGoldCost = 0;
 	outRemainingGold = 0;
 	outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_MALFORMED_PACKET);
+	outError.clear();
 
-	if (!gbIsClosedRealm || activeGameId_ == 0 || damagedItem.isEmpty())
+	if (!gbIsClosedRealm) {
+		outError = "Closed Realm is not active";
 		return false;
+	}
 
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (activeGameId_ == 0) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
+		outError = "No active realm game session";
+		RealmTraceLog("[SHOP_REPAIR] ABORT activeGameId=0 idx=%d", static_cast<int>(damagedItem.IDidx));
+		return false;
+	}
+	if (damagedItem.isEmpty() || damagedItem.IDidx == IDI_NONE) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_SHOP_ITEM_INVALID);
+		outError = "Invalid repair item";
+		RealmTraceLog("[SHOP_REPAIR] ABORT empty/invalid item gameId=%llu idx=%d",
+		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(damagedItem.IDidx));
+		return false;
+	}
+
 	std::string err;
-	if (!EnsureAuthenticatedSession(err))
+	if (!EnsureAuthenticatedSession(err)) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_UNAUTHORIZED);
+		outError = !err.empty() ? err : "Realm session disconnected";
+		RealmTraceLog("[SHOP_REPAIR] AUTH_FAIL gameId=%llu idx=%d err='%s'",
+		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(damagedItem.IDidx), outError.c_str());
 		return false;
+	}
 
 	ItemPack pk {};
-	PackItem(pk, damagedItem, gbIsHellfire);
-	if (damagedItem.IDidx != IDI_GOLD && damagedItem.IDidx != IDI_EAR && damagedItem._iIvalue > 0) {
-		pk.wValue = SDL_SwapLE16(static_cast<uint16_t>(std::min<int>(damagedItem._iIvalue, 65535)));
+	PackItem(pk, damagedItem, true);
+	const int itemPrice = damagedItem._iIvalue > 0 ? damagedItem._iIvalue : damagedItem._ivalue;
+	if (damagedItem.IDidx != IDI_GOLD && damagedItem.IDidx != IDI_EAR && itemPrice > 0) {
+		pk.wValue = SDL_SwapLE16(static_cast<uint16_t>(std::min<int>(itemPrice, 65535)));
 	}
 
 	realm::ItemRepairRequestPayload req {};
@@ -1718,20 +1928,42 @@ bool RealmClient::RequestItemRepair(
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	if (!SendAndReceive(realm::RealmOpcode::OP_ITEM_REPAIR_REQ, &req, sizeof(req), hdr, payload, err)) {
-		RealmClientLog("WARN", "SHOP", "OP_ITEM_REPAIR_REQ transport error: %s", err.c_str());
+		const auto rxOp = static_cast<realm::RealmOpcode>(hdr.opcode);
+		if (rxOp == realm::RealmOpcode::OP_ERROR_RESPONSE && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+			realm::ErrorResponsePayload errResp {};
+			std::memcpy(&errResp, payload.data(), sizeof(errResp));
+			errResp.message[sizeof(errResp.message) - 1] = '\0';
+			outStatus = errResp.statusCode;
+			outError = errResp.message[0] != '\0'
+			    ? errResp.message
+			    : realm::StatusToString(static_cast<realm::RealmStatus>(outStatus));
+		} else {
+			outError = !err.empty() ? err : "Realm transport error";
+		}
+		RealmTraceLog("[SHOP_REPAIR] FAIL op=0x%04X rxOp=0x%04X status=%u gameId=%llu idx=%u ci=0x%04X seed=0x%08X wValue=%u dur=%u/%u equip=%u err='%s'",
+		    static_cast<unsigned>(realm::RealmOpcode::OP_ITEM_REPAIR_REQ),
+		    static_cast<unsigned>(hdr.opcode),
+		    static_cast<unsigned>(outStatus),
+		    static_cast<unsigned long long>(activeGameId_),
+		    static_cast<unsigned>(req.item.idx),
+		    static_cast<unsigned>(req.item.iCreateInfo),
+		    static_cast<unsigned>(req.item.iSeed),
+		    static_cast<unsigned>(req.item.wValue),
+		    static_cast<unsigned>(req.item.bDur),
+		    static_cast<unsigned>(req.item.bMDur),
+		    static_cast<unsigned>(req.isEquippedSlot),
+		    outError.c_str());
+		RealmClientLog("WARN", "SHOP", "OP_ITEM_REPAIR_REQ failed rxOp=0x%04X status=%u err=%s",
+		    static_cast<unsigned>(hdr.opcode), static_cast<unsigned>(outStatus), outError.c_str());
 		return false;
 	}
 
 	const auto rxOp = static_cast<realm::RealmOpcode>(hdr.opcode);
-	if (rxOp == realm::RealmOpcode::OP_ERROR_RESPONSE && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
-		realm::ErrorResponsePayload errResp {};
-		std::memcpy(&errResp, payload.data(), sizeof(errResp));
-		outStatus = errResp.statusCode;
-		RealmClientLog("WARN", "SHOP", "OP_ITEM_REPAIR_REQ rejected (OP_ERROR_RESPONSE status=%u)", static_cast<unsigned>(outStatus));
-		return false;
-	}
-
 	if (rxOp != realm::RealmOpcode::OP_ITEM_REPAIR_RESP || payload.size() < sizeof(realm::ItemRepairResponsePayload)) {
+		outError = fmt::format("Unexpected repair response 0x{:04X}", static_cast<unsigned>(hdr.opcode));
+		RealmTraceLog("[SHOP_REPAIR] UNEXPECTED_RESP rxOp=0x%04X len=%zu gameId=%llu idx=%u",
+		    static_cast<unsigned>(hdr.opcode), payload.size(),
+		    static_cast<unsigned long long>(activeGameId_), static_cast<unsigned>(req.item.idx));
 		RealmClientLog("WARN", "SHOP", "OP_ITEM_REPAIR_REQ unexpected response opcode=0x%04X size=%zu", static_cast<unsigned>(hdr.opcode), payload.size());
 		return false;
 	}
@@ -1743,9 +1975,19 @@ bool RealmClient::RequestItemRepair(
 	outRemainingGold = resp.remainingGold;
 
 	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
+		RealmTraceLog("[SHOP_REPAIR] REJECTED status=%u (%s) gameId=%llu idx=%u ci=0x%04X seed=0x%08X dur=%u/%u",
+		    static_cast<unsigned>(resp.statusCode),
+		    outError.c_str(),
+		    static_cast<unsigned long long>(activeGameId_),
+		    static_cast<unsigned>(req.item.idx),
+		    static_cast<unsigned>(req.item.iCreateInfo),
+		    static_cast<unsigned>(req.item.iSeed),
+		    static_cast<unsigned>(req.item.bDur),
+		    static_cast<unsigned>(req.item.bMDur));
 		RealmClientLog("INFO", "SHOP", "OP_ITEM_REPAIR_RESP rejected status=%u (%s)",
 		    static_cast<unsigned>(resp.statusCode),
-		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
+		    outError.c_str());
 		return false;
 	}
 
@@ -1753,12 +1995,19 @@ bool RealmClient::RequestItemRepair(
 	CopyRealmToItemPack(resp.repairedItem, outPk);
 	Player fallbackPlayer {};
 	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
-	UnPackItem(outPk, refPlayer, outRepairedItem, (outPk.dwBuff & CF_HELLFIRE) != 0);
+	UnPackItem(outPk, refPlayer, outRepairedItem, true);
 	if (outRepairedItem.isEmpty()) {
 		outRepairedItem = damagedItem;
 		outRepairedItem._iDurability = outRepairedItem._iMaxDur;
 	}
+	outRepairedItem._iStatFlag = (!Players.empty() && MyPlayerId < Players.size()) ? Players[MyPlayerId].CanUseItem(outRepairedItem) : true;
 
+	RealmTraceLog("[SHOP_REPAIR] OK cost=%u mult=%u remaining=%d dur=%d/%d",
+	    static_cast<unsigned>(resp.goldCost),
+	    static_cast<unsigned>(resp.repairMultiplierPermille),
+	    static_cast<int>(resp.remainingGold),
+	    outRepairedItem._iDurability,
+	    outRepairedItem._iMaxDur);
 	RealmClientLog("INFO", "SHOP", "OP_ITEM_REPAIR_RESP OK cost=%u mult=%u remaining=%d dur=%d/%d",
 	    static_cast<unsigned>(resp.goldCost),
 	    static_cast<unsigned>(resp.repairMultiplierPermille),
@@ -1772,6 +2021,33 @@ uint32_t GetClosedRealmTotalGold(const Player &player)
 {
 	const uint32_t invGold = player._pGold > 0 ? static_cast<uint32_t>(player._pGold) : 0U;
 	return invGold + GetPhysicalStashGoldTotal();
+}
+
+namespace {
+bool sgbClosedRealmExitSaved = false;
+} // namespace
+
+void ResetClosedRealmExitSaveFlag()
+{
+	sgbClosedRealmExitSaved = false;
+}
+
+void FlushClosedRealmExitSave(const char *reason)
+{
+	if (!gbIsClosedRealm || sgbClosedRealmExitSaved)
+		return;
+	if (Players.empty() || MyPlayer == nullptr)
+		return;
+
+	sgbClosedRealmExitSaved = true;
+	RealmTraceLog("[SAVE_EXIT] reason=%s currlevel=%d xp=%u gold=%d activeGameId=%llu",
+	    reason != nullptr ? reason : "unknown",
+	    static_cast<int>(currlevel),
+	    static_cast<unsigned>(MyPlayer->_pExperience),
+	    MyPlayer->_pGold,
+	    static_cast<unsigned long long>(GetRealmClient().GetActiveGameId()));
+	pfile_write_hero(/*writeGameData=*/false);
+	sfile_write_stash();
 }
 
 bool DeductClosedRealmGold(Player &player, int goldCost)
@@ -1846,23 +2122,27 @@ bool DeductClosedRealmGold(Player &player, int goldCost)
 
 void RealmClient::SetSlotCharId(uint32_t saveNum, uint64_t charId)
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (saveNum < slotCharIds_.size())
 		slotCharIds_[saveNum] = charId;
 }
 
 uint64_t RealmClient::GetSlotCharId(uint32_t saveNum) const
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	return saveNum < slotCharIds_.size() ? slotCharIds_[saveNum] : 0;
 }
 
 void RealmClient::ClearSlotCharIds()
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	slotCharIds_.fill(0);
 	slotHasCachedPack_.fill(false);
 }
 
 void RealmClient::CacheSlotHeroPack(uint32_t saveNum, const PlayerPack &pack)
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (saveNum < slotHeroPacks_.size()) {
 		slotHeroPacks_[saveNum] = pack;
 		slotHasCachedPack_[saveNum] = true;
@@ -1871,6 +2151,7 @@ void RealmClient::CacheSlotHeroPack(uint32_t saveNum, const PlayerPack &pack)
 
 bool RealmClient::GetFallbackHeroPack(uint32_t saveNum, uint64_t charId, PlayerPack &outPack)
 {
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (saveNum < slotHeroPacks_.size() && slotHasCachedPack_[saveNum]) {
 		outPack = slotHeroPacks_[saveNum];
 		return true;
@@ -1898,6 +2179,7 @@ bool RealmClient::GetFallbackHeroPack(uint32_t saveNum, uint64_t charId, PlayerP
 			tempPlr._pBaseDex = sum.baseDex;
 		if (sum.baseVit > 0)
 			tempPlr._pBaseVit = sum.baseVit;
+		tempPlr._pGold = CalculateGold(tempPlr);
 		PackPlayer(outPack, tempPlr);
 		slotHeroPacks_[saveNum] = outPack;
 		slotHasCachedPack_[saveNum] = true;
@@ -1932,7 +2214,7 @@ bool RealmClient::SendRawRpc(
     void *outResp,
     uint32_t outRespLen)
 {
-	std::lock_guard<std::mutex> lock(mutex_);
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::string err;
 	if (!EnsureAuthenticatedSession(err))
 		return false;
@@ -1955,9 +2237,52 @@ const char *GetLastRealmTraceStep() noexcept
 	return gLastRealmTraceStep;
 }
 
-#ifdef _WIN32
 namespace {
 
+std::string GetExecutableDirectoryPath()
+{
+#ifdef _WIN32
+	char modPath[MAX_PATH] {};
+	const DWORD len = GetModuleFileNameA(nullptr, modPath, MAX_PATH);
+	if (len > 0 && len < MAX_PATH) {
+		std::string dir(modPath, len);
+		const std::size_t slash = dir.find_last_of("\\/");
+		if (slash != std::string::npos)
+			return dir.substr(0, slash + 1);
+	}
+#endif
+	return {};
+}
+
+void AppendLogLineToCandidatePaths(const char *fileName, const char *text)
+{
+	const std::string exeDir = GetExecutableDirectoryPath();
+	const std::string prefDir = paths::PrefPath();
+	const std::string baseDir = paths::BasePath();
+	const std::array<std::string, 4> candidates = {
+		exeDir.empty() ? std::string() : (exeDir + fileName),
+		prefDir.empty() ? std::string() : (prefDir + fileName),
+		baseDir.empty() ? std::string() : (baseDir + fileName),
+		std::string(fileName),
+	};
+	std::vector<std::string> written;
+	written.reserve(candidates.size());
+	for (const std::string &path : candidates) {
+		if (path.empty())
+			continue;
+		if (std::find(written.begin(), written.end(), path) != written.end())
+			continue;
+		std::FILE *fp = std::fopen(path.c_str(), "a");
+		if (fp != nullptr) {
+			std::fputs(text, fp);
+			std::fflush(fp);
+			std::fclose(fp);
+			written.push_back(path);
+		}
+	}
+}
+
+#ifdef _WIN32
 LONG WINAPI DxEternityUnhandledExceptionFilter(EXCEPTION_POINTERS *exInfo)
 {
 	const DWORD exCode = (exInfo != nullptr && exInfo->ExceptionRecord != nullptr)
@@ -1966,10 +2291,39 @@ LONG WINAPI DxEternityUnhandledExceptionFilter(EXCEPTION_POINTERS *exInfo)
 	const uintptr_t exAddr = (exInfo != nullptr && exInfo->ExceptionRecord != nullptr)
 	    ? reinterpret_cast<uintptr_t>(exInfo->ExceptionRecord->ExceptionAddress)
 	    : 0;
-	const uintptr_t modBase = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
-	const uintptr_t faultOffset = (exAddr >= modBase) ? (exAddr - modBase) : exAddr;
+	const uintptr_t exeBase = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
 
-	uint64_t rRip = 0, rRsp = 0, rRbp = 0, rRax = 0, rRbx = 0, rRcx = 0, rRdx = 0;
+	auto ResolveModuleAndOffset = [exeBase](uintptr_t addr, char *modNameBuf, size_t modNameBufSize, uintptr_t &outModBase, uintptr_t &outRva) {
+		std::snprintf(modNameBuf, modNameBufSize, "<unknown>");
+		outModBase = exeBase;
+		outRva = (addr >= exeBase) ? (addr - exeBase) : addr;
+		HMODULE hMod = nullptr;
+		if (addr != 0
+		    && GetModuleHandleExA(
+		        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		        reinterpret_cast<LPCSTR>(addr), &hMod)
+		    && hMod != nullptr) {
+			outModBase = reinterpret_cast<uintptr_t>(hMod);
+			outRva = (addr >= outModBase) ? (addr - outModBase) : addr;
+			char fullPath[MAX_PATH] {};
+			const DWORD len = GetModuleFileNameA(hMod, fullPath, MAX_PATH);
+			if (len > 0 && len < MAX_PATH) {
+				const char *baseName = fullPath;
+				for (const char *p = fullPath; *p != '\0'; ++p) {
+					if (*p == '\\' || *p == '/')
+						baseName = p + 1;
+				}
+				std::snprintf(modNameBuf, modNameBufSize, "%s", baseName);
+			}
+		}
+	};
+
+	char faultModName[128] {};
+	uintptr_t faultModBase = exeBase;
+	uintptr_t faultOffset = (exAddr >= exeBase) ? (exAddr - exeBase) : exAddr;
+	ResolveModuleAndOffset(exAddr, faultModName, sizeof(faultModName), faultModBase, faultOffset);
+
+	uint64_t rRip = 0, rRsp = 0, rRbp = 0, rRax = 0, rRbx = 0, rRcx = 0, rRdx = 0, rRsi = 0, rRdi = 0, rR8 = 0, rR9 = 0;
 #if defined(_M_X64) || defined(__x86_64__)
 	if (exInfo != nullptr && exInfo->ContextRecord != nullptr) {
 		rRip = exInfo->ContextRecord->Rip;
@@ -1979,23 +2333,53 @@ LONG WINAPI DxEternityUnhandledExceptionFilter(EXCEPTION_POINTERS *exInfo)
 		rRbx = exInfo->ContextRecord->Rbx;
 		rRcx = exInfo->ContextRecord->Rcx;
 		rRdx = exInfo->ContextRecord->Rdx;
+		rRsi = exInfo->ContextRecord->Rsi;
+		rRdi = exInfo->ContextRecord->Rdi;
+		rR8 = exInfo->ContextRecord->R8;
+		rR9 = exInfo->ContextRecord->R9;
 	}
 #endif
 
-	char report[1536] {};
+	void *frames[16] {};
+	const USHORT capturedFrames = CaptureStackBackTrace(0, 16, frames, nullptr);
+	char stackBuf[2048] {};
+	size_t stackPos = 0;
+	for (USHORT i = 0; i < capturedFrames && stackPos + 96 < sizeof(stackBuf); ++i) {
+		const uintptr_t frameAddr = reinterpret_cast<uintptr_t>(frames[i]);
+		char frameModName[128] {};
+		uintptr_t frameModBase = 0;
+		uintptr_t frameRva = 0;
+		ResolveModuleAndOffset(frameAddr, frameModName, sizeof(frameModName), frameModBase, frameRva);
+		const int n = std::snprintf(
+		    stackBuf + stackPos,
+		    sizeof(stackBuf) - stackPos,
+		    "  #%02u 0x%016llX (%s+0x%llX)\n",
+		    static_cast<unsigned>(i),
+		    static_cast<unsigned long long>(frameAddr),
+		    frameModName,
+		    static_cast<unsigned long long>(frameRva));
+		if (n > 0)
+			stackPos += static_cast<size_t>(n);
+	}
+
+	char report[4096] {};
 	std::snprintf(report, sizeof(report),
 	    "=== DX:Eternity Crash Report ===\n"
 	    "ExceptionCode:    0x%08lX\n"
-	    "ExceptionAddress: 0x%016llX\n"
-	    "ModuleBase:       0x%016llX\n"
-	    "FaultOffset:      0x%016llX\n"
+	    "ExceptionAddress: 0x%016llX (%s+0x%llX)\n"
+	    "FaultModuleBase:  0x%016llX\n"
+	    "ExeModuleBase:    0x%016llX\n"
 	    "RIP=0x%016llX RSP=0x%016llX RBP=0x%016llX\n"
 	    "RAX=0x%016llX RBX=0x%016llX RCX=0x%016llX RDX=0x%016llX\n"
-	    "LastTraceStep:    %s\n",
+	    "RSI=0x%016llX RDI=0x%016llX R8 =0x%016llX R9 =0x%016llX\n"
+	    "LastTraceStep:    %s\n"
+	    "StackTrace (%u frames):\n%s",
 	    static_cast<unsigned long>(exCode),
 	    static_cast<unsigned long long>(exAddr),
-	    static_cast<unsigned long long>(modBase),
+	    faultModName,
 	    static_cast<unsigned long long>(faultOffset),
+	    static_cast<unsigned long long>(faultModBase),
+	    static_cast<unsigned long long>(exeBase),
 	    static_cast<unsigned long long>(rRip),
 	    static_cast<unsigned long long>(rRsp),
 	    static_cast<unsigned long long>(rRbp),
@@ -2003,40 +2387,33 @@ LONG WINAPI DxEternityUnhandledExceptionFilter(EXCEPTION_POINTERS *exInfo)
 	    static_cast<unsigned long long>(rRbx),
 	    static_cast<unsigned long long>(rRcx),
 	    static_cast<unsigned long long>(rRdx),
-	    GetLastRealmTraceStep());
+	    static_cast<unsigned long long>(rRsi),
+	    static_cast<unsigned long long>(rRdi),
+	    static_cast<unsigned long long>(rR8),
+	    static_cast<unsigned long long>(rR9),
+	    GetLastRealmTraceStep(),
+	    static_cast<unsigned>(capturedFrames),
+	    stackBuf);
 
-	const std::string crashPaths[3] = {
-		paths::PrefPath().empty() ? std::string() : (paths::PrefPath() + "dxe_crash.log"),
-		paths::BasePath().empty() ? std::string() : (paths::BasePath() + "dxe_crash.log"),
-		std::string("dxe_crash.log"),
-	};
-	for (const std::string &p : crashPaths) {
-		if (p.empty())
-			continue;
-		std::FILE *fp = std::fopen(p.c_str(), "a");
-		if (fp != nullptr) {
-			std::fputs(report, fp);
-			std::fflush(fp);
-			std::fclose(fp);
-		}
-	}
+	AppendLogLineToCandidatePaths("dxe_crash.log", report);
 
 	char msgBoxBuf[768] {};
 	std::snprintf(msgBoxBuf, sizeof(msgBoxBuf),
 	    "DevilutionX: Eternity encountered an unexpected crash.\n\n"
-	    "Exception: 0x%08lX at offset 0x%llX\n"
+	    "Exception: 0x%08lX at %s+0x%llX\n"
 	    "Last Step: %s\n\n"
 	    "Crash details were written to dxe_crash.log.",
 	    static_cast<unsigned long>(exCode),
+	    faultModName,
 	    static_cast<unsigned long long>(faultOffset),
 	    GetLastRealmTraceStep());
 	MessageBoxA(nullptr, msgBoxBuf, "DevilutionX: Eternity Crash", MB_OK | MB_ICONERROR);
 
 	return EXCEPTION_EXECUTE_HANDLER;
 }
+#endif
 
 } // namespace
-#endif
 
 void InstallDxEternityCrashHandler()
 {
@@ -2065,20 +2442,9 @@ void RealmTraceLog(const char *fmt, ...)
 	char ts[32] {};
 	std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S UTC", &tmBuf);
 
-	const std::string pathsToWrite[2] = {
-		paths::PrefPath() + "dxe_realm_trace.log",
-		paths::BasePath() + "dxe_realm_trace.log",
-	};
-	for (const std::string &logPath : pathsToWrite) {
-		if (logPath.empty() || logPath == "dxe_realm_trace.log")
-			continue;
-		std::FILE *fp = std::fopen(logPath.c_str(), "a");
-		if (fp != nullptr) {
-			std::fprintf(fp, "[%s] %s\n", ts, msgBuf);
-			std::fflush(fp);
-			std::fclose(fp);
-		}
-	}
+	char lineBuf[1152] {};
+	std::snprintf(lineBuf, sizeof(lineBuf), "[%s] %s\n", ts, msgBuf);
+	AppendLogLineToCandidatePaths("dxe_realm_trace.log", lineBuf);
 }
 
 void RealmClientLog(const char *severity, const char *category, const char *fmt, ...)

@@ -86,14 +86,16 @@ public:
 	    uint64_t &outItemUid,
 	    uint32_t &outGoldCost,
 	    int32_t &outRemainingGold,
-	    uint16_t &outStatus);
+	    uint16_t &outStatus,
+	    std::string &outError);
 	bool RequestItemRepair(
 	    const Item &damagedItem,
 	    bool isEquippedSlot,
 	    Item &outRepairedItem,
 	    uint32_t &outGoldCost,
 	    int32_t &outRemainingGold,
-	    uint16_t &outStatus);
+	    uint16_t &outStatus,
+	    std::string &outError);
 
 	bool SendRawRpc(
 	    realm::RealmOpcode reqOpcode,
@@ -102,6 +104,9 @@ public:
 	    realm::RealmOpcode expectedRespOpcode,
 	    void *outResp,
 	    uint32_t outRespLen);
+
+	bool SendKeepalivePing();
+	void TickKeepalive();
 
 private:
 	bool OpenAndAttestSocket(std::string &outError);
@@ -124,7 +129,7 @@ private:
 	void RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid);
 	uint64_t LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo) const;
 
-	mutable std::mutex mutex_;
+	mutable std::recursive_mutex mutex_;
 	std::string serverHost_ = "127.0.0.1";
 	uint16_t serverPort_ = realm::DefaultRealmPort;
 	uintptr_t sock_ = ~uintptr_t(0);
@@ -147,6 +152,8 @@ private:
 	uint64_t activeGameId_ = 0;
 	uint32_t activeGameSeed_ = 0;
 	uint8_t currentServerFloor_ = 0;
+	uint32_t lastPacketSentTick_ = 0;
+	uint32_t keepaliveTickCounter_ = 0;
 
 	struct GroundItemKey {
 		uint32_t iSeed;
@@ -182,5 +189,8 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 
 uint32_t GetClosedRealmTotalGold(const Player &player);
 bool DeductClosedRealmGold(Player &player, int goldCost);
+
+void ResetClosedRealmExitSaveFlag();
+void FlushClosedRealmExitSave(const char *reason);
 
 } // namespace devilution

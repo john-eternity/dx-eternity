@@ -1452,6 +1452,15 @@ bool InitNewSpell(Player &player, uint16_t wParamSpellID, uint16_t wParamSpellTy
 	if (!IsValidSpellFrom(spellFrom))
 		return false;
 
+	if (spellID == SpellID::Rage
+	    && (player.adrenalineActiveTicks > 0
+	        || player.adrenalineCooldownTicks > 0
+	        || (player._pmode == PM_SPELL && player.executedSpell.spellId == SpellID::Rage)
+	        || (IsAnyOf(player.destAction, ACTION_SPELL, ACTION_SPELLMON, ACTION_SPELLPLR, ACTION_SPELLWALL)
+	            && player.queuedSpell.spellId == SpellID::Rage))) {
+		return false;
+	}
+
 	player.queuedSpell.spellId = spellID;
 	player.queuedSpell.spellType = static_cast<SpellType>(wParamSpellType);
 	player.queuedSpell.spellFrom = spellFrom;

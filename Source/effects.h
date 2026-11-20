@@ -1065,6 +1065,7 @@ enum _sfx_id : int16_t {
 	TSFX_TRADER1,
 	IS_CROPEN,
 	IS_CRCLOS,
+	IS_CAST5,
 	SFX_NONE = -1,
 };
 

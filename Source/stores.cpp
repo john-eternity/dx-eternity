@@ -78,23 +78,29 @@ int GetStoreItemBuyPrice(const Item &item)
 	return item._iIvalue;
 }
 
-void SetRealmShopErrorMessage(uint16_t statusCode, bool isStatElixir, bool isRepair)
+void SetRealmShopErrorMessage(uint16_t statusCode, const std::string &serverError, bool isStatElixir, bool isRepair)
 {
 	const auto status = static_cast<realm::RealmStatus>(statusCode);
 	if (status == realm::RealmStatus::ERR_SHOP_INSUFFICIENT_GOLD) {
-		sRealmStoreErrorText = _("Not enough gold on realm");
+		sRealmStoreErrorText = !serverError.empty() ? serverError : std::string(_("Not enough gold on realm"));
 		MyPlayer->Say(HeroSpeech::ICantDoThat);
 	} else if (status == realm::RealmStatus::ERR_SHOP_ITEM_INVALID && isStatElixir) {
-		sRealmStoreErrorText = _("Limit 1 Stat Elixir per game");
+		sRealmStoreErrorText = !serverError.empty() ? serverError : std::string(_("Limit 1 Stat Elixir per game"));
 		MyPlayer->Say(HeroSpeech::ICantDoThat);
 	} else if (status == realm::RealmStatus::ERR_SHOP_ITEM_INVALID && isRepair) {
-		sRealmStoreErrorText = _("Item cannot be repaired on realm");
+		sRealmStoreErrorText = !serverError.empty() ? serverError : std::string(_("Item cannot be repaired on realm"));
 		MyPlayer->Say(HeroSpeech::ICantDoThat);
 	} else if (status == realm::RealmStatus::ERR_SHOP_ITEM_INVALID) {
-		sRealmStoreErrorText = _("Item unavailable on realm");
+		sRealmStoreErrorText = !serverError.empty() ? serverError : std::string(_("Item unavailable on realm"));
 		MyPlayer->Say(HeroSpeech::ICantDoThat);
 	} else {
-		sRealmStoreErrorText = isRepair ? _("Realm repair failed") : _("Realm purchase failed");
+		const std::string detail = !serverError.empty()
+		    ? serverError
+		    : std::string(realm::StatusToString(status));
+		sRealmStoreErrorText = fmt::format("{}: {} (code {})",
+		    isRepair ? _("Realm repair failed") : _("Realm purchase failed"),
+		    detail,
+		    static_cast<unsigned>(statusCode));
 		PlaySFX(IS_TITLEMOV);
 	}
 }
@@ -105,8 +111,9 @@ bool ExecuteClosedRealmShopBuy(const Item &vendorItem, Item &outPurchasedItem)
 	uint32_t goldCost = 0;
 	int32_t remainingGold = 0;
 	uint16_t statusCode = 0;
-	if (!GetRealmClient().RequestShopBuy(vendorItem, outPurchasedItem, itemUid, goldCost, remainingGold, statusCode)) {
-		SetRealmShopErrorMessage(statusCode, IsStatElixir(vendorItem), false);
+	std::string errMsg;
+	if (!GetRealmClient().RequestShopBuy(vendorItem, outPurchasedItem, itemUid, goldCost, remainingGold, statusCode, errMsg)) {
+		SetRealmShopErrorMessage(statusCode, errMsg, IsStatElixir(vendorItem), false);
 		return false;
 	}
 	const bool spentFromStash = DeductClosedRealmGold(*MyPlayer, static_cast<int>(goldCost));
@@ -1025,7 +1032,25 @@ void StoreRealmError()
 	RenderGold = true;
 	ClearSText(5, 23);
 	const string_view msg = sRealmStoreErrorText.empty() ? _("Realm transaction failed") : string_view(sRealmStoreErrorText);
-	AddSText(0, 14, msg, UiFlags::ColorRed | UiFlags::AlignCenter, true);
+	const std::string wrapped = WordWrapString(msg, 460);
+	int line = 12;
+	std::size_t pos = 0;
+	bool addedSelectable = false;
+	while (pos <= wrapped.size() && line <= 20) {
+		const std::size_t nl = wrapped.find('\n', pos);
+		const std::string segment = (nl == std::string::npos) ? wrapped.substr(pos) : wrapped.substr(pos, nl - pos);
+		if (!segment.empty()) {
+			AddSText(0, line, segment, UiFlags::ColorRed | UiFlags::AlignCenter, !addedSelectable);
+			addedSelectable = true;
+			line += 2;
+		}
+		if (nl == std::string::npos)
+			break;
+		pos = nl + 1;
+	}
+	if (!addedSelectable) {
+		AddSText(0, 14, _("Realm transaction failed"), UiFlags::ColorRed | UiFlags::AlignCenter, true);
+	}
 }
 
 void StoreConfirm(Item &item)
@@ -1444,6 +1469,7 @@ bool SmithBuyItem(Item &item)
 		if (!ExecuteClosedRealmShopBuy(item, purchased))
 			return false;
 		StoreAutoPlace(purchased, true);
+		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(item._iIvalue);
 		if (item._iMagical == ITEM_QUALITY_NORMAL)
@@ -1500,6 +1526,7 @@ bool SmithBuyPItem(Item &item)
 		if (!ExecuteClosedRealmShopBuy(item, purchased))
 			return false;
 		StoreAutoPlace(purchased, true);
+		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(item._iIvalue);
 		if (item._iMagical == ITEM_QUALITY_NORMAL)
@@ -1646,7 +1673,7 @@ bool SmithRepairItem(int price)
 			targetItem = &myPlayer.InvList[i];
 
 		if (targetItem == nullptr || targetItem->isEmpty()) {
-			SetRealmShopErrorMessage(static_cast<uint16_t>(realm::RealmStatus::ERR_SHOP_ITEM_INVALID), false, true);
+			SetRealmShopErrorMessage(static_cast<uint16_t>(realm::RealmStatus::ERR_SHOP_ITEM_INVALID), "Selected repair item is empty", false, true);
 			return false;
 		}
 
@@ -1654,8 +1681,9 @@ bool SmithRepairItem(int price)
 		uint32_t goldCost = 0;
 		int32_t remainingGold = 0;
 		uint16_t statusCode = 0;
-		if (!GetRealmClient().RequestItemRepair(*targetItem, i < 0, repairedItem, goldCost, remainingGold, statusCode)) {
-			SetRealmShopErrorMessage(statusCode, false, true);
+		std::string errMsg;
+		if (!GetRealmClient().RequestItemRepair(*targetItem, i < 0, repairedItem, goldCost, remainingGold, statusCode, errMsg)) {
+			SetRealmShopErrorMessage(statusCode, errMsg, false, true);
 			return false;
 		}
 
@@ -1752,6 +1780,7 @@ bool WitchBuyItem(Item &item)
 		if (!ExecuteClosedRealmShopBuy(item, purchased))
 			return false;
 		StoreAutoPlace(purchased, true);
+		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(item._iIvalue);
 		StoreAutoPlace(item, true);
@@ -1904,6 +1933,7 @@ bool BoyBuyItem(Item &item, int itemPrice)
 		if (!ExecuteClosedRealmShopBuy(boyReqItem, purchased))
 			return false;
 		StoreAutoPlace(purchased, true);
+		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(itemPrice);
 		StoreAutoPlace(item, true);
@@ -1934,6 +1964,7 @@ bool HealerBuyItem(Item &item)
 		if (!ExecuteClosedRealmShopBuy(item, purchased))
 			return false;
 		StoreAutoPlace(purchased, true);
+		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(item._iIvalue);
 		if (item._iMagical == ITEM_QUALITY_NORMAL)

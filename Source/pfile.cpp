@@ -596,6 +596,8 @@ const char *pfile_get_password()
 void pfile_write_hero(bool writeGameData)
 {
 	if (gbIsClosedRealm) {
+		if (Players.empty() || MyPlayer == nullptr)
+			return;
 		PlayerPack pkplr {};
 		Player &myPlayer = *MyPlayer;
 		myPlayer._pGold = CalculateGold(myPlayer);
@@ -807,6 +809,7 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 		if (hasNoEquippedWeapon && pkplr._pNumInv == 0) {
 			CreatePlayer(player, heroinfo->heroclass);
 			CopyUtf8(player._pName, summary.name, PlayerNameLength);
+			player._pGold = CalculateGold(player);
 			PackPlayer(pkplr, player);
 			std::string saveErr;
 			GetRealmClient().SaveHero(summary.charId, pkplr, saveErr);
@@ -815,6 +818,7 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 			if (player._pMaxHP <= 0 || player._pHitPoints <= 0) {
 				CreatePlayer(player, heroinfo->heroclass);
 				CopyUtf8(player._pName, summary.name, PlayerNameLength);
+				player._pGold = CalculateGold(player);
 				PackPlayer(pkplr, player);
 			}
 			RemoveAllInvalidItems(player);
@@ -880,6 +884,7 @@ void pfile_read_player_from_save(uint32_t saveNum, Player &player)
 				CreatePlayer(player, HeroClass::Warrior);
 				if (saveNum < MAX_CHARACTERS && hero_names[saveNum][0] != '\0')
 					CopyUtf8(player._pName, hero_names[saveNum], PlayerNameLength);
+				player._pGold = CalculateGold(player);
 				PackPlayer(pkplr, player);
 			}
 		}

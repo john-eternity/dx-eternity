@@ -317,6 +317,9 @@ void InitMissileGFX(bool loadHellfireGraphics)
 			continue;
 		MissileSpriteData[mi].LoadGFX();
 	}
+
+	GetMissileSpriteData(MissileGraphicID::AcidPuddle).LoadGFX();
+	GetMissileSpriteData(MissileGraphicID::ApocalypseBoom).LoadGFX();
 }
 
 void FreeMissileGFX()

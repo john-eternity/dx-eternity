@@ -119,7 +119,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.7n";
+char gszProductName[64] = "DX-Eternity Beta v0.7t";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -144,7 +144,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.7n";
+char gszVersionNumber[64] = "Beta v0.7t";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -538,6 +538,10 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 	}
 #endif
 
+	if ((modState & KMOD_ALT) != 0 && vkey == SDLK_TAB) {
+		return;
+	}
+
 	sgOptions.Keymapper.KeyPressed(vkey);
 
 	if (PauseMode == 2) {
@@ -858,6 +862,7 @@ void RunGameLoop(interface_mode uMsg)
 	EventHandler previousHandler = SetEventHandler(GameEventHandler);
 	run_delta_info();
 	gbRunGame = true;
+	ResetClosedRealmExitSaveFlag();
 	gbProcessPlayers = IsDiabloAlive(true);
 	gbRunGameResult = true;
 
@@ -897,6 +902,7 @@ void RunGameLoop(interface_mode uMsg)
 		uint16_t modState;
 		while (FetchMessage(&event, &modState)) {
 			if (event.type == SDL_QUIT) {
+				FlushClosedRealmExitSave("sdl_quit");
 				gbRunGameResult = false;
 				gbRunGame = false;
 				break;
@@ -938,7 +944,9 @@ void RunGameLoop(interface_mode uMsg)
 
 	demo::NotifyGameLoopEnd();
 
-	if (gbIsMultiplayer) {
+	if (gbIsClosedRealm) {
+		FlushClosedRealmExitSave("run_game_loop_exit");
+	} else if (gbIsMultiplayer) {
 		pfile_write_hero(/*writeGameData=*/false);
 		sfile_write_stash();
 	}
@@ -1151,8 +1159,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.7n") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.7n") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.7t") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.7t") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1476,6 +1484,8 @@ void GameLogic()
 	OnWeatherGameTick();
 	RedrawViewport();
 	pfile_update(false);
+	if (gbIsClosedRealm)
+		GetRealmClient().TickKeepalive();
 
 	plrctrls_after_game_logic();
 }
@@ -2452,6 +2462,7 @@ bool StartGame(bool bNewGame, bool bSinglePlayer)
 
 void diablo_quit(int exitStatus)
 {
+	FlushClosedRealmExitSave("diablo_quit");
 	FreeGameMem();
 	music_stop();
 	DiabloDeinit();
@@ -2638,6 +2649,9 @@ bool diablo_is_focused()
 
 void diablo_focus_pause()
 {
+	sgbMouseDown = CLICK_NONE;
+	LastMouseButtonAction = MouseActionType::None;
+
 	if (!movie_playing && (gbIsMultiplayer || MinimizePaused)) {
 		return;
 	}
@@ -2658,6 +2672,9 @@ void diablo_focus_pause()
 
 void diablo_focus_unpause()
 {
+	sgbMouseDown = CLICK_NONE;
+	LastMouseButtonAction = MouseActionType::None;
+
 	if (!GameWasAlreadyPaused) {
 		PauseMode = 0;
 	}

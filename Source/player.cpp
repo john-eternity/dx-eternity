@@ -32,9 +32,11 @@
 #include "loadsave.h"
 #include "minitext.h"
 #include "missiles.h"
+#include "net/realm_client.h"
 #include "nthread.h"
 #include "objects.h"
 #include "options.h"
+#include "pfile.h"
 #include "player.h"
 #include "playerdat.hpp"
 #include "qol/autopickup.h"
@@ -752,6 +754,12 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false)
 			M_GetKnockback(monster);
 		M_StartHit(monster, player, dam);
 	}
+	if (currlevel != 0 && player.apocProcCooldown == 0 && HasUniqueEquipped(player, UITEM_APOSTATESCROOK)) {
+		if (GenerateRnd(100) < 10) {
+			player.apocProcCooldown = 30;
+			TriggerOmenApocalypse(static_cast<int>(player.getId()), monster.position.tile);
+		}
+	}
 	return true;
 }
 
@@ -879,7 +887,8 @@ bool DoAttack(Player &player)
 		                    || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Mace && player.InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND)
 		                    || (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Sword && player.InvBody[INVLOC_HAND_LEFT]._iLoc == ILOC_TWOHAND)
 		                    || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Sword && player.InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND))
-		                && !(player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield))))) {
+		                && !((player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_LEFT]._iStatFlag)
+		                    || (player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_RIGHT]._iStatFlag)))))) {
 			// playing as a class/weapon with cleave
 			position = player.position.tile + Right(player._pdir);
 			monster = FindMonsterAtPosition(position);
@@ -2450,6 +2459,14 @@ void NextPlrLevel(Player &player)
 		FocusOnCharInfo();
 
 	CalcPlrInv(player, true);
+
+	if (gbIsClosedRealm && &player == MyPlayer && gbRunGame) {
+		RealmTraceLog("[LEVEL_UP] Autosaving hero lvl=%d xp=%u currlevel=%d",
+		    static_cast<int>(player._pLevel),
+		    static_cast<unsigned>(player._pExperience),
+		    static_cast<int>(currlevel));
+		pfile_write_hero(/*writeGameData=*/false);
+	}
 }
 
 void AddPlrExperience(Player &player, int lvl, int exp)
@@ -2518,6 +2535,8 @@ void InitPlayer(Player &player, bool firstTime)
 	const bool hadAdrenaline = player.adrenalineActiveTicks > 0;
 	player.adrenalineActiveTicks = 0;
 	player.adrenalineCooldownTicks = 0;
+	player.acidPoolProcCooldown = 0;
+	player.apocProcCooldown = 0;
 	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	if (hadAdrenaline) {
 		CalcPlrInv(player, false);
@@ -2764,6 +2783,8 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 	const bool hadAdrenaline = player.adrenalineActiveTicks > 0;
 	player.adrenalineActiveTicks = 0;
 	player.adrenalineCooldownTicks = 0;
+	player.acidPoolProcCooldown = 0;
+	player.apocProcCooldown = 0;
 	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	if (hadAdrenaline) {
 		CalcPlrInv(player, false);
@@ -3077,8 +3098,19 @@ void ProcessPlayers()
 			} else if (player.adrenalineCooldownTicks > 0) {
 				player.adrenalineCooldownTicks--;
 				if (player.adrenalineCooldownTicks == 0) {
+					if (IsAnyOf(player.destAction, ACTION_SPELL, ACTION_SPELLMON, ACTION_SPELLPLR, ACTION_SPELLWALL)
+					    && player.queuedSpell.spellId == SpellID::Rage) {
+						player.destAction = ACTION_NONE;
+					}
 					RedrawEverything();
 				}
+			}
+
+			if (player.acidPoolProcCooldown > 0) {
+				player.acidPoolProcCooldown--;
+			}
+			if (player.apocProcCooldown > 0) {
+				player.apocProcCooldown--;
 			}
 
 			if (!PlrDeathModeOK(player) && (player._pHitPoints >> 6) <= 0) {
@@ -3280,6 +3312,19 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 			myPlayer.Say(HeroSpeech::ICantDoThat);
 			LastMouseButtonAction = MouseActionType::None;
 		}
+		return;
+	}
+
+	if (spellID == SpellID::Rage) {
+		LastMouseButtonAction = MouseActionType::None;
+		if (myPlayer.adrenalineActiveTicks > 0
+		    || myPlayer.adrenalineCooldownTicks > 0
+		    || (myPlayer._pmode == PM_SPELL && myPlayer.executedSpell.spellId == SpellID::Rage)
+		    || (IsAnyOf(myPlayer.destAction, ACTION_SPELL, ACTION_SPELLMON, ACTION_SPELLPLR, ACTION_SPELLWALL)
+		        && myPlayer.queuedSpell.spellId == SpellID::Rage)) {
+			return;
+		}
+		NetSendCmdLocParam3(true, CMD_SPELLXY, myPlayer.position.tile, static_cast<int8_t>(spellID), static_cast<uint8_t>(spellType), 0);
 		return;
 	}
 
@@ -3539,6 +3584,25 @@ void PlayDungMsgs()
 	} else {
 		sfxdelay = 0;
 	}
+}
+
+bool HasUniqueEquipped(const Player &player, _unique_items uid)
+{
+	const Item &item = player.InvBody[INVLOC_HAND_LEFT];
+	if (item.isEmpty() || item._iMagical != ITEM_QUALITY_UNIQUE || !item._iStatFlag) {
+		return false;
+	}
+	if (item._iUid == uid || item._iSeed == uid) {
+		return true;
+	}
+	const std::string_view name(item._iIName);
+	if (uid == UITEM_APOSTATESCROOK) {
+		return name == "Omen" || name == "Apostate's Crook";
+	}
+	if (uid == UITEM_LOXLEYSBEND) {
+		return name == "Loxley" || name == "Loxley's Bend";
+	}
+	return false;
 }
 
 #ifdef BUILD_TESTING

@@ -234,11 +234,44 @@ void DrawSpellActiveOverlay(const Surface &out, Point topLeft, int activeTicks, 
 	if (activeTicks <= 0)
 		return;
 
-	constexpr uint8_t kActiveGoldBorderColor = PAL16_YELLOW + 2;
-	DrawHorizontalLine(out, topLeft, kSweepIconSize, kActiveGoldBorderColor);
-	DrawHorizontalLine(out, { topLeft.x, topLeft.y + kSweepIconSize - 1 }, kSweepIconSize, kActiveGoldBorderColor);
-	DrawVerticalLine(out, topLeft, kSweepIconSize, kActiveGoldBorderColor);
-	DrawVerticalLine(out, { topLeft.x + kSweepIconSize - 1, topLeft.y }, kSweepIconSize, kActiveGoldBorderColor);
+	const int surfW = out.w();
+	const int surfH = out.h();
+
+	// Gentle deterministic brightness pulse while the buff is active (zero RNG usage)
+	const bool pulseBright = ((activeTicks / 6) % 2) == 0;
+	const uint8_t interiorTint = pulseBright ? (PAL16_YELLOW + 1) : (PAL16_YELLOW + 2);
+	constexpr uint8_t kInnerRimTint = PAL16_YELLOW + 0;
+	const auto &interiorLut = paletteTransparencyLookup[interiorTint];
+	const auto &rimLut = paletteTransparencyLookup[kInnerRimTint];
+
+	// Illuminate interior pixels so the icon visibly lights up while active
+	for (int ry = 2; ry < kSweepIconSize - 2; ++ry) {
+		const int sy = topLeft.y + ry;
+		if (sy < 0 || sy >= surfH)
+			continue;
+		uint8_t *row = out.at(0, sy);
+		const bool isRimY = (ry < 5 || ry >= kSweepIconSize - 5);
+		for (int rx = 2; rx < kSweepIconSize - 2; ++rx) {
+			const int sx = topLeft.x + rx;
+			if (sx < 0 || sx >= surfW)
+				continue;
+			const bool isRim = isRimY || rx < 5 || rx >= kSweepIconSize - 5;
+			row[sx] = isRim ? rimLut[row[sx]] : interiorLut[row[sx]];
+		}
+	}
+
+	// Crisp 2px luminous gold highlight border
+	constexpr uint8_t kOuterBorderColor = PAL16_YELLOW + 0;
+	constexpr uint8_t kInnerBorderColor = PAL16_YELLOW + 2;
+	DrawHorizontalLine(out, topLeft, kSweepIconSize, kOuterBorderColor);
+	DrawHorizontalLine(out, { topLeft.x, topLeft.y + kSweepIconSize - 1 }, kSweepIconSize, kOuterBorderColor);
+	DrawVerticalLine(out, topLeft, kSweepIconSize, kOuterBorderColor);
+	DrawVerticalLine(out, { topLeft.x + kSweepIconSize - 1, topLeft.y }, kSweepIconSize, kOuterBorderColor);
+
+	DrawHorizontalLine(out, { topLeft.x + 1, topLeft.y + 1 }, kSweepIconSize - 2, kInnerBorderColor);
+	DrawHorizontalLine(out, { topLeft.x + 1, topLeft.y + kSweepIconSize - 2 }, kSweepIconSize - 2, kInnerBorderColor);
+	DrawVerticalLine(out, { topLeft.x + 1, topLeft.y + 1 }, kSweepIconSize - 2, kInnerBorderColor);
+	DrawVerticalLine(out, { topLeft.x + kSweepIconSize - 2, topLeft.y + 1 }, kSweepIconSize - 2, kInnerBorderColor);
 
 	DrawSpellTimerSecondsText(out, topLeft, activeTicks, UiFlags::ColorGold, shiftAboveLabel);
 }

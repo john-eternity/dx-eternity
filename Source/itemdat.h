@@ -549,6 +549,8 @@ enum item_effect_type : int8_t {
 	IPL_LIFETOMANA,
 	IPL_FASTWALK,
 	IPL_MAXDAM,
+	IPL_ACIDPOOL,
+	IPL_APOCPROC,
 	IPL_INVALID = -1,
 };
 

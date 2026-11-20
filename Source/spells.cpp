@@ -193,7 +193,10 @@ SpellCheckResult CheckSpell(const Player &player, SpellID sn, SpellType st, bool
 		return SpellCheckResult::Fail_Busy;
 	}
 
-	if (sn == SpellID::Rage && (player.adrenalineActiveTicks > 0 || player.adrenalineCooldownTicks > 0)) {
+	if (sn == SpellID::Rage
+	    && (player.adrenalineActiveTicks > 0
+	        || player.adrenalineCooldownTicks > 0
+	        || (player._pmode == PM_SPELL && player.executedSpell.spellId == SpellID::Rage))) {
 		return SpellCheckResult::Fail_Busy;
 	}
 
@@ -227,7 +230,6 @@ void CastSpell(int id, SpellID spl, int sx, int sy, int dx, int dy, int spllvl)
 		player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 		CalcPlrInv(player, false);
 		RedrawEverything();
-		player.Say(HeroSpeech::Aaaaargh);
 		ConsumeSpell(player, spl);
 		return;
 	}

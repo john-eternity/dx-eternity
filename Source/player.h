@@ -379,6 +379,8 @@ struct Player {
 	ItemSpecialEffectHf pDamAcFlags;
 	uint16_t adrenalineActiveTicks = 0;
 	uint16_t adrenalineCooldownTicks = 0;
+	uint8_t acidPoolProcCooldown = 0;
+	uint8_t apocProcCooldown = 0;
 
 	void CalcScrolls();
 
@@ -488,12 +490,10 @@ struct Player {
 	bool isWalking() const;
 
 	/**
-	 * @brief Returns item location taking into consideration barbarian's ability to hold two-handed maces and clubs in one hand.
+	 * @brief Returns item location.
 	 */
 	item_equip_type GetItemLocation(const Item &item) const
 	{
-		if (_pClass == HeroClass::Barbarian && item._iLoc == ILOC_TWOHAND && IsAnyOf(item._itype, ItemType::Sword, ItemType::Mace))
-			return ILOC_ONEHAND;
 		return item._iLoc;
 	}
 
@@ -502,7 +502,14 @@ struct Player {
 	 */
 	int GetArmor() const
 	{
-		return _pIBonusAC + _pIAC + _pDexterity / 5;
+		int ac = _pIBonusAC + _pIAC + _pDexterity / 5;
+		if (_pClass == HeroClass::Barbarian) {
+			const bool hasShield = (!InvBody[INVLOC_HAND_LEFT].isEmpty() && InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield && InvBody[INVLOC_HAND_LEFT]._iStatFlag)
+			    || (!InvBody[INVLOC_HAND_RIGHT].isEmpty() && InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield && InvBody[INVLOC_HAND_RIGHT]._iStatFlag);
+			if (!hasShield)
+				ac += _pVitality / 2;
+		}
+		return ac;
 	}
 
 	/**
@@ -514,10 +521,10 @@ struct Player {
 		if (_pClass == HeroClass::Warrior) {
 			hper += 20;
 		} else if (_pClass == HeroClass::Barbarian) {
-			const bool hasShield = (!InvBody[INVLOC_HAND_LEFT].isEmpty() && InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield)
-			    || (!InvBody[INVLOC_HAND_RIGHT].isEmpty() && InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield);
-			const bool hasTwoHandWeapon = (!InvBody[INVLOC_HAND_LEFT].isEmpty() && InvBody[INVLOC_HAND_LEFT]._iLoc == ILOC_TWOHAND && InvBody[INVLOC_HAND_LEFT]._itype != ItemType::Bow)
-			    || (!InvBody[INVLOC_HAND_RIGHT].isEmpty() && InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND && InvBody[INVLOC_HAND_RIGHT]._itype != ItemType::Bow);
+			const bool hasShield = (!InvBody[INVLOC_HAND_LEFT].isEmpty() && InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield && InvBody[INVLOC_HAND_LEFT]._iStatFlag)
+			    || (!InvBody[INVLOC_HAND_RIGHT].isEmpty() && InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield && InvBody[INVLOC_HAND_RIGHT]._iStatFlag);
+			const bool hasTwoHandWeapon = (!InvBody[INVLOC_HAND_LEFT].isEmpty() && InvBody[INVLOC_HAND_LEFT]._iLoc == ILOC_TWOHAND && InvBody[INVLOC_HAND_LEFT]._itype != ItemType::Bow && InvBody[INVLOC_HAND_LEFT]._iStatFlag)
+			    || (!InvBody[INVLOC_HAND_RIGHT].isEmpty() && InvBody[INVLOC_HAND_RIGHT]._iLoc == ILOC_TWOHAND && InvBody[INVLOC_HAND_RIGHT]._itype != ItemType::Bow && InvBody[INVLOC_HAND_RIGHT]._iStatFlag);
 			if (!hasShield && hasTwoHandWeapon) {
 				hper += _pStrength / 5;
 			}
@@ -867,5 +874,6 @@ void SetPlrDex(Player &player, int v);
 void SetPlrVit(Player &player, int v);
 void InitDungMsgs(Player &player);
 void PlayDungMsgs();
+bool HasUniqueEquipped(const Player &player, _unique_items uid);
 
 } // namespace devilution

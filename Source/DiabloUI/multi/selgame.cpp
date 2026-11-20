@@ -53,6 +53,7 @@ unsigned HighlightedItem;
 
 void selgame_FreeVectors()
 {
+	UiInitList_clear();
 	vecSelGameDlgItems.clear();
 
 	vecSelGameDialog.clear();
@@ -180,6 +181,8 @@ void UiInitGameSelectionList(string_view search)
 	auto selectFn = [](int index) {
 		// UiListItem::m_value could be different from
 		// the index if packet encryption is disabled
+		if (index < 0 || static_cast<std::size_t>(index) >= vecSelGameDlgItems.size())
+			return;
 		int itemValue = vecSelGameDlgItems[index]->m_value;
 		selgame_GameSelection_Select(itemValue);
 	};
@@ -187,15 +190,17 @@ void UiInitGameSelectionList(string_view search)
 	if (!search.empty()) {
 		for (unsigned i = 0; i < vecSelGameDlgItems.size(); i++) {
 			int gameIndex = vecSelGameDlgItems[i]->m_value - 3;
-			if (gameIndex < 0)
+			if (gameIndex < 0 || static_cast<std::size_t>(gameIndex) >= Gamelist.size())
 				continue;
 			if (search == Gamelist[gameIndex].name)
 				HighlightedItem = i;
 		}
 	}
 
-	if (HighlightedItem >= vecSelGameDlgItems.size()) {
+	if (!vecSelGameDlgItems.empty() && HighlightedItem >= vecSelGameDlgItems.size()) {
 		HighlightedItem = vecSelGameDlgItems.size() - 1;
+	} else if (vecSelGameDlgItems.empty()) {
+		HighlightedItem = 0;
 	}
 
 	UiInitList(selgame_GameSelection_Focus, selectFn, selgame_GameSelection_Esc, vecSelGameDialog, true, nullptr, nullptr, HighlightedItem);
@@ -210,6 +215,8 @@ void selgame_GameSelection_Init()
 
 void selgame_GameSelection_Focus(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelGameDlgItems.size())
+		return;
 	const auto index = static_cast<unsigned>(value);
 	HighlightedItem = index;
 	const UiListItem &item = *vecSelGameDlgItems[index];
@@ -223,11 +230,15 @@ void selgame_GameSelection_Focus(int value)
 	case 2:
 		if (provider == SELCONN_ZT) {
 			CopyUtf8(selgame_Description, _("Enter Game ID to join a game already in progress."), sizeof(selgame_Description));
+		} else if (provider == SELCONN_REALM) {
+			CopyUtf8(selgame_Description, _("Enter a Closed Realm game name to join a game already in progress."), sizeof(selgame_Description));
 		} else {
 			CopyUtf8(selgame_Description, _("Enter an IP or a hostname to join a game already in progress."), sizeof(selgame_Description));
 		}
 		break;
 	default:
+		if (item.m_value < 3 || static_cast<std::size_t>(item.m_value - 3) >= Gamelist.size())
+			return;
 		const GameInfo &gameInfo = Gamelist[item.m_value - 3];
 		std::string infoString = std::string(_("Join the public game already in progress."));
 		infoString.append("\n\n");
@@ -252,6 +263,9 @@ void selgame_GameSelection_Focus(int value)
 			switch (gameInfo.gameData.nTickRate) {
 			case 20:
 				AppendStrView(infoString, _("Speed: Normal"));
+				break;
+			case 25:
+				AppendStrView(infoString, _("Speed: Fast (x1.25)"));
 				break;
 			case 30:
 				AppendStrView(infoString, _("Speed: Fast"));
@@ -354,7 +368,12 @@ void selgame_GameSelection_Select(int value)
 
 	if (value > 2) {
 		const std::size_t listIdx = static_cast<std::size_t>(value - 3);
+		if (listIdx >= Gamelist.size()) {
+			UiInitGameSelectionList("");
+			return;
+		}
 		CopyUtf8(selgame_Ip, Gamelist[listIdx].name, sizeof(selgame_Ip));
+		selgame_Ip[sizeof(selgame_Ip) - 1] = '\0';
 		if (provider == SELCONN_REALM && listIdx < GamelistPasswordProtected.size() && GamelistPasswordProtected[listIdx]) {
 			selgame_Password_Init(value);
 		} else {
@@ -449,6 +468,8 @@ void selgame_GameSelection_Esc()
 
 void selgame_Diff_Focus(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelGameDlgItems.size())
+		return;
 	switch (vecSelGameDlgItems[value]->m_value) {
 	case DIFF_NORMAL:
 		CopyUtf8(selgame_Label, _("Normal"), sizeof(selgame_Label));
@@ -503,6 +524,8 @@ bool IsDifficultyAllowed(int value)
 
 void selgame_Diff_Select(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelGameDlgItems.size())
+		return;
 	if (!IsDifficultyAllowed(vecSelGameDlgItems[value]->m_value)) {
 		selgame_GameSelection_Select(selgame_selectedGame);
 		return;
@@ -575,7 +598,7 @@ void selgame_GameSpeedSelection()
 	vecSelGameDialog.push_back(std::make_unique<UiArtText>(_("Select Game Speed").data(), rect4, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
 	if (provider == SELCONN_REALM) {
-		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Fast"), 30));
+		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Fast (x1.25)"), 25));
 		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Normal"), 20));
 	} else {
 		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Normal"), 20));
@@ -597,10 +620,16 @@ void selgame_GameSpeedSelection()
 
 void selgame_Speed_Focus(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelGameDlgItems.size())
+		return;
 	switch (vecSelGameDlgItems[value]->m_value) {
 	case 20:
 		CopyUtf8(selgame_Label, _("Normal"), sizeof(selgame_Label));
 		CopyUtf8(selgame_Description, _("Normal Speed\nThis is where a starting character should begin the quest to defeat Diablo."), sizeof(selgame_Description));
+		break;
+	case 25:
+		CopyUtf8(selgame_Label, _("Fast (x1.25)"), sizeof(selgame_Label));
+		CopyUtf8(selgame_Description, _("Fast (x1.25) Speed\nClosed Realm competitive pace (25 ticks/sec). Smooth, responsive combat with fair monster reaction windows."), sizeof(selgame_Description));
 		break;
 	case 30:
 		CopyUtf8(selgame_Label, _("Fast"), sizeof(selgame_Label));
@@ -625,6 +654,8 @@ void selgame_Speed_Esc()
 
 void selgame_Speed_Select(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelGameDlgItems.size())
+		return;
 	nTickRate = vecSelGameDlgItems[value]->m_value;
 
 	if (provider == SELCONN_REALM) {
@@ -713,6 +744,9 @@ void selgame_RealmGameName_Esc()
 
 void selgame_Password_Init(int /*value*/)
 {
+	if (provider == SELCONN_REALM) {
+		RealmTraceLog("[EnterPasswordDialog] Init selectedGame=%d game='%s'", selgame_selectedGame, selgame_Ip);
+	}
 	memset(&selgame_Password, 0, sizeof(selgame_Password));
 
 	selgame_FreeVectors();
@@ -765,6 +799,9 @@ static bool IsGameCompatibleWithErrorMessage(const GameData &data)
 
 void selgame_Password_Select(int /*value*/)
 {
+	selgame_Password[sizeof(selgame_Password) - 1] = '\0';
+	selgame_Ip[sizeof(selgame_Ip) - 1] = '\0';
+
 	char *gamePassword = nullptr;
 	if (selgame_selectedGame == 0)
 		gamePassword = selgame_Password;
@@ -776,8 +813,11 @@ void selgame_Password_Select(int /*value*/)
 	if (provider == SELCONN_REALM) {
 		gfnHeroInfo(UpdateHeroLevel);
 		TrimRealmGameNameInPlace(selgame_Ip);
+		RealmTraceLog("[EnterPasswordDialog] Submit selectedGame=%d game='%s' hasPwd=%d",
+		    selgame_selectedGame, selgame_Ip, (gamePassword != nullptr && gamePassword[0] != '\0') ? 1 : 0);
 
 		if (selgame_selectedGame > 1) {
+			RealmTraceLog("[JoinGame] Attempting JoinGame name='%s'", selgame_Ip);
 			realm::GameCreateOrJoinResponsePayload joinResp {};
 			std::string errMsg;
 			if (!GetRealmClient().JoinGame(selgame_Ip, gamePassword != nullptr ? gamePassword : "", joinResp, errMsg)) {
@@ -824,6 +864,8 @@ void selgame_Password_Select(int /*value*/)
 			return;
 		}
 
+		RealmTraceLog("[CreateGame] Attempting CreateGame name='%s' diff=%d tickRate=%d",
+		    selgame_Ip, static_cast<int>(nDifficulty), nTickRate);
 		realm::GameCreateOrJoinResponsePayload createResp {};
 		std::string errMsg;
 		if (!GetRealmClient().CreateGame(
@@ -958,8 +1000,12 @@ void RefreshGameList()
 	}
 
 	if (lastUpdate == 0 || currentTime - lastUpdate > 5000) {
-		int gameIndex = vecSelGameDlgItems[HighlightedItem]->m_value - 3;
-		std::string gameSearch = gameIndex >= 0 ? Gamelist[gameIndex].name : "";
+		std::string gameSearch;
+		if (HighlightedItem < vecSelGameDlgItems.size()) {
+			int gameIndex = vecSelGameDlgItems[HighlightedItem]->m_value - 3;
+			if (gameIndex >= 0 && static_cast<std::size_t>(gameIndex) < Gamelist.size())
+				gameSearch = Gamelist[gameIndex].name;
+		}
 		std::vector<GameInfo> gamelist = DvlNet_GetGamelist();
 		Gamelist.clear();
 		for (unsigned i = 0; i < gamelist.size(); i++) {

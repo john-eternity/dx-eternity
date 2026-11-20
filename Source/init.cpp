@@ -22,6 +22,7 @@
 #include "engine/dx.h"
 #include "engine/events.hpp"
 #include "hwcursor.hpp"
+#include "net/realm_client.h"
 #include "options.h"
 #include "pfile.h"
 #include "utils/file_util.h"
@@ -219,7 +220,9 @@ bool AreExtraFontsOutOfDate(MpqArchive &archive)
 
 void init_cleanup()
 {
-	if (gbIsMultiplayer && gbRunGame) {
+	if (gbIsClosedRealm) {
+		FlushClosedRealmExitSave("init_cleanup");
+	} else if (gbIsMultiplayer && gbRunGame) {
 		pfile_write_hero(/*writeGameData=*/false);
 		sfile_write_stash();
 	}
@@ -418,9 +421,13 @@ void MainWndProc(const SDL_Event &event)
 		diablo_quit(0);
 		break;
 	case SDL_WINDOWEVENT_FOCUS_LOST:
+		sgbMouseDown = CLICK_NONE;
+		LastMouseButtonAction = MouseActionType::None;
 		diablo_focus_pause();
 		break;
 	case SDL_WINDOWEVENT_FOCUS_GAINED:
+		sgbMouseDown = CLICK_NONE;
+		LastMouseButtonAction = MouseActionType::None;
 		diablo_focus_unpause();
 		break;
 	default:
@@ -431,6 +438,8 @@ void MainWndProc(const SDL_Event &event)
 	if (event.type != SDL_ACTIVEEVENT)
 		return;
 	if ((event.active.state & SDL_APPINPUTFOCUS) != 0) {
+		sgbMouseDown = CLICK_NONE;
+		LastMouseButtonAction = MouseActionType::None;
 		if (event.active.gain == 0)
 			diablo_focus_pause();
 		else

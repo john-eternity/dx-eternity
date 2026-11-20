@@ -12,6 +12,7 @@
 #include "init.h"
 #include "items/validation.h"
 #include "loadsave.h"
+#include "net/realm_client.h"
 #include "playerdat.hpp"
 #include "plrmsg.h"
 #include "stores.h"
@@ -181,23 +182,25 @@ void PackPlayer(PlayerPack &packed, const Player &player)
 	for (int i = 37; i < 47; i++)
 		packed.pSplLvl2[i - 37] = player._pSplLvl[i];
 
+	const bool packCanonicalIndices = gbIsHellfire || gbIsClosedRealm;
+
 	for (int i = 0; i < NUM_INVLOC; i++)
-		PackItem(packed.InvBody[i], player.InvBody[i], gbIsHellfire);
+		PackItem(packed.InvBody[i], player.InvBody[i], packCanonicalIndices);
 
 	packed._pNumInv = player._pNumInv;
 	for (int i = 0; i < packed._pNumInv; i++)
-		PackItem(packed.InvList[i], player.InvList[i], gbIsHellfire);
+		PackItem(packed.InvList[i], player.InvList[i], packCanonicalIndices);
 
 	for (int i = 0; i < InventoryGridCells; i++)
 		packed.InvGrid[i] = player.InvGrid[i];
 
 	for (int i = 0; i < MaxBeltItems; i++)
-		PackItem(packed.SpdList[i], player.SpdList[i], gbIsHellfire);
+		PackItem(packed.SpdList[i], player.SpdList[i], packCanonicalIndices);
 
 	packed.wReflections = SDL_SwapLE16(player.wReflections);
 	packed.pDamAcFlags = SDL_SwapLE32(static_cast<uint32_t>(player.pDamAcFlags));
 	packed.pDiabloKillLevel = SDL_SwapLE32(player.pDiabloKillLevel);
-	packed.bIsHellfire = gbIsHellfire ? 1 : 0;
+	packed.bIsHellfire = packCanonicalIndices ? 1 : 0;
 }
 
 void PackNetItem(const Item &item, ItemNetPack &packedItem)
@@ -298,7 +301,16 @@ void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bo
 		idx = RemapItemIdxFromDiablo(idx);
 	}
 
-	if (!IsItemAvailable(idx)) {
+	if (idx < 0 || idx > IDI_LAST || !IsItemAvailable(idx) || AllItemsList[static_cast<size_t>(idx)].iName == nullptr) {
+		if (gbIsClosedRealm) {
+			RealmTraceLog("[WARN] UnPackItem skipped invalid idx=%d (raw=%u isHellfire=%d wCI=0x%04x seed=0x%08x dwBuff=0x%08x)",
+			    static_cast<int>(idx),
+			    static_cast<unsigned>(SDL_SwapLE16(packedItem.idx)),
+			    isHellfire ? 1 : 0,
+			    static_cast<unsigned>(SDL_SwapLE16(packedItem.iCreateInfo)),
+			    static_cast<unsigned>(SDL_SwapLE32(packedItem.iSeed)),
+			    static_cast<unsigned>(packedItem.dwBuff));
+		}
 		item.clear();
 		return;
 	}
@@ -332,7 +344,12 @@ void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bo
 	} else {
 		item = {};
 		item.dwBuff = packedItem.dwBuff;
-		RecreateItem(player, item, idx, SDL_SwapLE16(packedItem.iCreateInfo), SDL_SwapLE32(packedItem.iSeed), SDL_SwapLE16(packedItem.wValue), isHellfire);
+		// In Closed Realm, PlayerPack::bIsHellfire=1 signals canonical AllItemsList indices (no RemapItemIdxFromDiablo),
+		// while per-item Hellfire affix/item generation is controlled by CF_HELLFIRE in packedItem.dwBuff.
+		const bool recreateHellfire = gbIsClosedRealm ? ((packedItem.dwBuff & CF_HELLFIRE) != 0) : isHellfire;
+		RecreateItem(player, item, idx, SDL_SwapLE16(packedItem.iCreateInfo), SDL_SwapLE32(packedItem.iSeed), SDL_SwapLE16(packedItem.wValue), recreateHellfire);
+		if (item.isEmpty())
+			return;
 		item._iIdentified = (packedItem.bId & 1) != 0;
 		if (item._iMagical == ITEM_QUALITY_UNIQUE && item._iUid == UITEM_KADISFURY) {
 			item._iMaxDur = DUR_INDESTRUCTIBLE;
@@ -376,8 +393,15 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 	ClrPlrPath(player);
 	player.destAction = ACTION_NONE;
 
-	CopyUtf8(player._pName, packed.pName, sizeof(player._pName));
+	char safeName[sizeof(packed.pName)] {};
+	std::memcpy(safeName, packed.pName, sizeof(safeName));
+	safeName[sizeof(safeName) - 1] = '\0';
+	CopyUtf8(player._pName, safeName, sizeof(player._pName));
 
+	if (gbIsClosedRealm) {
+		RealmTraceLog("[5a] InitPlayer: name='%s' class=%d lvl=%d bIsHellfire=%u",
+		    player._pName, static_cast<int>(player._pClass), static_cast<int>(player._pLevel), static_cast<unsigned>(packed.bIsHellfire));
+	}
 	InitPlayer(player, true);
 
 	player._pBaseStr = std::min<uint8_t>(packed.pBaseStr, player.GetMaximumAttributeValue(CharacterAttribute::Strength));
@@ -408,10 +432,23 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 
 	bool isHellfire = packed.bIsHellfire != 0;
 
-	for (int i = 0; i < NUM_INVLOC; i++)
+	for (int i = 0; i < NUM_INVLOC; i++) {
+		if (gbIsClosedRealm) {
+			RealmTraceLog("[5b] UnPackItem InvBody[%d]: idx=%u wCI=0x%04x seed=0x%08x dwBuff=0x%08x bId=%u isHellfire=%d",
+			    i,
+			    static_cast<unsigned>(SDL_SwapLE16(packed.InvBody[i].idx)),
+			    static_cast<unsigned>(SDL_SwapLE16(packed.InvBody[i].iCreateInfo)),
+			    static_cast<unsigned>(SDL_SwapLE32(packed.InvBody[i].iSeed)),
+			    static_cast<unsigned>(packed.InvBody[i].dwBuff),
+			    static_cast<unsigned>(packed.InvBody[i].bId),
+			    isHellfire ? 1 : 0);
+		}
 		UnPackItem(packed.InvBody[i], player, player.InvBody[i], isHellfire);
+	}
 
 	player._pNumInv = clamp<int8_t>(packed._pNumInv, 0, InventoryGridCells);
+	if (gbIsClosedRealm)
+		RealmTraceLog("[5c] UnPackItem InvList (count=%d)", static_cast<int>(player._pNumInv));
 	for (int i = 0; i < player._pNumInv; i++)
 		UnPackItem(packed.InvList[i], player, player.InvList[i], isHellfire);
 
@@ -423,12 +460,25 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 
 	VerifyGoldSeeds(player);
 
+	if (gbIsClosedRealm)
+		RealmTraceLog("[5d] UnPackItem SpdList");
 	for (int i = 0; i < MaxBeltItems; i++)
 		UnPackItem(packed.SpdList[i], player, player.SpdList[i], isHellfire);
 
+	if (gbIsClosedRealm)
+		RealmTraceLog("[5e] Clear HoldItem");
+	player.HoldItem.clear();
+
+	if (gbIsClosedRealm)
+		RealmTraceLog("[5f] CalcPlrInv");
 	CalcPlrInv(player, false);
 	player.wReflections = SDL_SwapLE16(packed.wReflections);
 	player.pDiabloKillLevel = SDL_SwapLE32(packed.pDiabloKillLevel);
+	if (gbIsClosedRealm) {
+		RealmTraceLog("[5g] UnPackPlayer done: hp=%d/%d str=%d dex=%d mag=%d vit=%d",
+		    player._pHitPoints >> 6, player._pMaxHP >> 6,
+		    player._pStrength, player._pDexterity, player._pMagic, player._pVitality);
+	}
 }
 
 bool UnPackNetItem(const Player &player, const ItemNetPack &packedItem, Item &item)

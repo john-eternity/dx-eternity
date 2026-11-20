@@ -116,6 +116,10 @@ void UiInitList(void (*fnFocus)(int value), void (*fnSelect)(int value), void (*
 	gfnListEsc = fnEsc;
 	gfnFullscreen = fnFullscreen;
 	gfnListYesNo = fnYesNo;
+	gUiList = nullptr;
+	UiTextInput = nullptr;
+	UiTextInputLen = 0;
+	allowEmptyTextInput = false;
 	gUiItems.clear();
 	for (const auto &item : items)
 		gUiItems.push_back(item.get());
@@ -148,10 +152,10 @@ void UiInitList(void (*fnFocus)(int value), void (*fnSelect)(int value), void (*
 			UiTextInputLen = pItemUIEdit->m_max_length;
 		} else if (item->IsType(UiType::List)) {
 			auto *uiList = static_cast<UiList *>(item.get());
-			SelectedItemMax = std::max(uiList->m_vecItems.size() - 1, static_cast<size_t>(0));
+			SelectedItemMax = uiList->m_vecItems.empty() ? 0 : (uiList->m_vecItems.size() - 1);
 			ListViewportSize = uiList->viewportSize;
 			gUiList = uiList;
-			if (selectedItem <= SelectedItemMax && HasAnyOf(uiList->GetItem(selectedItem)->uiFlags, UiFlags::NeedsNextElement))
+			if (!uiList->m_vecItems.empty() && selectedItem <= SelectedItemMax && HasAnyOf(uiList->GetItem(selectedItem)->uiFlags, UiFlags::NeedsNextElement))
 				AdjustListOffset(selectedItem + 1);
 		} else if (item->IsType(UiType::Scrollbar)) {
 			uiScrollbar = static_cast<UiScrollbar *>(item.get());
@@ -185,6 +189,15 @@ void UiInitList_clear()
 	gfnFullscreen = nullptr;
 	gfnListYesNo = nullptr;
 	gUiList = nullptr;
+	if (textInputActive) {
+#ifndef __SWITCH__
+		SDL_StopTextInput();
+#endif
+	}
+	textInputActive = false;
+	allowEmptyTextInput = false;
+	UiTextInput = nullptr;
+	UiTextInputLen = 0;
 	gUiItems.clear();
 	UiItemsWraps = false;
 }
@@ -203,13 +216,21 @@ namespace {
 
 void UiFocus(std::size_t itemIndex, bool checkUp, bool ignoreItemsWraps = false)
 {
+	if (gUiList == nullptr || gUiList->m_vecItems.empty())
+		return;
+	if (itemIndex >= gUiList->m_vecItems.size())
+		itemIndex = gUiList->m_vecItems.size() - 1;
 	if (SelectedItem == itemIndex)
 		return;
 
 	AdjustListOffset(itemIndex);
 
+	const std::size_t maxAttempts = gUiList->m_vecItems.size() * 2 + 1;
+	std::size_t attempts = 0;
 	const auto *pItem = gUiList->GetItem(itemIndex);
 	while (HasAnyOf(pItem->uiFlags, UiFlags::ElementHidden | UiFlags::ElementDisabled)) {
+		if (++attempts > maxAttempts)
+			return;
 		if (checkUp) {
 			if (itemIndex > 0)
 				itemIndex -= 1;
@@ -225,6 +246,8 @@ void UiFocus(std::size_t itemIndex, bool checkUp, bool ignoreItemsWraps = false)
 			else
 				checkUp = true;
 		}
+		if (itemIndex >= gUiList->m_vecItems.size())
+			return;
 		pItem = gUiList->GetItem(itemIndex);
 	}
 
@@ -242,6 +265,8 @@ void UiFocus(std::size_t itemIndex, bool checkUp, bool ignoreItemsWraps = false)
 
 void UiFocusUp()
 {
+	if (gUiList == nullptr || gUiList->m_vecItems.empty())
+		return;
 	if (SelectedItem > 0)
 		UiFocus(SelectedItem - 1, true);
 	else if (UiItemsWraps)
@@ -250,6 +275,8 @@ void UiFocusUp()
 
 void UiFocusDown()
 {
+	if (gUiList == nullptr || gUiList->m_vecItems.empty())
+		return;
 	if (SelectedItem < SelectedItemMax)
 		UiFocus(SelectedItem + 1, false);
 	else if (UiItemsWraps)
@@ -260,6 +287,8 @@ void UiFocusDown()
 
 void UiFocusPageUp()
 {
+	if (gUiList == nullptr || gUiList->m_vecItems.empty())
+		return;
 	if (listOffset == 0) {
 		UiFocus(0, true, true);
 	} else {
@@ -276,6 +305,8 @@ void UiFocusPageUp()
 
 void UiFocusPageDown()
 {
+	if (gUiList == nullptr || gUiList->m_vecItems.empty())
+		return;
 	if (listOffset + ListViewportSize > static_cast<std::size_t>(SelectedItemMax)) {
 		UiFocus(SelectedItemMax, false, true);
 	} else {
@@ -401,7 +432,7 @@ void UiFocusNavigation(SDL_Event *event)
 	}
 #endif
 
-	if (textInputActive) {
+	if (textInputActive && UiTextInput != nullptr) {
 		switch (event->type) {
 		case SDL_KEYDOWN: {
 			switch (event->key.keysym.sym) {
@@ -413,6 +444,7 @@ void UiFocusNavigation(SDL_Event *event)
 						Log("{}", SDL_GetError());
 					} else {
 						SelheroCatToName(clipboard, UiTextInput, UiTextInputLen);
+						SDL_free(clipboard);
 					}
 				}
 				return;
@@ -436,7 +468,7 @@ void UiFocusNavigation(SDL_Event *event)
 		}
 #ifndef USE_SDL1
 		case SDL_TEXTINPUT:
-			if (textInputActive) {
+			if (textInputActive && UiTextInput != nullptr) {
 #ifdef __vita__
 				CopyUtf8(UiTextInput, event->text.text, UiTextInputLen);
 #else
@@ -521,12 +553,13 @@ void UiFocusNavigationSelect()
 	}
 	UiPlaySelectSound();
 	if (textInputActive) {
-		if (!allowEmptyTextInput && strlen(UiTextInput) == 0) {
+		if (UiTextInput != nullptr && !allowEmptyTextInput && strlen(UiTextInput) == 0) {
 			return;
 		}
 #ifndef __SWITCH__
 		SDL_StopTextInput();
 #endif
+		textInputActive = false;
 		UiTextInput = nullptr;
 		UiTextInputLen = 0;
 	}
@@ -541,6 +574,7 @@ void UiFocusNavigationEsc()
 #ifndef __SWITCH__
 		SDL_StopTextInput();
 #endif
+		textInputActive = false;
 		UiTextInput = nullptr;
 		UiTextInputLen = 0;
 	}
@@ -848,6 +882,8 @@ void UiAddBackground(std::vector<std::unique_ptr<UiItemBase>> *vecDialog)
 
 void UiAddLogo(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int y)
 {
+	if (!ArtLogo)
+		return;
 	vecDialog->push_back(std::make_unique<UiImageAnimatedClx>(
 	    *ArtLogo, MakeSdlRect(0, y, 0, 0), UiFlags::AlignCenter));
 }
@@ -1222,7 +1258,11 @@ bool UiItemMouseEvents(SDL_Event *event, const std::vector<UiItemBase *> &items)
 #endif
 
 	bool handled = false;
-	for (const auto &item : items) {
+	// Snapshot pointers in case a callback clears or rebuilds gUiItems during HandleMouseEvent.
+	const std::vector<UiItemBase *> snapshot = items;
+	for (UiItemBase *item : snapshot) {
+		if (item == nullptr)
+			continue;
 		if (HandleMouseEvent(*event, item)) {
 			handled = true;
 			break;
@@ -1231,11 +1271,15 @@ bool UiItemMouseEvents(SDL_Event *event, const std::vector<UiItemBase *> &items)
 
 	if (event->type == SDL_MOUSEBUTTONUP && event->button.button == SDL_BUTTON_LEFT) {
 		scrollBarState.downArrowPressed = scrollBarState.upArrowPressed = false;
-		for (const auto &item : items) {
-			if (item->IsType(UiType::Button)) {
-				HandleGlobalMouseUpButton(static_cast<UiButton *>(item));
-			} else if (item->IsType(UiType::List)) {
-				static_cast<UiList *>(item)->Release();
+		if (!handled) {
+			for (UiItemBase *item : items) {
+				if (item == nullptr)
+					continue;
+				if (item->IsType(UiType::Button)) {
+					HandleGlobalMouseUpButton(static_cast<UiButton *>(item));
+				} else if (item->IsType(UiType::List)) {
+					static_cast<UiList *>(item)->Release();
+				}
 			}
 		}
 	}

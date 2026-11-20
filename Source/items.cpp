@@ -498,8 +498,24 @@ void CalcSelfItems(Player &player)
 	int ma = 0;
 	int da = 0;
 
+	auto isLegacyVanguardTwoHandShieldConflict = [&](const Item &equipment) -> bool {
+		if (player._pClass != HeroClass::Barbarian || equipment._itype != ItemType::Shield)
+			return false;
+		const Item &leftHand = player.InvBody[INVLOC_HAND_LEFT];
+		const Item &rightHand = player.InvBody[INVLOC_HAND_RIGHT];
+		if (&equipment == &rightHand)
+			return !leftHand.isEmpty() && leftHand._iLoc == ILOC_TWOHAND;
+		if (&equipment == &leftHand)
+			return !rightHand.isEmpty() && rightHand._iLoc == ILOC_TWOHAND;
+		return false;
+	};
+
 	// first iteration is used for collecting stat bonuses from items
 	for (Item &equipment : EquippedPlayerItemsRange(player)) {
+		if (isLegacyVanguardTwoHandShieldConflict(equipment)) {
+			equipment._iStatFlag = false;
+			continue;
+		}
 		equipment._iStatFlag = true;
 		if (equipment._iIdentified) {
 			sa += equipment._iPLStr;
@@ -722,6 +738,9 @@ int CalculateToHitBonus(int level)
 
 int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 {
+	if (IsAnyOf(power.type, IPL_ACIDPOOL, IPL_APOCPROC))
+		return 0;
+
 	g_tormentMaxRoll = (sgGameInitInfo.nDifficulty == DIFF_TORMENT) || ((item.dwBuff & CF_TORMENT) != 0);
 
 	if (!gbIsHellfire) {
@@ -1073,6 +1092,8 @@ int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 
 bool StringInPanel(const char *str)
 {
+	if (str == nullptr)
+		return true;
 	return GetLineWidth(str, GameFont12, 2) < 254;
 }
 
@@ -1127,12 +1148,14 @@ int GetStaffPrefixId(int lvl, bool onlygood, bool hellfireItem)
 
 std::string GenerateStaffName(const ItemData &baseItemData, SpellID spellId, bool translate)
 {
-	string_view baseName = translate ? _(baseItemData.iName) : baseItemData.iName;
+	const char *rawBaseName = baseItemData.iName != nullptr ? baseItemData.iName : "";
+	string_view baseName = translate ? _(rawBaseName) : rawBaseName;
 	string_view spellName = translate ? pgettext("spell", GetSpellData(spellId).sNameText) : GetSpellData(spellId).sNameText;
 	string_view normalFmt = translate ? pgettext("spell", /* TRANSLATORS: Constructs item names. Format: {Item} of {Spell}. Example: War Staff of Firewall */ "{0} of {1}") : "{0} of {1}";
 	std::string name = fmt::format(fmt::runtime(normalFmt), baseName, spellName);
 	if (!StringInPanel(name.c_str())) {
-		string_view shortName = translate ? _(baseItemData.iSName) : baseItemData.iSName;
+		const char *rawShortName = baseItemData.iSName != nullptr ? baseItemData.iSName : rawBaseName;
+		string_view shortName = translate ? _(rawShortName) : rawShortName;
 		name = fmt::format(fmt::runtime(normalFmt), shortName, spellName);
 	}
 	return name;
@@ -1140,14 +1163,17 @@ std::string GenerateStaffName(const ItemData &baseItemData, SpellID spellId, boo
 
 std::string GenerateStaffNameMagical(const ItemData &baseItemData, SpellID spellId, int preidx, bool translate, std::optional<bool> forceNameLengthCheck)
 {
-	string_view baseName = translate ? _(baseItemData.iName) : baseItemData.iName;
+	const char *rawBaseName = baseItemData.iName != nullptr ? baseItemData.iName : "";
+	string_view baseName = translate ? _(rawBaseName) : rawBaseName;
 	string_view magicFmt = translate ? pgettext("spell", /* TRANSLATORS: Constructs item names. Format: {Prefix} {Item} of {Spell}. Example: King's War Staff of Firewall */ "{0} {1} of {2}") : "{0} {1} of {2}";
 	string_view spellName = translate ? pgettext("spell", GetSpellData(spellId).sNameText) : GetSpellData(spellId).sNameText;
-	string_view prefixName = translate ? _(ItemPrefixes[preidx].PLName) : ItemPrefixes[preidx].PLName;
+	const char *rawPrefixName = (preidx >= 0 && ItemPrefixes[preidx].PLName != nullptr) ? ItemPrefixes[preidx].PLName : "";
+	string_view prefixName = translate ? _(rawPrefixName) : rawPrefixName;
 
 	std::string identifiedName = fmt::format(fmt::runtime(magicFmt), prefixName, baseName, spellName);
 	if (forceNameLengthCheck ? *forceNameLengthCheck : !StringInPanel(identifiedName.c_str())) {
-		string_view shortName = translate ? _(baseItemData.iSName) : baseItemData.iSName;
+		const char *rawShortName = baseItemData.iSName != nullptr ? baseItemData.iSName : rawBaseName;
+		string_view shortName = translate ? _(rawShortName) : rawShortName;
 		identifiedName = fmt::format(fmt::runtime(magicFmt), prefixName, shortName, spellName);
 	}
 	return identifiedName;
@@ -1178,13 +1204,15 @@ void GetStaffPower(const Player &player, Item &item, int lvl, SpellID bs, bool o
 
 std::string GenerateMagicItemName(const string_view &baseNamel, const PLStruct *pPrefix, const PLStruct *pSufix, bool translate)
 {
-	if (pPrefix != nullptr && pSufix != nullptr) {
+	const bool hasPrefix = pPrefix != nullptr && pPrefix->PLName != nullptr;
+	const bool hasSuffix = pSufix != nullptr && pSufix->PLName != nullptr;
+	if (hasPrefix && hasSuffix) {
 		string_view fmt = translate ? _(/* TRANSLATORS: Constructs item names. Format: {Prefix} {Item} of {Suffix}. Example: King's Long Sword of the Whale */ "{0} {1} of {2}") : "{0} {1} of {2}";
 		return fmt::format(fmt::runtime(fmt), translate ? _(pPrefix->PLName) : pPrefix->PLName, baseNamel, translate ? _(pSufix->PLName) : pSufix->PLName);
-	} else if (pPrefix != nullptr) {
+	} else if (hasPrefix) {
 		string_view fmt = translate ? _(/* TRANSLATORS: Constructs item names. Format: {Prefix} {Item}. Example: King's Long Sword */ "{0} {1}") : "{0} {1}";
 		return fmt::format(fmt::runtime(fmt), translate ? _(pPrefix->PLName) : pPrefix->PLName, baseNamel);
-	} else if (pSufix != nullptr) {
+	} else if (hasSuffix) {
 		string_view fmt = translate ? _(/* TRANSLATORS: Constructs item names. Format: {Item} of {Suffix}. Example: Long Sword of the Whale */ "{0} of {1}") : "{0} of {1}";
 		return fmt::format(fmt::runtime(fmt), baseNamel, translate ? _(pSufix->PLName) : pSufix->PLName);
 	}
@@ -1275,7 +1303,10 @@ void GetItemPower(const Player &player, Item &item, int minlvl, int maxlvl, Affi
 
 	CopyUtf8(item._iIName, GenerateMagicItemName(item._iName, pPrefix, pSufix, false), sizeof(item._iIName));
 	if (!StringInPanel(item._iIName)) {
-		CopyUtf8(item._iIName, GenerateMagicItemName(AllItemsList[item.IDidx].iSName, pPrefix, pSufix, false), sizeof(item._iIName));
+		const char *shortName = (item.IDidx >= 0 && item.IDidx <= IDI_LAST && AllItemsList[item.IDidx].iSName != nullptr)
+		    ? AllItemsList[item.IDidx].iSName
+		    : item._iName;
+		CopyUtf8(item._iIName, GenerateMagicItemName(shortName, pPrefix, pSufix, false), sizeof(item._iIName));
 	}
 	if (pPrefix != nullptr || pSufix != nullptr)
 		CalcItemValue(item);
@@ -1503,6 +1534,11 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 
 void GetUniqueItem(const Player &player, Item &item, _unique_items uid)
 {
+	if (uid < 0 || uid > UITEM_LOXLEYSBEND || UniqueItems[uid].UIName == nullptr || UniqueItems[uid].UIItemId == UITYPE_INVALID) {
+		item.clear();
+		return;
+	}
+
 	UniqueItemFlags[uid] = true;
 
 	for (auto power : UniqueItems[uid].powers) {
@@ -1547,9 +1583,15 @@ int GetItemBLevel(int lvl, item_misc_id miscId, bool onlygood, bool uper15)
 
 void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t iseed, int lvl, int uper, bool onlygood, bool recreate, bool pregen)
 {
+	if (idx < 0 || idx > IDI_LAST || AllItemsList[static_cast<size_t>(idx)].iName == nullptr) {
+		item.clear();
+		return;
+	}
 	item._iSeed = iseed;
 	SetRndSeed(iseed);
 	GetItemAttrs(item, idx, lvl / 2);
+	if (item.isEmpty())
+		return;
 	item._iCreateInfo = lvl;
 
 	if (pregen)
@@ -1576,7 +1618,10 @@ void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t
 			ItemRndDur(item);
 	} else {
 		if (item._iLoc != ILOC_UNEQUIPABLE) {
-			if (iseed > UITEM_LOXLEYSBEND || AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId) {
+			if (iseed > UITEM_LOXLEYSBEND
+			    || UniqueItems[iseed].UIName == nullptr
+			    || UniqueItems[iseed].UIItemId == UITYPE_INVALID
+			    || AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId) {
 				item.clear();
 				return;
 			}
@@ -2450,9 +2495,11 @@ std::string GetTranslatedItemNameMagical(const Item &item, bool hellfireItem, bo
 			    pSufix = &suffix;
 		    });
 
-		identifiedName = GenerateMagicItemName(_(baseItemData.iName), pPrefix, pSufix, translate);
+		const char *rawBaseName = baseItemData.iName != nullptr ? baseItemData.iName : "";
+		identifiedName = GenerateMagicItemName(_(rawBaseName), pPrefix, pSufix, translate);
 		if (forceNameLengthCheck ? *forceNameLengthCheck : !StringInPanel(identifiedName.c_str())) {
-			identifiedName = GenerateMagicItemName(_(baseItemData.iSName), pPrefix, pSufix, translate);
+			const char *rawShortName = baseItemData.iSName != nullptr ? baseItemData.iSName : rawBaseName;
+			identifiedName = GenerateMagicItemName(_(rawShortName), pPrefix, pSufix, translate);
 		}
 	}
 
@@ -2639,6 +2686,16 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	}
 	refreshRenamedUniqueName(player.HoldItem);
 
+	if (player._pClass == HeroClass::Barbarian) {
+		Item &leftHand = player.InvBody[INVLOC_HAND_LEFT];
+		Item &rightHand = player.InvBody[INVLOC_HAND_RIGHT];
+		if (!leftHand.isEmpty() && leftHand._iLoc == ILOC_TWOHAND && !rightHand.isEmpty() && rightHand._itype == ItemType::Shield) {
+			rightHand._iStatFlag = false;
+		} else if (!rightHand.isEmpty() && rightHand._iLoc == ILOC_TWOHAND && !leftHand.isEmpty() && leftHand._itype == ItemType::Shield) {
+			leftHand._iStatFlag = false;
+		}
+	}
+
 	for (auto &item : player.InvBody) {
 		refreshRenamedUniqueName(item);
 		if (!item.isEmpty() && item._iStatFlag) {
@@ -2763,19 +2820,18 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 			player._pDamageMod = player._pLevel * player._pStrength / 100;
 		}
 
-		const bool hasShield = (!player.InvBody[INVLOC_HAND_LEFT].isEmpty() && player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield)
-		    || (!player.InvBody[INVLOC_HAND_RIGHT].isEmpty() && player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield);
+		const bool hasShield = (!player.InvBody[INVLOC_HAND_LEFT].isEmpty() && player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_LEFT]._iStatFlag)
+		    || (!player.InvBody[INVLOC_HAND_RIGHT].isEmpty() && player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_RIGHT]._iStatFlag);
 
 		if (hasShield) {
-			if (!player.InvBody[INVLOC_HAND_LEFT].isEmpty() && player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield)
+			if (!player.InvBody[INVLOC_HAND_LEFT].isEmpty() && player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_LEFT]._iStatFlag)
 				player._pIAC -= player.InvBody[INVLOC_HAND_LEFT]._iAC / 2;
-			else if (!player.InvBody[INVLOC_HAND_RIGHT].isEmpty() && player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield)
+			else if (!player.InvBody[INVLOC_HAND_RIGHT].isEmpty() && player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield && player.InvBody[INVLOC_HAND_RIGHT]._iStatFlag)
 				player._pIAC -= player.InvBody[INVLOC_HAND_RIGHT]._iAC / 2;
 		} else {
 			if (IsNoneOf(player.InvBody[INVLOC_HAND_LEFT]._itype, ItemType::Staff, ItemType::Bow) && IsNoneOf(player.InvBody[INVLOC_HAND_RIGHT]._itype, ItemType::Staff, ItemType::Bow)) {
 				player._pDamageMod += player._pLevel * player._pVitality / 100;
 			}
-			player._pIAC += player._pVitality / 2;
 		}
 		player._pIAC += player._pLevel / 4;
 	} else {
@@ -2972,6 +3028,10 @@ void CalcPlrInv(Player &player, bool loadgfx)
 
 void InitializeItem(Item &item, _item_indexes itemData)
 {
+	if (itemData < 0 || itemData > IDI_LAST || AllItemsList[static_cast<size_t>(itemData)].iName == nullptr) {
+		item.clear();
+		return;
+	}
 	auto &pAllItem = AllItemsList[static_cast<size_t>(itemData)];
 	const uint32_t preservedTorment = item.dwBuff & CF_TORMENT;
 	const bool isTormentItem = (sgGameInitInfo.nDifficulty == DIFF_TORMENT) || (preservedTorment != 0);
@@ -3118,11 +3178,10 @@ void CreatePlrItems(Player &player)
 		GenerateNewSeed(player.SpdList[1]);
 		break;
 	case HeroClass::Barbarian:
-		InitializeItem(player.InvBody[INVLOC_HAND_LEFT], IDI_BARBARIAN);
+		// DX:Eternity Vanguard starts with the 2H Small Axe (AllItemsList[130]) and NO shield (matches Server S-14).
+		InitializeItem(player.InvBody[INVLOC_HAND_LEFT], static_cast<_item_indexes>(130));
 		GenerateNewSeed(player.InvBody[INVLOC_HAND_LEFT]);
 
-		InitializeItem(player.InvBody[INVLOC_HAND_RIGHT], IDI_WARRSHLD);
-		GenerateNewSeed(player.InvBody[INVLOC_HAND_RIGHT]);
 		InitializeItem(player.SpdList[0], IDI_HEAL);
 		GenerateNewSeed(player.SpdList[0]);
 
@@ -3214,6 +3273,10 @@ Point GetSuperItemLoc(Point position)
 
 void GetItemAttrs(Item &item, _item_indexes itemData, int lvl)
 {
+	if (itemData < 0 || itemData > IDI_LAST || AllItemsList[static_cast<size_t>(itemData)].iName == nullptr) {
+		item.clear();
+		return;
+	}
 	auto &baseItemData = AllItemsList[static_cast<size_t>(itemData)];
 	item._itype = baseItemData.itype;
 	item._iCurs = baseItemData.iCurs;
@@ -3420,6 +3483,10 @@ void CreateTypeItem(Point position, bool onlygood, ItemType itemType, int imisc,
 
 void RecreateItem(const Player &player, Item &item, _item_indexes idx, uint16_t icreateinfo, uint32_t iseed, int ivalue, bool isHellfire)
 {
+	if (idx < 0 || idx > IDI_LAST || AllItemsList[static_cast<size_t>(idx)].iName == nullptr) {
+		item.clear();
+		return;
+	}
 	bool tmpIsHellfire = gbIsHellfire;
 	gbIsHellfire = isHellfire;
 
@@ -3980,6 +4047,10 @@ bool DoOil(Player &player, int cii)
 		return _("faster walk");
 	case IPL_MAXDAM:
 		return fmt::format(fmt::runtime(_("{:+d} to maximum damage")), item._iMaxDam - AllItemsList[item.IDidx].iMaxDam);
+	case IPL_ACIDPOOL:
+		return _("15% chance: Acid Pool on hit");
+	case IPL_APOCPROC:
+		return _("10% chance: 5x Apocalypse on hit");
 	default:
 		return _("Another ability (NW)");
 	}
@@ -4874,7 +4945,9 @@ StringOrView Item::getName() const
 	} else if (!_iIdentified || _iCreateInfo == 0 || _iMagical == ITEM_QUALITY_NORMAL) {
 		return GetTranslatedItemName(*this);
 	} else if (_iMagical == ITEM_QUALITY_UNIQUE) {
-		return _(UniqueItems[_iUid].UIName);
+		if (_iUid >= 0 && _iUid <= UITEM_LOXLEYSBEND && UniqueItems[_iUid].UIName != nullptr)
+			return _(UniqueItems[_iUid].UIName);
+		return string_view(_iIName);
 	} else {
 		return GetTranslatedItemNameMagical(*this, dwBuff & CF_HELLFIRE, true, std::nullopt);
 	}

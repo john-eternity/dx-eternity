@@ -981,6 +981,7 @@ TSFX sgSFX[] = {
 /*TSFX_TRADER1*/  { sfx_STREAM,                "sfx\\hellfire\\trader1.wav",  nullptr },
 /*IS_CROPEN*/     { sfx_MISC | sfx_HELLFIRE,   "sfx\\items\\cropen.wav",      nullptr },
 /*IS_CRCLOS*/     { sfx_MISC | sfx_HELLFIRE,   "sfx\\items\\crclos.wav",      nullptr },
+/*IS_CAST5*/      { sfx_MISC,                  "sfx\\misc\\cast5.wav",        nullptr },
 	// clang-format on
 };
 
