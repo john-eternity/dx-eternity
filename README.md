@@ -87,7 +87,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 ---
 
 ### New Uniques (WiP)
-**Diablo** on Hell & Torment difficulties drops these new uniques (to be balanced):
+**Diablo** on Hell & Torment difficulties drops these new ~~legendaries~~ uniques (to be balanced):
 
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
