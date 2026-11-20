@@ -50,7 +50,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 - **The Hive:** Accessible via stairway down on **Caves Level 12**.
 - **The Crypt:** Accessible via stairway up on **Hell Level 14**.
 - Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells.
-- Pure vanilla Diablo I drop and affix tables in both dungenos.
+- Pure vanilla Diablo I drop and affix tables.
 ---
 
 ### Torment Difficulty & Superior Items
