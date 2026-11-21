@@ -54,7 +54,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 ---
 
 ### Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
-- **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na poziomie trudności Piekło.
+- **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na trudności Piekło.
 - **Przedmioty Wyższej Jakości:** Dostępne wyłącznie na Udręce, losujące statystyki o 30% wyższe niż przedmioty magiczne.
 ---
 
@@ -102,6 +102,6 @@ Aktywne umiejętności z czasem odnowienia (cooldownem) i kołowymi licznikami n
 ## Pozostałe zmiany
 
 - Przywraca losowe efekty dźwiękowe chodzenia, oryginalnie zakomentowane w kodzie źródłowym Blizzard North z 1996 roku.
-- Wycisza powtarzalne, wyskakujące monologi Plugawiciela (Defiler) po wejściu do Ula.
+- Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Ula.
 - Zabicie Diablo w trybie dla jednego gracza powoduje wypadnięcie pełnego łupu z bossa i pozostawia grę otwartą.
 - Miejskie skróty do wszystkich podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło.
