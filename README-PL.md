@@ -11,8 +11,10 @@ Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), 
 
 
 ### Zamknięty serwer (Closed Realm – w trakcie rozwoju)
-Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiowania przedmiotów (dupingu) oraz zhakowanych łupów. Twój komputer odpowiada za uruchamianie gry, podczas gdy serwer przechowuje postacie, losuje wszystkie łupy, synchronizuje tryb wieloosobowy i w czasie rzeczywistym sprawdza obecność oszustw.
-<!--
+Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiowania przedmiotów (dupingu) oraz zhakowanych łupów. Twój komputer odpowiada za uruchamianie gry, podczas gdy serwer przechowuje postacie, losuje wszystkie łupy, synchronizuje tryb wieloosobowy i w czasie rzeczywistym sprawdza obecność oszustw. 
+
+<summary><b>Więcej</b></summary>
+
 - Zero lokalnych plików zapisu. Postacie są zapisywane bezpośrednio w bazie SQLite3 WAL, co eliminuje trainery i modyfikacje pamięci klienta.
 - Skrytka konta oparta na księdze złota w czasie rzeczywistym i atomowych kontrolach anty-dupe między ekwipunkiem, skrytką i innymi postaciami.
 - Łupy po stronie serwera (Server-Authoritative Drops): Losowanie łupów z potworów i skrzyń odbywa się po stronie serwera przy użyciu chronionego RealmSecretSalt, co uniemożliwia wstrzykiwanie i fałszowanie dropów.
@@ -21,7 +23,6 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiow
 - Serwer egzekwuje ścisłe limity obrażeń pojedynczego trafienia, stałego DPS-u, minimalnego czasu zabicia bossa (TTK) oraz topologiczne bramki progresji podziemi.
 - Kontrole kadencji prędkości kafelków (Tile-Velocity Cadence Checks): Ciągła weryfikacja ruchu porównuje znaczniki czasu pakietów z dozwolonymi limitami poruszania się po siatce, natychmiast neutralizując teleportację i exploity desynchronizacji.
 - Atestacja pamięci w czasie rzeczywistym (Runtime Memory Attestation): Okresowe skany wycinków pamięci RAM klienta pod kątem zmodyfikowanych tabel głównych, sprzętowych punktów przerwania, hooków Cheat Engine oraz speedhacków opartych na przekłamaniu zegara (>1.20x).
--->
 
 ---
 
