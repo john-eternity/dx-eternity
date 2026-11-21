@@ -59,7 +59,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 ---
 
 ### Klasa Awangarda (The Vanguard)
-Wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy, przerobiona na wojowniczkę walczącego bronią dwuręczną:
+Wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy - przerobiona na wojowniczkę walczącego bronią dwuręczną:
 - Wysokie limity Siły (STR) i Witalności (VIT), umiarkowana Zręczność (DEX) oraz bazowy limit Magii wynoszący 0.
 - Zyskuje `+VIT/2` do Klasy Pancerza (AC) oraz `+STR/5` do Celności (To-Hit) przy użyciu broni dwuręcznej.
 - Zyskuje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
