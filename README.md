@@ -34,7 +34,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 ---
 
 ### New Dungeon Color Palettes
-- Randomized color palettes for each dungeon level from a hand-crafted pool.
+- New color palettes for each dungeon level randomized from a hand-crafted pool.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
 <p align="center">
