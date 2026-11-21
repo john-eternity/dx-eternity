@@ -58,8 +58,7 @@ void realm_relay::ApplyPeersNotify(const realm::GameRelayPeersNotifyPayload &pee
 		return;
 
 	const uint64_t activeGameId = GetRealmClient().GetActiveGameId();
-	const uint32_t activeGameId32 = static_cast<uint32_t>(activeGameId);
-	if (activeGameId32 == 0 || peers.gameId != activeGameId32)
+	if (activeGameId == 0 || peers.gameId != activeGameId)
 		return;
 
 	const uint8_t selfBit = static_cast<uint8_t>(1U << plr_self);
@@ -168,17 +167,17 @@ int realm_relay::join(std::string /*addrstr*/)
 	const uint8_t selfBit = static_cast<uint8_t>(1U << plr_self);
 	knownActiveSlotMask_ = selfBit;
 
-	const uint32_t activeGameId32 = static_cast<uint32_t>(client.GetActiveGameId());
+	const uint64_t activeGameId = client.GetActiveGameId();
 
 	// Wait briefly for initial OP_GAME_RELAY_PEERS_NOTIFY pushed by the server upon join
 	// so we know the authoritative active peer mask before NetInit() begins.
 	realm::GameRelayPeersNotifyPayload peers {};
-	bool hasPeers = client.GetLatestPeersState(peers) && peers.gameId == activeGameId32;
+	bool hasPeers = client.GetLatestPeersState(peers) && peers.gameId == activeGameId;
 	bool sentEarlyProbe = false;
 	const uint32_t waitStart = SDL_GetTicks();
 	while (!hasPeers && (SDL_GetTicks() - waitStart) < 800U) {
 		client.PollAsyncPackets();
-		if (client.GetLatestPeersState(peers) && peers.gameId == activeGameId32) {
+		if (client.GetLatestPeersState(peers) && peers.gameId == activeGameId) {
 			hasPeers = true;
 			break;
 		}
@@ -193,7 +192,7 @@ int realm_relay::join(std::string /*addrstr*/)
 	// Drain any queued peers updates matching this game so latest state is authoritative.
 	realm::GameRelayPeersNotifyPayload queued {};
 	while (client.ConsumePeersUpdate(queued)) {
-		if (queued.gameId == activeGameId32) {
+		if (queued.gameId == activeGameId) {
 			peers = queued;
 			hasPeers = true;
 		}
@@ -342,11 +341,11 @@ void realm_relay::poll()
 	client.PollAsyncPackets();
 	DrainPeersUpdates();
 
-	const uint32_t activeGameId32 = static_cast<uint32_t>(client.GetActiveGameId());
+	const uint64_t activeGameId = client.GetActiveGameId();
 	const uint8_t selfBit = static_cast<uint8_t>(1U << plr_self);
 	RealmClient::RelayIncomingPacket incoming {};
 	while (client.PopRelayPacket(incoming)) {
-		if (incoming.gameId != activeGameId32) {
+		if (incoming.gameId != activeGameId) {
 			RealmTraceLog("[RELAY] rx_sample fromSlot=%u len=%u decodeOk=0 type=0 pktSrc=255 pktDst=255 dropReason=game_id_mismatch",
 			    static_cast<unsigned>(incoming.senderSlot),
 			    static_cast<unsigned>(incoming.payload.size()));

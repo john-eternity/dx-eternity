@@ -113,7 +113,7 @@ public:
 
 	// Task A14: NAT-Free 2-4 Player Server-Relayed Co-Op Transport
 	struct RelayIncomingPacket {
-		uint32_t gameId = 0;
+		uint64_t gameId = 0;
 		uint8_t senderSlot = 0;
 		uint8_t packetFlags = 0;
 		std::vector<uint8_t> payload;

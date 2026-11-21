@@ -702,35 +702,45 @@ struct ItemRepairResponsePayload {
 static_assert(sizeof(ItemRepairResponsePayload) == 31, "ItemRepairResponsePayload must be 31 bytes");
 
 struct GameRelaySendRequestHeader {
-	uint32_t gameId;
-	uint8_t targetMask;     // Bitmask of destination slots 0..3 (0x0F = broadcast to all other players)
-	uint8_t packetFlags;    // Reserved (0)
-	uint16_t payloadLength; // Bytes immediately following header (1..MaxRelayPayloadBytes)
-	uint32_t reserved;
+	uint64_t gameId;        // offset 0..7  (8 bytes)
+	uint8_t targetMask;     // offset 8     Bitmask of destination slots 0..3 (0x0F = broadcast to all other players)
+	uint8_t packetFlags;    // offset 9     Reserved (0)
+	uint16_t payloadLength; // offset 10..11 Bytes immediately following header (1..MaxRelayPayloadBytes)
 };
 static_assert(sizeof(GameRelaySendRequestHeader) == 12, "GameRelaySendRequestHeader must be 12 bytes");
+static_assert(offsetof(GameRelaySendRequestHeader, gameId) == 0, "gameId offset 0");
+static_assert(offsetof(GameRelaySendRequestHeader, targetMask) == 8, "targetMask offset 8");
+static_assert(offsetof(GameRelaySendRequestHeader, packetFlags) == 9, "packetFlags offset 9");
+static_assert(offsetof(GameRelaySendRequestHeader, payloadLength) == 10, "payloadLength offset 10");
 
 struct GameRelayPacketNotifyHeader {
-	uint32_t gameId;
-	uint8_t senderSlot;     // Server-authenticated sender slot (0..3)
-	uint8_t packetFlags;    // Echoed from sender
-	uint16_t payloadLength; // Bytes immediately following header
-	uint32_t reserved;
+	uint64_t gameId;        // offset 0..7  (8 bytes)
+	uint8_t senderSlot;     // offset 8     Server-authenticated sender slot (0..3)
+	uint8_t packetFlags;    // offset 9     Echoed from sender
+	uint16_t payloadLength; // offset 10..11 Bytes immediately following header
 };
 static_assert(sizeof(GameRelayPacketNotifyHeader) == 12, "GameRelayPacketNotifyHeader must be 12 bytes");
+static_assert(offsetof(GameRelayPacketNotifyHeader, gameId) == 0, "gameId offset 0");
+static_assert(offsetof(GameRelayPacketNotifyHeader, senderSlot) == 8, "senderSlot offset 8");
+static_assert(offsetof(GameRelayPacketNotifyHeader, packetFlags) == 9, "packetFlags offset 9");
+static_assert(offsetof(GameRelayPacketNotifyHeader, payloadLength) == 10, "payloadLength offset 10");
 
 struct GameRelayPeersNotifyPayload {
-	uint32_t gameId;
-	uint8_t activeSlotMask;
-	uint8_t hostSlot;
-	uint8_t playerCount;
-	uint8_t reserved;
-	uint32_t slotCharacterIds[MaxPlayersPerGame];
-	char slotCharacterNames[MaxPlayersPerGame][MaxCharNameLen];
-	uint32_t slotLevels[MaxPlayersPerGame];
-	uint8_t slotClasses[MaxPlayersPerGame];
+	uint64_t gameId;         // offset 0..7   (8 bytes)
+	uint8_t selfSlot;        // offset 8
+	uint8_t activeSlotMask;  // offset 9
+	uint8_t maxSlots;        // offset 10
+	uint8_t hostSlot;        // offset 11     Lowest active slot 0..3
+	char slotNames[4][32];   // offset 12..139
+	uint64_t slotCharIds[4]; // offset 140..171
 };
 static_assert(sizeof(GameRelayPeersNotifyPayload) == 172, "GameRelayPeersNotifyPayload must be 172 bytes");
+static_assert(offsetof(GameRelayPeersNotifyPayload, selfSlot) == 8, "selfSlot offset 8");
+static_assert(offsetof(GameRelayPeersNotifyPayload, activeSlotMask) == 9, "activeSlotMask offset 9");
+static_assert(offsetof(GameRelayPeersNotifyPayload, maxSlots) == 10, "maxSlots offset 10");
+static_assert(offsetof(GameRelayPeersNotifyPayload, hostSlot) == 11, "hostSlot offset 11");
+static_assert(offsetof(GameRelayPeersNotifyPayload, slotNames) == 12, "slotNames offset 12");
+static_assert(offsetof(GameRelayPeersNotifyPayload, slotCharIds) == 140, "slotCharIds offset 140");
 
 #pragma pack(pop)
 

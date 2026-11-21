@@ -820,8 +820,8 @@ void RealmClient::HandleAsyncNotification(
 			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=bad_payload_len payloadLen=%u", static_cast<unsigned>(hdr.payloadLength));
 			return;
 		}
-		if (payload.size() < sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength) {
-			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=truncated len=%zu expected=%zu",
+		if (sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength != payload.size()) {
+			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=size_mismatch len=%zu expected=%zu",
 			    payload.size(), sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength);
 			return;
 		}
@@ -846,8 +846,9 @@ void RealmClient::HandleAsyncNotification(
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_GAME_RELAY_PEERS_NOTIFY) {
-		if (payload.size() < sizeof(realm::GameRelayPeersNotifyPayload)) {
-			RealmTraceLog("[RELAY] async_drop opcode=0x032A reason=short_payload len=%zu", payload.size());
+		if (payload.size() != sizeof(realm::GameRelayPeersNotifyPayload)) {
+			RealmTraceLog("[RELAY] async_drop opcode=0x032A reason=size_mismatch len=%zu expected=%zu",
+			    payload.size(), sizeof(realm::GameRelayPeersNotifyPayload));
 			return;
 		}
 		realm::GameRelayPeersNotifyPayload peers {};
@@ -859,11 +860,12 @@ void RealmClient::HandleAsyncNotification(
 			relayPeersQueue_.pop_front();
 		}
 		relayPeersQueue_.push_back(peers);
-		RealmTraceLog("[ASYNC_PEERS] gameId=%u activeMask=0x%02X host=%u count=%u",
-		    peers.gameId,
+		RealmTraceLog("[ASYNC_PEERS] gameId=%llu selfSlot=%u activeMask=0x%02x host=%u maxSlots=%u",
+		    static_cast<unsigned long long>(peers.gameId),
+		    static_cast<unsigned>(peers.selfSlot),
 		    static_cast<unsigned>(peers.activeSlotMask),
 		    static_cast<unsigned>(peers.hostSlot),
-		    static_cast<unsigned>(peers.playerCount));
+		    static_cast<unsigned>(peers.maxSlots));
 		return;
 	}
 
@@ -880,11 +882,10 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 		return false;
 
 	realm::GameRelaySendRequestHeader relayHdr {};
-	relayHdr.gameId = static_cast<uint32_t>(activeGameId_);
+	relayHdr.gameId = activeGameId_;
 	relayHdr.targetMask = targetMask;
 	relayHdr.packetFlags = packetFlags;
 	relayHdr.payloadLength = len;
-	relayHdr.reserved = 0;
 
 	const uint32_t totalPayloadLen = static_cast<uint32_t>(sizeof(relayHdr)) + static_cast<uint32_t>(len);
 	std::vector<uint8_t> wirePayload(totalPayloadLen);
