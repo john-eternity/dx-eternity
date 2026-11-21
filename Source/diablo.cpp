@@ -119,7 +119,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.7u";
+char gszProductName[64] = "DX-Eternity Beta v0.7v";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -144,7 +144,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.7u";
+char gszVersionNumber[64] = "Beta v0.7v";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -680,6 +680,15 @@ void HandleMouseButtonDown(Uint8 button, uint16_t modState)
 			sgOptions.Keymapper.KeyPressed(button | KeymapperMouseButtonMask);
 			break;
 		}
+	} else if (sgbMouseDown == CLICK_LEFT && button == SDL_BUTTON_RIGHT
+	    && MyPlayer != nullptr && MyPlayer->_pRSpell == SpellID::Rage
+	    && !gmenu_is_active() && sgnTimeoutCurs == CURSOR_NONE && PauseMode != 2
+	    && !MyPlayer->_pInvincible && !qtextflag && !DoomFlag
+	    && stextflag == TalkID::None && !spselflag
+	    && !(sbookflag && GetRightPanel().contains(MousePosition))
+	    && pcursinvitem == -1 && pcursstashitem == StashStruct::EmptyCell
+	    && pcurs == CURSOR_HAND) {
+		CheckPlrSpell((modState & KMOD_SHIFT) != 0);
 	}
 }
 
@@ -1159,8 +1168,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.7u") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.7u") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.7v") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.7v") = '\0';
 }
 
 void CheckArchivesUpToDate()

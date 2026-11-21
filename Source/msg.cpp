@@ -1508,6 +1508,38 @@ size_t OnSpellTile(const TCmd *pCmd, Player &player)
 	if (!InDungeonBounds(position))
 		return sizeof(message);
 
+	const int16_t rawSpellId = SDL_SwapLE16(message.wParam1);
+	if (rawSpellId == static_cast<int16_t>(SpellID::Rage)) {
+		const uint16_t rawSpellType = SDL_SwapLE16(message.wParam2);
+		const int16_t rawSpellFrom = SDL_SwapLE16(message.wParam3);
+		if (leveltype == DTYPE_TOWN && !GetSpellData(SpellID::Rage).isAllowedInTown()) {
+			LogError(_("{:s} has cast an illegal spell."), player._pName);
+			return sizeof(message);
+		}
+		if (rawSpellType > static_cast<uint8_t>(SpellType::Invalid)
+		    || rawSpellFrom > INVITEM_BELT_LAST
+		    || !IsValidSpellFrom(static_cast<int8_t>(rawSpellFrom))) {
+			return sizeof(message);
+		}
+		if (player._pmode == PM_DEATH || player._pmode == PM_QUIT || player._pmode == PM_NEWLVL
+		    || (player._pHitPoints >> 6) <= 0) {
+			return sizeof(message);
+		}
+		const auto spellType = static_cast<SpellType>(rawSpellType);
+		if (spellType != SpellType::Skill
+		    || (player._pAblSpells & GetSpellBitmask(SpellID::Rage)) == 0
+		    || CheckSpell(player, SpellID::Rage, spellType, true) != SpellCheckResult::Success) {
+			return sizeof(message);
+		}
+		// Instant off-GCD activation: never interrupts walk/attack/destAction and cannot fizzle on hit recovery.
+		PlaySfxLoc(GetSpellData(SpellID::Rage).sSFX, player.position.tile);
+		player.adrenalineActiveTicks = 240;
+		player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
+		CalcPlrInv(player, false);
+		RedrawEverything();
+		return sizeof(message);
+	}
+
 	if (!InitNewSpell(player, message.wParam1, message.wParam2, message.wParam3))
 		return sizeof(message);
 

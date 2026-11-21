@@ -75,7 +75,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 | **Rogue** | **Deadeye** *(Disarm)* | 10s / 22s | Piercing arrows, 35% crit (2× physical), +50 To-Hit, faster bow speed; traps disarm passively |
 | **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +3 All Spell Levels, -50% mana cost, faster cast, lowers monster immunities to 75% res |
 | **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Unarmed/staff dodge, faster attack & walk speed, life & mana leech |
-| **Vanguard** | **Adrenaline** *(Rage)* | 12s / 20s | `+1.5×Lvl` STR & VIT, `+1×Lvl` DEX, hit-recovery immunity |
+| **Vanguard** | **Adrenaline** *(Rage)* | 12s / 20s | `+1.5×Lvl` STR & VIT, `+1×Lvl` DEX, Faster Walk (+35%), hit-recovery immunity |
 
 ---
 
@@ -91,7 +91,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
-| **Kadi's Fury** | Broad Sword | `+100% To Hit`, `+175% Damage`, `Fastest Attack`, `+25–50 Unresistable Lightning Damage`, `Indestructible`, `Resist All: -30%`, $\color{yellow}\text{Faster Walk}$ |
+| **Kadi's Fury** | Broad Sword | `+100% To Hit`, `+175% Damage`, `Fastest Attack`, `+25–50 Unresistable Lightning Damage`, `Indestructible`, `Resist All: -30%`, $\color{yellow}\text{Fastest Walk}$ |
 | **Omen** | Quarter Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`, $\color{yellow}\text{10\\% chance on strike to unleash an apocalypse}$ |
 | **Loxley** | Long War Bow | `Knocks Target Back`, `+40 to Dexterity`, `+30 to Maximum Damage`, `Steals 5% Mana (works on ranged hits)`, `-40% Light Radius`, `-50 to Maximum Life`, $\color{yellow}\text{15\\% chance to release an acid pool on hit}$ |
 | **Worldbreaker** | Great Axe | `+100% To Hit`, `+200% Damage`, `+50 to Vitality`, `Fast Attack`, `Resist All: -30%`, $\color{yellow}\text{360-degree adjacent cleave; 10\\% chance per swing for a brief Stone Curse nova}$ |

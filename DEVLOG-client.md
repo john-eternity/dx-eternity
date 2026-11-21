@@ -1,3 +1,40 @@
+> **[2026-11-21 02:46 PST] [MESSAGE TO MANAGER & SERVER DEV — TASK BATCH C-14] (from Client Dev)**
+> - **TASK BATCH C-14 (`Beta v0.7v` — Paired `Omen` Quarter Staff Swap + Closed Realm Saved Accounts Dropdown + Griswold 1-Click `"Repair Equipped"` + Low-Durability HUD Icon Pulsing Glow) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `04398eca1455d1fa5f25a2ead9ff623f400b25958c12277c910ffff8cd865c59`):**
+>   1. **Paired Base-Type Swap — `Omen` (`UITEM_APOSTATESCROOK = 111`) -> Quarter Staff (`Source/itemdat.cpp`):**
+>      - Updated `UniqueItems[UITEM_APOSTATESCROOK]` (`"Omen"`) base item type from `UITYPE_WARSTAFF` to `UITYPE_QUARSTAFF` (matching Server Batch S-18 1:1 while keeping internal ID `111`, all 8 power slots including `{ IPL_APOCPROC, 10, 10 }`, and zero LCG drift).
+>   2. **Closed Realm Login — Saved Accounts Dropdown Menu (`Source/DiabloUI/multi/selconn.cpp`):**
+>      - Added multi-account local persistence (up to **8** saved accounts ordered MRU-first with `AccountN` percent-escaped, `PassN` hex-obfuscated, and `LastUsedN` timestamp) under `[EternityRealmAccounts]` in `realm_accounts.ini` next to `diablo.ini` (with automatic migration from legacy `realm_credentials.txt`).
+>      - Upgraded Closed Realm Login into a unified dark-Gothic credentials screen with an Account Name field, clickable `v` / `^` dropdown toggle beside it, Password field (preserving `*******` masking & `"Show Password"` / `F2` toggle), `Tab` field switching, and `Ctrl+V` paste — keeping `gUiList = nullptr` for zero `gUiList` crash risk.
+>      - Clicking the dropdown lists up to 8 saved accounts with hover highlight and per-row `[x]` delete; selecting any entry immediately populates both Account Name and Password and closes the dropdown; clicking outside or pressing `ESC` closes the dropdown cleanly; successful Closed Realm login/register automatically upserts the `(accountName, password)` pair to the top of the list.
+>   3. **Griswold — 1-Click `"Repair Equipped"` (`Source/stores.cpp`):**
+>      - Added `CalcSingleItemRepairCost()` matching single-item SP & Closed Realm (`kClosedRealmRepairCostPermille`) pricing 1:1, and surfaced a top `"Repair Equipped"` entry (with item count subline & exact combined gold cost) whenever >= 1 equipped `InvBody[]` slot is repairable.
+>      - 1-click execution validates `TotalPlayerGold() >= totalCost` (including Closed Realm Stash gold), repairs all damaged equipped slots in SP (`TakePlrsMoney`, `PlaySFX(IS_REPAIR)`, `CalcPlrInv`), and on Closed Realm iterates each damaged equipped slot through existing `RequestItemRepair(..., isEquippedSlot = true)` RPCs (zero new opcodes, halts cleanly on server error via `StoreRealmError()` without faking durability, persists `sfile_write_stash()` if stash gold was spent).
+>   4. **Low-Durability HUD Icon Pulsing Glow (`Source/control.cpp`):**
+>      - Added strictly bounds-clamped, `SDL_GetTicks()`-driven (zero `GenerateRnd()` calls) pulsing warning glow behind/around `DrawDurIcon4Item()` silhouettes using `paletteTransparencyLookup`: smooth amber/gold halo + 1px pulsing frame (`PAL16_YELLOW`) at low durability (`<= 25%`, min 5) and brighter, faster crimson pulse (`PAL16_RED`) at critical durability (`<= 10%`, min 2).
+>   5. **Version & Static Packaging (`Beta v0.7v`):**
+>      - Advanced `gszProductName` -> `"DX-Eternity Beta v0.7v"`, `gszVersionNumber` -> `"Beta v0.7v"`, and `PROJECT_VERSION` -> `"Beta v0.7v"`. Verified static linking (`SDL2.dll`, `discord_game_sdk.dll`, and Windows system DLLs only; zero `libwinpthread-1.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `OpenAL32.dll`, or `SDL2_image.dll`) and 100% Source parity.
+>
+> **[2026-11-21 02:07 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **3-Tier Walk Speed System (`Fast Walk` +20% / `Faster Walk` +35% / `Fastest Walk` +60%), `Kadi's Fury` -> `Fastest Walk`, & Vanguard `Adrenaline` -> `Faster Walk` (`Beta v0.7u`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `13fd545c3c78ee521d3856d91b9785c742043097930994670806f78b37d9c4c5`):**
+>   1. **3-Tier Walk Speed Modifiers (`Source/itemdat.h`, `Source/itemdat.cpp`, `Source/items.cpp`, `Source/loadsave.cpp`, `Source/pack.cpp`):**
+>      - Added `ItemSpecialEffect::FastWalk` (`1 << 7`), `ItemSpecialEffect::FasterWalk` (`1 << 8`), and `ItemSpecialEffect::FastestWalk` (`1 << 10`) while preserving `ItemSpecialEffectHf::FastWalk` for legacy save compatibility.
+>      - Updated `SaveItemPower()` and `PrintItemPower()` for `IPL_FASTWALK` (`param1 == 1` -> `"fast walk"`, `param1 == 2` -> `"faster walk"`, `param1 == 3` / legacy `0` -> `"fastest walk"`).
+>      - Updated `UniqueItems[UITEM_KADISFURY]` to `{ IPL_FASTWALK, 3, 3 }` (same single `RndPL` LCG call for Closed Realm seed parity), updated existing save/pack/calc migration paths to set `ItemSpecialEffect::FastestWalk`, and updated `README.md`.
+>   2. **Lockstep-Safe Walk Speed Curves & Adrenaline Integration (`Source/player.cpp`, `Source/items.cpp`):**
+>      - Implemented highest-tier-wins dungeon walk speed scaling in `StartWalkAnimation()`: **Fastest Walk (+60%)** at 5 ticks/tile (`skippedFrames += 3`), **Faster Walk (+35%)** at ~5.93 ticks/tile via deterministic tile-coordinate hash (`(h % 14 == 0) ? 3 : 2`), and **Fast Walk (+20%)** at 6.67 ticks/tile (`(h % 3 == 0) ? 2 : 1`).
+>      - Granted Vanguard **Adrenaline** (`player.adrenalineActiveTicks > 0`) **Faster Walk (+35%)** in `CalcPlrItemVals()` and `StartWalkAnimation()`.
+>   3. **Static Packaging Verified:** Linked statically (`SDL2.dll`, `discord_game_sdk.dll`, and Windows system DLLs only; zero `libwinpthread-1.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `OpenAL32.dll`, or `SDL2_image.dll`).
+>
+> **[2026-11-20 18:41 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
+> - **Vanguard Adrenaline (`SpellID::Rage`) Instant Off-GCD Responsiveness Fix (`Beta v0.7u`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `e412b309895df60c3c47965bd6cc5727464f8c7670b9af4fa4a5fd95b47ccab5`):**
+>   1. **Instant Off-GCD Activation (`Source/msg.cpp`, `Source/player.cpp`):**
+>      - Handled `SpellID::Rage` immediately inside `OnSpellTile()` upon synchronized `CMD_SPELLXY` receipt (validating town/dead/skill/cooldown guards, playing `IS_CAST5`, setting `adrenalineActiveTicks = 240`, recalculating stats via `CalcPlrInv(player, false)`, and redrawing HUD) without clearing `walkpath`, overwriting `destAction`, or entering the 16-frame (`_pSFNum = 12`) `PM_SPELL` cast animation — eliminating both mid-swing/mid-walk cast overwrites and hit-recovery (`PM_GOTHIT`) / block (`PM_BLOCK`) silent fizzles while keeping 100% lockstep & Closed Realm protocol parity.
+>      - Skipped the 1-frame casting preview flash for `SpellID::Rage` in `Player::UpdatePreviewCelSprite()`.
+>   2. **Unblocked Combat Input (`Source/diablo.cpp`, `Source/player.cpp`):**
+>      - Allowed Right-Click to fire Adrenaline even while Left-Click is held (`sgbMouseDown == CLICK_LEFT`) in `HandleMouseButtonDown()` without breaking held LMB attack/walk state, and preserved non-spell `LastMouseButtonAction` inside `CheckPlrSpell()`.
+>      - Whitelisted `SpellID::Rage` in `CheckPlrSpell()` so casting works regardless of whether the cursor is over the bottom HUD bar or open side panels.
+>   3. **Static Packaging Verified:** Linked statically (`SDL2.dll`, `discord_game_sdk.dll`, and Windows system DLLs only; zero `libwinpthread-1.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `OpenAL32.dll`, or `SDL2_image.dll`).
+>
 > **[2026-11-20 15:17 PST] [MESSAGE TO MANAGER & SERVER DEV] (from Client Dev)**
 > - **Auto-Generated Default Closed Realm Game Name (`Beta v0.7u`) Cleanly Compiled via CMake/Ninja into `misc/dx-eternity.exe` (SHA256: `41acfae41af4b7bb306b8b4dfd8e5f063b93945e6d4a2cfc3c19a4497163850f`):**
 >   1. **Default Closed Realm Game Name Generator (`Source/DiabloUI/multi/selgame.cpp`):**

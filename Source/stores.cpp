@@ -6,6 +6,7 @@
 #include "stores.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 
 #include <fmt/format.h>
@@ -69,6 +70,37 @@ bool IsStatElixir(const Item &item)
 	    || item._iMiscId == IMISC_ELIXMAG
 	    || item._iMiscId == IMISC_ELIXDEX
 	    || item._iMiscId == IMISC_ELIXVIT;
+}
+
+constexpr int8_t kStoreRepairAllEquippedIdx = -100;
+constexpr std::array<inv_body_loc, 4> kRepairableEquippedSlots = {
+	INVLOC_HEAD,
+	INVLOC_CHEST,
+	INVLOC_HAND_LEFT,
+	INVLOC_HAND_RIGHT,
+};
+
+int CalcSingleItemRepairCost(const Item &item)
+{
+	if (item.isEmpty() || item._iMaxDur <= 0 || item._iDurability == DUR_INDESTRUCTIBLE || item._iDurability >= item._iMaxDur)
+		return 0;
+
+	const int due = item._iMaxDur - item._iDurability;
+	int v = 0;
+	if (item._iMagical != ITEM_QUALITY_NORMAL && item._iIdentified) {
+		v = 30 * item._iIvalue * due / (item._iMaxDur * 100 * 2);
+		if (v == 0)
+			return 0;
+	} else {
+		v = item._ivalue * due / (item._iMaxDur * 2);
+		v = std::max(v, 1);
+	}
+
+	if (gbIsClosedRealm && realm::kClosedRealmRepairCostPermille != 1000U) {
+		const uint64_t scaled = (static_cast<uint64_t>(v) * realm::kClosedRealmRepairCostPermille + 500U) / 1000U;
+		v = static_cast<int>(std::max<uint64_t>(1U, scaled));
+	}
+	return v;
 }
 
 int GetStoreItemBuyPrice(const Item &item)
@@ -583,7 +615,16 @@ void ScrollSmithSell(int idx)
 	for (int l = 5; l < 20; l += 4) {
 		if (idx >= storenumh)
 			break;
-		if (!storehold[idx].isEmpty()) {
+		if (storehidx[idx] == kStoreRepairAllEquippedIdx) {
+			AddSText(20, l, _("Repair Equipped"), UiFlags::ColorWhitegold, true);
+			AddSTextVal(l, storehold[idx]._iIvalue);
+			const int equippedCount = storehold[idx]._iDurability;
+			const std::string subline = (equippedCount == 1)
+			    ? std::string(_("1 equipped item"))
+			    : fmt::format(fmt::runtime(_("{:d} equipped items")), equippedCount);
+			AddSText(20, l + 1, subline, UiFlags::ColorWhite, false);
+			stextdown = l;
+		} else if (!storehold[idx].isEmpty()) {
 			UiFlags itemColor = storehold[idx].getTextColorWithStatCheck();
 
 			if (storehold[idx]._iMagical != ITEM_QUALITY_NORMAL && storehold[idx]._iIdentified) {
@@ -680,7 +721,7 @@ bool SmithRepairOk(int i)
 		return false;
 	if (myPlayer.InvList[i]._itype == ItemType::Gold)
 		return false;
-	if (myPlayer.InvList[i]._iDurability == myPlayer.InvList[i]._iMaxDur)
+	if (myPlayer.InvList[i]._iDurability == DUR_INDESTRUCTIBLE || myPlayer.InvList[i]._iDurability >= myPlayer.InvList[i]._iMaxDur)
 		return false;
 
 	return true;
@@ -697,23 +738,49 @@ void StartSmithRepair()
 
 	Player &myPlayer = *MyPlayer;
 
+	int repairableEquippedCount = 0;
+	int repairableEquippedTotalCost = 0;
+	for (const inv_body_loc slot : kRepairableEquippedSlots) {
+		const int cost = CalcSingleItemRepairCost(myPlayer.InvBody[slot]);
+		if (cost > 0) {
+			repairableEquippedCount++;
+			repairableEquippedTotalCost += cost;
+		}
+	}
+
+	if (repairableEquippedCount > 0) {
+		Item &bulkEntry = storehold[storenumh];
+		bulkEntry.clear();
+		bulkEntry._itype = ItemType::Misc;
+		bulkEntry._iMagical = ITEM_QUALITY_NORMAL;
+		bulkEntry._iStatFlag = true;
+		bulkEntry._iCurs = -1;
+		bulkEntry._ivalue = repairableEquippedTotalCost;
+		bulkEntry._iIvalue = repairableEquippedTotalCost;
+		bulkEntry._iDurability = repairableEquippedCount;
+		CopyUtf8(bulkEntry._iName, _("Repair Equipped"), sizeof(bulkEntry._iName));
+		CopyUtf8(bulkEntry._iIName, _("Repair Equipped"), sizeof(bulkEntry._iIName));
+		storehidx[storenumh] = kStoreRepairAllEquippedIdx;
+		storenumh++;
+	}
+
 	auto &helmet = myPlayer.InvBody[INVLOC_HEAD];
-	if (!helmet.isEmpty() && helmet._iDurability != helmet._iMaxDur) {
+	if (!helmet.isEmpty() && helmet._iDurability != DUR_INDESTRUCTIBLE && helmet._iDurability < helmet._iMaxDur) {
 		AddStoreHoldRepair(&helmet, -1);
 	}
 
 	auto &armor = myPlayer.InvBody[INVLOC_CHEST];
-	if (!armor.isEmpty() && armor._iDurability != armor._iMaxDur) {
+	if (!armor.isEmpty() && armor._iDurability != DUR_INDESTRUCTIBLE && armor._iDurability < armor._iMaxDur) {
 		AddStoreHoldRepair(&armor, -2);
 	}
 
 	auto &leftHand = myPlayer.InvBody[INVLOC_HAND_LEFT];
-	if (!leftHand.isEmpty() && leftHand._iDurability != leftHand._iMaxDur) {
+	if (!leftHand.isEmpty() && leftHand._iDurability != DUR_INDESTRUCTIBLE && leftHand._iDurability < leftHand._iMaxDur) {
 		AddStoreHoldRepair(&leftHand, -3);
 	}
 
 	auto &rightHand = myPlayer.InvBody[INVLOC_HAND_RIGHT];
-	if (!rightHand.isEmpty() && rightHand._iDurability != rightHand._iMaxDur) {
+	if (!rightHand.isEmpty() && rightHand._iDurability != DUR_INDESTRUCTIBLE && rightHand._iDurability < rightHand._iMaxDur) {
 		AddStoreHoldRepair(&rightHand, -4);
 	}
 
@@ -737,7 +804,7 @@ void StartSmithRepair()
 
 	stextscrl = true;
 	stextsval = 0;
-	stextsmax = myPlayer._pNumInv;
+	stextsmax = std::max(storenumh - 4, 0);
 
 	RenderGold = true;
 	AddSText(20, 1, _("Repair which item?"), UiFlags::ColorWhitegold, false);
@@ -1732,6 +1799,75 @@ void SmithRepairEnter()
 
 	int idx = stextsval + ((stextsel - stextup) / 4);
 
+	if (storehidx[idx] == kStoreRepairAllEquippedIdx) {
+		Player &myPlayer = *MyPlayer;
+		int totalCost = 0;
+		for (const inv_body_loc slot : kRepairableEquippedSlots) {
+			totalCost += CalcSingleItemRepairCost(myPlayer.InvBody[slot]);
+		}
+		if (totalCost <= 0) {
+			StartStore(TalkID::SmithRepair);
+			return;
+		}
+		if (!PlayerCanAfford(totalCost)) {
+			StartStore(TalkID::NoMoney);
+			return;
+		}
+
+		if (gbIsClosedRealm) {
+			bool anySpentFromStash = false;
+			bool anyRepaired = false;
+			for (const inv_body_loc slot : kRepairableEquippedSlots) {
+				Item &targetItem = myPlayer.InvBody[slot];
+				if (CalcSingleItemRepairCost(targetItem) <= 0)
+					continue;
+
+				Item repairedItem {};
+				uint32_t goldCost = 0;
+				int32_t remainingGold = 0;
+				uint16_t statusCode = 0;
+				std::string errMsg;
+				if (!GetRealmClient().RequestItemRepair(targetItem, true, repairedItem, goldCost, remainingGold, statusCode, errMsg)) {
+					if (anySpentFromStash)
+						sfile_write_stash();
+					if (anyRepaired)
+						CalcPlrInv(myPlayer, false);
+					SetRealmShopErrorMessage(statusCode, errMsg, false, true);
+					StartStore(TalkID::RealmError);
+					return;
+				}
+
+				targetItem._iDurability = (repairedItem._iMaxDur > 0 && repairedItem._iDurability > 0)
+				    ? std::min<int>(repairedItem._iDurability, targetItem._iMaxDur)
+				    : targetItem._iMaxDur;
+
+				if (DeductClosedRealmGold(myPlayer, static_cast<int>(goldCost)))
+					anySpentFromStash = true;
+				anyRepaired = true;
+			}
+			if (anySpentFromStash)
+				sfile_write_stash();
+			if (anyRepaired) {
+				PlaySFX(IS_REPAIR);
+				CalcPlrInv(myPlayer, false);
+			}
+			StartStore(TalkID::SmithRepair);
+			return;
+		}
+
+		for (const inv_body_loc slot : kRepairableEquippedSlots) {
+			Item &targetItem = myPlayer.InvBody[slot];
+			if (CalcSingleItemRepairCost(targetItem) > 0) {
+				targetItem._iDurability = targetItem._iMaxDur;
+			}
+		}
+		TakePlrsMoney(totalCost);
+		PlaySFX(IS_REPAIR);
+		CalcPlrInv(myPlayer, false);
+		StartStore(TalkID::SmithRepair);
+		return;
+	}
+
 	if (!PlayerCanAfford(storehold[idx]._iIvalue)) {
 		StartStore(TalkID::NoMoney);
 		return;
@@ -2330,21 +2466,12 @@ void DrawSelector(const Surface &out, const Rectangle &rect, string_view text, U
 
 void AddStoreHoldRepair(Item *itm, int8_t i)
 {
-	Item *item;
-	int v;
+	const int v = CalcSingleItemRepairCost(*itm);
+	if (v <= 0)
+		return;
 
-	item = &storehold[storenumh];
+	Item *item = &storehold[storenumh];
 	storehold[storenumh] = *itm;
-
-	int due = item->_iMaxDur - item->_iDurability;
-	if (item->_iMagical != ITEM_QUALITY_NORMAL && item->_iIdentified) {
-		v = 30 * item->_iIvalue * due / (item->_iMaxDur * 100 * 2);
-		if (v == 0)
-			return;
-	} else {
-		v = item->_ivalue * due / (item->_iMaxDur * 2);
-		v = std::max(v, 1);
-	}
 	item->_iIvalue = v;
 	item->_ivalue = v;
 	storehidx[storenumh] = i;

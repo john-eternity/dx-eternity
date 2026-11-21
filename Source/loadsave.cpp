@@ -338,7 +338,8 @@ void LoadItemData(LoadHelper &file, Item &item)
 			item._iCurs = ITEM_MAGSWORD;
 			item._iDurability = DUR_INDESTRUCTIBLE;
 			item._iMaxDur = DUR_INDESTRUCTIBLE;
-			item._iFlags |= ItemSpecialEffect::LightningDamage;
+			item._iFlags |= ItemSpecialEffect::LightningDamage | ItemSpecialEffect::FastestWalk;
+			item._iDamAcFlags |= ItemSpecialEffectHf::FastWalk;
 			item._iLMinDam = 25;
 			item._iLMaxDam = 50;
 		} else if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == UITEM_APOSTATESCROOK || std::strcmp(item._iIName, "Apostate's Crook") == 0) {

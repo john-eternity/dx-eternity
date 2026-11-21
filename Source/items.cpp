@@ -1078,7 +1078,14 @@ int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 		item._iPLMana += portion;
 	} break;
 	case IPL_FASTWALK:
-		item._iDamAcFlags |= ItemSpecialEffectHf::FastWalk;
+		if (power.param1 == 1) {
+			item._iFlags |= ItemSpecialEffect::FastWalk;
+		} else if (power.param1 == 2) {
+			item._iFlags |= ItemSpecialEffect::FasterWalk;
+		} else {
+			item._iFlags |= ItemSpecialEffect::FastestWalk;
+			item._iDamAcFlags |= ItemSpecialEffectHf::FastWalk;
+		}
 		break;
 	case IPL_MAXDAM:
 		item._iMaxDam += r;
@@ -2675,7 +2682,8 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 		if (item.isEmpty() || item._iMagical != ITEM_QUALITY_UNIQUE)
 			return;
 		if (item._iUid == UITEM_KADISFURY || item._iSeed == static_cast<uint32_t>(UITEM_KADISFURY)) {
-			item._iFlags |= ItemSpecialEffect::LightningDamage;
+			item._iFlags |= ItemSpecialEffect::LightningDamage | ItemSpecialEffect::FastestWalk;
+			item._iDamAcFlags |= ItemSpecialEffectHf::FastWalk;
 			item._iLMinDam = 25;
 			item._iLMaxDam = 50;
 		} else if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == static_cast<uint32_t>(UITEM_APOSTATESCROOK) || std::strcmp(item._iIName, "Apostate's Crook") == 0) {
@@ -2714,7 +2722,7 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 
 			if (item._iMagical == ITEM_QUALITY_UNIQUE && (item._iUid == UITEM_KADISFURY || item._iSeed == static_cast<uint32_t>(UITEM_KADISFURY))) {
 				item._iDamAcFlags |= ItemSpecialEffectHf::FastWalk;
-				item._iFlags |= ItemSpecialEffect::LightningDamage;
+				item._iFlags |= ItemSpecialEffect::LightningDamage | ItemSpecialEffect::FastestWalk;
 				item._iLMinDam = 25;
 				item._iLMaxDam = 50;
 			}
@@ -2799,6 +2807,7 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 		player._pStrength += (player._pLevel * 3) / 2;
 		player._pVitality += (player._pLevel * 3) / 2;
 		player._pDexterity += player._pLevel;
+		player._pIFlags |= ItemSpecialEffect::FasterWalk;
 	}
 
 	if (player._pClass == HeroClass::Rogue) {
@@ -4053,7 +4062,13 @@ bool DoOil(Player &player, int cii)
 	case IPL_LIFETOMANA:
 		return _("40% Health moved to Mana");
 	case IPL_FASTWALK:
-		return _("faster walk");
+		if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastestWalk) || HasAnyOf(item._iDamAcFlags, ItemSpecialEffectHf::FastWalk))
+			return _("fastest walk");
+		if (HasAnyOf(item._iFlags, ItemSpecialEffect::FasterWalk))
+			return _("faster walk");
+		if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastWalk))
+			return _("fast walk");
+		return _("fastest walk");
 	case IPL_MAXDAM:
 		return fmt::format(fmt::runtime(_("{:+d} to maximum damage")), item._iMaxDam - AllItemsList[item.IDidx].iMaxDam);
 	case IPL_ACIDPOOL:

@@ -1,10 +1,22 @@
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <string>
+#include <vector>
 
+#include <SDL.h>
 #include <fmt/format.h>
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/selok.h"
+#include "diablo.h"
+#include "effects.h"
+#include "engine/palette.h"
+#include "engine/render/text_render.hpp"
 #include "net/realm_client.h"
 #include "options.h"
 #include "stores.h"
@@ -12,6 +24,7 @@
 #include "utils/file_util.h"
 #include "utils/language.h"
 #include "utils/paths.h"
+#include "utils/sdl_geometry.h"
 #include "utils/utf8.hpp"
 
 namespace devilution {
@@ -42,7 +55,15 @@ void SelconnEsc();
 void SelconnFocus(int value);
 void SelconnSelect(int value);
 
-constexpr const char *kSavedCredentialsFilename = "realm_credentials.txt";
+constexpr const char *kLegacySavedCredentialsFilename = "realm_credentials.txt";
+constexpr const char *kSavedAccountsIniFilename = "realm_accounts.ini";
+constexpr std::size_t kMaxSavedRealmAccounts = 8;
+
+struct SavedRealmAccount {
+	std::string accountName;
+	std::string password;
+	uint64_t lastUsed = 0;
+};
 
 void StripTrailingNewline(char *str)
 {
@@ -54,17 +75,108 @@ void StripTrailingNewline(char *str)
 	}
 }
 
-bool LoadSavedRealmCredentials(char *outUser, std::size_t userSize, char *outPass, std::size_t passSize)
+bool EqualsIgnoreCaseAscii(const std::string &a, const std::string &b)
+{
+	if (a.size() != b.size())
+		return false;
+	for (std::size_t i = 0; i < a.size(); ++i) {
+		if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i])))
+			return false;
+	}
+	return true;
+}
+
+int HexDigitValue(char ch)
+{
+	if (ch >= '0' && ch <= '9')
+		return ch - '0';
+	if (ch >= 'a' && ch <= 'f')
+		return 10 + (ch - 'a');
+	if (ch >= 'A' && ch <= 'F')
+		return 10 + (ch - 'A');
+	return -1;
+}
+
+std::string EncodeHexObfuscated(const std::string &plain)
+{
+	static constexpr char kHex[] = "0123456789ABCDEF";
+	static constexpr uint8_t kMask = 0x5AU;
+	std::string out;
+	out.reserve(plain.size() * 2);
+	for (std::size_t i = 0; i < plain.size(); ++i) {
+		const uint8_t b = static_cast<uint8_t>(plain[i]) ^ static_cast<uint8_t>(kMask + (i * 13U));
+		out.push_back(kHex[(b >> 4) & 0x0FU]);
+		out.push_back(kHex[b & 0x0FU]);
+	}
+	return out;
+}
+
+bool DecodeHexObfuscated(const std::string &hex, std::string &outPlain)
+{
+	outPlain.clear();
+	if ((hex.size() % 2) != 0)
+		return false;
+	static constexpr uint8_t kMask = 0x5AU;
+	outPlain.reserve(hex.size() / 2);
+	for (std::size_t i = 0; i < hex.size(); i += 2) {
+		const int hi = HexDigitValue(hex[i]);
+		const int lo = HexDigitValue(hex[i + 1]);
+		if (hi < 0 || lo < 0)
+			return false;
+		const uint8_t b = static_cast<uint8_t>((hi << 4) | lo);
+		const uint8_t decoded = b ^ static_cast<uint8_t>(kMask + ((i / 2) * 13U));
+		outPlain.push_back(static_cast<char>(decoded));
+	}
+	return true;
+}
+
+std::string PercentEscapeIniValue(const std::string &in)
+{
+	static constexpr char kHex[] = "0123456789ABCDEF";
+	std::string out;
+	out.reserve(in.size());
+	for (unsigned char ch : in) {
+		if (ch < 0x20U || ch > 0x7EU || ch == '%' || ch == '=' || ch == '[' || ch == ']' || ch == ';' || ch == '#') {
+			out.push_back('%');
+			out.push_back(kHex[(ch >> 4) & 0x0FU]);
+			out.push_back(kHex[ch & 0x0FU]);
+		} else {
+			out.push_back(static_cast<char>(ch));
+		}
+	}
+	return out;
+}
+
+std::string PercentUnescapeIniValue(const std::string &in)
+{
+	std::string out;
+	out.reserve(in.size());
+	for (std::size_t i = 0; i < in.size(); ++i) {
+		if (in[i] == '%' && i + 2 < in.size()) {
+			const int hi = HexDigitValue(in[i + 1]);
+			const int lo = HexDigitValue(in[i + 2]);
+			if (hi >= 0 && lo >= 0) {
+				out.push_back(static_cast<char>((hi << 4) | lo));
+				i += 2;
+				continue;
+			}
+		}
+		out.push_back(in[i]);
+	}
+	return out;
+}
+
+bool LoadLegacyRealmCredentials(char *outUser, std::size_t userSize, char *outPass, std::size_t passSize)
 {
 	if (outUser != nullptr && userSize > 0)
 		outUser[0] = '\0';
 	if (outPass != nullptr && passSize > 0)
 		outPass[0] = '\0';
 
-	const std::string primaryPath = paths::BasePath() + kSavedCredentialsFilename;
+	const std::string primaryPath = paths::BasePath() + kLegacySavedCredentialsFilename;
 	FILE *fp = OpenFile(primaryPath.c_str(), "rb");
 	if (fp == nullptr) {
-		const std::string fallbackPath = paths::PrefPath() + kSavedCredentialsFilename;
+		const std::string fallbackPath = paths::PrefPath() + kLegacySavedCredentialsFilename;
 		fp = OpenFile(fallbackPath.c_str(), "rb");
 	}
 	if (fp == nullptr)
@@ -81,7 +193,7 @@ bool LoadSavedRealmCredentials(char *outUser, std::size_t userSize, char *outPas
 
 	StripTrailingNewline(line1);
 	StripTrailingNewline(line2);
-	if (line2[0] == '\0')
+	if (line1[0] == '\0' || line2[0] == '\0')
 		return false;
 
 	if (outUser != nullptr && userSize > 0)
@@ -91,27 +203,227 @@ bool LoadSavedRealmCredentials(char *outUser, std::size_t userSize, char *outPas
 	return true;
 }
 
-void SaveRealmCredentialsFile(const char *username, const char *password)
+void SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
 {
-	const std::string primaryPath = paths::BasePath() + kSavedCredentialsFilename;
+	const std::string primaryPath = paths::PrefPath() + kSavedAccountsIniFilename;
 	FILE *fp = OpenFile(primaryPath.c_str(), "wb");
 	if (fp == nullptr) {
-		const std::string fallbackPath = paths::PrefPath() + kSavedCredentialsFilename;
+		const std::string fallbackPath = paths::BasePath() + kSavedAccountsIniFilename;
 		fp = OpenFile(fallbackPath.c_str(), "wb");
 	}
 	if (fp == nullptr)
 		return;
 
-	std::fprintf(fp, "%s\n%s\n", username != nullptr ? username : "", password != nullptr ? password : "");
+	const std::size_t count = std::min(accounts.size(), kMaxSavedRealmAccounts);
+	std::fprintf(fp, "[EternityRealmAccounts]\n");
+	std::fprintf(fp, "Count=%zu\n", count);
+	for (std::size_t i = 0; i < count; ++i) {
+		const std::string escapedName = PercentEscapeIniValue(accounts[i].accountName);
+		const std::string encodedPass = EncodeHexObfuscated(accounts[i].password);
+		std::fprintf(fp, "Account%zu=%s\n", i, escapedName.c_str());
+		std::fprintf(fp, "Pass%zu=%s\n", i, encodedPass.c_str());
+		std::fprintf(fp, "LastUsed%zu=%llu\n", i, static_cast<unsigned long long>(accounts[i].lastUsed));
+	}
 	std::fclose(fp);
 }
 
-void ClearSavedRealmCredentialsFile()
+std::vector<SavedRealmAccount> LoadSavedRealmAccounts()
 {
-	const std::string primaryPath = paths::BasePath() + kSavedCredentialsFilename;
-	RemoveFile(primaryPath.c_str());
-	const std::string fallbackPath = paths::PrefPath() + kSavedCredentialsFilename;
-	RemoveFile(fallbackPath.c_str());
+	std::vector<SavedRealmAccount> accounts;
+
+	const std::string primaryPath = paths::PrefPath() + kSavedAccountsIniFilename;
+	FILE *fp = OpenFile(primaryPath.c_str(), "rb");
+	if (fp == nullptr) {
+		const std::string fallbackPath = paths::BasePath() + kSavedAccountsIniFilename;
+		fp = OpenFile(fallbackPath.c_str(), "rb");
+	}
+
+	if (fp != nullptr) {
+		bool inSection = false;
+		SavedRealmAccount slots[kMaxSavedRealmAccounts];
+		bool hasName[kMaxSavedRealmAccounts] {};
+		bool hasPass[kMaxSavedRealmAccounts] {};
+
+		char lineBuf[256] {};
+		while (std::fgets(lineBuf, sizeof(lineBuf), fp) != nullptr) {
+			StripTrailingNewline(lineBuf);
+			std::string line(lineBuf);
+			if (line.empty() || line[0] == ';' || line[0] == '#')
+				continue;
+			if (line.front() == '[' && line.back() == ']') {
+				inSection = (line == "[EternityRealmAccounts]");
+				continue;
+			}
+			if (!inSection)
+				continue;
+
+			const std::size_t eq = line.find('=');
+			if (eq == std::string::npos)
+				continue;
+			const std::string key = line.substr(0, eq);
+			const std::string val = line.substr(eq + 1);
+
+			if (key.rfind("Account", 0) == 0 && key.size() > 7) {
+				const unsigned long idx = std::strtoul(key.c_str() + 7, nullptr, 10);
+				if (idx < kMaxSavedRealmAccounts) {
+					slots[idx].accountName = PercentUnescapeIniValue(val);
+					hasName[idx] = !slots[idx].accountName.empty();
+				}
+			} else if (key.rfind("Pass", 0) == 0 && key.size() > 4) {
+				const unsigned long idx = std::strtoul(key.c_str() + 4, nullptr, 10);
+				if (idx < kMaxSavedRealmAccounts) {
+					std::string decoded;
+					if (DecodeHexObfuscated(val, decoded)) {
+						slots[idx].password = std::move(decoded);
+						hasPass[idx] = true;
+					}
+				}
+			} else if (key.rfind("LastUsed", 0) == 0 && key.size() > 8) {
+				const unsigned long idx = std::strtoul(key.c_str() + 8, nullptr, 10);
+				if (idx < kMaxSavedRealmAccounts) {
+					slots[idx].lastUsed = static_cast<uint64_t>(std::strtoull(val.c_str(), nullptr, 10));
+				}
+			}
+		}
+		std::fclose(fp);
+
+		for (std::size_t i = 0; i < kMaxSavedRealmAccounts; ++i) {
+			if (hasName[i] && hasPass[i]) {
+				accounts.push_back(std::move(slots[i]));
+			}
+		}
+	}
+
+	// Migrate legacy single-account realm_credentials.txt if new INI is empty
+	if (accounts.empty()) {
+		char legacyUser[32] {};
+		char legacyPass[32] {};
+		if (LoadLegacyRealmCredentials(legacyUser, sizeof(legacyUser), legacyPass, sizeof(legacyPass))) {
+			SavedRealmAccount migrated;
+			migrated.accountName = legacyUser;
+			migrated.password = legacyPass;
+			migrated.lastUsed = static_cast<uint64_t>(std::time(nullptr));
+			accounts.push_back(std::move(migrated));
+			SaveSavedRealmAccounts(accounts);
+		}
+	}
+
+	return accounts;
+}
+
+void UpsertSavedRealmAccount(std::vector<SavedRealmAccount> &accounts, const char *username, const char *password)
+{
+	if (username == nullptr || username[0] == '\0' || password == nullptr || password[0] == '\0')
+		return;
+
+	const std::string userStr(username);
+	const std::string passStr(password);
+	accounts.erase(
+	    std::remove_if(accounts.begin(), accounts.end(), [&](const SavedRealmAccount &entry) {
+		    return EqualsIgnoreCaseAscii(entry.accountName, userStr);
+	    }),
+	    accounts.end());
+
+	SavedRealmAccount entry;
+	entry.accountName = userStr;
+	entry.password = passStr;
+	entry.lastUsed = static_cast<uint64_t>(std::time(nullptr));
+	accounts.insert(accounts.begin(), std::move(entry));
+
+	if (accounts.size() > kMaxSavedRealmAccounts) {
+		accounts.resize(kMaxSavedRealmAccounts);
+	}
+	SaveSavedRealmAccounts(accounts);
+}
+
+void DeleteSavedRealmAccount(std::vector<SavedRealmAccount> &accounts, std::size_t index)
+{
+	if (index >= accounts.size())
+		return;
+	accounts.erase(accounts.begin() + static_cast<std::ptrdiff_t>(index));
+	SaveSavedRealmAccounts(accounts);
+}
+
+uint8_t FindNearestUiPaletteIndex(uint8_t r, uint8_t g, uint8_t b)
+{
+	uint8_t bestIdx = 0;
+	int bestDist = 0x7FFFFFFF;
+	for (int i = 0; i < 256; ++i) {
+		const int dr = static_cast<int>(orig_palette[i].r) - static_cast<int>(r);
+		const int dg = static_cast<int>(orig_palette[i].g) - static_cast<int>(g);
+		const int db = static_cast<int>(orig_palette[i].b) - static_cast<int>(b);
+		const int dist = dr * dr + dg * dg + db * db;
+		if (dist < bestDist) {
+			bestDist = dist;
+			bestIdx = static_cast<uint8_t>(i);
+		}
+	}
+	return bestIdx;
+}
+
+void FillSurfaceRect(const Surface &out, const SDL_Rect &rect, uint8_t color)
+{
+	const int x0 = std::max<int>(0, rect.x);
+	const int y0 = std::max<int>(0, rect.y);
+	const int x1 = std::min<int>(out.w(), rect.x + rect.w);
+	const int y1 = std::min<int>(out.h(), rect.y + rect.h);
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	const std::size_t span = static_cast<std::size_t>(x1 - x0);
+	for (int y = y0; y < y1; ++y) {
+		std::memset(out.at(x0, y), color, span);
+	}
+}
+
+void DrawSurfaceBorder(const Surface &out, const SDL_Rect &rect, uint8_t color)
+{
+	if (rect.w <= 0 || rect.h <= 0)
+		return;
+	const int x0 = rect.x;
+	const int y0 = rect.y;
+	const int x1 = rect.x + rect.w - 1;
+	const int y1 = rect.y + rect.h - 1;
+	for (int x = x0; x <= x1; ++x) {
+		out.SetPixel({ x, y0 }, color);
+		out.SetPixel({ x, y1 }, color);
+	}
+	for (int y = y0; y <= y1; ++y) {
+		out.SetPixel({ x0, y }, color);
+		out.SetPixel({ x1, y }, color);
+	}
+}
+
+bool PointInSdlRect(int x, int y, const SDL_Rect &rect)
+{
+	return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
+}
+
+void AppendTextToField(char *dst, std::size_t maxLen, const char *src)
+{
+	if (dst == nullptr || src == nullptr || maxLen == 0)
+		return;
+	std::size_t curLen = std::strlen(dst);
+	for (const char *p = src; *p != '\0' && curLen < maxLen; ++p) {
+		const unsigned char ch = static_cast<unsigned char>(*p);
+		if (ch < 0x20U || ch == 0x7FU)
+			continue;
+		dst[curLen++] = static_cast<char>(ch);
+	}
+	dst[curLen] = '\0';
+}
+
+void BackspaceField(char *dst)
+{
+	if (dst == nullptr)
+		return;
+	std::size_t len = std::strlen(dst);
+	if (len == 0)
+		return;
+	// Step back over UTF-8 continuation bytes if present
+	do {
+		--len;
+	} while (len > 0 && (static_cast<unsigned char>(dst[len]) & 0xC0U) == 0x80U);
+	dst[len] = '\0';
 }
 
 bool RunTextPromptDialog(const char *heading, const char *prompt, const char *descText, char *buffer, std::size_t maxLen, bool allowEmpty, bool isPassword = false, bool *ioMaskPassword = nullptr)
@@ -218,11 +530,393 @@ bool RunTextPromptDialog(const char *heading, const char *prompt, const char *de
 	return accepted;
 }
 
+bool RunRealmCredentialsDialog(
+    bool isRegister,
+    char *userBuf,
+    std::size_t userMaxLen,
+    char *passBuf,
+    std::size_t passMaxLen,
+    bool &maskPassword,
+    std::vector<SavedRealmAccount> &savedAccounts)
+{
+	std::vector<std::unique_ptr<UiItemBase>> baseDlg;
+	std::vector<std::unique_ptr<UiItemBase>> emptyUiList;
+
+	LoadBackgroundArt("ui_art\\selgame");
+	UiAddBackground(&baseDlg);
+	UiAddLogo(&baseDlg);
+
+	const Point uiPosition = GetUIRectangle().position;
+
+	const char *heading = isRegister ? _("Create Realm Account").data() : _("Realm Account Login").data();
+	char descBuf[320] {};
+	std::snprintf(
+	    descBuf,
+	    sizeof(descBuf),
+	    "Server:\n%s:%u\n\n%s",
+	    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
+	    static_cast<unsigned>(*sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112),
+	    isRegister
+	        ? "Usernames: 3-20 chars.\nTab switches fields.\nF2 toggles password."
+	        : "Click v beside Account Name to pick a saved account.\nTab switches fields.\nF2 toggles password.");
+	char wrappedDesc[320] {};
+	CopyUtf8(wrappedDesc, WordWrapString(descBuf, DESCRIPTION_WIDTH), sizeof(wrappedDesc));
+
+	SDL_Rect rectTitle = { (Sint16)(uiPosition.x + 24), (Sint16)(uiPosition.y + 161), 590, 35 };
+	baseDlg.push_back(std::make_unique<UiArtText>(heading, rectTitle, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
+
+	SDL_Rect rectDescLabel = { (Sint16)(uiPosition.x + 35), (Sint16)(uiPosition.y + 211), 205, 30 };
+	baseDlg.push_back(std::make_unique<UiArtText>(_("Realm Info:").data(), rectDescLabel, UiFlags::FontSize24 | UiFlags::ColorUiSilver));
+
+	SDL_Rect rectDesc = { (Sint16)(uiPosition.x + 35), (Sint16)(uiPosition.y + 256), DESCRIPTION_WIDTH, 192 };
+	baseDlg.push_back(std::make_unique<UiArtText>(wrappedDesc, rectDesc, UiFlags::FontSize12 | UiFlags::ColorUiSilverDark, 1, 16));
+
+	// Layout rects (zero overlap across Account, Dropdown, Password, Show Password, OK/CANCEL)
+	const SDL_Rect rectUserLabel = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 206), 285, 20 };
+	const SDL_Rect rectUserBox = isRegister
+	    ? SDL_Rect { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 228), 285, 30 }
+	    : SDL_Rect { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 228), 248, 30 };
+	const SDL_Rect rectDropdownBtn = { (Sint16)(uiPosition.x + 557), (Sint16)(uiPosition.y + 228), 33, 30 };
+	const SDL_Rect rectPassLabel = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 272), 285, 20 };
+	const SDL_Rect rectPassBox = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 294), 285, 30 };
+	const SDL_Rect rectShowPassBtn = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 336), 285, 26 };
+	const SDL_Rect rectOkBtn = { (Sint16)(uiPosition.x + 299), (Sint16)(uiPosition.y + 427), 140, 35 };
+	const SDL_Rect rectCancelBtn = { (Sint16)(uiPosition.x + 449), (Sint16)(uiPosition.y + 427), 140, 35 };
+
+	constexpr int kDropdownRowHeight = 20;
+	constexpr int kDropdownPadY = 3;
+	constexpr int kDeleteBtnWidth = 22;
+
+	// Palette-matched dark Gothic colors for the active selgame.pcx palette
+	const uint8_t colBgPanel = FindNearestUiPaletteIndex(12, 10, 10);
+	const uint8_t colBgBox = FindNearestUiPaletteIndex(20, 16, 14);
+	const uint8_t colBgHover = FindNearestUiPaletteIndex(58, 42, 20);
+	const uint8_t colBorderIdle = FindNearestUiPaletteIndex(108, 90, 62);
+	const uint8_t colBorderActive = FindNearestUiPaletteIndex(224, 184, 88);
+	const uint8_t colInnerLine = FindNearestUiPaletteIndex(48, 38, 26);
+	const uint8_t colDangerHover = FindNearestUiPaletteIndex(132, 26, 22);
+
+	int activeField = (userBuf[0] != '\0' && passBuf[0] == '\0') ? 1 : 0; // 0 = Account Name, 1 = Password
+	bool dropdownOpen = false;
+	int dropdownSelected = 0;
+	bool accepted = false;
+	bool done = false;
+
+	auto getDropdownRect = [&]() -> SDL_Rect {
+		const int rows = std::max<int>(1, static_cast<int>(savedAccounts.size()));
+		const int h = rows * kDropdownRowHeight + kDropdownPadY * 2;
+		return SDL_Rect { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 260), 285, (Uint16)h };
+	};
+
+	auto selectSavedAccount = [&](std::size_t idx) {
+		if (idx >= savedAccounts.size())
+			return;
+		CopyUtf8(userBuf, savedAccounts[idx].accountName, userMaxLen + 1);
+		CopyUtf8(passBuf, savedAccounts[idx].password, passMaxLen + 1);
+		dropdownOpen = false;
+		effects_play_sound(IS_TITLSLCT);
+	};
+
+	// Keep gUiList null (100% safe against dangling gUiList dereferences)
+	UiInitList(nullptr, nullptr, nullptr, emptyUiList);
+#ifndef __SWITCH__
+	SDL_StartTextInput();
+#endif
+
+	while (!done) {
+		UiClearScreen();
+		UiRenderItems(baseDlg);
+
+		const Surface out(DiabloUiSurface());
+
+		// Account Name label & input box
+		DrawString(out, _("Account Name"), MakeRectangle(rectUserLabel), UiFlags::FontSize12 | UiFlags::ColorUiSilver);
+		FillSurfaceRect(out, rectUserBox, colBgBox);
+		DrawSurfaceBorder(out, rectUserBox, activeField == 0 ? colBorderActive : colBorderIdle);
+		{
+			const Rectangle textRect = MakeRectangle(rectUserBox).inset({ 8, 1 });
+			const UiFlags cursorFlag = (activeField == 0 && !dropdownOpen) ? UiFlags::TextCursor : UiFlags::None;
+			DrawString(out, userBuf, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter | cursorFlag);
+		}
+
+		// Saved Accounts dropdown toggle button (Login mode)
+		if (!isRegister) {
+			const bool hovered = PointInSdlRect(MousePosition.x, MousePosition.y, rectDropdownBtn);
+			FillSurfaceRect(out, rectDropdownBtn, (dropdownOpen || hovered) ? colBgHover : colBgBox);
+			DrawSurfaceBorder(out, rectDropdownBtn, (dropdownOpen || hovered) ? colBorderActive : colBorderIdle);
+			const UiFlags arrowColor = savedAccounts.empty() ? UiFlags::ColorUiSilverDark : UiFlags::ColorUiGold;
+			DrawString(out, dropdownOpen ? "^" : "v", MakeRectangle(rectDropdownBtn), UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize24 | arrowColor);
+		}
+
+		// Password label & input box
+		DrawString(out, _("Password"), MakeRectangle(rectPassLabel), UiFlags::FontSize12 | UiFlags::ColorUiSilver);
+		FillSurfaceRect(out, rectPassBox, colBgBox);
+		DrawSurfaceBorder(out, rectPassBox, activeField == 1 ? colBorderActive : colBorderIdle);
+		{
+			const Rectangle textRect = MakeRectangle(rectPassBox).inset({ 8, 1 });
+			const UiFlags cursorFlag = (activeField == 1 && !dropdownOpen) ? UiFlags::TextCursor : UiFlags::None;
+			if (maskPassword) {
+				std::string masked(std::strlen(passBuf), '*');
+				DrawString(out, masked, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter | cursorFlag);
+			} else {
+				DrawString(out, passBuf, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter | cursorFlag);
+			}
+		}
+
+		// Show/Hide Password button
+		{
+			const bool hovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectShowPassBtn);
+			FillSurfaceRect(out, rectShowPassBtn, hovered ? colBgHover : colBgPanel);
+			DrawSurfaceBorder(out, rectShowPassBtn, hovered ? colBorderActive : colBorderIdle);
+			DrawString(
+			    out,
+			    maskPassword ? _("Show Password") : _("Hide Password"),
+			    MakeRectangle(rectShowPassBtn),
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize12 | (hovered ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver));
+		}
+
+		// OK & CANCEL buttons
+		{
+			const bool okHovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectOkBtn);
+			const bool cancelHovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectCancelBtn);
+			const bool canSubmit = (userBuf[0] != '\0' && passBuf[0] != '\0');
+			DrawString(
+			    out,
+			    _("OK"),
+			    MakeRectangle(rectOkBtn),
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | (canSubmit ? (okHovered ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark) : UiFlags::ColorUiSilverDark));
+			DrawString(
+			    out,
+			    _("CANCEL"),
+			    MakeRectangle(rectCancelBtn),
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | (cancelHovered ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark));
+		}
+
+		// Open Saved Accounts dropdown list (rendered last before mouse cursor)
+		if (dropdownOpen && !isRegister) {
+			const SDL_Rect ddRect = getDropdownRect();
+			FillSurfaceRect(out, ddRect, colBgPanel);
+			DrawSurfaceBorder(out, ddRect, colBorderActive);
+			SDL_Rect innerRect = { (Sint16)(ddRect.x + 1), (Sint16)(ddRect.y + 1), (Uint16)(ddRect.w - 2), (Uint16)(ddRect.h - 2) };
+			DrawSurfaceBorder(out, innerRect, colInnerLine);
+
+			if (savedAccounts.empty()) {
+				SDL_Rect emptyRow = { (Sint16)(ddRect.x + 6), (Sint16)(ddRect.y + kDropdownPadY), (Uint16)(ddRect.w - 12), kDropdownRowHeight };
+				DrawString(out, _("No saved accounts"), MakeRectangle(emptyRow), UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize12 | UiFlags::ColorUiSilverDark);
+			} else {
+				for (std::size_t i = 0; i < savedAccounts.size(); ++i) {
+					const int rowY = ddRect.y + kDropdownPadY + static_cast<int>(i) * kDropdownRowHeight;
+					SDL_Rect rowRect = { (Sint16)(ddRect.x + 2), (Sint16)rowY, (Uint16)(ddRect.w - 4), kDropdownRowHeight };
+					SDL_Rect delRect = { (Sint16)(ddRect.x + ddRect.w - kDeleteBtnWidth - 2), (Sint16)rowY, kDeleteBtnWidth, kDropdownRowHeight };
+					SDL_Rect nameRect = { (Sint16)(ddRect.x + 8), (Sint16)rowY, (Uint16)(ddRect.w - kDeleteBtnWidth - 12), kDropdownRowHeight };
+
+					const bool rowHovered = PointInSdlRect(MousePosition.x, MousePosition.y, rowRect);
+					const bool delHovered = PointInSdlRect(MousePosition.x, MousePosition.y, delRect);
+					if (rowHovered) {
+						dropdownSelected = static_cast<int>(i);
+					}
+					if (rowHovered || static_cast<int>(i) == dropdownSelected) {
+						FillSurfaceRect(out, rowRect, colBgHover);
+					}
+
+					DrawString(
+					    out,
+					    savedAccounts[i].accountName,
+					    MakeRectangle(nameRect),
+					    UiFlags::VerticalCenter | UiFlags::FontSize12 | ((rowHovered || static_cast<int>(i) == dropdownSelected) ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver));
+					if (delHovered) {
+						FillSurfaceRect(out, delRect, colDangerHover);
+					}
+					DrawString(
+					    out,
+					    "x",
+					    MakeRectangle(delRect),
+					    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize12 | (delHovered ? UiFlags::ColorUiGold : UiFlags::ColorUiSilverDark));
+				}
+			}
+		}
+
+		UiPollAndRender([&](SDL_Event &event) -> bool {
+			if (event.type == SDL_TEXTINPUT) {
+				if (dropdownOpen)
+					return true;
+				if (activeField == 0)
+					AppendTextToField(userBuf, userMaxLen, event.text.text);
+				else
+					AppendTextToField(passBuf, passMaxLen, event.text.text);
+				return true;
+			}
+
+			if (event.type == SDL_KEYDOWN) {
+				const SDL_Keycode sym = event.key.keysym.sym;
+				const Uint16 mod = event.key.keysym.mod;
+
+				if (sym == SDLK_ESCAPE) {
+					if (dropdownOpen) {
+						dropdownOpen = false;
+						effects_play_sound(IS_TITLEMOV);
+					} else {
+						accepted = false;
+						done = true;
+						effects_play_sound(IS_TITLEMOV);
+					}
+					return true;
+				}
+
+				if (sym == SDLK_F2) {
+					maskPassword = !maskPassword;
+					effects_play_sound(IS_TITLEMOV);
+					return true;
+				}
+
+				if (sym == SDLK_TAB) {
+					dropdownOpen = false;
+					activeField = 1 - activeField;
+					effects_play_sound(IS_TITLEMOV);
+					return true;
+				}
+
+				if (dropdownOpen && !savedAccounts.empty()) {
+					if (sym == SDLK_UP) {
+						dropdownSelected = (dropdownSelected + static_cast<int>(savedAccounts.size()) - 1) % static_cast<int>(savedAccounts.size());
+						effects_play_sound(IS_TITLEMOV);
+						return true;
+					}
+					if (sym == SDLK_DOWN) {
+						dropdownSelected = (dropdownSelected + 1) % static_cast<int>(savedAccounts.size());
+						effects_play_sound(IS_TITLEMOV);
+						return true;
+					}
+					if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+						selectSavedAccount(static_cast<std::size_t>(dropdownSelected));
+						return true;
+					}
+					return true;
+				}
+
+				if (sym == SDLK_BACKSPACE) {
+					if (activeField == 0)
+						BackspaceField(userBuf);
+					else
+						BackspaceField(passBuf);
+					return true;
+				}
+
+				if (sym == SDLK_v && (mod & KMOD_CTRL) != 0) {
+					char *clip = SDL_GetClipboardText();
+					if (clip != nullptr) {
+						if (activeField == 0)
+							AppendTextToField(userBuf, userMaxLen, clip);
+						else
+							AppendTextToField(passBuf, passMaxLen, clip);
+						SDL_free(clip);
+					}
+					return true;
+				}
+
+				if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+					if (activeField == 0 && passBuf[0] == '\0') {
+						activeField = 1;
+						effects_play_sound(IS_TITLEMOV);
+					} else if (userBuf[0] != '\0' && passBuf[0] != '\0') {
+						accepted = true;
+						done = true;
+						effects_play_sound(IS_TITLSLCT);
+					}
+					return true;
+				}
+				return false;
+			}
+
+			if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+				const int mx = event.button.x;
+				const int my = event.button.y;
+
+				if (!isRegister && PointInSdlRect(mx, my, rectDropdownBtn)) {
+					dropdownOpen = !dropdownOpen;
+					dropdownSelected = 0;
+					effects_play_sound(IS_TITLEMOV);
+					return true;
+				}
+
+				if (dropdownOpen && !isRegister) {
+					const SDL_Rect ddRect = getDropdownRect();
+					if (PointInSdlRect(mx, my, ddRect)) {
+						if (!savedAccounts.empty()) {
+							const int relY = my - (ddRect.y + kDropdownPadY);
+							if (relY >= 0) {
+								const std::size_t rowIdx = static_cast<std::size_t>(relY / kDropdownRowHeight);
+								if (rowIdx < savedAccounts.size()) {
+									const int rowY = ddRect.y + kDropdownPadY + static_cast<int>(rowIdx) * kDropdownRowHeight;
+									SDL_Rect delRect = { (Sint16)(ddRect.x + ddRect.w - kDeleteBtnWidth - 2), (Sint16)rowY, kDeleteBtnWidth, kDropdownRowHeight };
+									if (PointInSdlRect(mx, my, delRect)) {
+										DeleteSavedRealmAccount(savedAccounts, rowIdx);
+										if (savedAccounts.empty())
+											dropdownOpen = false;
+										else if (dropdownSelected >= static_cast<int>(savedAccounts.size()))
+											dropdownSelected = static_cast<int>(savedAccounts.size()) - 1;
+										effects_play_sound(IS_TITLEMOV);
+									} else {
+										selectSavedAccount(rowIdx);
+									}
+								}
+							}
+						} else {
+							dropdownOpen = false;
+						}
+						return true;
+					}
+					// Click outside closes the dropdown without triggering controls underneath
+					dropdownOpen = false;
+					return true;
+				}
+
+				if (PointInSdlRect(mx, my, rectUserBox)) {
+					activeField = 0;
+					return true;
+				}
+				if (PointInSdlRect(mx, my, rectPassBox)) {
+					activeField = 1;
+					return true;
+				}
+				if (PointInSdlRect(mx, my, rectShowPassBtn)) {
+					maskPassword = !maskPassword;
+					effects_play_sound(IS_TITLEMOV);
+					return true;
+				}
+				if (PointInSdlRect(mx, my, rectOkBtn)) {
+					if (userBuf[0] != '\0' && passBuf[0] != '\0') {
+						accepted = true;
+						done = true;
+						effects_play_sound(IS_TITLSLCT);
+					}
+					return true;
+				}
+				if (PointInSdlRect(mx, my, rectCancelBtn)) {
+					accepted = false;
+					done = true;
+					effects_play_sound(IS_TITLEMOV);
+					return true;
+				}
+				return true;
+			}
+
+			return false;
+		});
+	}
+
+#ifndef __SWITCH__
+	SDL_StopTextInput();
+#endif
+	UiInitList_clear();
+	ArtBackground = std::nullopt;
+	return accepted;
+}
+
 bool RunClosedRealmAccountDialog()
 {
-	char savedUser[32] {};
-	char savedPass[32] {};
-	bool savePasswordEnabled = LoadSavedRealmCredentials(savedUser, sizeof(savedUser), savedPass, sizeof(savedPass));
+	std::vector<SavedRealmAccount> savedAccounts = LoadSavedRealmAccounts();
+	bool savePasswordEnabled = true;
 	bool maskPassword = true;
 	std::size_t selectedMenuItem = 0;
 
@@ -242,9 +936,11 @@ bool RunClosedRealmAccountDialog()
 		std::snprintf(
 		    infoBuf,
 		    sizeof(infoBuf),
-		    "Server:\n%s:%u\n\nWarning: Only save your password on a private machine you trust.",
+		    "Server:\n%s:%u\n\nSaved accounts: %zu / %zu\n\nWarning: Only save passwords on a private machine you trust.",
 		    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
-		    static_cast<unsigned>(*sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112));
+		    static_cast<unsigned>(*sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112),
+		    savedAccounts.size(),
+		    kMaxSavedRealmAccounts);
 		CopyUtf8(infoBuf, WordWrapString(infoBuf, DESCRIPTION_WIDTH), sizeof(infoBuf));
 
 		SDL_Rect rectTitle = { (Sint16)(uiPosition.x + 24), (Sint16)(uiPosition.y + 161), 590, 35 };
@@ -315,10 +1011,6 @@ bool RunClosedRealmAccountDialog()
 
 		if (chosenAction == 3) {
 			savePasswordEnabled = !savePasswordEnabled;
-			if (!savePasswordEnabled) {
-				savedPass[0] = '\0';
-				ClearSavedRealmCredentialsFile();
-			}
 			continue;
 		}
 
@@ -341,38 +1033,18 @@ bool RunClosedRealmAccountDialog()
 
 		const bool isRegister = (chosenAction == 1);
 		char userBuf[32] {};
-		if (savePasswordEnabled && savedUser[0] != '\0') {
-			CopyUtf8(userBuf, savedUser, sizeof(userBuf));
-		} else {
-			CopyUtf8(userBuf, sgOptions.Network.szRealmUsername, sizeof(userBuf));
-		}
-		if (!RunTextPromptDialog(
-		        isRegister ? _("Create Realm Account").data() : _("Realm Account Login").data(),
-		        _("Enter Username").data(),
-		        _("Account usernames must be 3 to 20 characters (letters, numbers, '_', or '-').").data(),
-		        userBuf,
-		        20,
-		        false)) {
-			continue;
+		char passBuf[32] {};
+		if (!isRegister) {
+			if (!savedAccounts.empty()) {
+				CopyUtf8(userBuf, savedAccounts[0].accountName, sizeof(userBuf));
+				if (savePasswordEnabled)
+					CopyUtf8(passBuf, savedAccounts[0].password, sizeof(passBuf));
+			} else if (sgOptions.Network.szRealmUsername[0] != '\0') {
+				CopyUtf8(userBuf, sgOptions.Network.szRealmUsername, sizeof(userBuf));
+			}
 		}
 
-		char passBuf[32] {};
-		if (!isRegister && savePasswordEnabled && savedPass[0] != '\0'
-		    && (savedUser[0] == '\0' || std::strcmp(userBuf, savedUser) == 0)) {
-			CopyUtf8(passBuf, savedPass, sizeof(passBuf));
-		}
-		const char *passDesc = savePasswordEnabled
-		    ? _("Enter your Closed Realm account password (click Show Password or press Tab to toggle masking).\n\nWarning: Only save your password on a private machine you trust.").data()
-		    : _("Enter your Closed Realm account password (click Show Password or press Tab to toggle masking).").data();
-		if (!RunTextPromptDialog(
-		        isRegister ? _("Create Realm Account").data() : _("Realm Account Login").data(),
-		        _("Enter Password").data(),
-		        passDesc,
-		        passBuf,
-		        24,
-		        false,
-		        true,
-		        &maskPassword)) {
+		if (!RunRealmCredentialsDialog(isRegister, userBuf, 20, passBuf, 24, maskPassword, savedAccounts)) {
 			continue;
 		}
 
@@ -389,11 +1061,7 @@ bool RunClosedRealmAccountDialog()
 			CopyUtf8(sgOptions.Network.szRealmUsername, userBuf, sizeof(sgOptions.Network.szRealmUsername));
 			SaveOptions();
 			if (savePasswordEnabled) {
-				CopyUtf8(savedUser, userBuf, sizeof(savedUser));
-				CopyUtf8(savedPass, passBuf, sizeof(savedPass));
-				SaveRealmCredentialsFile(userBuf, passBuf);
-			} else {
-				ClearSavedRealmCredentialsFile();
+				UpsertSavedRealmAccount(savedAccounts, userBuf, passBuf);
 			}
 			return true;
 		}

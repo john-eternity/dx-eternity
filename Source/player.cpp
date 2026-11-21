@@ -169,17 +169,47 @@ void StartWalkAnimation(Player &player, Direction dir, bool pmWillBeCalled)
 		if (sgGameInitInfo.bRunInTown != 0)
 			skippedFrames = 2;
 	} else {
-		bool hasFastWalk = HasAnyOf(player.pDamAcFlags, ItemSpecialEffectHf::FastWalk);
-		if (!hasFastWalk) {
+		int walkTier = 0; // 0 = base, 1 = FastWalk (+20%), 2 = FasterWalk (+35%), 3 = FastestWalk (+60%)
+		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestWalk) || HasAnyOf(player.pDamAcFlags, ItemSpecialEffectHf::FastWalk)) {
+			walkTier = 3;
+		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterWalk) || player.adrenalineActiveTicks > 0) {
+			walkTier = 2;
+		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastWalk)) {
+			walkTier = 1;
+		}
+		if (walkTier < 3) {
 			for (const auto &item : player.InvBody) {
-				if (!item.isEmpty() && item._iStatFlag && (HasAnyOf(item._iDamAcFlags, ItemSpecialEffectHf::FastWalk) || (item._iMagical == ITEM_QUALITY_UNIQUE && item._iUid == UITEM_KADISFURY))) {
-					hasFastWalk = true;
+				if (item.isEmpty() || !item._iStatFlag)
+					continue;
+				if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastestWalk)
+				    || HasAnyOf(item._iDamAcFlags, ItemSpecialEffectHf::FastWalk)
+				    || (item._iMagical == ITEM_QUALITY_UNIQUE && item._iUid == UITEM_KADISFURY)) {
+					walkTier = 3;
 					break;
+				}
+				if (HasAnyOf(item._iFlags, ItemSpecialEffect::FasterWalk)) {
+					walkTier = std::max(walkTier, 2);
+				} else if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastWalk)) {
+					walkTier = std::max(walkTier, 1);
 				}
 			}
 		}
-		if (hasFastWalk)
+		if (walkTier == 3) {
+			// Fastest Walk: 5 ticks/tile (8 / 5 = 1.60x = +60% speed)
 			skippedFrames += 3;
+		} else if (walkTier == 2) {
+			// Faster Walk: ~5.93 ticks/tile (8 / 5.929 = 1.35x = +35% speed), deterministic from tile coords
+			uint32_t h = (static_cast<uint32_t>(player.position.tile.x) * 2654435761u)
+			    ^ (static_cast<uint32_t>(player.position.tile.y) * 2246822519u);
+			h ^= h >> 16;
+			skippedFrames += ((h % 14u) == 0u) ? 3 : 2;
+		} else if (walkTier == 1) {
+			// Fast Walk: 6.67 ticks/tile (8 / 6.667 = 1.20x = +20% speed), deterministic from tile coords
+			uint32_t h = (static_cast<uint32_t>(player.position.tile.x) * 2654435761u)
+			    ^ (static_cast<uint32_t>(player.position.tile.y) * 2246822519u);
+			h ^= h >> 16;
+			skippedFrames += ((h % 3u) == 0u) ? 2 : 1;
+		}
 	}
 	if (pmWillBeCalled)
 		skippedFrames += 1;
@@ -2061,6 +2091,8 @@ void Player::UpdatePreviewCelSprite(_cmd_id cmdId, Point point, uint16_t wParam1
 		graphic = player_graphic::Attack;
 		break;
 	case _cmd_id::CMD_SPELLXY:
+		if (static_cast<SpellID>(wParam1) == SpellID::Rage)
+			return;
 		dir = GetDirection(position.tile, point);
 		graphic = GetPlayerGraphicForSpell(static_cast<SpellID>(wParam1));
 		break;
@@ -3309,7 +3341,7 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 		if (pcurs != CURSOR_HAND)
 			return;
 
-		if (GetMainPanel().contains(MousePosition)) // inside main panel
+		if (spellID != SpellID::Rage && GetMainPanel().contains(MousePosition)) // inside main panel
 			return;
 
 		if (
@@ -3320,7 +3352,8 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 			    && spellID != SpellID::Identify
 			    && spellID != SpellID::ItemRepair
 			    && spellID != SpellID::Infravision
-			    && spellID != SpellID::StaffRecharge)
+			    && spellID != SpellID::StaffRecharge
+			    && spellID != SpellID::Rage)
 				return;
 		}
 	}
@@ -3363,13 +3396,17 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 			LastMouseButtonAction = MouseActionType::None;
 		} else if (spellType == SpellType::Skill && spellID == SpellID::Rage) {
 			myPlayer.Say(HeroSpeech::ICantDoThat);
-			LastMouseButtonAction = MouseActionType::None;
+			if (IsAnyOf(LastMouseButtonAction, MouseActionType::Spell, MouseActionType::SpellMonsterTarget, MouseActionType::SpellPlayerTarget)) {
+				LastMouseButtonAction = MouseActionType::None;
+			}
 		}
 		return;
 	}
 
 	if (spellID == SpellID::Rage) {
-		LastMouseButtonAction = MouseActionType::None;
+		if (IsAnyOf(LastMouseButtonAction, MouseActionType::Spell, MouseActionType::SpellMonsterTarget, MouseActionType::SpellPlayerTarget)) {
+			LastMouseButtonAction = MouseActionType::None;
+		}
 		if (myPlayer.adrenalineActiveTicks > 0
 		    || myPlayer.adrenalineCooldownTicks > 0
 		    || (myPlayer._pmode == PM_SPELL && myPlayer.executedSpell.spellId == SpellID::Rage)

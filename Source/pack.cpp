@@ -354,7 +354,8 @@ void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bo
 		if (item._iMagical == ITEM_QUALITY_UNIQUE && (item._iUid == UITEM_KADISFURY || item._iSeed == static_cast<uint32_t>(UITEM_KADISFURY))) {
 			item._iMaxDur = DUR_INDESTRUCTIBLE;
 			item._iDurability = DUR_INDESTRUCTIBLE;
-			item._iFlags |= ItemSpecialEffect::LightningDamage;
+			item._iFlags |= ItemSpecialEffect::LightningDamage | ItemSpecialEffect::FastestWalk;
+			item._iDamAcFlags |= ItemSpecialEffectHf::FastWalk;
 			item._iLMinDam = 25;
 			item._iLMaxDam = 50;
 		} else {
