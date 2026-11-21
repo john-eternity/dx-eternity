@@ -212,6 +212,7 @@ endif()
 
 if(NOT NONET)
   list(APPEND libdevilutionx_SRCS
+    dvlnet/realm_relay.cpp
     net/realm_client.cpp)
   if(NOT DISABLE_TCP)
     list(APPEND libdevilutionx_SRCS
@@ -255,7 +256,7 @@ endif()
 file(GENERATE OUTPUT ${CONFIG_PATH} CONTENT
 "#pragma once
 #define PROJECT_NAME \"DevilutionX: Eternity\"
-#define PROJECT_VERSION \"Beta v0.7v\"
+#define PROJECT_VERSION \"Beta v0.7y\"
 #define PROJECT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}
 #define PROJECT_VERSION_MINOR ${PROJECT_VERSION_MINOR}
 #define PROJECT_VERSION_PATCH ${PROJECT_VERSION_PATCH}

@@ -93,6 +93,9 @@ constexpr uint16_t HeaderCheckVal =
 #endif
 
 uint32_t sgbSentThisCycle;
+Uint32 realmPlrInfoRetryTicks[MAX_PLRS];
+
+void SendPlayerInfo(int pnum, _cmd_id cmd);
 
 void BufferInit(TBuffer *pBuf)
 {
@@ -172,6 +175,7 @@ bool IsNetPlayerValid(const Player &player)
 
 void CheckPlayerInfoTimeouts()
 {
+	const Uint32 now = SDL_GetTicks();
 	for (size_t i = 0; i < Players.size(); i++) {
 		Player &player = Players[i];
 		if (&player == MyPlayer) {
@@ -182,10 +186,24 @@ void CheckPlayerInfoTimeouts()
 		bool isPlayerConnected = (player_state[i] & PS_CONNECTED) != 0;
 		bool isPlayerValid = isPlayerConnected && IsNetPlayerValid(player);
 		if (isPlayerConnected && !isPlayerValid && timerStart == 0) {
-			timerStart = SDL_GetTicks();
+			timerStart = now;
 		}
 		if (!isPlayerConnected || isPlayerValid) {
 			timerStart = 0;
+		}
+
+		// Closed Realm co-op handshake recovery: if a remote peer is connected on the
+		// server relay but has not yet become active locally (e.g. initial CMD_SEND_PLRINFO
+		// or CMD_JOINLEVEL raced ahead of PEERS_NOTIFY), re-send CMD_SEND_PLRINFO so the
+		// peer replies with CMD_ACK_PLRINFO and both clients become mutually visible.
+		if (gbIsClosedRealm && gbBufferMsgs == 0 && isPlayerConnected && !player.plractive) {
+			Uint32 &lastRetry = realmPlrInfoRetryTicks[i];
+			if (lastRetry == 0 || (now - lastRetry) >= 1500U) {
+				lastRetry = now;
+				SendPlayerInfo(static_cast<int>(i), CMD_SEND_PLRINFO);
+			}
+		} else {
+			realmPlrInfoRetryTicks[i] = 0;
 		}
 
 		if (timerStart == 0) {
@@ -194,9 +212,10 @@ void CheckPlayerInfoTimeouts()
 
 		// Time the player out after 15 seconds
 		// if we do not receive valid player info
-		if (SDL_GetTicks() - timerStart >= 15000) {
+		if (now - timerStart >= 15000) {
 			SNetDropPlayer(i, LEAVE_DROP);
 			timerStart = 0;
+			realmPlrInfoRetryTicks[i] = 0;
 		}
 	}
 }
@@ -770,6 +789,7 @@ bool NetInit(bool bSinglePlayer)
 		Players.clear();
 		MyPlayer = nullptr;
 		memset(sgwPackPlrOffsetTbl, 0, sizeof(sgwPackPlrOffsetTbl));
+		memset(realmPlrInfoRetryTicks, 0, sizeof(realmPlrInfoRetryTicks));
 		SNetSetBasePlayer(0);
 		if (bSinglePlayer) {
 			if (!InitSingle(&sgGameInitInfo))
@@ -800,6 +820,14 @@ bool NetInit(bool bSinglePlayer)
 		ResetPlayerGFX(myPlayer);
 		myPlayer.plractive = true;
 		gbActivePlayers = 1;
+
+		if (gbIsClosedRealm) {
+			RealmTraceLog("[RELAY] net_init gameId=%llu gbIsMultiplayer=%d MyPlayerId=%d sgbPlayerTurnBit=%d",
+			    static_cast<unsigned long long>(GetRealmClient().GetActiveGameId()),
+			    gbIsMultiplayer ? 1 : 0,
+			    static_cast<int>(MyPlayerId),
+			    sgbPlayerTurnBitTbl[MyPlayerId] ? 1 : 0);
+		}
 
 		if (!sgbPlayerTurnBitTbl[MyPlayerId] || msg_wait_resync())
 			break;
@@ -851,6 +879,7 @@ void recv_plrinfo(int pnum, const TCmdPlrInfoHdr &header, bool recv)
 	}
 	sgwPackPlrOffsetTbl[pnum] = 0;
 
+	const bool wasActive = player.plractive;
 	PlayerLeftMsg(pnum, false);
 	if (!UnPackNetPlayer(packedPlayer, player)) {
 		player = {};
@@ -858,7 +887,7 @@ void recv_plrinfo(int pnum, const TCmdPlrInfoHdr &header, bool recv)
 		return;
 	}
 
-	if (!recv) {
+	if (!recv && !(gbIsClosedRealm && wasActive)) {
 		return;
 	}
 
@@ -866,13 +895,19 @@ void recv_plrinfo(int pnum, const TCmdPlrInfoHdr &header, bool recv)
 	player.plractive = true;
 	gbActivePlayers++;
 
-	string_view szEvent;
-	if (sgbPlayerTurnBitTbl[pnum]) {
-		szEvent = _("Player '{:s}' (level {:d}) just joined the game");
-	} else {
-		szEvent = _("Player '{:s}' (level {:d}) is already in the game");
+	if (!wasActive) {
+		if (gbIsClosedRealm) {
+			RealmTraceLog("[RELAY] peer_visible slot=%u name=%s",
+			    static_cast<unsigned>(pnum), player._pName);
+		}
+		string_view szEvent;
+		if (sgbPlayerTurnBitTbl[pnum]) {
+			szEvent = _("Player '{:s}' (level {:d}) just joined the game");
+		} else {
+			szEvent = _("Player '{:s}' (level {:d}) is already in the game");
+		}
+		EventPlrMsg(fmt::format(fmt::runtime(szEvent), player._pName, player._pLevel));
 	}
-	EventPlrMsg(fmt::format(fmt::runtime(szEvent), player._pName, player._pLevel));
 
 	SyncInitPlr(player);
 

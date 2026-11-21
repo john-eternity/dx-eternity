@@ -82,6 +82,25 @@ void CloseRawSocketHandle(uintptr_t &sock)
 	sock = ~uintptr_t(0);
 }
 
+bool HasSocketReadableData(uintptr_t sock)
+{
+	if (sock == ~uintptr_t(0))
+		return false;
+	fd_set rfds;
+	FD_ZERO(&rfds);
+#ifdef _WIN32
+	SOCKET rawSock = static_cast<SOCKET>(sock);
+	FD_SET(rawSock, &rfds);
+	timeval tv { 0, 0 };
+	return ::select(0, &rfds, nullptr, nullptr, &tv) > 0;
+#else
+	int rawSock = static_cast<int>(sock);
+	FD_SET(rawSock, &rfds);
+	timeval tv { 0, 0 };
+	return ::select(rawSock + 1, &rfds, nullptr, nullptr, &tv) > 0;
+#endif
+}
+
 void ComputeRunningExecutableTextSectionHash(uint8_t outHash[32])
 {
 	std::memset(outHash, 0, 32);
@@ -224,10 +243,14 @@ void UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallba
 	Player fallbackPlayer {};
 	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
 	UnPackItem(pk, refPlayer, tempItem, true);
+	if (tempItem.isEmpty())
+		return;
 	tempItem._iStatFlag = (!Players.empty() && MyPlayerId < Players.size()) ? Players[MyPlayerId].CanUseItem(tempItem) : true;
 	Point pos { gitem.x, gitem.y };
 	if (!InDungeonBounds(pos))
 		pos = fallbackPos;
+	if (!InDungeonBounds(pos))
+		return;
 	const int ii = AllocateItem();
 	if (ii < 0)
 		return;
@@ -531,8 +554,17 @@ void RealmClient::Disconnect()
 	activeCharId_ = 0;
 	activeGameId_ = 0;
 	activeGameSeed_ = 0;
+	activePlayerSlot_ = 0;
+	activeGameDifficulty_ = 0;
+	activeGameTickRate_ = realm::DefaultClosedRealmTickRate;
+	activeGameMaxPlayers_ = static_cast<uint8_t>(realm::MaxPlayersPerGame);
+	activeGameIsHellfire_ = false;
 	currentServerFloor_ = 0;
 	floorItemUids_.clear();
+	relayIncomingQueue_.clear();
+	relayPeersQueue_.clear();
+	latestPeersState_ = {};
+	hasLatestPeersState_ = false;
 	nextSeq_ = 1;
 	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
 }
@@ -777,8 +809,185 @@ void RealmClient::HandleAsyncNotification(
     realm::RealmOpcode rxOpcode,
     const std::vector<uint8_t> &payload)
 {
+	if (rxOpcode == realm::RealmOpcode::OP_GAME_RELAY_PACKET_NOTIFY) {
+		if (payload.size() < sizeof(realm::GameRelayPacketNotifyHeader)) {
+			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=short_hdr len=%zu", payload.size());
+			return;
+		}
+		realm::GameRelayPacketNotifyHeader hdr {};
+		std::memcpy(&hdr, payload.data(), sizeof(hdr));
+		if (hdr.payloadLength == 0 || hdr.payloadLength > realm::MaxRelayPayloadBytes) {
+			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=bad_payload_len payloadLen=%u", static_cast<unsigned>(hdr.payloadLength));
+			return;
+		}
+		if (payload.size() < sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength) {
+			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=truncated len=%zu expected=%zu",
+			    payload.size(), sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength);
+			return;
+		}
+		if (hdr.senderSlot >= realm::MaxPlayersPerGame) {
+			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=bad_sender_slot slot=%u", static_cast<unsigned>(hdr.senderSlot));
+			return;
+		}
+
+		constexpr size_t MaxQueuedRelayPackets = 512U;
+		if (relayIncomingQueue_.size() >= MaxQueuedRelayPackets) {
+			relayIncomingQueue_.pop_front();
+		}
+		RelayIncomingPacket pkt {};
+		pkt.gameId = hdr.gameId;
+		pkt.senderSlot = hdr.senderSlot;
+		pkt.packetFlags = hdr.packetFlags;
+		pkt.payload.assign(
+		    payload.begin() + sizeof(realm::GameRelayPacketNotifyHeader),
+		    payload.begin() + sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength);
+		relayIncomingQueue_.push_back(std::move(pkt));
+		return;
+	}
+
+	if (rxOpcode == realm::RealmOpcode::OP_GAME_RELAY_PEERS_NOTIFY) {
+		if (payload.size() < sizeof(realm::GameRelayPeersNotifyPayload)) {
+			RealmTraceLog("[RELAY] async_drop opcode=0x032A reason=short_payload len=%zu", payload.size());
+			return;
+		}
+		realm::GameRelayPeersNotifyPayload peers {};
+		std::memcpy(&peers, payload.data(), sizeof(peers));
+		latestPeersState_ = peers;
+		hasLatestPeersState_ = true;
+		constexpr size_t MaxQueuedPeersUpdates = 64U;
+		if (relayPeersQueue_.size() >= MaxQueuedPeersUpdates) {
+			relayPeersQueue_.pop_front();
+		}
+		relayPeersQueue_.push_back(peers);
+		RealmTraceLog("[ASYNC_PEERS] gameId=%u activeMask=0x%02X host=%u count=%u",
+		    peers.gameId,
+		    static_cast<unsigned>(peers.activeSlotMask),
+		    static_cast<unsigned>(peers.hostSlot),
+		    static_cast<unsigned>(peers.playerCount));
+		return;
+	}
+
 	RealmTraceLog("[ASYNC_NOTIFY] Absorbed async opcode=0x%04X (len=%zu)",
 	    static_cast<unsigned>(rxOpcode), payload.size());
+}
+
+bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const uint8_t *data, uint16_t len)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0) || activeGameId_ == 0)
+		return false;
+	if (data == nullptr || len == 0 || len > realm::MaxRelayPayloadBytes)
+		return false;
+
+	realm::GameRelaySendRequestHeader relayHdr {};
+	relayHdr.gameId = static_cast<uint32_t>(activeGameId_);
+	relayHdr.targetMask = targetMask;
+	relayHdr.packetFlags = packetFlags;
+	relayHdr.payloadLength = len;
+	relayHdr.reserved = 0;
+
+	const uint32_t totalPayloadLen = static_cast<uint32_t>(sizeof(relayHdr)) + static_cast<uint32_t>(len);
+	std::vector<uint8_t> wirePayload(totalPayloadLen);
+	std::memcpy(wirePayload.data(), &relayHdr, sizeof(relayHdr));
+	std::memcpy(wirePayload.data() + sizeof(relayHdr), data, len);
+
+	realm::RealmPacketHeader hdr {};
+	hdr.magic = realm::ProtocolMagic;
+	hdr.version = realm::ProtocolVersion;
+	hdr.opcode = static_cast<uint16_t>(realm::RealmOpcode::OP_GAME_RELAY_SEND_REQ);
+	hdr.payloadLength = totalPayloadLen;
+	hdr.sequenceNumber = nextSeq_++;
+	std::memset(hdr.mac, 0, sizeof(hdr.mac));
+	ComputePacketMac(hdr, wirePayload.data(), wirePayload.size(), trafficKey_, hdr.mac);
+
+	if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr))
+	    || !SendAllBytes(sock_, wirePayload.data(), wirePayload.size())) {
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
+		return false;
+	}
+
+	lastPacketSentTick_ = SDL_GetTicks();
+	return true;
+}
+
+bool RealmClient::PollAsyncPackets()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))
+		return false;
+
+	bool receivedAny = false;
+	constexpr int MaxFramesPerPoll = 1024;
+	for (int i = 0; i < MaxFramesPerPoll; ++i) {
+		if (!HasSocketReadableData(sock_))
+			break;
+
+		realm::RealmPacketHeader hdr {};
+		std::vector<uint8_t> payload;
+		std::string err;
+		if (!ReceivePacket(hdr, payload, err)) {
+			RealmTraceLog("[RELAY_POLL] ReceivePacket failed: %s", err.c_str());
+			break;
+		}
+		receivedAny = true;
+		const auto rxOpcode = static_cast<realm::RealmOpcode>(hdr.opcode);
+		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE
+		    && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+			realm::ErrorResponsePayload errPayload {};
+			std::memcpy(&errPayload, payload.data(), sizeof(errPayload));
+			errPayload.message[sizeof(errPayload.message) - 1] = '\0';
+			RealmTraceLog("[RELAY_POLL] Async OP_ERROR_RESPONSE req=0x%04X status=%u msg='%s'",
+			    static_cast<unsigned>(errPayload.requestOpcode),
+			    static_cast<unsigned>(errPayload.statusCode),
+			    errPayload.message);
+			continue;
+		}
+		HandleAsyncNotification(rxOpcode, payload);
+	}
+	return receivedAny;
+}
+
+bool RealmClient::PopRelayPacket(RelayIncomingPacket &outPacket)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (relayIncomingQueue_.empty())
+		return false;
+	outPacket = std::move(relayIncomingQueue_.front());
+	relayIncomingQueue_.pop_front();
+	return true;
+}
+
+bool RealmClient::ConsumePeersUpdate(realm::GameRelayPeersNotifyPayload &outPeers)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (relayPeersQueue_.empty())
+		return false;
+	outPeers = relayPeersQueue_.front();
+	relayPeersQueue_.pop_front();
+	return true;
+}
+
+bool RealmClient::GetLatestPeersState(realm::GameRelayPeersNotifyPayload &outPeers) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!hasLatestPeersState_)
+		return false;
+	outPeers = latestPeersState_;
+	return true;
+}
+
+void RealmClient::ClearActiveGameRelayState()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	relayIncomingQueue_.clear();
+	relayPeersQueue_.clear();
+	latestPeersState_ = {};
+	hasLatestPeersState_ = false;
+	activeGameId_ = 0;
+	activeGameSeed_ = 0;
+	activePlayerSlot_ = 0;
 }
 
 bool RealmClient::SendAndReceive(
@@ -811,7 +1020,7 @@ bool RealmClient::SendAndReceive(
 	}
 
 	const realm::RealmOpcode expectedRespOpcode = GetExpectedResponseOpcode(opcode);
-	for (int recvAttempt = 0; recvAttempt < 128; ++recvAttempt) {
+	for (int recvAttempt = 0; recvAttempt < 1024; ++recvAttempt) {
 		if (!ReceivePacket(outHdr, outPayload, outError))
 			return false;
 
@@ -821,14 +1030,21 @@ bool RealmClient::SendAndReceive(
 			realm::ErrorResponsePayload errPayload {};
 			std::memcpy(&errPayload, outPayload.data(), sizeof(errPayload));
 			errPayload.message[sizeof(errPayload.message) - 1] = '\0';
+			if (errPayload.requestOpcode != 0 && errPayload.requestOpcode != static_cast<uint16_t>(opcode)) {
+				RealmTraceLog("[ASYNC_ERR] Ignoring async OP_ERROR_RESPONSE req=0x%04X status=%u while waiting for req=0x%04X",
+				    static_cast<unsigned>(errPayload.requestOpcode),
+				    static_cast<unsigned>(errPayload.statusCode),
+				    static_cast<unsigned>(opcode));
+				continue;
+			}
 			outError = errPayload.message[0] != '\0'
 			    ? errPayload.message
 			    : realm::StatusToString(static_cast<realm::RealmStatus>(errPayload.statusCode));
 			return false;
 		}
 
-		// Absorb asynchronous server push notifications (e.g., OP_GAME_RELAY_PEERS_NOTIFY 0x032A,
-		// OP_CHAT_MSG_NOTIFY 0x0403, OP_CHAT_CHANNEL_ROSTER_NOTIFY 0x0407) without overflowing or desyncing.
+		// Absorb asynchronous server push notifications (e.g., OP_GAME_RELAY_PACKET_NOTIFY 0x0329,
+		// OP_GAME_RELAY_PEERS_NOTIFY 0x032A, OP_CHAT_MSG_NOTIFY 0x0403) without overflowing or desyncing.
 		if (rxOpcode != expectedRespOpcode) {
 			HandleAsyncNotification(rxOpcode, outPayload);
 			continue;
@@ -1407,6 +1623,11 @@ bool RealmClient::CreateGame(
 	    ? tickRate
 	    : realm::DefaultClosedRealmTickRate;
 
+	relayIncomingQueue_.clear();
+	relayPeersQueue_.clear();
+	latestPeersState_ = {};
+	hasLatestPeersState_ = false;
+
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	RealmTraceLog("[1] CreateGame sending OP_GAME_CREATE_REQ name='%s' charId=%llu diff=%u tickRate=%u",
@@ -1438,6 +1659,13 @@ bool RealmClient::CreateGame(
 
 	activeGameId_ = outResp.gameId;
 	activeGameSeed_ = outResp.terrainInitSeed;
+	activePlayerSlot_ = outResp.playerSlot < realm::MaxPlayersPerGame ? outResp.playerSlot : 0;
+	activeGameDifficulty_ = outResp.difficulty;
+	activeGameTickRate_ = (outResp.tickRate >= realm::MinClosedRealmTickRate && outResp.tickRate <= realm::MaxClosedRealmTickRate)
+	    ? outResp.tickRate
+	    : req.tickRate;
+	activeGameMaxPlayers_ = outResp.maxPlayers > 0 ? outResp.maxPlayers : static_cast<uint8_t>(realm::MaxPlayersPerGame);
+	activeGameIsHellfire_ = outResp.bIsHellfire != 0;
 	currentServerFloor_ = 0;
 	floorItemUids_.clear();
 	RealmTraceLog("[2] CreateGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
@@ -1485,6 +1713,11 @@ bool RealmClient::JoinGame(
 	std::snprintf(req.gameName, sizeof(req.gameName), "%s", cleanName.c_str());
 	std::snprintf(req.password, sizeof(req.password), "%s", gamePassword.c_str());
 
+	relayIncomingQueue_.clear();
+	relayPeersQueue_.clear();
+	latestPeersState_ = {};
+	hasLatestPeersState_ = false;
+
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	RealmTraceLog("[1] JoinGame sending OP_GAME_JOIN_REQ name='%s' charId=%llu",
@@ -1513,6 +1746,13 @@ bool RealmClient::JoinGame(
 
 	activeGameId_ = outResp.gameId;
 	activeGameSeed_ = outResp.terrainInitSeed;
+	activePlayerSlot_ = outResp.playerSlot < realm::MaxPlayersPerGame ? outResp.playerSlot : 0;
+	activeGameDifficulty_ = outResp.difficulty;
+	activeGameTickRate_ = (outResp.tickRate >= realm::MinClosedRealmTickRate && outResp.tickRate <= realm::MaxClosedRealmTickRate)
+	    ? outResp.tickRate
+	    : realm::DefaultClosedRealmTickRate;
+	activeGameMaxPlayers_ = outResp.maxPlayers > 0 ? outResp.maxPlayers : static_cast<uint8_t>(realm::MaxPlayersPerGame);
+	activeGameIsHellfire_ = outResp.bIsHellfire != 0;
 	currentServerFloor_ = 0;
 	floorItemUids_.clear();
 	RealmTraceLog("[2] JoinGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",

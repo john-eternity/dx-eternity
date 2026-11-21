@@ -4,6 +4,7 @@
 #ifndef NONET
 #include "dvlnet/base_protocol.h"
 #include "dvlnet/cdwrap.h"
+#include "dvlnet/realm_relay.h"
 #ifndef DISABLE_ZERO_TIER
 #include "dvlnet/protocol_zt.h"
 #endif
@@ -31,8 +32,9 @@ std::unique_ptr<abstract_net> abstract_net::MakeNet(provider_t provider)
 		return std::make_unique<cdwrap<base_protocol<protocol_zt>>>();
 #endif
 	case SELCONN_LOOPBACK:
-	case SELCONN_REALM:
 		return std::make_unique<loopback>();
+	case SELCONN_REALM:
+		return std::make_unique<cdwrap<realm_relay>>();
 	default:
 		ABORT();
 	}

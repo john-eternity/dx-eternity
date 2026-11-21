@@ -15,6 +15,7 @@
 #include "DiabloUI/selok.h"
 #include "DiabloUI/selyesno.h"
 #include "control.h"
+#include "controls/input.h"
 #include "controls/plrctrls.h"
 #include "menu.h"
 #include "multi.h"
@@ -618,6 +619,10 @@ static void UiSelHeroDialog(
 			selhero_List_Init();
 		} else {
 			SelheroListSelect(selhero_SaveCount);
+		}
+
+		SDL_Event drainEvent;
+		while (PollEvent(&drainEvent) != 0) {
 		}
 
 		selhero_endMenu = false;

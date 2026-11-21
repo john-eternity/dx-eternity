@@ -822,7 +822,7 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 					continue;
 				}
 				Monster &adjMonster = Monsters[adjId];
-				if (CanTalkToMonst(adjMonster) || adjMonster.isPlayerMinion() || !adjMonster.isPossibleToHit()) {
+				if ((adjMonster.hitPoints >> 6) <= 0 || CanTalkToMonst(adjMonster) || adjMonster.isPlayerMinion() || !adjMonster.isPossibleToHit()) {
 					continue;
 				}
 				if (cleavedCount < static_cast<int>(std::size(cleavedIds))) {

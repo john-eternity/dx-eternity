@@ -2132,6 +2132,10 @@ size_t OnPlayerJoinLevel(const TCmd *pCmd, size_t pnum)
 		ResetPlayerGFX(player);
 		player.plractive = true;
 		gbActivePlayers++;
+		if (gbIsClosedRealm) {
+			RealmTraceLog("[RELAY] peer_visible slot=%u name=%s",
+			    static_cast<unsigned>(pnum), player._pName);
+		}
 		EventPlrMsg(fmt::format(fmt::runtime(_("Player '{:s}' (level {:d}) just joined the game")), player._pName, player._pLevel));
 	}
 

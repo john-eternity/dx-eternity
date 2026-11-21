@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -67,6 +68,11 @@ public:
 	uint64_t GetActiveCharId() const { return activeCharId_; }
 	uint64_t GetActiveGameId() const { return activeGameId_; }
 	uint32_t GetActiveGameSeed() const { return activeGameSeed_; }
+	uint8_t GetActivePlayerSlot() const { return activePlayerSlot_; }
+	uint8_t GetActiveGameDifficulty() const { return activeGameDifficulty_; }
+	uint8_t GetActiveGameTickRate() const { return activeGameTickRate_; }
+	uint8_t GetActiveGameMaxPlayers() const { return activeGameMaxPlayers_; }
+	bool GetActiveGameIsHellfire() const { return activeGameIsHellfire_; }
 	void WriteLocalCharacterBackup(const PlayerPack &pack);
 
 	// Game Session & Oracle Operations
@@ -104,6 +110,21 @@ public:
 	    realm::RealmOpcode expectedRespOpcode,
 	    void *outResp,
 	    uint32_t outRespLen);
+
+	// Task A14: NAT-Free 2-4 Player Server-Relayed Co-Op Transport
+	struct RelayIncomingPacket {
+		uint32_t gameId = 0;
+		uint8_t senderSlot = 0;
+		uint8_t packetFlags = 0;
+		std::vector<uint8_t> payload;
+	};
+
+	bool SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const uint8_t *data, uint16_t len);
+	bool PollAsyncPackets();
+	bool PopRelayPacket(RelayIncomingPacket &outPacket);
+	bool ConsumePeersUpdate(realm::GameRelayPeersNotifyPayload &outPeers);
+	bool GetLatestPeersState(realm::GameRelayPeersNotifyPayload &outPeers) const;
+	void ClearActiveGameRelayState();
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
@@ -151,9 +172,19 @@ private:
 	uint64_t activeCharId_ = 0;
 	uint64_t activeGameId_ = 0;
 	uint32_t activeGameSeed_ = 0;
+	uint8_t activePlayerSlot_ = 0;
+	uint8_t activeGameDifficulty_ = 0;
+	uint8_t activeGameTickRate_ = realm::DefaultClosedRealmTickRate;
+	uint8_t activeGameMaxPlayers_ = static_cast<uint8_t>(realm::MaxPlayersPerGame);
+	bool activeGameIsHellfire_ = false;
 	uint8_t currentServerFloor_ = 0;
 	uint32_t lastPacketSentTick_ = 0;
 	uint32_t keepaliveTickCounter_ = 0;
+
+	std::deque<RelayIncomingPacket> relayIncomingQueue_;
+	std::deque<realm::GameRelayPeersNotifyPayload> relayPeersQueue_;
+	realm::GameRelayPeersNotifyPayload latestPeersState_ {};
+	bool hasLatestPeersState_ = false;
 
 	struct GroundItemKey {
 		uint32_t iSeed;

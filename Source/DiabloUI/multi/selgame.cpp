@@ -886,9 +886,7 @@ void selgame_Password_Select(int /*value*/)
 			m_game_data->bRunInTown = 1;
 			m_game_data->bTheoQuest = 1;
 			m_game_data->bCowQuest = 1;
-			GameData joinInitInfo = *m_game_data;
-			joinInitInfo.swapLE();
-			if (SNetCreateGame(selgame_Ip, gamePassword, reinterpret_cast<char *>(&joinInitInfo), sizeof(joinInitInfo), gdwPlayerId)) {
+			if (SNetJoinGame(selgame_Ip, gamePassword, gdwPlayerId)) {
 				UiInitList_clear();
 				selgame_endMenu = true;
 			} else {

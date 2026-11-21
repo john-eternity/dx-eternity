@@ -13,6 +13,8 @@
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/selok.h"
+#include "controls/input.h"
+#include "controls/menu_controls.h"
 #include "diablo.h"
 #include "effects.h"
 #include "engine/palette.h"
@@ -599,6 +601,7 @@ bool RunRealmCredentialsDialog(
 	int activeField = (userBuf[0] != '\0' && passBuf[0] == '\0') ? 1 : 0; // 0 = Account Name, 1 = Password
 	bool dropdownOpen = false;
 	int dropdownSelected = 0;
+	int pressedBtn = 0; // 1 = OK, 2 = CANCEL
 	bool accepted = false;
 	bool done = false;
 
@@ -885,6 +888,24 @@ bool RunRealmCredentialsDialog(
 					return true;
 				}
 				if (PointInSdlRect(mx, my, rectOkBtn)) {
+					pressedBtn = 1;
+					return true;
+				}
+				if (PointInSdlRect(mx, my, rectCancelBtn)) {
+					pressedBtn = 2;
+					return true;
+				}
+				pressedBtn = 0;
+				return true;
+			}
+
+			if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+				const int mx = event.button.x;
+				const int my = event.button.y;
+				const int wasPressed = pressedBtn;
+				pressedBtn = 0;
+
+				if (wasPressed == 1 && PointInSdlRect(mx, my, rectOkBtn)) {
 					if (userBuf[0] != '\0' && passBuf[0] != '\0') {
 						accepted = true;
 						done = true;
@@ -892,13 +913,63 @@ bool RunRealmCredentialsDialog(
 					}
 					return true;
 				}
-				if (PointInSdlRect(mx, my, rectCancelBtn)) {
+				if (wasPressed == 2 && PointInSdlRect(mx, my, rectCancelBtn)) {
 					accepted = false;
 					done = true;
 					effects_play_sound(IS_TITLEMOV);
 					return true;
 				}
 				return true;
+			}
+
+			if (event.type != SDL_KEYDOWN && event.type != SDL_KEYUP && event.type != SDL_TEXTINPUT
+			    && event.type != SDL_MOUSEBUTTONDOWN && event.type != SDL_MOUSEBUTTONUP && event.type != SDL_MOUSEMOTION) {
+				for (const MenuAction action : GetMenuActions(event)) {
+					switch (action) {
+					case MenuAction_SELECT:
+						if (dropdownOpen && !savedAccounts.empty()) {
+							selectSavedAccount(static_cast<std::size_t>(dropdownSelected));
+						} else if (userBuf[0] != '\0' && passBuf[0] != '\0') {
+							accepted = true;
+							done = true;
+							effects_play_sound(IS_TITLSLCT);
+						} else if (activeField == 0 && passBuf[0] == '\0') {
+							activeField = 1;
+							effects_play_sound(IS_TITLEMOV);
+						}
+						return true;
+					case MenuAction_BACK:
+						if (dropdownOpen) {
+							dropdownOpen = false;
+							effects_play_sound(IS_TITLEMOV);
+						} else {
+							accepted = false;
+							done = true;
+							effects_play_sound(IS_TITLEMOV);
+						}
+						return true;
+					case MenuAction_UP:
+						if (dropdownOpen && !savedAccounts.empty()) {
+							dropdownSelected = (dropdownSelected + static_cast<int>(savedAccounts.size()) - 1) % static_cast<int>(savedAccounts.size());
+							effects_play_sound(IS_TITLEMOV);
+						} else {
+							activeField = 1 - activeField;
+							effects_play_sound(IS_TITLEMOV);
+						}
+						return true;
+					case MenuAction_DOWN:
+						if (dropdownOpen && !savedAccounts.empty()) {
+							dropdownSelected = (dropdownSelected + 1) % static_cast<int>(savedAccounts.size());
+							effects_play_sound(IS_TITLEMOV);
+						} else {
+							activeField = 1 - activeField;
+							effects_play_sound(IS_TITLEMOV);
+						}
+						return true;
+					default:
+						break;
+					}
+				}
 			}
 
 			return false;
@@ -910,6 +981,9 @@ bool RunRealmCredentialsDialog(
 #endif
 	UiInitList_clear();
 	ArtBackground = std::nullopt;
+	SDL_Event drainEvent;
+	while (PollEvent(&drainEvent) != 0) {
+	}
 	return accepted;
 }
 
@@ -1062,6 +1136,9 @@ bool RunClosedRealmAccountDialog()
 			SaveOptions();
 			if (savePasswordEnabled) {
 				UpsertSavedRealmAccount(savedAccounts, userBuf, passBuf);
+			}
+			SDL_Event drainEvent;
+			while (PollEvent(&drainEvent) != 0) {
 			}
 			return true;
 		}

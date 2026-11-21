@@ -1023,7 +1023,9 @@ int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 		item._iMinStr = 0;
 		break;
 	case IPL_INVCURS:
-		item._iCurs = power.param1;
+		if (gbIsHellfire || power.param1 <= 167) {
+			item._iCurs = power.param1;
+		}
 		break;
 	case IPL_ADDACLIFE:
 		item._iFlags |= (ItemSpecialEffect::LightningArrows | ItemSpecialEffect::FireArrows);

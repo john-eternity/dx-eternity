@@ -30,6 +30,9 @@ constexpr uint8_t MinClosedRealmTickRate = 20U;      // 'Normal' DX multiplayer 
 constexpr uint8_t DefaultClosedRealmTickRate = 25U;  // 'Fast (x1.25)' DX multiplayer speed (25 ticks/sec, default)
 constexpr uint8_t MaxClosedRealmTickRate = 25U;      // 'Fast (x1.25)' DX multiplayer speed (25 ticks/sec, hard cap)
 constexpr size_t MaxPlayersPerGame = 4U;
+constexpr size_t MaxCharNameLen = 32U;
+constexpr uint16_t MaxRelayPayloadBytes = 2048U;
+constexpr uint8_t RelayBroadcastTargetMask = 0x0FU;
 constexpr size_t MaxListedGames = 32U;
 constexpr size_t MaxDropsPerKill = 4U;
 constexpr size_t MaxFloorMonsters = 256U;
@@ -99,6 +102,9 @@ enum class RealmOpcode : uint16_t {
 	OP_SHOP_BUY_RESP = 0x0319,
 	OP_ITEM_REPAIR_REQ = 0x031A,
 	OP_ITEM_REPAIR_RESP = 0x031B,
+	OP_GAME_RELAY_SEND_REQ = 0x0328,
+	OP_GAME_RELAY_PACKET_NOTIFY = 0x0329,
+	OP_GAME_RELAY_PEERS_NOTIFY = 0x032A,
 
 	// Lobby Static Chat Channels (General / Trade / LFG / Torment) & Whispers (0x04xx)
 	OP_CHAT_JOIN_CHANNEL_REQ = 0x0401,
@@ -148,6 +154,8 @@ enum class RealmStatus : uint16_t {
 	ERR_WARDEN_SPEEDHACK_DETECTED = 30,
 	ERR_SHOP_INSUFFICIENT_GOLD = 33,
 	ERR_SHOP_ITEM_INVALID = 34,
+	ERR_RELAY_INVALID_SESSION = 40,
+	ERR_RELAY_PAYLOAD_TOO_LARGE = 41,
 };
 
 enum class WardenMemoryTableId : uint8_t {
@@ -693,6 +701,37 @@ struct ItemRepairResponsePayload {
 };
 static_assert(sizeof(ItemRepairResponsePayload) == 31, "ItemRepairResponsePayload must be 31 bytes");
 
+struct GameRelaySendRequestHeader {
+	uint32_t gameId;
+	uint8_t targetMask;     // Bitmask of destination slots 0..3 (0x0F = broadcast to all other players)
+	uint8_t packetFlags;    // Reserved (0)
+	uint16_t payloadLength; // Bytes immediately following header (1..MaxRelayPayloadBytes)
+	uint32_t reserved;
+};
+static_assert(sizeof(GameRelaySendRequestHeader) == 12, "GameRelaySendRequestHeader must be 12 bytes");
+
+struct GameRelayPacketNotifyHeader {
+	uint32_t gameId;
+	uint8_t senderSlot;     // Server-authenticated sender slot (0..3)
+	uint8_t packetFlags;    // Echoed from sender
+	uint16_t payloadLength; // Bytes immediately following header
+	uint32_t reserved;
+};
+static_assert(sizeof(GameRelayPacketNotifyHeader) == 12, "GameRelayPacketNotifyHeader must be 12 bytes");
+
+struct GameRelayPeersNotifyPayload {
+	uint32_t gameId;
+	uint8_t activeSlotMask;
+	uint8_t hostSlot;
+	uint8_t playerCount;
+	uint8_t reserved;
+	uint32_t slotCharacterIds[MaxPlayersPerGame];
+	char slotCharacterNames[MaxPlayersPerGame][MaxCharNameLen];
+	uint32_t slotLevels[MaxPlayersPerGame];
+	uint8_t slotClasses[MaxPlayersPerGame];
+};
+static_assert(sizeof(GameRelayPeersNotifyPayload) == 172, "GameRelayPeersNotifyPayload must be 172 bytes");
+
 #pragma pack(pop)
 
 inline const char *StatusToString(RealmStatus status) noexcept
@@ -764,6 +803,10 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Not enough gold on realm";
 	case RealmStatus::ERR_SHOP_ITEM_INVALID:
 		return "Shop item rejected by realm";
+	case RealmStatus::ERR_RELAY_INVALID_SESSION:
+		return "Relay game session is no longer valid";
+	case RealmStatus::ERR_RELAY_PAYLOAD_TOO_LARGE:
+		return "Relay packet payload exceeds maximum size";
 	default:
 		return "Unknown realm error";
 	}
