@@ -34,7 +34,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiow
 ---
 
 ### Nowe palety kolorów podziemi
-- Losowe palety kolorów dla każdego poziomu podziemi z ręcznie przygotowanej puli.
+- Nowe palety kolorów dla każdego poziomu podziemi losowane z ręcznie przygotowanej puli.
 - Zaadaptowane i zintegrowane z [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) autorstwa **stoffelkopf**.
 
 <p align="center">
