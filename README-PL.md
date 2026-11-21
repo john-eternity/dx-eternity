@@ -89,7 +89,7 @@ Aktywne umiejętności z czasem odnowienia (cooldownem) i kołowymi licznikami n
 ---
 
 ### Nowe przedmioty unikatowe
-**Diablo** na poziomach trudności Piekło i Udręka upuszcza następujące nowe ~~legendarne~~ unikatowe bronie (do zbalansowania):
+**Diablo** na poziomach trudności Piekło i Udręka upuszcza nowe ~~legendarne~~ unikatowe bronie (do zbalansowania):
 
 | Przedmiot | Baza | Statystyki i mechaniki |
 | :--- | :--- | :--- |
