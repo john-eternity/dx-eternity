@@ -75,7 +75,7 @@ Aktywne umiejętności z czasem odnowienia (cooldownem) i kołowymi licznikami n
 | **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 22s | Przeszywające strzały, 35% szansy na cios krytyczny (2× obrażenia fizyczne), +50 do Celności, szybsze strzelanie z łuku; pułapki rozbrajają się pasywnie |
 | **Mag** | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +3 do wszystkich poziomów zaklęć, -50% kosztu many, szybsze rzucanie zaklęć, obniża odporności potworów z niewrażliwością do 75% |
 | **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Unik bez broni/z kosturem, większa szybkość ataku i chodzenia, wykradanie życia i many |
-| **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | `+1.5×Poziom` STR i VIT, `+1×Poziom` DEX, niewrażliwość na utratę równowagi (hit-recovery) |
+| **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | `+1.5×Poziom` STR i VIT, `+1×Poziom` DEX, niewrażliwość na utratę równowagi (hit-recovery), szybsze chodzenie |
 
 ---
 
@@ -91,7 +91,7 @@ Aktywne umiejętności z czasem odnowienia (cooldownem) i kołowymi licznikami n
 
 | Przedmiot | Baza | Statystyki i mechaniki |
 | :--- | :--- | :--- |
-| **Kadi's Fury** | Szeroki miecz | `+100% do Celności`, `+175% Obrażeń`, `Najszybszy Atak`, `+25–50 Obrażeń od Błyskawic (nie do zablokowania odpornością)`, `Niezniszczalny`, `Odporność na wszystko: -30%`, $\color{yellow}\text{Szybsze chodzenie}$ |
+| **Kadi's Fury** | Szeroki miecz | `+100% do Celności`, `+175% Obrażeń`, `Najszybszy Atak`, `+25–50 Obrażeń od Błyskawic (nie do zablokowania odpornością)`, `Niezniszczalny`, `Odporność na wszystko: -30%`, $\color{yellow}\text{Najszybsze chodzenie}$ |
 | **Omen** | Kostur | `+2 do wszystkich poziomów zaklęć`, `+40 do Magii`, `+80 do Maksymalnej Many`, `Obrażenia zmniejszone o 8`, `-50 do Klasy Pancerza`, `Odporność na wszystko: -30%`, $\color{yellow}\text{10\\% szansy przy trafieniu na wyzwolenie Apokalipsy}$ |
 | **Loxley** | Długi łuk bojowy | `Odrzuca cel`, `+40 do Zręczności`, `+30 do Maksymalnych Obrażeń`, `Wykrada 5% Many (działa przy atakach dystansowych)`, `-40% Promienia Światła`, `-50 do Maksymalnego Życia`, $\color{yellow}\text{15\\% szansy na uwolnienie kałuży kwasu przy trafieniu}$ |
 | **Worldbreaker** | Wielki topór | `+100% do Celności`, `+200% Obrażeń`, `+50 do Witalności`, `Szybki Atak`, `Odporność na wszystko: -30%`, $\color{yellow}\text{Atak obszarowy 360 stopni w sąsiednie cele; 10\\% szansy przy zamachu na krótką nowę Kamiennej Klątwy}$ |
