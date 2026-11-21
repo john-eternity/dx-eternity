@@ -24,6 +24,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 - Tile-Velocity Cadence Checks: Continuous movement verification audits packet timestamps against legal grid-traversal limits, instantly neutralizing teleportation and desync exploits.
 - Runtime Memory Attestation: Periodic server pushes scan client RAM slices for modified core tables, hardware breakpoints, Cheat Engine hooks, and clock-skew speedhacks (>1.20x).
 </details>
+
 ---
 
 ###  Weather & Environmental Effects
