@@ -58,7 +58,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - **Przedmioty Wyższej Jakości:** Dostępne wyłącznie na Udręce, losujące statystyki o 30% wyższe niż przedmioty magiczne.
 ---
 
-### Klasa Awangarda (The Vanguard)
+### Klasa - Pogromczyni (Slayer)
 Wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy, przerobiony na wojowniczkę walczącą bronią dwuręczną:
 - Wysokie limity Siły (STR) i Witalności (VIT), umiarkowana Zręczność (DEX) oraz bazowy limit Magii wynoszący 0.
 - Zyskuje `+VIT/2` do Klasy Pancerza (AC) oraz `+STR/5` do Celności (To-Hit) przy użyciu broni dwuręcznej.
