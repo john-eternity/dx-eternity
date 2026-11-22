@@ -45,7 +45,6 @@ void MainmenuLoad(const char *name)
 	    : (UiFlags::ColorUiSilver | UiFlags::ElementDisabled);
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Single Player"), MAINMENU_SINGLE_PLAYER));
 	vecMenuItems.push_back(std::make_unique<UiListItem>("eternal.monster", MAINMENU_CLOSED_REALM, realmMenuFlags));
-	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Eternity Lobby"), MAINMENU_ETERNITY_LOBBY));
 	if (*sgOptions.Gameplay.showMpMenu) {
 		vecMenuItems.push_back(std::make_unique<UiListItem>(_("Multi Player"), MAINMENU_MULTIPLAYER));
 	}

@@ -519,6 +519,7 @@ bool InitMulti(GameData *gameData)
 						heroSelf.name = heroSum.name;
 					if (heroSum.level > 0)
 						heroSelf.level = static_cast<int>(heroSum.level);
+					heroSelf.diabloKillLevel = heroSum.diabloKillLevel;
 					switch (static_cast<HeroClass>(heroSum.heroClass)) {
 					case HeroClass::Warrior:
 						heroSelf.cls = "Warrior";
@@ -542,11 +543,40 @@ bool InitMulti(GameData *gameData)
 				}
 
 				LobbyCallbacks realmCb {};
-				realmCb.OnRefreshGames = [](std::vector<LobbyGame> &outGames) {
+				realmCb.OnRefreshGames = [](std::vector<LobbyGame> &outGames, const std::string &searchQuery) {
 					outGames.clear();
 					std::vector<realm::GameLobbyInfo> realmGames;
 					std::string errMsg;
-					if (!GetRealmClient().ListGames(realmGames, errMsg))
+
+					realm::GameListFilterRequestPayload filter {};
+					filter.difficultyFilter = 0xFF;
+					const realm::GameListFilterRequestPayload *filterPtr = nullptr;
+
+					std::string cleanQuery = searchQuery;
+					while (!cleanQuery.empty() && std::isspace(static_cast<unsigned char>(cleanQuery.front())) != 0)
+						cleanQuery.erase(cleanQuery.begin());
+					while (!cleanQuery.empty() && std::isspace(static_cast<unsigned char>(cleanQuery.back())) != 0)
+						cleanQuery.pop_back();
+
+					if (!cleanQuery.empty()) {
+						std::string lowerQ = cleanQuery;
+						for (char &ch : lowerQ)
+							ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+						if (lowerQ == "normal") {
+							filter.difficultyFilter = static_cast<uint8_t>(DIFF_NORMAL);
+						} else if (lowerQ == "nightmare") {
+							filter.difficultyFilter = static_cast<uint8_t>(DIFF_NIGHTMARE);
+						} else if (lowerQ == "hell") {
+							filter.difficultyFilter = static_cast<uint8_t>(DIFF_HELL);
+						} else if (lowerQ == "torment") {
+							filter.difficultyFilter = static_cast<uint8_t>(DIFF_TORMENT);
+						} else {
+							std::snprintf(filter.searchQuery, sizeof(filter.searchQuery), "%s", cleanQuery.c_str());
+						}
+						filterPtr = &filter;
+					}
+
+					if (!GetRealmClient().ListGames(realmGames, errMsg, filterPtr))
 						return;
 					for (const auto &rg : realmGames) {
 						LobbyGame lg {};

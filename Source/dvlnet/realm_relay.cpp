@@ -274,7 +274,6 @@ void realm_relay::send(packet &pkt)
 		return;
 
 	const packet_type pktType = pkt.Type();
-	const plr_t src = pkt.Source();
 	const plr_t dest = pkt.Destination();
 	const uint8_t selfBit = static_cast<uint8_t>(1U << plr_self);
 	const uint8_t remoteMask = static_cast<uint8_t>(knownActiveSlotMask_ & ~selfBit);
@@ -303,30 +302,20 @@ void realm_relay::send(packet &pkt)
 
 	const buffer_t &data = pkt.Data();
 	if (data.empty() || data.size() > realm::MaxRelayPayloadBytes) {
-		RealmTraceLog("[RELAY] tx_sample targetMask=0x%02x type=%u src=%u dst=%u len=%u ok=0",
-		    static_cast<unsigned>(targetMask),
+		RealmTraceLog("[RELAY] send dropped oversized/empty packet type=%u len=%u",
 		    static_cast<unsigned>(pktType),
-		    static_cast<unsigned>(src),
-		    static_cast<unsigned>(dest),
 		    static_cast<unsigned>(data.size()));
 		return;
 	}
 
 	const bool ok = client.SendRelayPacket(targetMask, 0, data.data(), static_cast<uint16_t>(data.size()));
-	const bool isImportantType = (pktType == PT_CONNECT || pktType == PT_INFO_REQUEST || pktType == PT_INFO_REPLY);
-	const bool logMessage = (pktType == PT_MESSAGE && txMessageLogCount_ < 500U);
-	if (txSampleCount_ < 10U || isImportantType || logMessage || !ok) {
-		RealmTraceLog("[RELAY] tx_sample targetMask=0x%02x type=%u src=%u dst=%u len=%u ok=%d",
+	if (!ok && txSampleCount_ < 8U) {
+		RealmTraceLog("[RELAY] SendRelayPacket failed targetMask=0x%02x type=%u len=%u",
 		    static_cast<unsigned>(targetMask),
 		    static_cast<unsigned>(pktType),
-		    static_cast<unsigned>(src),
-		    static_cast<unsigned>(dest),
-		    static_cast<unsigned>(data.size()),
-		    ok ? 1 : 0);
-		if (pktType == PT_MESSAGE)
-			++txMessageLogCount_;
+		    static_cast<unsigned>(data.size()));
+		++txSampleCount_;
 	}
-	++txSampleCount_;
 }
 
 void realm_relay::poll()
@@ -346,21 +335,12 @@ void realm_relay::poll()
 	RealmClient::RelayIncomingPacket incoming {};
 	while (client.PopRelayPacket(incoming)) {
 		if (incoming.gameId != activeGameId) {
-			RealmTraceLog("[RELAY] rx_sample fromSlot=%u len=%u decodeOk=0 type=0 pktSrc=255 pktDst=255 dropReason=game_id_mismatch",
-			    static_cast<unsigned>(incoming.senderSlot),
-			    static_cast<unsigned>(incoming.payload.size()));
 			continue;
 		}
 		if (incoming.senderSlot >= MAX_PLRS || incoming.senderSlot == plr_self) {
-			RealmTraceLog("[RELAY] rx_sample fromSlot=%u len=%u decodeOk=0 type=0 pktSrc=255 pktDst=255 dropReason=invalid_sender_slot",
-			    static_cast<unsigned>(incoming.senderSlot),
-			    static_cast<unsigned>(incoming.payload.size()));
 			continue;
 		}
 		if (incoming.payload.empty() || incoming.payload.size() > realm::MaxRelayPayloadBytes) {
-			RealmTraceLog("[RELAY] rx_sample fromSlot=%u len=%u decodeOk=0 type=0 pktSrc=255 pktDst=255 dropReason=invalid_payload_len",
-			    static_cast<unsigned>(incoming.senderSlot),
-			    static_cast<unsigned>(incoming.payload.size()));
 			continue;
 		}
 
@@ -379,28 +359,20 @@ void realm_relay::poll()
 			    || pktType == PT_ECHO_REQUEST
 			    || pktType == PT_ECHO_REPLY);
 
-			const char *dropReason = nullptr;
+			bool drop = false;
 			if (!isControlPacket) {
 				if (pktSrc != incoming.senderSlot) {
-					dropReason = "src_mismatch";
+					drop = true;
 				}
 			} else {
 				if (pktSrc != incoming.senderSlot && pktSrc != PLR_MASTER && pktSrc != PLR_BROADCAST) {
-					dropReason = "ctrl_src_mismatch";
+					drop = true;
 				}
 			}
-			if (dropReason == nullptr && pktDst != plr_self && pktDst != PLR_BROADCAST) {
-				dropReason = "dst_mismatch";
+			if (!drop && pktDst != plr_self && pktDst != PLR_BROADCAST) {
+				drop = true;
 			}
-
-			if (dropReason != nullptr) {
-				RealmTraceLog("[RELAY] rx_sample fromSlot=%u len=%u decodeOk=1 type=%u pktSrc=%u pktDst=%u dropReason=%s",
-				    static_cast<unsigned>(incoming.senderSlot),
-				    static_cast<unsigned>(incoming.payload.size()),
-				    static_cast<unsigned>(pktType),
-				    static_cast<unsigned>(pktSrc),
-				    static_cast<unsigned>(pktDst),
-				    dropReason);
+			if (drop) {
 				continue;
 			}
 
@@ -417,24 +389,14 @@ void realm_relay::poll()
 				send(*connectReply);
 			}
 
-			const bool isNonTurnLog = (pktType != PT_TURN && (pktType != PT_MESSAGE || rxMessageLogCount_ < 500U));
-			if (rxSampleCount_ < 10U || isNonTurnLog) {
-				RealmTraceLog("[RELAY] rx_sample fromSlot=%u len=%u decodeOk=1 type=%u pktSrc=%u pktDst=%u dropReason=none",
-				    static_cast<unsigned>(incoming.senderSlot),
-				    static_cast<unsigned>(incoming.payload.size()),
-				    static_cast<unsigned>(pktType),
-				    static_cast<unsigned>(pktSrc),
-				    static_cast<unsigned>(pktDst));
-				if (pktType == PT_MESSAGE)
-					++rxMessageLogCount_;
-			}
-			++rxSampleCount_;
-
 			RecvLocal(*pkt);
 		} catch (const dvlnet_exception &) {
-			RealmTraceLog("[RELAY] rx_sample fromSlot=%u len=%u decodeOk=0 type=0 pktSrc=255 pktDst=255 dropReason=decode_exception",
-			    static_cast<unsigned>(incoming.senderSlot),
-			    static_cast<unsigned>(incoming.payload.size()));
+			if (rxSampleCount_ < 8U) {
+				RealmTraceLog("[RELAY] decode_exception fromSlot=%u len=%u",
+				    static_cast<unsigned>(incoming.senderSlot),
+				    static_cast<unsigned>(incoming.payload.size()));
+				++rxSampleCount_;
+			}
 		}
 	}
 }

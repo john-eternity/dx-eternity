@@ -113,6 +113,8 @@ struct LobbyPlayer {
 	std::string cls;
 	int ping = 24;
 	bool isSelf = false;
+	uint8_t roleBadge = 0;       // 0=Player, 1=MOD, 2=GM, 3=ADMIN
+	uint8_t diabloKillLevel = 0; // >=3 Torment Crown
 };
 
 struct LobbyMessage {
@@ -121,12 +123,18 @@ struct LobbyMessage {
 	std::string sender;
 	std::string text;
 	std::string senderClass;
+	uint8_t flags = 0;
+	uint8_t senderKillLevel = 0;
+	uint64_t messageId = 0;
 };
 
 struct LobbyChannel {
 	bool unread = false;
 	std::vector<LobbyPlayer> players;
 	std::vector<LobbyMessage> messages;
+	uint8_t channelId = 0;
+	uint64_t lastMessageId = 0;
+	uint16_t totalOccupants = 0;
 };
 
 struct LobbyPresetChannel {
@@ -149,7 +157,7 @@ struct LobbyCallbacks {
 	// Return true to exit lobby and enter game (live Closed Realm). If unbound, offline mock mode is used.
 	std::function<bool(const LobbyGame &, std::string &outError)> OnCreateGame;
 	std::function<bool(const LobbyGame &, const std::string &password, std::string &outError)> OnJoinGame;
-	std::function<void(std::vector<LobbyGame> &outGames)> OnRefreshGames;
+	std::function<void(std::vector<LobbyGame> &outGames, const std::string &searchQuery)> OnRefreshGames;
 	std::function<void(const std::string &channel, const std::string &message)> OnSendChat;
 	std::function<void(const std::string &category, const std::string &message)> OnSendFeedback;
 	std::function<void()> OnQuitLobby;

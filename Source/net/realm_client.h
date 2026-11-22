@@ -11,6 +11,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -77,7 +78,10 @@ public:
 	void WriteLocalCharacterBackup(const PlayerPack &pack);
 
 	// Game Session & Oracle Operations
-	bool ListGames(std::vector<realm::GameLobbyInfo> &outGames, std::string &outError);
+	bool ListGames(
+	    std::vector<realm::GameLobbyInfo> &outGames,
+	    std::string &outError,
+	    const realm::GameListFilterRequestPayload *filter = nullptr);
 	bool CreateGame(const std::string &gameName, const std::string &gamePassword, uint8_t difficulty, uint8_t tickRate, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
 	bool JoinGame(const std::string &gameName, const std::string &gamePassword, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
 
@@ -164,6 +168,25 @@ public:
 	    std::string &outError);
 	bool PopTradeEvent(TradeAsyncEvent &outEvent);
 
+	// Lobby Live Chat & Channel Roster (0x0401..0x0407)
+	bool JoinChatChannel(
+	    uint64_t charId,
+	    uint8_t channelId,
+	    realm::ChatChannelFeedResponsePayload &outFeed,
+	    std::string &outError);
+	bool SendChatMessage(
+	    uint8_t channelId,
+	    std::string_view text,
+	    realm::ChatSendResponsePayload &outResp,
+	    std::string &outError);
+	bool PollChatMessages(
+	    uint8_t channelId,
+	    uint64_t afterMessageId,
+	    realm::ChatChannelFeedResponsePayload &outFeed,
+	    std::string &outError);
+	bool ConsumeChatRosterUpdate(realm::ChatChannelRosterNotifyPayload &outRoster);
+	bool GetLatestChatRoster(realm::ChatChannelRosterNotifyPayload &outRoster) const;
+
 	bool SendKeepalivePing();
 	void TickKeepalive();
 
@@ -224,6 +247,9 @@ private:
 	std::deque<TradeAsyncEvent> tradeEventQueue_;
 	realm::GameRelayPeersNotifyPayload latestPeersState_ {};
 	bool hasLatestPeersState_ = false;
+	realm::ChatChannelRosterNotifyPayload latestChatRoster_ {};
+	bool hasChatRosterUpdate_ = false;
+	bool hasLatestChatRoster_ = false;
 
 	struct GroundItemKey {
 		uint32_t iSeed;

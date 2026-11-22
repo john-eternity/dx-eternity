@@ -7,7 +7,6 @@
 #include <cstdint>
 
 #include "DiabloUI/diabloui.h"
-#include "DiabloUI/eternity_lobby.hpp"
 #include "DiabloUI/settingsmenu.h"
 #include "engine/demomode.h"
 #include "init.h"
@@ -185,9 +184,6 @@ void mainmenu_loop()
 		case MAINMENU_CLOSED_REALM:
 			if (!InitClosedRealmMenu())
 				done = true;
-			break;
-		case MAINMENU_ETERNITY_LOBBY:
-			RunEternityLobby();
 			break;
 		case MAINMENU_ATTRACT_MODE:
 			if (gbIsSpawn && !HaveDiabdat())

@@ -448,10 +448,8 @@ void ReinitializeRenderer()
 			rendererFlags |= SDL_RENDERER_PRESENTVSYNC;
 		}
 
-		SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
 		renderer = SDL_CreateRenderer(ghMainWnd, -1, rendererFlags);
 		if (renderer == nullptr) {
-			SDL_SetHint(SDL_HINT_RENDER_DRIVER, "");
 			renderer = SDL_CreateRenderer(ghMainWnd, -1, rendererFlags & ~SDL_RENDERER_ACCELERATED);
 		}
 		if (renderer == nullptr) {

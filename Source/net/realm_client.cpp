@@ -315,6 +315,12 @@ realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 		return realm::RealmOpcode::OP_TRADE_FINALIZE_RESP;
 	case realm::RealmOpcode::OP_TRADE_CANCEL_REQ:
 		return realm::RealmOpcode::OP_TRADE_CANCEL_RESP;
+	case realm::RealmOpcode::OP_CHAT_JOIN_CHANNEL_REQ:
+		return realm::RealmOpcode::OP_CHAT_JOIN_CHANNEL_RESP;
+	case realm::RealmOpcode::OP_CHAT_SEND_REQ:
+		return realm::RealmOpcode::OP_CHAT_SEND_RESP;
+	case realm::RealmOpcode::OP_CHAT_POLL_REQ:
+		return realm::RealmOpcode::OP_CHAT_POLL_RESP;
 	default:
 		return static_cast<realm::RealmOpcode>(static_cast<uint16_t>(reqOpcode) + 1U);
 	}
@@ -573,6 +579,9 @@ void RealmClient::Disconnect()
 	relayPeersQueue_.clear();
 	latestPeersState_ = {};
 	hasLatestPeersState_ = false;
+	latestChatRoster_ = {};
+	hasChatRosterUpdate_ = false;
+	hasLatestChatRoster_ = false;
 	nextSeq_ = 1;
 	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
 }
@@ -963,6 +972,26 @@ void RealmClient::HandleAsyncNotification(
 		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_CANCEL_RESP status=%u tradeId=%llu",
 		    static_cast<unsigned>(ev.cancelResp.statusCode),
 		    static_cast<unsigned long long>(ev.cancelResp.tradeId));
+		return;
+	}
+
+	if (rxOpcode == realm::RealmOpcode::OP_CHAT_CHANNEL_ROSTER_NOTIFY) {
+		if (payload.size() != sizeof(realm::ChatChannelRosterNotifyPayload)) {
+			RealmTraceLog("[CHAT_ASYNC] Drop 0x0407 bad size=%zu expected=%zu",
+			    payload.size(), sizeof(realm::ChatChannelRosterNotifyPayload));
+			return;
+		}
+		realm::ChatChannelRosterNotifyPayload roster {};
+		std::memcpy(&roster, payload.data(), sizeof(roster));
+		roster.channelName[sizeof(roster.channelName) - 1] = '\0';
+		const size_t cnt = std::min<size_t>(roster.entryCount, realm::MaxChannelRosterEntries);
+		roster.entryCount = static_cast<uint8_t>(cnt);
+		for (size_t i = 0; i < cnt; ++i) {
+			roster.entries[i].heroName[sizeof(roster.entries[i].heroName) - 1] = '\0';
+		}
+		latestChatRoster_ = roster;
+		hasChatRosterUpdate_ = true;
+		hasLatestChatRoster_ = true;
 		return;
 	}
 
@@ -1403,6 +1432,157 @@ bool RealmClient::CancelTrade(
 
 	std::memcpy(&outResp, payload.data(), sizeof(outResp));
 	return static_cast<realm::RealmStatus>(outResp.statusCode) == realm::RealmStatus::OK;
+}
+
+bool RealmClient::JoinChatChannel(
+    uint64_t charId,
+    uint8_t channelId,
+    realm::ChatChannelFeedResponsePayload &outFeed,
+    std::string &outError)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outFeed, 0, sizeof(outFeed));
+	if (!EnsureAuthenticatedSession(outError))
+		return false;
+
+	if (charId == 0)
+		charId = activeCharId_;
+	if (channelId >= static_cast<uint8_t>(realm::RealmChatChannel::COUNT))
+		channelId = static_cast<uint8_t>(realm::RealmChatChannel::General);
+
+	realm::ChatJoinChannelRequestPayload req {};
+	req.charId = charId;
+	req.channelId = channelId;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_CHAT_JOIN_CHANNEL_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		RealmTraceLog("[CHAT] JoinChatChannel failed charId=%llu ch=%u err='%s'",
+		    static_cast<unsigned long long>(charId), static_cast<unsigned>(channelId), outError.c_str());
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_CHAT_JOIN_CHANNEL_RESP
+	    || payload.size() != sizeof(realm::ChatChannelFeedResponsePayload)) {
+		outError = "Unexpected chat join response.";
+		return false;
+	}
+
+	std::memcpy(&outFeed, payload.data(), sizeof(outFeed));
+	const size_t msgCount = std::min<size_t>(outFeed.messageCount, realm::MaxChatHistoryBatch);
+	outFeed.messageCount = static_cast<uint8_t>(msgCount);
+	for (size_t i = 0; i < msgCount; ++i) {
+		outFeed.messages[i].senderName[sizeof(outFeed.messages[i].senderName) - 1] = '\0';
+		outFeed.messages[i].text[sizeof(outFeed.messages[i].text) - 1] = '\0';
+	}
+	if (static_cast<realm::RealmStatus>(outFeed.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outFeed.statusCode));
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::SendChatMessage(
+    uint8_t channelId,
+    std::string_view text,
+    realm::ChatSendResponsePayload &outResp,
+    std::string &outError)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outResp, 0, sizeof(outResp));
+	if (!EnsureAuthenticatedSession(outError))
+		return false;
+
+	if (channelId >= static_cast<uint8_t>(realm::RealmChatChannel::COUNT))
+		channelId = static_cast<uint8_t>(realm::RealmChatChannel::General);
+
+	realm::ChatSendRequestPayload req {};
+	req.channelId = channelId;
+	const size_t copyLen = std::min<size_t>(text.size(), realm::MaxChatMessageLength - 1U);
+	if (copyLen > 0)
+		std::memcpy(req.text, text.data(), copyLen);
+	req.text[copyLen] = '\0';
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_CHAT_SEND_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_CHAT_SEND_RESP
+	    || payload.size() != sizeof(realm::ChatSendResponsePayload)) {
+		outError = "Unexpected chat send response.";
+		return false;
+	}
+
+	std::memcpy(&outResp, payload.data(), sizeof(outResp));
+	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::PollChatMessages(
+    uint8_t channelId,
+    uint64_t afterMessageId,
+    realm::ChatChannelFeedResponsePayload &outFeed,
+    std::string &outError)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outFeed, 0, sizeof(outFeed));
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		outError = "Not connected to Realm server.";
+		return false;
+	}
+
+	if (channelId >= static_cast<uint8_t>(realm::RealmChatChannel::COUNT))
+		channelId = static_cast<uint8_t>(realm::RealmChatChannel::General);
+
+	realm::ChatPollRequestPayload req {};
+	req.afterMessageId = afterMessageId;
+	req.channelId = channelId;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_CHAT_POLL_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_CHAT_POLL_RESP
+	    || payload.size() != sizeof(realm::ChatChannelFeedResponsePayload)) {
+		outError = "Unexpected chat poll response.";
+		return false;
+	}
+
+	std::memcpy(&outFeed, payload.data(), sizeof(outFeed));
+	const size_t msgCount = std::min<size_t>(outFeed.messageCount, realm::MaxChatHistoryBatch);
+	outFeed.messageCount = static_cast<uint8_t>(msgCount);
+	for (size_t i = 0; i < msgCount; ++i) {
+		outFeed.messages[i].senderName[sizeof(outFeed.messages[i].senderName) - 1] = '\0';
+		outFeed.messages[i].text[sizeof(outFeed.messages[i].text) - 1] = '\0';
+	}
+	if (static_cast<realm::RealmStatus>(outFeed.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outFeed.statusCode));
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::ConsumeChatRosterUpdate(realm::ChatChannelRosterNotifyPayload &outRoster)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!hasChatRosterUpdate_)
+		return false;
+	outRoster = latestChatRoster_;
+	hasChatRosterUpdate_ = false;
+	return true;
+}
+
+bool RealmClient::GetLatestChatRoster(realm::ChatChannelRosterNotifyPayload &outRoster) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!hasLatestChatRoster_)
+		return false;
+	outRoster = latestChatRoster_;
+	return true;
 }
 
 bool RealmClient::SendAndReceive(
@@ -1961,22 +2141,29 @@ bool RealmClient::SaveStashToRealm()
 	return static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK;
 }
 
-bool RealmClient::ListGames(std::vector<realm::GameLobbyInfo> &outGames, std::string &outError)
+bool RealmClient::ListGames(
+    std::vector<realm::GameLobbyInfo> &outGames,
+    std::string &outError,
+    const realm::GameListFilterRequestPayload *filter)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	outGames.clear();
-	RealmTraceLog("[LOBBY] ListGames sending OP_GAME_LIST_REQ activeGameId=%llu",
-	    static_cast<unsigned long long>(activeGameId_));
+	if (activeGameId_ != 0) {
+		outError = "Game list is only available in the Lobby.";
+		return false;
+	}
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
-	if (!SendAndReceive(realm::RealmOpcode::OP_GAME_LIST_REQ, nullptr, 0, hdr, payload, outError))
+	const void *reqPtr = (filter != nullptr) ? static_cast<const void *>(filter) : nullptr;
+	const uint32_t reqLen = (filter != nullptr) ? static_cast<uint32_t>(sizeof(realm::GameListFilterRequestPayload)) : 0U;
+	if (!SendAndReceive(realm::RealmOpcode::OP_GAME_LIST_REQ, reqPtr, reqLen, hdr, payload, outError))
 		return false;
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_GAME_LIST_RESP
-	    || payload.size() < sizeof(realm::GameListResponsePayload)) {
+	    || payload.size() != sizeof(realm::GameListResponsePayload)) {
 		outError = "Invalid game list response.";
 		return false;
 	}
@@ -1989,8 +2176,11 @@ bool RealmClient::ListGames(std::vector<realm::GameLobbyInfo> &outGames, std::st
 	}
 
 	const std::size_t count = std::min<std::size_t>(resp.gameCount, realm::MaxListedGames);
-	for (std::size_t i = 0; i < count; ++i)
-		outGames.push_back(resp.games[i]);
+	for (std::size_t i = 0; i < count; ++i) {
+		realm::GameLobbyInfo info = resp.games[i];
+		info.gameName[sizeof(info.gameName) - 1] = '\0';
+		outGames.push_back(info);
+	}
 	return true;
 }
 
@@ -2933,31 +3123,79 @@ std::string GetExecutableDirectoryPath()
 	return {};
 }
 
-void AppendLogLineToCandidatePaths(const char *fileName, const char *text)
+std::string ResolveSingleLogFilePath(const char *fileName)
 {
 	const std::string exeDir = GetExecutableDirectoryPath();
+	if (!exeDir.empty())
+		return exeDir + fileName;
 	const std::string prefDir = paths::PrefPath();
+	if (!prefDir.empty())
+		return prefDir + fileName;
 	const std::string baseDir = paths::BasePath();
-	const std::array<std::string, 4> candidates = {
-		exeDir.empty() ? std::string() : (exeDir + fileName),
-		prefDir.empty() ? std::string() : (prefDir + fileName),
-		baseDir.empty() ? std::string() : (baseDir + fileName),
-		std::string(fileName),
-	};
-	std::vector<std::string> written;
-	written.reserve(candidates.size());
-	for (const std::string &path : candidates) {
-		if (path.empty())
-			continue;
-		if (std::find(written.begin(), written.end(), path) != written.end())
-			continue;
-		std::FILE *fp = std::fopen(path.c_str(), "a");
+	if (!baseDir.empty())
+		return baseDir + fileName;
+	return std::string(fileName);
+}
+
+void AppendLogLineToCandidatePaths(const char *fileName, const char *text)
+{
+	const std::string primary = ResolveSingleLogFilePath(fileName);
+	if (std::FILE *fp = std::fopen(primary.c_str(), "a")) {
+		std::fputs(text, fp);
+		std::fflush(fp);
+		std::fclose(fp);
+		return;
+	}
+	if (std::FILE *fp = std::fopen(fileName, "a")) {
+		std::fputs(text, fp);
+		std::fflush(fp);
+		std::fclose(fp);
+	}
+}
+
+void WriteRealmTraceLine(const char *text)
+{
+	static std::mutex traceMutex;
+	static bool initialized = false;
+	static bool capReached = false;
+	static size_t bytesWritten = 0;
+	static std::string tracePath;
+	constexpr size_t kMaxRealmTraceBytes = 128U * 1024U;
+
+	std::lock_guard<std::mutex> lock(traceMutex);
+	if (capReached)
+		return;
+
+	if (!initialized) {
+		initialized = true;
+		tracePath = ResolveSingleLogFilePath("dxe_realm_trace.log");
+		std::FILE *fp = std::fopen(tracePath.c_str(), "wb");
+		if (fp == nullptr && tracePath != "dxe_realm_trace.log") {
+			tracePath = "dxe_realm_trace.log";
+			fp = std::fopen(tracePath.c_str(), "wb");
+		}
 		if (fp != nullptr) {
-			std::fputs(text, fp);
+			std::fclose(fp);
+		}
+	}
+
+	const size_t lineLen = std::strlen(text);
+	if (bytesWritten + lineLen > kMaxRealmTraceBytes) {
+		capReached = true;
+		if (std::FILE *fp = std::fopen(tracePath.c_str(), "ab")) {
+			static constexpr char kCapMsg[] = "[TRACE] Log capped at 128 KB for this session.\n";
+			std::fwrite(kCapMsg, 1, sizeof(kCapMsg) - 1, fp);
 			std::fflush(fp);
 			std::fclose(fp);
-			written.push_back(path);
 		}
+		return;
+	}
+
+	if (std::FILE *fp = std::fopen(tracePath.c_str(), "ab")) {
+		std::fwrite(text, 1, lineLen, fp);
+		std::fflush(fp);
+		std::fclose(fp);
+		bytesWritten += lineLen;
 	}
 }
 
@@ -3123,7 +3361,7 @@ void RealmTraceLog(const char *fmt, ...)
 
 	char lineBuf[1152] {};
 	std::snprintf(lineBuf, sizeof(lineBuf), "[%s] %s\n", ts, msgBuf);
-	AppendLogLineToCandidatePaths("dxe_realm_trace.log", lineBuf);
+	WriteRealmTraceLine(lineBuf);
 }
 
 void RealmClientLog(const char *severity, const char *category, const char *fmt, ...)

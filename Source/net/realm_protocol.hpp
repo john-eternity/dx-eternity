@@ -41,6 +41,7 @@ constexpr size_t MaxFloorMonsters = 256U;
 constexpr size_t MaxFloorObjects = 128U;
 constexpr size_t MaxChatMessageLength = 160U;
 constexpr size_t MaxChatHistoryBatch = 16U;
+constexpr size_t MaxChannelRosterEntries = 32U;
 constexpr uint32_t kClosedRealmStatElixirPriceGold = 100000U; // 100,000g per permanent stat elixir (max 1 per player per game)
 constexpr uint32_t kClosedRealmRepairCostPermille = 1000U;    // 1000 = 1.0x standard repair cost
 
@@ -123,6 +124,7 @@ enum class RealmOpcode : uint16_t {
 	OP_CHAT_SEND_RESP = 0x0404,
 	OP_CHAT_POLL_REQ = 0x0405,
 	OP_CHAT_POLL_RESP = 0x0406,
+	OP_CHAT_CHANNEL_ROSTER_NOTIFY = 0x0407,
 
 	// Phase 6.5: Eternity Warden Runtime Memory, Module & Speedhack Attestation (0x05xx)
 	OP_WARDEN_CHALLENGE_REQ = 0x0501,
@@ -495,6 +497,7 @@ struct GameListResponsePayload {
 	uint16_t gameCount;
 	GameLobbyInfo games[MaxListedGames];
 };
+static_assert(sizeof(GameListResponsePayload) == 1412, "GameListResponsePayload must be 1412 bytes");
 static_assert(sizeof(GameListResponsePayload) == 4 + 44 * MaxListedGames, "GameListResponsePayload size check");
 
 struct FloorTransitionRequestPayload {
@@ -605,58 +608,84 @@ struct ItemDropResponsePayload {
 static_assert(sizeof(ItemDropResponsePayload) == 62, "ItemDropResponsePayload must be 62 bytes");
 
 struct ChatMessageEntry {
-	uint64_t messageId;
-	uint64_t timestampSec;
-	uint8_t channelId;
-	uint8_t senderClass;
-	uint8_t senderLevel;
-	uint8_t senderKillLevel;
-	uint8_t flags;
-	uint8_t reserved[3];
-	char senderName[32];
-	char text[MaxChatMessageLength];
+	uint64_t messageId;                  // [0..7]
+	uint64_t timestampSec;               // [8..15]
+	uint8_t channelId;                   // [16]
+	uint8_t senderClass;                 // [17] 0=War,1=Rog,2=Sor,3=Mnk,4=Brd,5=Slayer
+	uint8_t senderLevel;                 // [18] 1..50
+	uint8_t senderKillLevel;             // [19] 0..4
+	uint8_t flags;                       // [20] RealmChatMessageFlags
+	uint8_t reserved[3];                 // [21..23]
+	char senderName[32];                 // [24..55]
+	char text[MaxChatMessageLength];     // [56..215]
 };
 static_assert(sizeof(ChatMessageEntry) == 216, "ChatMessageEntry must be 216 bytes");
+static_assert(offsetof(ChatMessageEntry, senderName) == 24, "senderName offset 24");
+static_assert(offsetof(ChatMessageEntry, text) == 56, "text offset 56");
 
 struct ChatJoinChannelRequestPayload {
-	uint64_t charId;
-	uint8_t channelId;
-	uint8_t reserved[7];
+	uint64_t charId;      // [0..7]
+	uint8_t channelId;    // [8] 0=General, 1=Trade, 2=LFG, 3=Torment
+	uint8_t reserved[7];  // [9..15]
 };
 static_assert(sizeof(ChatJoinChannelRequestPayload) == 16, "ChatJoinChannelRequestPayload must be 16 bytes");
+static_assert(offsetof(ChatJoinChannelRequestPayload, channelId) == 8, "channelId offset 8");
 
 struct ChatSendRequestPayload {
-	uint8_t channelId;
-	uint8_t reserved[7];
-	char text[MaxChatMessageLength];
+	uint8_t channelId;                   // [0]
+	uint8_t reserved[7];                 // [1..7]
+	char text[MaxChatMessageLength];     // [8..167]
 };
 static_assert(sizeof(ChatSendRequestPayload) == 168, "ChatSendRequestPayload must be 168 bytes");
+static_assert(offsetof(ChatSendRequestPayload, text) == 8, "text offset 8");
 
 struct ChatSendResponsePayload {
-	uint16_t statusCode;
-	uint8_t channelId;
-	uint8_t reserved[5];
-	uint64_t messageId;
+	uint16_t statusCode;  // [0..1]
+	uint8_t channelId;    // [2]
+	uint8_t reserved[5];  // [3..7]
+	uint64_t messageId;   // [8..15]
 };
 static_assert(sizeof(ChatSendResponsePayload) == 16, "ChatSendResponsePayload must be 16 bytes");
 
 struct ChatPollRequestPayload {
-	uint64_t afterMessageId;
-	uint8_t channelId;
-	uint8_t reserved[7];
+	uint64_t afterMessageId; // [0..7]
+	uint8_t channelId;       // [8]
+	uint8_t reserved[7];     // [9..15]
 };
 static_assert(sizeof(ChatPollRequestPayload) == 16, "ChatPollRequestPayload must be 16 bytes");
 
 struct ChatChannelFeedResponsePayload {
-	uint16_t statusCode;
-	uint8_t channelId;
-	uint8_t messageCount;
-	uint16_t channelUsers;
-	uint16_t reserved;
-	uint64_t latestMessageId;
-	ChatMessageEntry messages[MaxChatHistoryBatch];
+	uint16_t statusCode;                            // [0..1]
+	uint8_t channelId;                              // [2]
+	uint8_t messageCount;                           // [3] 0..16
+	uint16_t channelUsers;                          // [4..5]
+	uint16_t reserved;                              // [6..7]
+	uint64_t latestMessageId;                       // [8..15]
+	ChatMessageEntry messages[MaxChatHistoryBatch]; // [16..3471]
 };
-static_assert(sizeof(ChatChannelFeedResponsePayload) == 16 + 216 * MaxChatHistoryBatch, "ChatChannelFeedResponsePayload size check");
+static_assert(sizeof(ChatChannelFeedResponsePayload) == 3472, "ChatChannelFeedResponsePayload must be 3472 bytes");
+static_assert(offsetof(ChatChannelFeedResponsePayload, latestMessageId) == 8, "latestMessageId offset 8");
+static_assert(offsetof(ChatChannelFeedResponsePayload, messages) == 16, "messages offset 16");
+
+struct ChatChannelRosterEntry {
+	char heroName[32];       // [0..31]
+	uint8_t heroClass;       // [32]
+	uint8_t heroLevel;       // [33]
+	uint8_t roleBadge;       // [34] 0=Player, 1=MOD, 2=GM, 3=ADMIN
+	uint8_t diabloKillLevel; // [35] >=3 Torment Crown
+};
+static_assert(sizeof(ChatChannelRosterEntry) == 36, "ChatChannelRosterEntry must be 36 bytes");
+
+struct ChatChannelRosterNotifyPayload {
+	uint8_t channelId;                                       // [0]
+	uint8_t entryCount;                                      // [1] 0..32
+	uint16_t totalOccupants;                                 // [2..3]
+	char channelName[32];                                    // [4..35]
+	ChatChannelRosterEntry entries[MaxChannelRosterEntries]; // [36..1187]
+};
+static_assert(sizeof(ChatChannelRosterNotifyPayload) == 1188, "ChatChannelRosterNotifyPayload must be 1188 bytes");
+static_assert(offsetof(ChatChannelRosterNotifyPayload, channelName) == 4, "channelName offset 4");
+static_assert(offsetof(ChatChannelRosterNotifyPayload, entries) == 36, "entries offset 36");
 
 struct WardenChallengePayload {
 	uint64_t challengeId;

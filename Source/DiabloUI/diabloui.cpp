@@ -18,6 +18,7 @@
 #include "engine/clx_sprite.hpp"
 #include "engine/dx.h"
 #include "engine/load_pcx.hpp"
+#include "engine/render/animated_gif.hpp"
 #include "engine/render/clx_render.hpp"
 #include "hwcursor.hpp"
 #include "utils/display.h"
@@ -695,6 +696,7 @@ OptionalOwnedClxSpriteList LoadCustomPortraitPNG(const char *pngPath, const SDL_
 }
 
 OptionalOwnedClxSpriteList ArtOnlineFocus;
+AnimatedGifAsset ArtOnlineFocusGif;
 bool ArtOnlineFocusLoaded = false;
 
 OptionalOwnedClxSpriteList LoadCustomFocusPNG(const char *mpqBackslashPath, const char *slashPath, int maxTargetHeight)
@@ -841,6 +843,7 @@ void UnloadUiGFX()
 	for (auto &art : ArtFocus)
 		art = std::nullopt;
 	ArtOnlineFocus = std::nullopt;
+	ArtOnlineFocusGif.Clear();
 	ArtOnlineFocusLoaded = false;
 	ArtLogo = std::nullopt;
 	DifficultyIndicator = std::nullopt;
@@ -987,10 +990,32 @@ void DrawSelector(const SDL_Rect &rect, bool useOnlineIcon = false)
 	if (useOnlineIcon) {
 		if (!ArtOnlineFocusLoaded) {
 			ArtOnlineFocusLoaded = true;
-			ArtOnlineFocus = LoadCustomFocusPNG("ui_art\\online.png", "ui_art/online.png", std::max(24, rect.h));
+			const int maxTargetHeight = std::max(24, rect.h);
+			if (ArtOnlineFocusGif.LoadFromAsset("ui_art\\online.gif", "ui_art/online.gif")) {
+				SDL_Color uiPal[256] {};
+				for (int i = 0; i < 256; ++i)
+					uiPal[i] = orig_palette[i];
+				ArtOnlineFocus = ArtOnlineFocusGif.BuildClxSpriteList(uiPal, maxTargetHeight, 250);
+				if (ArtOnlineFocus) {
+					ArtOnlineFocusGif.ResetPlayback(SDL_GetTicks());
+				} else {
+					ArtOnlineFocusGif.Clear();
+				}
+			}
+			if (!ArtOnlineFocus) {
+				ArtOnlineFocus = LoadCustomFocusPNG("ui_art\\online.png", "ui_art/online.png", maxTargetHeight);
+			}
 		}
 		if (ArtOnlineFocus) {
-			const ClxSprite sprite = (*ArtOnlineFocus)[0];
+			std::size_t frameIdx = 0;
+			if (ArtOnlineFocusGif.IsAnimated()) {
+				ArtOnlineFocusGif.Update(SDL_GetTicks());
+				frameIdx = ArtOnlineFocusGif.CurrentFrame();
+				const std::size_t spriteCount = ClxSpriteList { *ArtOnlineFocus }.numSprites();
+				if (spriteCount > 0)
+					frameIdx %= spriteCount;
+			}
+			const ClxSprite sprite = (*ArtOnlineFocus)[frameIdx];
 			const int y = rect.y + (rect.h - static_cast<int>(sprite.height())) / 2;
 			const Surface &out = Surface(DiabloUiSurface());
 			RenderClxSprite(out, sprite, { rect.x, y });
