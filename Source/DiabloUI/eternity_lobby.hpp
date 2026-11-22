@@ -49,7 +49,9 @@ inline constexpr SDL_Color TextWhite { 0xFF, 0xFF, 0xFF, 0xFF };
 
 // Chat Message Semantic Colors
 inline constexpr SDL_Color ChatSystem { 0xC8, 0xA0, 0x55, 0xFF };
-inline constexpr SDL_Color ChatWhisper { 0xB5, 0x7B, 0xFF, 0xFF }; // Purple whispers
+inline constexpr SDL_Color ChatWelcome { 0xFF, 0xD7, 0x40, 0xFF };      // Yellow welcome banner (#FFD740)
+inline constexpr SDL_Color ChatAnnouncement { 0xFF, 0x77, 0xD9, 0xFF }; // Pink system announcements (#FF77D9)
+inline constexpr SDL_Color ChatWhisper { 0xB5, 0x7B, 0xFF, 0xFF };      // Purple whispers
 inline constexpr SDL_Color ChatPlayer { 0xE6, 0xE1, 0xD6, 0xFF };
 inline constexpr SDL_Color ChatSelf { 0xFF, 0xFF, 0xFF, 0xFF };
 inline constexpr SDL_Color ChatError { 0xD9, 0x45, 0x3D, 0xFF };
@@ -76,6 +78,8 @@ inline constexpr SDL_Color ClsSlayer { 0xC4, 0x1E, 0x3A, 0xFF };  // #C41E3A
 
 enum class LobbyMessageType : uint8_t {
 	System,
+	Welcome,
+	Announcement,
 	Player,
 	Whisper,
 	Emote,
@@ -266,8 +270,10 @@ struct LobbyState {
 	int joinTableScrollOffset = 0;
 	int presetListScrollOffset = 0;
 
-	// Caret & Double-click tracking
+	// Caret, Selection, Double-click & Double-ESC tracking
 	uint32_t caretResetTick = 0;
+	bool inputAllSelected = false;
+	uint32_t lastEscTick = 0;
 	uint32_t lastRosterClickTick = 0;
 	std::string lastRosterClickName;
 };

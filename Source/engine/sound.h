@@ -27,6 +27,7 @@ enum _music_id : uint8_t {
 	TMUSIC_NEST,
 	TMUSIC_CRYPT,
 	TMUSIC_INTRO,
+	TMUSIC_LOBBY,
 	NUM_MUSIC,
 };
 
@@ -71,6 +72,7 @@ void snd_deinit();
 _music_id GetLevelMusic(dungeon_type dungeonType);
 void music_stop();
 void music_start(_music_id nTrack);
+bool music_start_lobby();
 void sound_disable_music(bool disable);
 int sound_get_or_set_music_volume(int volume);
 int sound_get_or_set_sound_volume(int volume);

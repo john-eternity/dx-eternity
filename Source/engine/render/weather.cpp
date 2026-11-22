@@ -2,10 +2,11 @@
  * @file weather.cpp
  *
  * Implementation of Tristram weather & environmental particle effects:
- * - Equal 1/3 probability New Game weather modes (Rain, Snow, AshStorm) locked per game session,
- *   toggling between Light & Heavy intensity only after >= 1 minute in a dungeon.
- * - Boosted Snow & AshStorm particle density (+35% air & ground, with 80% in visible midground/foreground
- *   planes so roofs/trees don't cull them) and longer-lingering (2200 ms) ground snowflakes.
+ * - Weighted New Game weather family roll (20% Clear, 30% Rain, 30% Snow, 20% AshStorm)
+ *   locked per game session; periodic transitions only change intensity (Light <-> Heavy)
+ *   or turn off/on to Clear within that locked family.
+ * - Smooth 10.0s Weather <-> Clear fades and 5.0s Light <-> Heavy intensity transitions
+ *   with continuous velocity, density, ground-spawn, and audio crossfading.
  * - Pauses particle simulation and stops weather audio loops when the in-game ESC menu is open.
  */
 #include "engine/render/weather.h"
@@ -14,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <vector>
 
 #include <SDL.h>
@@ -49,8 +51,8 @@ constexpr int FogWorldWrapW = 1560;
 constexpr int FogWorldWrapH = 1040;
 
 constexpr uint32_t MinDungeonTimeForWeatherChangeMs = 60000;
-constexpr uint32_t ClosedRealmWeatherEpochSeconds = 180U;
-constexpr uint32_t ClosedRealmLightningWindowSeconds = 45U;
+constexpr uint64_t ClosedRealmWeatherPeriodSeconds = 240ULL; // 4-minute synchronized UTC weather cycle
+constexpr uint64_t ClosedRealmLightningWindowSeconds = 45ULL;
 
 struct RainDrop {
 	float x = 0.0F;
@@ -88,6 +90,7 @@ struct DrawnFogRect {
 };
 
 enum class TownWeatherKind : uint8_t {
+	Clear,
 	Rain,
 	Snow,
 	AshStorm,
@@ -95,18 +98,23 @@ enum class TownWeatherKind : uint8_t {
 
 bool gWeatherInitialized = false;
 bool gHasGameRainRoll = false;
-TownWeatherKind gTownWeatherKind = TownWeatherKind::Rain;
+TownWeatherKind gSessionWeatherFamily = TownWeatherKind::Clear; // Locked weather family for the entire game session
+TownWeatherKind gTownWeatherKind = TownWeatherKind::Clear;      // Target active weather kind (either gSessionWeatherFamily or Clear)
+TownWeatherKind gRenderWeatherKind = TownWeatherKind::Clear;    // Currently fading/rendered weather kind
 RainMode gCurrentRainMode = RainMode::Light;
-float gHeavyBlend = 0.0F; // 0.0 = Light, 1.0 = Heavy
+float gHeavyBlend = 0.0F;        // 0.0 = Light, 1.0 = Heavy
+float gWeatherVisibility = 0.0F; // 0.0 = Clear/faded out, 1.0 = Full active precipitation
 uint32_t gLastWeatherTick = 0;
 uint32_t gWeatherSimTick = 0;
+uint32_t gNextSinglePlayerPhaseTick = 0;
 
 bool gInDungeon = false;
 uint32_t gDungeonEnterTick = 0;
 uint32_t gAccumulatedDungeonMs = 0;
 uint32_t gClosedRealmCosmeticPrng = 0x6D2B79F5U;
-uint32_t gLastClosedRealmLightningTick = 0xFFFFFFFFU;
+uint64_t gLastClosedRealmLightningSec = 0xFFFFFFFFFFFFFFFFULL;
 uint32_t gLastSyncedGameLoops = 0xFFFFFFFFU;
+uint32_t gLastClosedRealmSyncTick = 0;
 
 bool gLightningFlashActiveOnPalette = false;
 uint8_t gActiveAppliedStrength = 0;
@@ -139,16 +147,20 @@ int gBgRainBlockRows = 0;
 
 inline size_t GetActiveWeatherDropCount()
 {
+	if (gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F)
+		return 0;
+
 	float lightCount = static_cast<float>(LightRainDropCount);
 	float heavyCount = static_cast<float>(HeavyRainDropCount);
-	if (gTownWeatherKind == TownWeatherKind::Snow) {
+	if (gRenderWeatherKind == TownWeatherKind::Snow) {
 		lightCount = static_cast<float>(LightSnowDropCount);
 		heavyCount = static_cast<float>(HeavySnowDropCount);
-	} else if (gTownWeatherKind == TownWeatherKind::AshStorm) {
+	} else if (gRenderWeatherKind == TownWeatherKind::AshStorm) {
 		lightCount = static_cast<float>(LightAshDropCount);
 		heavyCount = static_cast<float>(HeavyAshDropCount);
 	}
-	return std::min<size_t>(MaxRainDrops, static_cast<size_t>(lightCount + (heavyCount - lightCount) * gHeavyBlend));
+	const float rawCount = (lightCount + (heavyCount - lightCount) * gHeavyBlend) * gWeatherVisibility;
+	return std::min<size_t>(MaxRainDrops, static_cast<size_t>(std::max(0.0F, rawCount)));
 }
 
 inline float GetLayerBaseSlant(uint8_t layer, float heavyBlend)
@@ -379,6 +391,14 @@ void TriggerLightningStrike(uint32_t nowTick, uint8_t strength)
 	ApplyLightningPaletteBoost(strength);
 }
 
+inline uint64_t SplitMix64(uint64_t x)
+{
+	x += 0x9E3779B97F4A7C15ULL;
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+	return x ^ (x >> 31);
+}
+
 uint32_t GetClosedRealmWeatherSeed()
 {
 	uint32_t seed = GetRealmClient().GetActiveGameSeed();
@@ -386,6 +406,77 @@ uint32_t GetClosedRealmWeatherSeed()
 		seed = sgGameInitInfo.dwSeed;
 	}
 	return seed;
+}
+
+uint64_t GetClosedRealmWeatherSessionKey()
+{
+	const uint64_t gameId = GetRealmClient().GetActiveGameId();
+	const uint64_t seed = static_cast<uint64_t>(GetClosedRealmWeatherSeed());
+	return SplitMix64((seed << 32) ^ seed ^ (gameId * 0x9E3779B97F4A7C15ULL) ^ 0x44584557544852ULL);
+}
+
+uint64_t GetCurrentUtcEpochSeconds()
+{
+	const std::time_t now = std::time(nullptr);
+	return (now > 0) ? static_cast<uint64_t>(now) : 0ULL;
+}
+
+/**
+ * Exact per-game Tristram weather family probability table (0..99):
+ *   0..19  (20%): Clear (stays Clear for the whole game)
+ *   20..49 (30%): Rain (transitions only between Light Rain, Heavy Rain, and Clear)
+ *   50..79 (30%): Snow (transitions only between Light Snow, Heavy Snow, and Clear)
+ *   80..99 (20%): AshStorm (transitions only between Light Ash, Heavy Ash, and Clear)
+ */
+TownWeatherKind SelectSessionWeatherFamily(uint32_t roll100)
+{
+	const uint32_t bucket = roll100 % 100U;
+	if (bucket < 20U) {
+		return TownWeatherKind::Clear;
+	}
+	if (bucket < 50U) {
+		return TownWeatherKind::Rain;
+	}
+	if (bucket < 80U) {
+		return TownWeatherKind::Snow;
+	}
+	return TownWeatherKind::AshStorm;
+}
+
+/**
+ * Selects the active weather phase strictly within the game's locked weather family:
+ * - Clear family always stays Clear.
+ * - Non-Clear family transitions only between Clear (off), Light, and Heavy of that same family.
+ */
+void SelectWeatherPhaseForFamily(
+    TownWeatherKind family,
+    uint32_t phaseRoll100,
+    bool allowClear,
+    TownWeatherKind &outKind,
+    RainMode &outMode)
+{
+	if (family == TownWeatherKind::Clear) {
+		outKind = TownWeatherKind::Clear;
+		outMode = RainMode::Light;
+		return;
+	}
+
+	const uint32_t bucket = phaseRoll100 % 100U;
+	if (allowClear) {
+		if (bucket < 20U) {
+			outKind = TownWeatherKind::Clear;
+			outMode = RainMode::Light;
+		} else if (bucket < 62U) {
+			outKind = family;
+			outMode = RainMode::Light;
+		} else {
+			outKind = family;
+			outMode = RainMode::Heavy;
+		}
+	} else {
+		outKind = family;
+		outMode = (bucket >= 50U) ? RainMode::Heavy : RainMode::Light;
+	}
 }
 
 int NextWeatherCosmeticRnd(int maxVal)
@@ -400,34 +491,25 @@ int NextWeatherCosmeticRnd(int maxVal)
 
 void SyncClosedRealmWeather(bool snapBlend)
 {
-	const uint32_t seed = GetClosedRealmWeatherSeed();
-	const uint32_t tickRate = std::max<uint32_t>(1U, static_cast<uint32_t>(sgGameInitInfo.nTickRate));
-	const uint32_t epochTicks = tickRate * ClosedRealmWeatherEpochSeconds;
-	const uint32_t epoch = sgdwGameLoops / std::max<uint32_t>(1U, epochTicks);
+	// Deterministic sync across all players (including late joiners):
+	// 1. Locked session weather family derived purely from SplitMix64(sessionKey) (constant for entire game).
+	// 2. Current phase (Clear / Light / Heavy) within that locked family derived from 4-minute UTC time buckets.
+	const uint64_t sessionKey = GetClosedRealmWeatherSessionKey();
+	const uint64_t familyHash = SplitMix64(sessionKey ^ 0x46414D494C59ULL);
+	gSessionWeatherFamily = SelectSessionWeatherFamily(static_cast<uint32_t>(familyHash % 100ULL));
 
-	const uint32_t typeRoll = FastHash(seed ^ 0x57454154U) % 4U;
-	if (typeRoll == 0U) {
-		gTownWeatherKind = TownWeatherKind::Rain;
-	} else if (typeRoll == 1U || typeRoll == 2U) {
-		gTownWeatherKind = TownWeatherKind::Snow;
-	} else {
-		gTownWeatherKind = TownWeatherKind::AshStorm;
-	}
-
-	if (epoch == 0U) {
-		if (typeRoll == 1U) {
-			gCurrentRainMode = RainMode::Light;
-		} else if (typeRoll == 2U) {
-			gCurrentRainMode = RainMode::Heavy;
-		} else {
-			gCurrentRainMode = ((FastHash(seed ^ 0x494E5445U) & 1U) != 0U) ? RainMode::Heavy : RainMode::Light;
-		}
-	} else {
-		const uint32_t epochHash = FastHash(seed ^ (epoch * 0x9E3779B9U) ^ 0x45504F43U);
-		gCurrentRainMode = ((epochHash & 1U) != 0U) ? RainMode::Heavy : RainMode::Light;
-	}
+	const uint64_t timeBucket = GetCurrentUtcEpochSeconds() / ClosedRealmWeatherPeriodSeconds;
+	const uint64_t phaseHash = SplitMix64(sessionKey ^ SplitMix64(timeBucket ^ 0x5048415345ULL));
+	SelectWeatherPhaseForFamily(
+	    gSessionWeatherFamily,
+	    static_cast<uint32_t>(phaseHash % 100ULL),
+	    /*allowClear=*/true,
+	    gTownWeatherKind,
+	    gCurrentRainMode);
 
 	if (snapBlend) {
+		gRenderWeatherKind = gTownWeatherKind;
+		gWeatherVisibility = (gTownWeatherKind == TownWeatherKind::Clear) ? 0.0F : 1.0F;
 		gHeavyBlend = (gCurrentRainMode == RainMode::Heavy) ? 1.0F : 0.0F;
 	}
 	gHasGameRainRoll = true;
@@ -442,56 +524,61 @@ void ScheduleNextLightning(uint32_t nowTick)
 	gNextLightningTick = nowTick + 30000U + static_cast<uint32_t>(GenerateRnd(30001));
 }
 
-void RollRainIntensity()
+void RollSessionWeatherFamily(bool snapBlend = true)
 {
 	if (gbIsClosedRealm) {
-		SyncClosedRealmWeather(/*snapBlend=*/true);
+		SyncClosedRealmWeather(snapBlend);
 		return;
 	}
 
-	// On the first roll of a game session (!gHasGameRainRoll), roll with equal 25% probability
-	// for each of the 4 Town weather types:
-	//   0: Rain (Light or Heavy Rain with distant lightning & thunder) — 25%
-	//   1: Snow (Gentle vertical/swaying snowfall, SnowLight.wav)      — 25%
-	//   2: Blizzard (Heavy diagonal gale snowstorm, SnowHeavy.wav)     — 25%
-	//   3: AshStorm (Chaotic horizontal sand/ash whirlwind)            — 25%
-	// Uses a hardware-entropy-shuffled 4-bag so every weather type spawns with exact 25% frequency.
-	if (!gHasGameRainRoll) {
-		static std::array<uint8_t, 4> sWeatherBag = { 0, 1, 2, 3 };
-		static size_t sBagIndex = 4;
-		if (sBagIndex >= 4) {
-			for (size_t i = 3; i > 0; --i) {
-				const size_t j = NextWeatherEntropy() % (i + 1U);
-				std::swap(sWeatherBag[i], sWeatherBag[j]);
-			}
-			sBagIndex = 0;
-		}
-		const uint8_t picked = sWeatherBag[sBagIndex++];
-		if (picked == 0) {
-			gTownWeatherKind = TownWeatherKind::Rain;
-			gCurrentRainMode = ((NextWeatherEntropy() % 100U) < 50U) ? RainMode::Light : RainMode::Heavy;
-		} else if (picked == 1) {
-			gTownWeatherKind = TownWeatherKind::Snow;
-			gCurrentRainMode = RainMode::Light;
-		} else if (picked == 2) {
-			gTownWeatherKind = TownWeatherKind::Snow;
-			gCurrentRainMode = RainMode::Heavy;
-		} else {
-			gTownWeatherKind = TownWeatherKind::AshStorm;
-			gCurrentRainMode = ((NextWeatherEntropy() % 100U) < 50U) ? RainMode::Light : RainMode::Heavy;
-		}
-	} else {
-		gCurrentRainMode = ((NextWeatherEntropy() % 100U) < 50U) ? RainMode::Light : RainMode::Heavy;
+	gSessionWeatherFamily = SelectSessionWeatherFamily(NextWeatherEntropy() % 100U);
+	SelectWeatherPhaseForFamily(
+	    gSessionWeatherFamily,
+	    NextWeatherEntropy() % 100U,
+	    /*allowClear=*/false,
+	    gTownWeatherKind,
+	    gCurrentRainMode);
+	gNextSinglePlayerPhaseTick = SDL_GetTicks() + static_cast<uint32_t>(ClosedRealmWeatherPeriodSeconds * 1000ULL);
+
+	if (snapBlend) {
+		gRenderWeatherKind = gTownWeatherKind;
+		gWeatherVisibility = (gTownWeatherKind == TownWeatherKind::Clear) ? 0.0F : 1.0F;
+		gHeavyBlend = (gCurrentRainMode == RainMode::Heavy) ? 1.0F : 0.0F;
 	}
-	gHeavyBlend = (gCurrentRainMode == RainMode::Heavy) ? 1.0F : 0.0F;
 	gHasGameRainRoll = true;
+}
+
+void RollSessionWeatherPhase(bool snapBlend = false)
+{
+	if (gbIsClosedRealm) {
+		SyncClosedRealmWeather(snapBlend);
+		return;
+	}
+	if (!gHasGameRainRoll) {
+		RollSessionWeatherFamily(snapBlend);
+		return;
+	}
+
+	SelectWeatherPhaseForFamily(
+	    gSessionWeatherFamily,
+	    NextWeatherEntropy() % 100U,
+	    /*allowClear=*/true,
+	    gTownWeatherKind,
+	    gCurrentRainMode);
+	gNextSinglePlayerPhaseTick = SDL_GetTicks() + static_cast<uint32_t>(ClosedRealmWeatherPeriodSeconds * 1000ULL);
+
+	if (snapBlend) {
+		gRenderWeatherKind = gTownWeatherKind;
+		gWeatherVisibility = (gTownWeatherKind == TownWeatherKind::Clear) ? 0.0F : 1.0F;
+		gHeavyBlend = (gCurrentRainMode == RainMode::Heavy) ? 1.0F : 0.0F;
+	}
 }
 
 void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 {
 	const int marginX = 144;
 	drop.x = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewW + marginX * 2)) - marginX);
-	if (gTownWeatherKind == TownWeatherKind::AshStorm) {
+	if (gRenderWeatherKind == TownWeatherKind::AshStorm) {
 		// In AshStorm (horizontal whirlwind), particles enter across the full vertical height
 		drop.y = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH)));
 	} else {
@@ -503,8 +590,8 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 	const int roll = NextWeatherCosmeticRnd(100);
 	// Give Snow and AshStorm a full 40% Layer 0 background share (matching Rain's 42%)
 	// so Layer 0 snow/ash has rich, unmistakable building/roof/tree occlusion just like rain.
-	const int layer0Cutoff = (gTownWeatherKind == TownWeatherKind::Rain) ? 42 : 40;
-	const int layer1Cutoff = (gTownWeatherKind == TownWeatherKind::Rain) ? 84 : 80;
+	const int layer0Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 42 : 40;
+	const int layer1Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 84 : 80;
 	if (roll < layer0Cutoff) {
 		drop.layer = 0;
 		drop.parallaxScale = 0.58F;
@@ -600,51 +687,60 @@ void StopAllTownWeatherLoops()
 	StopSFX(LS_ASHSTORMHEAVY);
 }
 
+void PlayCrossfadedWeatherLoops(_sfx_id lightSfx, _sfx_id heavySfx)
+{
+	const float vis = std::clamp(gWeatherVisibility, 0.0F, 1.0F);
+	const float heavy = std::clamp(gHeavyBlend, 0.0F, 1.0F);
+	const float lightGain = vis * (1.0F - heavy);
+	const float heavyGain = vis * heavy;
+
+	auto gainToMillibel = [](float gain) -> int {
+		if (gain <= 0.015F)
+			return -3600;
+		return std::clamp(static_cast<int>(std::lround(2000.0F * std::log10(gain))), -3600, 0);
+	};
+
+	if (lightGain <= 0.02F) {
+		StopSFX(lightSfx);
+	} else {
+		PlayLoopingSFX(lightSfx, -300 + gainToMillibel(lightGain));
+	}
+
+	if (heavyGain <= 0.02F) {
+		StopSFX(heavySfx);
+	} else {
+		PlayLoopingSFX(heavySfx, -200 + gainToMillibel(heavyGain));
+	}
+}
+
 void SyncWeatherAudio()
 {
 	const bool isMenuPaused = (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active()));
-	if (!gbRunGame || !gbSoundOn || isMenuPaused || leveltype != DTYPE_TOWN || setlevel) {
+	if (!gbRunGame || !gbSoundOn || isMenuPaused || leveltype != DTYPE_TOWN || setlevel
+	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.02F) {
 		StopAllTownWeatherLoops();
 		return;
 	}
 
-	const bool isHeavy = (gHeavyBlend >= 0.5F);
-	if (gTownWeatherKind == TownWeatherKind::Rain) {
+	// Smoothly crossfade Light <-> Heavy and ramp ambient volume over the 10s Weather <-> Clear fade
+	if (gRenderWeatherKind == TownWeatherKind::Rain) {
 		StopSFX(LS_SNOWLIGHT);
 		StopSFX(LS_SNOWHEAVY);
 		StopSFX(LS_ASHSTORMLIGHT);
 		StopSFX(LS_ASHSTORMHEAVY);
-		if (isHeavy) {
-			StopSFX(LS_RAINLIGHT);
-			PlayLoopingSFX(LS_RAINHEAVY, -200);
-		} else {
-			StopSFX(LS_RAINHEAVY);
-			PlayLoopingSFX(LS_RAINLIGHT, -300);
-		}
-	} else if (gTownWeatherKind == TownWeatherKind::Snow) {
+		PlayCrossfadedWeatherLoops(LS_RAINLIGHT, LS_RAINHEAVY);
+	} else if (gRenderWeatherKind == TownWeatherKind::Snow) {
 		StopSFX(LS_RAINLIGHT);
 		StopSFX(LS_RAINHEAVY);
 		StopSFX(LS_ASHSTORMLIGHT);
 		StopSFX(LS_ASHSTORMHEAVY);
-		if (isHeavy) {
-			StopSFX(LS_SNOWLIGHT);
-			PlayLoopingSFX(LS_SNOWHEAVY, -200);
-		} else {
-			StopSFX(LS_SNOWHEAVY);
-			PlayLoopingSFX(LS_SNOWLIGHT, -300);
-		}
+		PlayCrossfadedWeatherLoops(LS_SNOWLIGHT, LS_SNOWHEAVY);
 	} else {
 		StopSFX(LS_RAINLIGHT);
 		StopSFX(LS_RAINHEAVY);
 		StopSFX(LS_SNOWLIGHT);
 		StopSFX(LS_SNOWHEAVY);
-		if (isHeavy) {
-			StopSFX(LS_ASHSTORMLIGHT);
-			PlayLoopingSFX(LS_ASHSTORMHEAVY, -200);
-		} else {
-			StopSFX(LS_ASHSTORMHEAVY);
-			PlayLoopingSFX(LS_ASHSTORMLIGHT, -300);
-		}
+		PlayCrossfadedWeatherLoops(LS_ASHSTORMLIGHT, LS_ASHSTORMHEAVY);
 	}
 }
 
@@ -735,12 +831,12 @@ void DrawSinglePuddleSplash(const Surface &out, Point center, uint8_t stage, uin
 	}
 }
 
-void DrawSingleSettlingSnowFlake(const Surface &out, Point center, uint8_t stage, uint8_t variant)
+void DrawSingleSettlingSnowFlake(const Surface &out, Point center, uint8_t stage, uint32_t progressPermille, uint8_t variant)
 {
 	if (center.x < -8 || center.x >= out.w() + 8 || center.y < -8 || center.y >= out.h() + 8)
 		return;
 
-	if (gTownWeatherKind == TownWeatherKind::Snow) {
+	if (gRenderWeatherKind == TownWeatherKind::Snow) {
 		// Pure neutral snow white (never pinky-orange on brown Town dirt!)
 		// ~55-60% more transparent than falling snow (74.2%..94.5% transparent across stages 0..4)
 		// so settled/melting ground flakes sit subtly on the ground and never blend with airborne snowflakes:
@@ -767,10 +863,13 @@ void DrawSingleSettlingSnowFlake(const Surface &out, Point center, uint8_t stage
 		return;
 	}
 
-	// AshStorm mode: additional +30% larger chaotic skittering sand/ash 2D cluster blown across the ground
+	// AshStorm mode: smooth continuous wind-swept ground skittering ash/sand cluster (~110..177 px/s)
 	const int dirY = ((variant & 1U) != 0) ? 1 : -1;
-	const int skitterX = center.x - static_cast<int>(stage) * (3 + static_cast<int>((variant >> 2) & 1U));
-	const int skitterY = center.y + dirY * ((static_cast<int>(stage) + 1) >> 1);
+	const float t = static_cast<float>(progressPermille) * 0.001F;
+	const float sweepDistX = 48.0F + static_cast<float>((variant >> 2) & 3U) * 10.0F;
+	const float driftY = static_cast<float>(dirY) * (t * (8.0F + static_cast<float>((variant >> 4) & 3U) * 3.0F));
+	const int skitterX = center.x - static_cast<int>(std::lround(t * sweepDistX));
+	const int skitterY = center.y + static_cast<int>(std::lround(driftY));
 	const bool isEmber = ((variant & 15U) == 0U);
 	const bool isSand = ((variant & 3U) != 0U);
 	const uint8_t headCol = isEmber
@@ -980,11 +1079,18 @@ void OnWeatherNewGame()
 	StopSFX(LS_LAVABUBBLES);
 	gHasGameRainRoll = false;
 	gWeatherInitialized = false;
+	gSessionWeatherFamily = TownWeatherKind::Clear;
+	gTownWeatherKind = TownWeatherKind::Clear;
+	gRenderWeatherKind = TownWeatherKind::Clear;
+	gWeatherVisibility = 0.0F;
+	gHeavyBlend = 0.0F;
+	gNextSinglePlayerPhaseTick = 0;
 	gInDungeon = false;
 	gDungeonEnterTick = 0;
 	gAccumulatedDungeonMs = 0;
-	gLastClosedRealmLightningTick = 0xFFFFFFFFU;
+	gLastClosedRealmLightningSec = 0xFFFFFFFFFFFFFFFFULL;
 	gLastSyncedGameLoops = 0xFFFFFFFFU;
+	gLastClosedRealmSyncTick = 0;
 	gClosedRealmCosmeticPrng = FastHash(GetClosedRealmWeatherSeed() ^ 0x6D2B79F5U);
 }
 
@@ -1018,7 +1124,7 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 		if (firstflag) {
 			gHasGameRainRoll = false;
 		}
-		RollRainIntensity();
+		RollSessionWeatherFamily(/*snapBlend=*/true);
 		gInDungeon = false;
 		gDungeonEnterTick = 0;
 		gAccumulatedDungeonMs = 0;
@@ -1044,7 +1150,7 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 			gAccumulatedDungeonMs += (nowTick - gDungeonEnterTick);
 			gInDungeon = false;
 			if (gAccumulatedDungeonMs >= MinDungeonTimeForWeatherChangeMs) {
-				RollRainIntensity();
+				RollSessionWeatherPhase(/*snapBlend=*/true);
 			}
 			gAccumulatedDungeonMs = 0;
 		}
@@ -1061,23 +1167,26 @@ void OnWeatherGameTick()
 
 	SyncClosedRealmWeather(/*snapBlend=*/false);
 
-	if (leveltype != DTYPE_TOWN || setlevel || gTownWeatherKind != TownWeatherKind::Rain)
+	if (leveltype != DTYPE_TOWN || setlevel
+	    || gTownWeatherKind != TownWeatherKind::Rain
+	    || gRenderWeatherKind != TownWeatherKind::Rain
+	    || gWeatherVisibility < 0.65F) {
 		return;
+	}
 
-	const uint32_t seed = GetClosedRealmWeatherSeed();
-	const uint32_t tickRate = std::max<uint32_t>(1U, static_cast<uint32_t>(sgGameInitInfo.nTickRate));
-	const uint32_t windowTicks = tickRate * ClosedRealmLightningWindowSeconds;
-	const uint32_t windowIdx = sgdwGameLoops / std::max<uint32_t>(1U, windowTicks);
-	const uint32_t minOffset = tickRate * 15U;
-	const uint32_t span = std::max<uint32_t>(1U, windowTicks - minOffset);
-	const uint32_t strikeHash = FastHash(seed ^ (windowIdx * 0x85EBCA6BU) ^ 0x4C544E47U);
-	const uint32_t strikeTick = windowIdx * windowTicks + minOffset + (strikeHash % span);
+	const uint64_t sessionKey = GetClosedRealmWeatherSessionKey();
+	const uint64_t utcNowSec = GetCurrentUtcEpochSeconds();
+	const uint64_t windowIdx = utcNowSec / ClosedRealmLightningWindowSeconds;
+	constexpr uint64_t minOffsetSec = 15ULL;
+	constexpr uint64_t spanSec = ClosedRealmLightningWindowSeconds - minOffsetSec;
+	const uint64_t strikeHash = SplitMix64(sessionKey ^ SplitMix64(windowIdx ^ 0x4C544E47ULL));
+	const uint64_t strikeSec = windowIdx * ClosedRealmLightningWindowSeconds + minOffsetSec + (strikeHash % spanSec);
 
-	if (sgdwGameLoops == strikeTick && gLastClosedRealmLightningTick != strikeTick) {
-		gLastClosedRealmLightningTick = strikeTick;
+	if (utcNowSec == strikeSec && gLastClosedRealmLightningSec != strikeSec) {
+		gLastClosedRealmLightningSec = strikeSec;
 		const uint32_t nowTick = SDL_GetTicks();
 		const bool isHeavy = (gCurrentRainMode == RainMode::Heavy);
-		const uint32_t detailHash = FastHash(strikeHash ^ 0x27D4EB2DU);
+		const uint32_t detailHash = static_cast<uint32_t>(SplitMix64(strikeHash ^ 0x27D4EB2DULL));
 		const uint8_t flashStrength = isHeavy
 		    ? static_cast<uint8_t>(135U + (detailHash % 36U))
 		    : static_cast<uint8_t>(100U + (detailHash % 31U));
@@ -1126,7 +1235,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 
 	if (!gWeatherInitialized || gLastViewportW != viewW || gLastViewportH != viewH) {
 		if (!gHasGameRainRoll) {
-			RollRainIntensity();
+			RollSessionWeatherFamily(/*snapBlend=*/true);
 		}
 		if (!gWeatherInitialized) {
 			ScheduleNextLightning(nowTick);
@@ -1167,6 +1276,10 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	}
 
 	if (gbIsClosedRealm) {
+		if ((nowTick - gLastClosedRealmSyncTick) >= 1000U) {
+			gLastClosedRealmSyncTick = nowTick;
+			SyncClosedRealmWeather(/*snapBlend=*/false);
+		}
 		const uint32_t tickRate = std::max<uint32_t>(1U, static_cast<uint32_t>(sgGameInitInfo.nTickRate));
 		const uint32_t syncedTickMs = static_cast<uint32_t>((static_cast<uint64_t>(sgdwGameLoops) * 1000ULL) / tickRate);
 		if (gLastSyncedGameLoops != sgdwGameLoops) {
@@ -1178,22 +1291,57 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		}
 	} else {
 		gWeatherSimTick += dtMs;
+		if (gSessionWeatherFamily != TownWeatherKind::Clear && gNextSinglePlayerPhaseTick != 0
+		    && static_cast<int32_t>(nowTick - gNextSinglePlayerPhaseTick) >= 0) {
+			RollSessionWeatherPhase(/*snapBlend=*/false);
+		}
 	}
 	const float dt = static_cast<float>(dtMs) * 0.001F;
 
+	// Longer smooth transitions:
+	// - Weather <-> Clear: 10.0 seconds (0.10F / sec)
+	// - Light <-> Heavy intensity within locked family: 5.0 seconds (0.20F / sec)
+	const float visStep = dt * 0.10F;
 	const float targetHeavy = (gCurrentRainMode == RainMode::Heavy) ? 1.0F : 0.0F;
-	if (gbIsClosedRealm) {
-		const float step = dt * 0.5F;
-		if (gHeavyBlend < targetHeavy) {
-			gHeavyBlend = std::min(targetHeavy, gHeavyBlend + step);
-		} else if (gHeavyBlend > targetHeavy) {
-			gHeavyBlend = std::max(targetHeavy, gHeavyBlend - step);
+	if (gRenderWeatherKind != gTownWeatherKind) {
+		if (gRenderWeatherKind == TownWeatherKind::Clear) {
+			gRenderWeatherKind = gTownWeatherKind;
+			gWeatherVisibility = 0.0F;
+			gHeavyBlend = targetHeavy;
+			for (auto &drop : gRainDrops) {
+				InitRainDrop(drop, viewW, viewH, /*randomY=*/true);
+			}
+		} else {
+			gWeatherVisibility = std::max(0.0F, gWeatherVisibility - visStep);
+			if (gWeatherVisibility <= 0.001F) {
+				gWeatherVisibility = 0.0F;
+				gRenderWeatherKind = gTownWeatherKind;
+				gHeavyBlend = targetHeavy;
+				if (gRenderWeatherKind != TownWeatherKind::Clear) {
+					for (auto &drop : gRainDrops) {
+						InitRainDrop(drop, viewW, viewH, /*randomY=*/true);
+					}
+				}
+			}
 		}
 	} else {
-		gHeavyBlend = targetHeavy;
+		const float targetVis = (gTownWeatherKind == TownWeatherKind::Clear) ? 0.0F : 1.0F;
+		if (gWeatherVisibility < targetVis) {
+			gWeatherVisibility = std::min(targetVis, gWeatherVisibility + visStep);
+		} else if (gWeatherVisibility > targetVis) {
+			gWeatherVisibility = std::max(targetVis, gWeatherVisibility - visStep);
+		}
+
+		// Smooth 5.0s Light <-> Heavy intensity ramp for both Closed Realm and Single Player
+		const float intensityStep = dt * 0.20F;
+		if (gHeavyBlend < targetHeavy) {
+			gHeavyBlend = std::min(targetHeavy, gHeavyBlend + intensityStep);
+		} else if (gHeavyBlend > targetHeavy) {
+			gHeavyBlend = std::max(targetHeavy, gHeavyBlend - intensityStep);
+		}
 	}
 
-	if (gTownWeatherKind == TownWeatherKind::Rain) {
+	if (gTownWeatherKind == TownWeatherKind::Rain && gRenderWeatherKind == TownWeatherKind::Rain && gWeatherVisibility >= 0.50F) {
 		if (gPendingThunderTick != 0 && nowTick >= gPendingThunderTick) {
 			gPendingThunderTick = 0;
 			PlayWeatherSFX(gPendingThunderSfx, gPendingThunderVolume);
@@ -1226,6 +1374,9 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			}
 			ScheduleNextLightning(nowTick);
 		}
+	} else {
+		gPendingThunderTick = 0;
+		gSecondaryFlashTick = 0;
 	}
 
 	const Point newCamWorldPixel = CalcCameraWorldPixel(startTilePosition, offset);
@@ -1242,9 +1393,13 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	gCamWorldPixel = newCamWorldPixel;
 	gHasPrevCamPos = true;
 
-	const bool isSnowMode = (gTownWeatherKind == TownWeatherKind::Snow);
-	const bool isAshMode = (gTownWeatherKind == TownWeatherKind::AshStorm);
-	const bool isBlizzard = isSnowMode && (gHeavyBlend >= 0.5F);
+	if (gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F) {
+		SyncWeatherAudio();
+		return;
+	}
+
+	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
+	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
 
 	const float baseFogWindX = isAshMode
 	    ? -(62.0F + 42.0F * gHeavyBlend)
@@ -1328,11 +1483,10 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			bank.worldY -= wrapH;
 	}
 
-	const float baseFallSpeed = isBlizzard
-	    ? 395.0F
-	    : (isSnowMode
-	            ? 145.0F
-	            : (460.0F + 190.0F * gHeavyBlend));
+	// Smoothly interpolate Snow fall speed (145 -> 268 px/s) and wind slant via gHeavyBlend (zero binary snaps)
+	const float baseFallSpeed = isSnowMode
+	    ? (145.0F + 123.0F * gHeavyBlend)
+	    : (460.0F + 190.0F * gHeavyBlend);
 	const int marginX = 144;
 	const size_t activeDropCount = GetActiveWeatherDropCount();
 	const float simSec = static_cast<float>(gWeatherSimTick) * 0.001F;
@@ -1341,36 +1495,37 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		RainDrop &drop = gRainDrops[i];
 		float vy = baseFallSpeed * drop.speedScale;
 		float vx = vy * GetLayerBaseSlant(drop.layer, gHeavyBlend);
-		if (isBlizzard) {
-			const float gust = 1.0F + 0.32F * std::sin(simSec * 3.4F + static_cast<float>(i) * 0.19F);
-			vx = -vy * (0.68F + 0.14F * static_cast<float>(drop.layer)) * gust;
-		} else if (isSnowMode) {
-			const float sway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (24.0F * drop.parallaxScale);
-			vx = vx * 0.45F + sway;
+		if (isSnowMode) {
+			const float lightSway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (24.0F * drop.parallaxScale);
+			const float lightVx = vx * 0.45F + lightSway;
+			const float gust = 1.0F + 0.22F * std::sin(simSec * 2.8F + static_cast<float>(i) * 0.19F);
+			const float heavySway = std::sin(simSec * 2.2F + static_cast<float>(i) * 0.37F) * (18.0F * drop.parallaxScale);
+			const float heavyVx = -vy * (0.56F + 0.11F * static_cast<float>(drop.layer)) * gust + heavySway;
+			vx = lightVx + (heavyVx - lightVx) * gHeavyBlend;
 		} else if (isAshMode) {
-			// Chaotic horizontal whirlwind / sandstorm kinematics with balanced speeds across all 3 layers
+			// Chaotic horizontal whirlwind / sandstorm kinematics with balanced, non-stalling speeds across all 3 layers
 			const uint32_t h = FastHash(static_cast<uint32_t>(i * 0x9E3779B9U));
-			const float indivSpeed = 0.68F + 0.64F * (static_cast<float>(h & 63U) / 63.0F);
-			const float freqJitter = 0.75F + 0.55F * (static_cast<float>((h >> 6) & 31U) / 31.0F);
+			const float indivSpeed = 0.82F + 0.42F * (static_cast<float>(h & 63U) / 63.0F);
+			const float freqJitter = 0.78F + 0.50F * (static_cast<float>((h >> 6) & 31U) / 31.0F);
 			const float phaseJitter = static_cast<float>((h >> 11) & 255U) * 0.0246399F;
 
-			// Keep Layer 2 from rocketing ahead by decoupling from Rain's high drop.speedScale (1.65..2.15)
+			// Boosted Layer 0 multiplier (0.74 -> 0.86) and tighter gust floor (0.42 -> 0.68) so no layer ever stalls/crawls
 			const float layerSpeedMult = (drop.layer == 0)
-			    ? 0.74F
-			    : ((drop.layer == 1) ? 0.94F : 1.08F);
+			    ? 0.86F
+			    : ((drop.layer == 1) ? 1.00F : 1.14F);
 
 			const float gust1 = std::cos(simSec * (2.6F * freqJitter) + drop.y * 0.015F + phaseJitter);
 			const float gust2 = std::sin(simSec * (6.1F * freqJitter) - drop.x * 0.012F + phaseJitter * 1.7F);
-			const float chaoticGust = std::clamp(1.0F + 0.38F * gust1 + 0.27F * gust2, 0.42F, 1.65F);
+			const float chaoticGust = std::clamp(1.0F + 0.32F * gust1 + 0.22F * gust2, 0.68F, 1.48F);
 
-			vx = -(275.0F + 125.0F * gHeavyBlend) * indivSpeed * layerSpeedMult * chaoticGust;
+			vx = -(285.0F + 125.0F * gHeavyBlend) * indivSpeed * layerSpeedMult * chaoticGust;
 
 			// Multi-octave vertical eddies + per-particle thermal updraft/downdraft bias so flakes cross paths chaotically
 			const float vortexPhase1 = simSec * (4.7F * freqJitter) + drop.x * 0.013F - drop.y * 0.011F + phaseJitter;
 			const float vortexPhase2 = simSec * (8.3F * freqJitter) - drop.x * 0.019F + drop.y * 0.017F - phaseJitter * 1.3F;
 			const float thermalBias = (static_cast<float>(static_cast<int>((h >> 19) & 63U) - 26) / 37.0F) * 68.0F;
 			const float eddyY = (std::sin(vortexPhase1) * 135.0F + std::cos(vortexPhase2) * 78.0F) * (0.75F + 0.25F * gHeavyBlend);
-			vy = (18.0F + thermalBias + eddyY) * (0.72F + 0.14F * static_cast<float>(drop.layer));
+			vy = (18.0F + thermalBias + eddyY) * (0.78F + 0.12F * static_cast<float>(drop.layer));
 		}
 
 		drop.x += vx * dt - static_cast<float>(camDeltaX) * drop.parallaxScale;
@@ -1402,7 +1557,8 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 
 void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetBufferPosition)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized)
+	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
+	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F)
 		return;
 	if (!IsOutdoorWalkableGround(tilePosition))
 		return;
@@ -1410,7 +1566,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 	const uint32_t tileSeed = FastHash(static_cast<uint32_t>(tilePosition.x * 73856093 ^ tilePosition.y * 19349663));
 	const uint32_t nowTick = gWeatherSimTick;
 
-	if (gTownWeatherKind == TownWeatherKind::Rain && (tileSeed & 7U) == 0U) {
+	if (gRenderWeatherKind == TownWeatherKind::Rain && gWeatherVisibility >= 0.35F && (tileSeed & 7U) == 0U) {
 		const uint8_t wispVariant = static_cast<uint8_t>((tileSeed >> 4) & 3U);
 		const uint32_t wispPeriodMs = 3000U + ((tileSeed >> 8) % 900U);
 		const uint32_t wispPhaseMs = (nowTick + (tileSeed % wispPeriodMs)) % wispPeriodMs;
@@ -1424,24 +1580,23 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 		}
 	}
 
-	const bool isHeavy = (gHeavyBlend >= 0.5F);
-	const bool isSnow = (gTownWeatherKind == TownWeatherKind::Snow);
-	const bool isAsh = (gTownWeatherKind == TownWeatherKind::AshStorm);
-	// Boosted ground particle slots & spawn threshold (+35% additional ground intensity for both AshStorm variants)
-	const int maxSlots = isAsh
-	    ? (isHeavy ? 7 : 4)
-	    : (isSnow ? (isHeavy ? 5 : 3) : (isHeavy ? 2 : 1));
-	const uint32_t spawnThresholdPermille = isAsh
-	    ? (isHeavy ? 702U : 378U)
-	    : (isSnow ? (isHeavy ? 520U : 280U) : (isHeavy ? 260U : 120U));
+	const bool isSnow = (gRenderWeatherKind == TownWeatherKind::Snow);
+	const bool isAsh = (gRenderWeatherKind == TownWeatherKind::AshStorm);
+	// Continuously interpolated ground spawn probability (matches Light & Heavy totals with zero 0.5F snap)
+	const int maxSlots = isAsh ? 7 : (isSnow ? 5 : 2);
+	const float baseSpawnThresholdF = isAsh
+	    ? (216.0F + 486.0F * gHeavyBlend)
+	    : (isSnow ? (168.0F + 352.0F * gHeavyBlend) : (60.0F + 200.0F * gHeavyBlend));
+	const uint32_t spawnThresholdPermille = static_cast<uint32_t>(
+	    std::max(0.0F, baseSpawnThresholdF * gWeatherVisibility));
 
-	// Longer-lingering ground snowflakes (2200 ms active out of 2500 ms cycle)
-	const uint32_t cycleDurationMs = (gTownWeatherKind == TownWeatherKind::Snow)
+	// Longer-lingering ground snowflakes (2200 ms); brisk wind-swept AshStorm skittering (440 ms)
+	const uint32_t cycleDurationMs = isSnow
 	    ? 2500U
-	    : ((gTownWeatherKind == TownWeatherKind::AshStorm) ? 1100U : 520U);
-	const uint32_t animDurationMs = (gTownWeatherKind == TownWeatherKind::Snow)
+	    : (isAsh ? 640U : 520U);
+	const uint32_t animDurationMs = isSnow
 	    ? 2200U
-	    : ((gTownWeatherKind == TownWeatherKind::AshStorm) ? 850U : 260U);
+	    : (isAsh ? 440U : 260U);
 
 	for (int slot = 0; slot < maxSlots; ++slot) {
 		const uint32_t slotSeed = FastHash(tileSeed ^ static_cast<uint32_t>(slot * 0x9e3779b9U));
@@ -1455,6 +1610,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 		if (elapsedInCycle >= animDurationMs)
 			continue;
 
+		const uint32_t progressPermille = (elapsedInCycle * 1000U) / animDurationMs;
 		const uint8_t stage = static_cast<uint8_t>((elapsedInCycle * 5U) / animDurationMs);
 		const uint8_t variant = static_cast<uint8_t>((cycleRoll >> 10) & 3U);
 
@@ -1465,10 +1621,10 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 			targetBufferPosition.x + localX,
 			targetBufferPosition.y + localY
 		};
-		if (gTownWeatherKind == TownWeatherKind::Rain) {
+		if (gRenderWeatherKind == TownWeatherKind::Rain) {
 			DrawSinglePuddleSplash(out, splashCenter, stage, variant);
 		} else {
-			DrawSingleSettlingSnowFlake(out, splashCenter, stage, static_cast<uint8_t>((cycleRoll >> 8) & 0xFFU));
+			DrawSingleSettlingSnowFlake(out, splashCenter, stage, progressPermille, static_cast<uint8_t>((cycleRoll >> 8) & 0xFFU));
 		}
 	}
 
@@ -1546,8 +1702,13 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 
 void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Displacement /*offset*/)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized)
+	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
+	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F) {
+		if (!gBgRainBlockGrid.empty()) {
+			std::fill(gBgRainBlockGrid.begin(), gBgRainBlockGrid.end(), 0U);
+		}
 		return;
+	}
 
 	const int viewW = out.w();
 	const int viewH = out.h();
@@ -1572,10 +1733,9 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 		std::fill(gBgRainBlockGrid.begin(), gBgRainBlockGrid.end(), 0U);
 	}
 
-	const bool isSnowMode = (gTownWeatherKind == TownWeatherKind::Snow);
-	const bool isAshMode = (gTownWeatherKind == TownWeatherKind::AshStorm);
-	const bool isBlizzard = isSnowMode && (gHeavyBlend >= 0.5F);
-	const float slant0 = isBlizzard ? -0.68F : GetLayerBaseSlant(0, gHeavyBlend);
+	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
+	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
+	const float slant0 = GetLayerBaseSlant(0, gHeavyBlend);
 	const size_t activeDropCount = GetActiveWeatherDropCount();
 
 	auto recordBgEntry = [&](int px, int py, uint8_t mode, uint8_t payload) {
@@ -1644,7 +1804,8 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 
 void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement offset)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized)
+	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
+	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F)
 		return;
 
 	const int viewW = out.w();
@@ -1652,14 +1813,15 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 	if (viewW <= 0 || viewH <= 0)
 		return;
 
-	// 1. Non-overlapping drifting precipitation/steam fog banks (Rain ONLY — removed from Snow and AshStorm)
-	if (gTownWeatherKind == TownWeatherKind::Rain) {
+	// 1. Non-overlapping drifting precipitation/steam fog banks (Rain ONLY — removed from Snow, AshStorm, and Clear)
+	if (gRenderWeatherKind == TownWeatherKind::Rain) {
 		const Point camWorld = CalcCameraWorldPixel(startTilePosition, offset);
+		const float rawFogBanks = (static_cast<float>(LightRainFogBankCount)
+		    + static_cast<float>(HeavyRainFogBankCount - LightRainFogBankCount) * gHeavyBlend)
+		    * gWeatherVisibility;
 		const size_t activeFogBanks = std::min<size_t>(
 		    MaxSteamFogBanks,
-		    static_cast<size_t>(
-		        static_cast<float>(LightRainFogBankCount)
-		        + static_cast<float>(HeavyRainFogBankCount - LightRainFogBankCount) * gHeavyBlend + 0.5F));
+		    static_cast<size_t>(std::max(0.0F, rawFogBanks + 0.5F)));
 
 		std::array<DrawnFogRect, 32> drawnFogRects {};
 		size_t drawnFogCount = 0;
@@ -1686,11 +1848,10 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 	}
 
 	// 2. Midground (Layer 1) and Near-Camera DoF Blurred Foreground (Layer 2)
-	const bool isSnowMode = (gTownWeatherKind == TownWeatherKind::Snow);
-	const bool isAshMode = (gTownWeatherKind == TownWeatherKind::AshStorm);
-	const bool isBlizzard = isSnowMode && (gHeavyBlend >= 0.5F);
-	const float slant1 = isBlizzard ? -0.78F : GetLayerBaseSlant(1, gHeavyBlend);
-	const float slant2 = isBlizzard ? -0.92F : GetLayerBaseSlant(2, gHeavyBlend);
+	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
+	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
+	const float slant1 = GetLayerBaseSlant(1, gHeavyBlend);
+	const float slant2 = GetLayerBaseSlant(2, gHeavyBlend);
 	const size_t activeDropCount = GetActiveWeatherDropCount();
 
 	for (size_t idx = 0; idx < activeDropCount; ++idx) {

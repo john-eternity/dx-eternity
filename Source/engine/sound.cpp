@@ -383,6 +383,7 @@ const char *const SpawnMusicTracks[NUM_MUSIC] = {
 	"music\\dlvlf.wav",
 	"music\\dlvle.wav",
 	"music\\sintro.wav",
+	"music\\lobby.mp3",
 };
 /** Maps from track ID to track name. */
 const char *const MusicTracks[NUM_MUSIC] = {
@@ -394,6 +395,7 @@ const char *const MusicTracks[NUM_MUSIC] = {
 	"music\\dlvlf.wav",
 	"music\\dlvle.wav",
 	"music\\dintro.wav",
+	"music\\lobby.mp3",
 };
 
 int CapVolume(int volume)
@@ -635,11 +637,105 @@ void music_stop()
 	sgnMusicTrack = NUM_MUSIC;
 }
 
+bool music_start_lobby()
+{
+	if (!gbSndInited)
+		return false;
+	if (!gbMusicOn) {
+		music_stop();
+		return false;
+	}
+	if (sgnMusicTrack == TMUSIC_LOBBY && music.IsLoaded() && music.IsPlaying()) {
+		music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
+		if (!diablo_is_focused())
+			music_mute();
+		else
+			music_unmute();
+		return true;
+	}
+
+	struct LobbyTrackCandidate {
+		const char *path;
+		bool isMp3;
+	};
+	static constexpr LobbyTrackCandidate kCandidates[] = {
+		{ "music\\lobby.mp3", true },
+		{ "music/lobby.mp3", true },
+		{ "music\\lobby.wav", false },
+		{ "music/lobby.wav", false },
+	};
+
+	const char *foundPath = nullptr;
+	bool foundIsMp3 = true;
+	size_t foundSize = 0;
+	for (const LobbyTrackCandidate &cand : kCandidates) {
+		AssetRef ref = FindAsset(cand.path);
+		if (ref.ok() && ref.size() > 0) {
+			foundPath = cand.path;
+			foundIsMp3 = cand.isMp3;
+			foundSize = ref.size();
+			break;
+		}
+	}
+	if (foundPath == nullptr) {
+		// Gracefully preserve existing menu music if music/lobby.mp3 is missing or 0-byte.
+		return false;
+	}
+
+	const _music_id prevTrack = sgnMusicTrack;
+	music_stop();
+
+	bool loaded = false;
+#ifdef DISABLE_STREAMING_MUSIC
+	const bool stream = false;
+#else
+	const bool stream = true;
+#endif
+	if (stream) {
+		loaded = (music.SetChunkStream(foundPath, foundIsMp3, /*logErrors=*/false) == 0);
+	} else {
+		AssetRef ref = FindAsset(foundPath);
+		AssetHandle handle = ref.ok() ? OpenAsset(std::move(ref)) : AssetHandle {};
+		if (handle.ok()) {
+			auto buf = MakeArraySharedPtr<std::uint8_t>(foundSize);
+			if (handle.read(buf.get(), foundSize)) {
+				loaded = (music.SetChunk(buf, foundSize, foundIsMp3) == 0);
+			}
+		}
+	}
+
+	if (!loaded) {
+		music_stop();
+		if (prevTrack < NUM_MUSIC && prevTrack != TMUSIC_LOBBY) {
+			music_start(prevTrack);
+		}
+		return false;
+	}
+
+	music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
+	if (!diablo_is_focused())
+		music_mute();
+	if (!music.Play(/*numIterations=*/0)) {
+		music_stop();
+		if (prevTrack < NUM_MUSIC && prevTrack != TMUSIC_LOBBY) {
+			music_start(prevTrack);
+		}
+		return false;
+	}
+
+	sgnMusicTrack = TMUSIC_LOBBY;
+	return true;
+}
+
 void music_start(_music_id nTrack)
 {
 	const char *trackPath;
 
 	assert(nTrack < NUM_MUSIC);
+	if (nTrack == TMUSIC_LOBBY) {
+		music_start_lobby();
+		return;
+	}
 	music_stop();
 	if (!gbMusicOn)
 		return;

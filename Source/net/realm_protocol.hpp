@@ -50,6 +50,8 @@ enum RealmChatMessageFlags : uint8_t {
 	CHAT_FLAG_WHISPER = 1U << 0,
 	CHAT_FLAG_SYSTEM = 1U << 1,
 	CHAT_FLAG_TORMENT_CROWN = 1U << 2,
+	CHAT_FLAG_WELCOME = 1U << 3,
+	CHAT_FLAG_ANNOUNCEMENT = 1U << 4,
 };
 
 enum class RealmOpcode : uint16_t {
