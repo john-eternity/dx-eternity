@@ -73,6 +73,7 @@ set(libdevilutionx_SRCS
   DiabloUI/credits_lines.cpp
   DiabloUI/diabloui.cpp
   DiabloUI/dialogs.cpp
+  DiabloUI/eternity_lobby.cpp
   DiabloUI/hero/selhero.cpp
   DiabloUI/mainmenu.cpp
   DiabloUI/multi/selconn.cpp
@@ -146,6 +147,7 @@ set(libdevilutionx_SRCS
   qol/floatingnumbers.cpp
   qol/itemlabels.cpp
   qol/monhealthbar.cpp
+  qol/realm_trade.cpp
   qol/stash.cpp
   qol/xpbar.cpp
 
@@ -243,6 +245,7 @@ endif()
 
 add_devilutionx_library(libdevilutionx OBJECT ${libdevilutionx_SRCS})
 target_include_directories(libdevilutionx PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(libdevilutionx PRIVATE "${PROJECT_SOURCE_DIR}/3rdParty/stb")
 
 # Use file GENERATE instead of configure_file because configure_file
 # does not support generator expressions.
@@ -256,7 +259,7 @@ endif()
 file(GENERATE OUTPUT ${CONFIG_PATH} CONTENT
 "#pragma once
 #define PROJECT_NAME \"DevilutionX: Eternity\"
-#define PROJECT_VERSION \"Beta v0.7z\"
+#define PROJECT_VERSION \"Beta v0.8a\"
 #define PROJECT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}
 #define PROJECT_VERSION_MINOR ${PROJECT_VERSION_MINOR}
 #define PROJECT_VERSION_PATCH ${PROJECT_VERSION_PATCH}

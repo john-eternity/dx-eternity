@@ -64,6 +64,7 @@ public:
 	void ClearSlotCharIds();
 	void CacheSlotHeroPack(uint32_t saveNum, const PlayerPack &pack);
 	bool GetFallbackHeroPack(uint32_t saveNum, uint64_t charId, PlayerPack &outPack);
+	bool GetSlotHeroSummary(uint32_t saveNum, realm::HeroSummaryInfo &outSummary) const;
 	void SetActiveCharId(uint64_t charId) { activeCharId_ = charId; }
 	uint64_t GetActiveCharId() const { return activeCharId_; }
 	uint64_t GetActiveGameId() const { return activeGameId_; }
@@ -126,6 +127,43 @@ public:
 	bool GetLatestPeersState(realm::GameRelayPeersNotifyPayload &outPeers) const;
 	void ClearActiveGameRelayState();
 
+	// Task A12: Server-Authoritative 2-Player Escrow Trade
+	struct TradeAsyncEvent {
+		realm::RealmOpcode opcode = realm::RealmOpcode::OP_PING;
+		realm::TradeRequestResponsePayload requestResp {};
+		realm::TradeUpdateNotifyPayload updateNotify {};
+		realm::TradeFinalizeResponsePayload finalizeResp {};
+		realm::TradeCancelResponsePayload cancelResp {};
+	};
+
+	uint64_t GetPeerCharIdBySlot(uint8_t slot) const;
+	uint64_t GetPeerCharIdByName(const std::string &name, std::string *outExactName = nullptr) const;
+	std::string GetPeerNameByCharId(uint64_t charId) const;
+	uint64_t LookupOwnedItemUid(const Item &item) const;
+
+	bool RequestTrade(
+	    uint64_t targetCharId,
+	    realm::TradeRequestResponsePayload &outResp,
+	    std::string &outError);
+	bool SetTradeOffer(
+	    uint64_t tradeId,
+	    uint32_t offeredGold,
+	    const std::vector<Item> &items,
+	    const std::vector<uint64_t> &itemUids,
+	    bool pollOnly,
+	    realm::TradeUpdateNotifyPayload &outNotify,
+	    std::string &outError);
+	bool ConfirmTrade(
+	    uint64_t tradeId,
+	    uint64_t expectedOfferHash,
+	    realm::TradeFinalizeResponsePayload &outResp,
+	    std::string &outError);
+	bool CancelTrade(
+	    uint64_t tradeId,
+	    realm::TradeCancelResponsePayload &outResp,
+	    std::string &outError);
+	bool PopTradeEvent(TradeAsyncEvent &outEvent);
+
 	bool SendKeepalivePing();
 	void TickKeepalive();
 
@@ -183,6 +221,7 @@ private:
 
 	std::deque<RelayIncomingPacket> relayIncomingQueue_;
 	std::deque<realm::GameRelayPeersNotifyPayload> relayPeersQueue_;
+	std::deque<TradeAsyncEvent> tradeEventQueue_;
 	realm::GameRelayPeersNotifyPayload latestPeersState_ {};
 	bool hasLatestPeersState_ = false;
 

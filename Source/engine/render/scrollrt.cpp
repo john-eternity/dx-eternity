@@ -39,6 +39,7 @@
 #include "qol/floatingnumbers.h"
 #include "qol/itemlabels.h"
 #include "qol/monhealthbar.h"
+#include "qol/realm_trade.h"
 #include "qol/stash.h"
 #include "qol/xpbar.h"
 #include "stores.h"
@@ -1233,6 +1234,8 @@ void DrawView(const Surface &out, Point startPosition)
 		DrawQuestLog(out);
 	} else if (IsStashOpen) {
 		DrawStash(out);
+	} else if (IsRealmTradeOpen) {
+		DrawRealmTrade(out);
 	}
 	DrawLevelUpIcon(out);
 	if (ShowUniqueItemInfoBox) {

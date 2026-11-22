@@ -307,6 +307,14 @@ realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 		return realm::RealmOpcode::OP_SHOP_BUY_RESP;
 	case realm::RealmOpcode::OP_ITEM_REPAIR_REQ:
 		return realm::RealmOpcode::OP_ITEM_REPAIR_RESP;
+	case realm::RealmOpcode::OP_TRADE_REQUEST_REQ:
+		return realm::RealmOpcode::OP_TRADE_REQUEST_RESP;
+	case realm::RealmOpcode::OP_TRADE_SET_OFFER_REQ:
+		return realm::RealmOpcode::OP_TRADE_UPDATE_NOTIFY;
+	case realm::RealmOpcode::OP_TRADE_CONFIRM_REQ:
+		return realm::RealmOpcode::OP_TRADE_FINALIZE_RESP;
+	case realm::RealmOpcode::OP_TRADE_CANCEL_REQ:
+		return realm::RealmOpcode::OP_TRADE_CANCEL_RESP;
 	default:
 		return static_cast<realm::RealmOpcode>(static_cast<uint16_t>(reqOpcode) + 1U);
 	}
@@ -869,6 +877,95 @@ void RealmClient::HandleAsyncNotification(
 		return;
 	}
 
+	if (rxOpcode == realm::RealmOpcode::OP_TRADE_REQUEST_RESP) {
+		if (payload.size() != sizeof(realm::TradeRequestResponsePayload)) {
+			RealmTraceLog("[TRADE_ASYNC] Drop 0x0321 bad size=%zu expected=%zu",
+			    payload.size(), sizeof(realm::TradeRequestResponsePayload));
+			return;
+		}
+		TradeAsyncEvent ev {};
+		ev.opcode = rxOpcode;
+		std::memcpy(&ev.requestResp, payload.data(), sizeof(ev.requestResp));
+		ev.requestResp.partnerName[sizeof(ev.requestResp.partnerName) - 1] = '\0';
+		constexpr size_t MaxQueuedTradeEvents = 64U;
+		if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
+			tradeEventQueue_.pop_front();
+		tradeEventQueue_.push_back(ev);
+		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_REQUEST_RESP status=%u tradeId=%llu partner='%s' (%llu)",
+		    static_cast<unsigned>(ev.requestResp.statusCode),
+		    static_cast<unsigned long long>(ev.requestResp.tradeId),
+		    ev.requestResp.partnerName,
+		    static_cast<unsigned long long>(ev.requestResp.partnerCharId));
+		return;
+	}
+
+	if (rxOpcode == realm::RealmOpcode::OP_TRADE_UPDATE_NOTIFY) {
+		if (payload.size() != sizeof(realm::TradeUpdateNotifyPayload)) {
+			RealmTraceLog("[TRADE_ASYNC] Drop 0x0323 bad size=%zu expected=%zu",
+			    payload.size(), sizeof(realm::TradeUpdateNotifyPayload));
+			return;
+		}
+		TradeAsyncEvent ev {};
+		ev.opcode = rxOpcode;
+		std::memcpy(&ev.updateNotify, payload.data(), sizeof(ev.updateNotify));
+		constexpr size_t MaxQueuedTradeEvents = 64U;
+		if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
+			tradeEventQueue_.pop_front();
+		tradeEventQueue_.push_back(ev);
+		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_UPDATE_NOTIFY tradeId=%llu hash=0x%016llX selfGold=%u partnerGold=%u items=%u/%u confirm=%u/%u",
+		    static_cast<unsigned long long>(ev.updateNotify.tradeId),
+		    static_cast<unsigned long long>(ev.updateNotify.offerHash),
+		    ev.updateNotify.selfGold,
+		    ev.updateNotify.partnerGold,
+		    static_cast<unsigned>(ev.updateNotify.selfItemCount),
+		    static_cast<unsigned>(ev.updateNotify.partnerItemCount),
+		    static_cast<unsigned>(ev.updateNotify.selfConfirmed),
+		    static_cast<unsigned>(ev.updateNotify.partnerConfirmed));
+		return;
+	}
+
+	if (rxOpcode == realm::RealmOpcode::OP_TRADE_FINALIZE_RESP) {
+		if (payload.size() != sizeof(realm::TradeFinalizeResponsePayload)) {
+			RealmTraceLog("[TRADE_ASYNC] Drop 0x0325 bad size=%zu expected=%zu",
+			    payload.size(), sizeof(realm::TradeFinalizeResponsePayload));
+			return;
+		}
+		TradeAsyncEvent ev {};
+		ev.opcode = rxOpcode;
+		std::memcpy(&ev.finalizeResp, payload.data(), sizeof(ev.finalizeResp));
+		constexpr size_t MaxQueuedTradeEvents = 64U;
+		if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
+			tradeEventQueue_.pop_front();
+		tradeEventQueue_.push_back(ev);
+		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_FINALIZE_RESP status=%u wait=%u tradeId=%llu recvGold=%u sentGold=%u recvItems=%u",
+		    static_cast<unsigned>(ev.finalizeResp.statusCode),
+		    static_cast<unsigned>(ev.finalizeResp.waitingForPartner),
+		    static_cast<unsigned long long>(ev.finalizeResp.tradeId),
+		    ev.finalizeResp.goldReceived,
+		    ev.finalizeResp.goldSent,
+		    static_cast<unsigned>(ev.finalizeResp.receivedItemCount));
+		return;
+	}
+
+	if (rxOpcode == realm::RealmOpcode::OP_TRADE_CANCEL_RESP) {
+		if (payload.size() != sizeof(realm::TradeCancelResponsePayload)) {
+			RealmTraceLog("[TRADE_ASYNC] Drop 0x0327 bad size=%zu expected=%zu",
+			    payload.size(), sizeof(realm::TradeCancelResponsePayload));
+			return;
+		}
+		TradeAsyncEvent ev {};
+		ev.opcode = rxOpcode;
+		std::memcpy(&ev.cancelResp, payload.data(), sizeof(ev.cancelResp));
+		constexpr size_t MaxQueuedTradeEvents = 64U;
+		if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
+			tradeEventQueue_.pop_front();
+		tradeEventQueue_.push_back(ev);
+		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_CANCEL_RESP status=%u tradeId=%llu",
+		    static_cast<unsigned>(ev.cancelResp.statusCode),
+		    static_cast<unsigned long long>(ev.cancelResp.tradeId));
+		return;
+	}
+
 	RealmTraceLog("[ASYNC_NOTIFY] Absorbed async opcode=0x%04X (len=%zu)",
 	    static_cast<unsigned>(rxOpcode), payload.size());
 }
@@ -984,11 +1081,328 @@ void RealmClient::ClearActiveGameRelayState()
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	relayIncomingQueue_.clear();
 	relayPeersQueue_.clear();
+	tradeEventQueue_.clear();
 	latestPeersState_ = {};
 	hasLatestPeersState_ = false;
 	activeGameId_ = 0;
 	activeGameSeed_ = 0;
 	activePlayerSlot_ = 0;
+}
+
+uint64_t RealmClient::GetPeerCharIdBySlot(uint8_t slot) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!hasLatestPeersState_ || slot >= realm::MaxPlayersPerGame)
+		return 0;
+	if ((latestPeersState_.activeSlotMask & static_cast<uint8_t>(1U << slot)) == 0)
+		return 0;
+	return latestPeersState_.slotCharIds[slot];
+}
+
+uint64_t RealmClient::GetPeerCharIdByName(const std::string &name, std::string *outExactName) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!hasLatestPeersState_ || name.empty())
+		return 0;
+
+	auto toLowerAscii = [](const std::string &s) {
+		std::string out = s;
+		for (char &ch : out) {
+			if (ch >= 'A' && ch <= 'Z')
+				ch = static_cast<char>(ch - 'A' + 'a');
+		}
+		return out;
+	};
+
+	const std::string queryLower = toLowerAscii(name);
+	uint64_t substringMatchId = 0;
+	std::string substringMatchName;
+
+	for (size_t slot = 0; slot < realm::MaxPlayersPerGame; ++slot) {
+		if ((latestPeersState_.activeSlotMask & static_cast<uint8_t>(1U << slot)) == 0)
+			continue;
+		const uint64_t charId = latestPeersState_.slotCharIds[slot];
+		if (charId == 0 || charId == activeCharId_)
+			continue;
+		char slotNameBuf[33] {};
+		std::memcpy(slotNameBuf, latestPeersState_.slotNames[slot], 32);
+		slotNameBuf[32] = '\0';
+		const std::string slotName(slotNameBuf);
+		if (slotName.empty())
+			continue;
+		const std::string slotLower = toLowerAscii(slotName);
+		if (slotLower == queryLower) {
+			if (outExactName != nullptr)
+				*outExactName = slotName;
+			return charId;
+		}
+		if (substringMatchId == 0 && slotLower.find(queryLower) != std::string::npos) {
+			substringMatchId = charId;
+			substringMatchName = slotName;
+		}
+	}
+
+	if (substringMatchId != 0 && outExactName != nullptr)
+		*outExactName = substringMatchName;
+	return substringMatchId;
+}
+
+std::string RealmClient::GetPeerNameByCharId(uint64_t charId) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!hasLatestPeersState_ || charId == 0)
+		return {};
+	for (size_t slot = 0; slot < realm::MaxPlayersPerGame; ++slot) {
+		if ((latestPeersState_.activeSlotMask & static_cast<uint8_t>(1U << slot)) == 0)
+			continue;
+		if (latestPeersState_.slotCharIds[slot] == charId) {
+			char slotNameBuf[33] {};
+			std::memcpy(slotNameBuf, latestPeersState_.slotNames[slot], 32);
+			slotNameBuf[32] = '\0';
+			return std::string(slotNameBuf);
+		}
+	}
+	return {};
+}
+
+uint64_t RealmClient::LookupOwnedItemUid(const Item &item) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (item.isEmpty())
+		return 0;
+	ItemPack pk {};
+	PackItem(pk, item, true);
+	realm::PkItemStruct wireItem {};
+	CopyItemPackToRealm(pk, wireItem);
+	return LookupGroundItemUid(wireItem.iSeed, wireItem.idx, wireItem.iCreateInfo);
+}
+
+bool RealmClient::PopTradeEvent(TradeAsyncEvent &outEvent)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (tradeEventQueue_.empty())
+		return false;
+	outEvent = tradeEventQueue_.front();
+	tradeEventQueue_.pop_front();
+	return true;
+}
+
+bool RealmClient::RequestTrade(
+    uint64_t targetCharId,
+    realm::TradeRequestResponsePayload &outResp,
+    std::string &outError)
+{
+	std::memset(&outResp, 0, sizeof(outResp));
+	outError.clear();
+	if (!gbIsClosedRealm) {
+		outError = "Closed Realm is not active.";
+		return false;
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!EnsureAuthenticatedSession(outError))
+		return false;
+	if (activeGameId_ == 0 || targetCharId == 0 || targetCharId == activeCharId_) {
+		outError = "Invalid trade target.";
+		return false;
+	}
+
+	realm::TradeRequestPayload req {};
+	req.gameId = activeGameId_;
+	req.targetCharId = targetCharId;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_TRADE_REQUEST_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		RealmTraceLog("[TRADE] RequestTrade failed target=%llu err='%s'",
+		    static_cast<unsigned long long>(targetCharId), outError.c_str());
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_TRADE_REQUEST_RESP
+	    || payload.size() != sizeof(realm::TradeRequestResponsePayload)) {
+		outError = "Unexpected trade request response.";
+		return false;
+	}
+
+	std::memcpy(&outResp, payload.data(), sizeof(outResp));
+	outResp.partnerName[sizeof(outResp.partnerName) - 1] = '\0';
+	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
+		RealmTraceLog("[TRADE] RequestTrade rejected status=%u (%s)",
+		    static_cast<unsigned>(outResp.statusCode), outError.c_str());
+		return false;
+	}
+	RealmTraceLog("[TRADE] RequestTrade OK tradeId=%llu partner='%s' (%llu)",
+	    static_cast<unsigned long long>(outResp.tradeId),
+	    outResp.partnerName,
+	    static_cast<unsigned long long>(outResp.partnerCharId));
+	return true;
+}
+
+bool RealmClient::SetTradeOffer(
+    uint64_t tradeId,
+    uint32_t offeredGold,
+    const std::vector<Item> &items,
+    const std::vector<uint64_t> &itemUids,
+    bool pollOnly,
+    realm::TradeUpdateNotifyPayload &outNotify,
+    std::string &outError)
+{
+	std::memset(&outNotify, 0, sizeof(outNotify));
+	outError.clear();
+	if (!gbIsClosedRealm) {
+		outError = "Closed Realm is not active.";
+		return false;
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!EnsureAuthenticatedSession(outError))
+		return false;
+	if (activeGameId_ == 0 || tradeId == 0) {
+		outError = "No active trade session.";
+		return false;
+	}
+	if (items.size() > realm::MaxTradeOfferItems) {
+		outError = "Maximum 8 items per trade offer.";
+		return false;
+	}
+
+	realm::TradeSetOfferRequestPayload req {};
+	req.gameId = activeGameId_;
+	req.tradeId = tradeId;
+	req.offeredGold = offeredGold;
+	req.itemCount = static_cast<uint8_t>(items.size());
+	req.pollOnly = pollOnly ? 1U : 0U;
+	req.reserved = 0;
+
+	for (size_t i = 0; i < items.size(); ++i) {
+		ItemPack pk {};
+		PackItem(pk, items[i], true);
+		CopyItemPackToRealm(pk, req.offeredItems[i]);
+		if (i < itemUids.size() && itemUids[i] != 0) {
+			req.offeredItemUids[i] = itemUids[i];
+		} else {
+			req.offeredItemUids[i] = LookupGroundItemUid(req.offeredItems[i].iSeed, req.offeredItems[i].idx, req.offeredItems[i].iCreateInfo);
+		}
+	}
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_TRADE_SET_OFFER_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		RealmTraceLog("[TRADE] SetTradeOffer failed tradeId=%llu err='%s'",
+		    static_cast<unsigned long long>(tradeId), outError.c_str());
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_TRADE_UPDATE_NOTIFY
+	    || payload.size() != sizeof(realm::TradeUpdateNotifyPayload)) {
+		outError = "Unexpected trade update response.";
+		return false;
+	}
+
+	std::memcpy(&outNotify, payload.data(), sizeof(outNotify));
+	if (static_cast<realm::RealmStatus>(outNotify.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outNotify.statusCode));
+		RealmTraceLog("[TRADE] SetTradeOffer rejected status=%u (%s)",
+		    static_cast<unsigned>(outNotify.statusCode), outError.c_str());
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::ConfirmTrade(
+    uint64_t tradeId,
+    uint64_t expectedOfferHash,
+    realm::TradeFinalizeResponsePayload &outResp,
+    std::string &outError)
+{
+	std::memset(&outResp, 0, sizeof(outResp));
+	outError.clear();
+	if (!gbIsClosedRealm) {
+		outError = "Closed Realm is not active.";
+		return false;
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!EnsureAuthenticatedSession(outError))
+		return false;
+	if (activeGameId_ == 0 || tradeId == 0) {
+		outError = "No active trade session.";
+		return false;
+	}
+
+	// Drain any already-queued async notifications (e.g. partner's earlier 0x0323/0x0325)
+	// before sending OP_TRADE_CONFIRM_REQ so SendAndReceive reads OUR confirm response.
+	PollAsyncPackets();
+
+	realm::TradeConfirmRequestPayload req {};
+	req.gameId = activeGameId_;
+	req.tradeId = tradeId;
+	req.expectedOfferHash = expectedOfferHash;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_TRADE_CONFIRM_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		RealmTraceLog("[TRADE] ConfirmTrade failed tradeId=%llu err='%s'",
+		    static_cast<unsigned long long>(tradeId), outError.c_str());
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_TRADE_FINALIZE_RESP
+	    || payload.size() != sizeof(realm::TradeFinalizeResponsePayload)) {
+		outError = "Unexpected trade confirm response.";
+		return false;
+	}
+
+	std::memcpy(&outResp, payload.data(), sizeof(outResp));
+	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
+		RealmTraceLog("[TRADE] ConfirmTrade rejected status=%u (%s)",
+		    static_cast<unsigned>(outResp.statusCode), outError.c_str());
+		return false;
+	}
+	RealmTraceLog("[TRADE] ConfirmTrade OK tradeId=%llu wait=%u recvGold=%u sentGold=%u recvItems=%u",
+	    static_cast<unsigned long long>(outResp.tradeId),
+	    static_cast<unsigned>(outResp.waitingForPartner),
+	    outResp.goldReceived,
+	    outResp.goldSent,
+	    static_cast<unsigned>(outResp.receivedItemCount));
+	return true;
+}
+
+bool RealmClient::CancelTrade(
+    uint64_t tradeId,
+    realm::TradeCancelResponsePayload &outResp,
+    std::string &outError)
+{
+	std::memset(&outResp, 0, sizeof(outResp));
+	outError.clear();
+	if (!gbIsClosedRealm) {
+		outError = "Closed Realm is not active.";
+		return false;
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!connected_ || !authenticated_ || activeGameId_ == 0)
+		return false;
+
+	realm::TradeCancelRequestPayload req {};
+	req.gameId = activeGameId_;
+	req.tradeId = tradeId;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_TRADE_CANCEL_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		RealmTraceLog("[TRADE] CancelTrade failed tradeId=%llu err='%s'",
+		    static_cast<unsigned long long>(tradeId), outError.c_str());
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_TRADE_CANCEL_RESP
+	    || payload.size() != sizeof(realm::TradeCancelResponsePayload)) {
+		outError = "Unexpected trade cancel response.";
+		return false;
+	}
+
+	std::memcpy(&outResp, payload.data(), sizeof(outResp));
+	return static_cast<realm::RealmStatus>(outResp.statusCode) == realm::RealmStatus::OK;
 }
 
 bool RealmClient::SendAndReceive(
@@ -2427,6 +2841,30 @@ bool RealmClient::GetFallbackHeroPack(uint32_t saveNum, uint64_t charId, PlayerP
 		return true;
 	}
 	return false;
+}
+
+bool RealmClient::GetSlotHeroSummary(uint32_t saveNum, realm::HeroSummaryInfo &outSummary) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	bool found = false;
+	outSummary = realm::HeroSummaryInfo {};
+	if (saveNum < slotHeroSummaries_.size() && slotHeroSummaries_[saveNum].charId != 0) {
+		outSummary = slotHeroSummaries_[saveNum];
+		found = true;
+	}
+	if (saveNum < slotHasCachedPack_.size() && slotHasCachedPack_[saveNum]) {
+		const PlayerPack &pack = slotHeroPacks_[saveNum];
+		if (!found) {
+			outSummary.charId = slotCharIds_[saveNum];
+			outSummary.heroClass = static_cast<uint8_t>(pack.pClass);
+		}
+		if (pack.pName[0] != '\0')
+			std::snprintf(outSummary.name, sizeof(outSummary.name), "%s", pack.pName);
+		if (pack.pLevel > 0)
+			outSummary.level = static_cast<uint8_t>(std::clamp<int>(pack.pLevel, 1, 50));
+		found = true;
+	}
+	return found;
 }
 
 void RealmClient::WriteLocalCharacterBackup(const PlayerPack &pack)

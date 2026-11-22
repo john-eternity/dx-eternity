@@ -14,6 +14,7 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/clx_sprite.hpp"
 #include "engine/load_cel.hpp"
+#include "engine/palette.h"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/text_render.hpp"
 #include "engine/size.hpp"
@@ -25,6 +26,7 @@
 #include "options.h"
 #include "panels/ui_panels.hpp"
 #include "plrmsg.h"
+#include "qol/realm_trade.h"
 #include "qol/stash.h"
 #include "stores.h"
 #include "towners.h"
@@ -1145,6 +1147,8 @@ void DrawInv(const Surface &out)
 			const Point position = GetPanelPosition(UiPanels::Inventory, InvRect[j + SLOTXY_INV_FIRST].position) + Displacement { 0, InventorySlotSizeInPixels.height };
 			if (pcursinvitem == ii + INVITEM_INV_FIRST) {
 				ClxDrawOutline(out, GetOutlineColor(myPlayer.InvList[ii], true), position, sprite);
+			} else if (IsRealmTradeOpen && &myPlayer == MyPlayer && IsInventoryItemOfferedInRealmTrade(ii)) {
+				ClxDrawOutline(out, PAL16_YELLOW + 2, position, sprite);
 			}
 
 			DrawItem(myPlayer.InvList[ii], out, position, sprite);
@@ -1525,6 +1529,8 @@ void CheckInvItem(bool isShiftHeld, bool isCtrlHeld)
 		return;
 	if (!MyPlayer->HoldItem.isEmpty()) {
 		CheckInvPaste(*MyPlayer, MousePosition);
+	} else if (IsRealmTradeOpen) {
+		ToggleInventoryItemInRealmTrade(pcursinvitem);
 	} else if (IsStashOpen && isCtrlHeld) {
 		TransferItemToStash(*MyPlayer, pcursinvitem);
 	} else {

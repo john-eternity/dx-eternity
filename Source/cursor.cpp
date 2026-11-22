@@ -25,6 +25,7 @@
 #include "missiles.h"
 #include "options.h"
 #include "qol/itemlabels.h"
+#include "qol/realm_trade.h"
 #include "qol/stash.h"
 #include "towners.h"
 #include "track.h"
@@ -533,6 +534,9 @@ void CheckCursMove()
 	}
 	if (IsStashOpen && GetLeftPanel().contains(MousePosition)) {
 		pcursstashitem = CheckStashHLight(MousePosition);
+	}
+	if (IsRealmTradeOpen && GetLeftPanel().contains(MousePosition)) {
+		CheckRealmTradeHLight(MousePosition);
 	}
 	if (sbookflag && GetRightPanel().contains(MousePosition)) {
 		return;

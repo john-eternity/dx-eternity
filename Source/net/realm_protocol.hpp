@@ -33,6 +33,8 @@ constexpr size_t MaxPlayersPerGame = 4U;
 constexpr size_t MaxCharNameLen = 32U;
 constexpr uint16_t MaxRelayPayloadBytes = 2048U;
 constexpr uint8_t RelayBroadcastTargetMask = 0x0FU;
+constexpr size_t MaxTradeOfferItems = 8U;
+constexpr uint64_t kClosedRealmTradeModifyCooldownMs = 1500ULL;
 constexpr size_t MaxListedGames = 32U;
 constexpr size_t MaxDropsPerKill = 4U;
 constexpr size_t MaxFloorMonsters = 256U;
@@ -102,6 +104,14 @@ enum class RealmOpcode : uint16_t {
 	OP_SHOP_BUY_RESP = 0x0319,
 	OP_ITEM_REPAIR_REQ = 0x031A,
 	OP_ITEM_REPAIR_RESP = 0x031B,
+	OP_TRADE_REQUEST_REQ = 0x0320,
+	OP_TRADE_REQUEST_RESP = 0x0321,
+	OP_TRADE_SET_OFFER_REQ = 0x0322,
+	OP_TRADE_UPDATE_NOTIFY = 0x0323,
+	OP_TRADE_CONFIRM_REQ = 0x0324,
+	OP_TRADE_FINALIZE_RESP = 0x0325,
+	OP_TRADE_CANCEL_REQ = 0x0326,
+	OP_TRADE_CANCEL_RESP = 0x0327,
 	OP_GAME_RELAY_SEND_REQ = 0x0328,
 	OP_GAME_RELAY_PACKET_NOTIFY = 0x0329,
 	OP_GAME_RELAY_PEERS_NOTIFY = 0x032A,
@@ -154,6 +164,11 @@ enum class RealmStatus : uint16_t {
 	ERR_WARDEN_SPEEDHACK_DETECTED = 30,
 	ERR_SHOP_INSUFFICIENT_GOLD = 33,
 	ERR_SHOP_ITEM_INVALID = 34,
+	ERR_TRADE_INVALID_TARGET = 35,
+	ERR_TRADE_BUSY_OR_NONE = 36,
+	ERR_TRADE_ITEM_UNOWNED = 37,
+	ERR_TRADE_OFFER_CHANGED = 38,
+	ERR_TRADE_COOLDOWN_ACTIVE = 39,
 	ERR_RELAY_INVALID_SESSION = 40,
 	ERR_RELAY_PAYLOAD_TOO_LARGE = 41,
 };
@@ -742,6 +757,96 @@ static_assert(offsetof(GameRelayPeersNotifyPayload, hostSlot) == 11, "hostSlot o
 static_assert(offsetof(GameRelayPeersNotifyPayload, slotNames) == 12, "slotNames offset 12");
 static_assert(offsetof(GameRelayPeersNotifyPayload, slotCharIds) == 140, "slotCharIds offset 140");
 
+struct TradeRequestPayload {
+	uint64_t gameId;       // offset 0
+	uint64_t targetCharId; // offset 8 (from GameRelayPeersNotifyPayload::slotCharIds[peerSlot])
+};
+static_assert(sizeof(TradeRequestPayload) == 16, "TradeRequestPayload must be 16 bytes");
+static_assert(offsetof(TradeRequestPayload, targetCharId) == 8, "targetCharId offset 8");
+
+struct TradeRequestResponsePayload {
+	uint16_t statusCode;    // offset 0
+	uint16_t reserved;      // offset 2
+	uint64_t tradeId;       // offset 4
+	uint64_t partnerCharId; // offset 12
+	char partnerName[32];   // offset 20
+};
+static_assert(sizeof(TradeRequestResponsePayload) == 52, "TradeRequestResponsePayload must be 52 bytes");
+static_assert(offsetof(TradeRequestResponsePayload, tradeId) == 4, "tradeId offset 4");
+static_assert(offsetof(TradeRequestResponsePayload, partnerName) == 20, "partnerName offset 20");
+
+struct TradeSetOfferRequestPayload {
+	uint64_t gameId;                              // offset 0
+	uint64_t tradeId;                             // offset 8
+	uint32_t offeredGold;                         // offset 16
+	uint8_t itemCount;                            // offset 20 (0 .. 8)
+	uint8_t pollOnly;                             // offset 21 (1 = query current state without modifying; 0 = set/update offer)
+	uint16_t reserved;                            // offset 22
+	uint64_t offeredItemUids[MaxTradeOfferItems]; // offset 24 (64B; 0 if server resolves by canonical PkItemStruct match)
+	PkItemStruct offeredItems[MaxTradeOfferItems]; // offset 88 (152B; canonical AllItemsList wire indices)
+};
+static_assert(sizeof(TradeSetOfferRequestPayload) == 240, "TradeSetOfferRequestPayload must be 240 bytes");
+static_assert(offsetof(TradeSetOfferRequestPayload, offeredGold) == 16, "offeredGold offset 16");
+static_assert(offsetof(TradeSetOfferRequestPayload, offeredItemUids) == 24, "offeredItemUids offset 24");
+static_assert(offsetof(TradeSetOfferRequestPayload, offeredItems) == 88, "offeredItems offset 88");
+
+struct TradeUpdateNotifyPayload {
+	uint16_t statusCode;                           // offset 0
+	uint8_t selfConfirmed;                         // offset 2 (1 if caller confirmed current offerHash; reset to 0 on any offer change)
+	uint8_t partnerConfirmed;                      // offset 3 (1 if partner confirmed current offerHash; reset to 0 on any offer change)
+	uint64_t tradeId;                              // offset 4
+	uint64_t offerHash;                            // offset 12 (deterministic 64-bit BLAKE2b digest over both sides' locked offers)
+	uint32_t selfGold;                             // offset 20
+	uint32_t partnerGold;                          // offset 24
+	uint8_t selfItemCount;                         // offset 28 (0 .. 8)
+	uint8_t partnerItemCount;                      // offset 29 (0 .. 8)
+	uint16_t reserved;                             // offset 30
+	PkItemStruct selfItems[MaxTradeOfferItems];    // offset 32 (152B)
+	PkItemStruct partnerItems[MaxTradeOfferItems]; // offset 184 (152B)
+};
+static_assert(sizeof(TradeUpdateNotifyPayload) == 336, "TradeUpdateNotifyPayload must be 336 bytes");
+static_assert(offsetof(TradeUpdateNotifyPayload, offerHash) == 12, "offerHash offset 12");
+static_assert(offsetof(TradeUpdateNotifyPayload, selfItems) == 32, "selfItems offset 32");
+static_assert(offsetof(TradeUpdateNotifyPayload, partnerItems) == 184, "partnerItems offset 184");
+
+struct TradeConfirmRequestPayload {
+	uint64_t gameId;            // offset 0
+	uint64_t tradeId;           // offset 8
+	uint64_t expectedOfferHash; // offset 16 (must equal latest TradeUpdateNotifyPayload::offerHash)
+};
+static_assert(sizeof(TradeConfirmRequestPayload) == 24, "TradeConfirmRequestPayload must be 24 bytes");
+static_assert(offsetof(TradeConfirmRequestPayload, expectedOfferHash) == 16, "expectedOfferHash offset 16");
+
+struct TradeFinalizeResponsePayload {
+	uint16_t statusCode;                            // offset 0
+	uint8_t waitingForPartner;                      // offset 2 (1 = self confirmed, waiting for partner; 0 = finalized or failed)
+	uint8_t reserved;                               // offset 3
+	uint64_t tradeId;                               // offset 4
+	uint64_t offerHash;                             // offset 12
+	uint32_t goldReceived;                          // offset 20
+	uint32_t goldSent;                              // offset 24
+	int32_t remainingGold;                          // offset 28
+	uint8_t receivedItemCount;                      // offset 32 (0 .. 8)
+	uint8_t sentItemCount;                          // offset 33 (0 .. 8)
+	uint16_t reserved2;                             // offset 34
+	PkItemStruct receivedItems[MaxTradeOfferItems]; // offset 36 (152B)
+};
+static_assert(sizeof(TradeFinalizeResponsePayload) == 188, "TradeFinalizeResponsePayload must be 188 bytes");
+static_assert(offsetof(TradeFinalizeResponsePayload, receivedItems) == 36, "receivedItems offset 36");
+
+struct TradeCancelRequestPayload {
+	uint64_t gameId;  // offset 0
+	uint64_t tradeId; // offset 8 (0 = cancel any active trade in gameId involving caller)
+};
+static_assert(sizeof(TradeCancelRequestPayload) == 16, "TradeCancelRequestPayload must be 16 bytes");
+
+struct TradeCancelResponsePayload {
+	uint16_t statusCode; // offset 0
+	uint16_t reserved;   // offset 2
+	uint64_t tradeId;    // offset 4
+};
+static_assert(sizeof(TradeCancelResponsePayload) == 12, "TradeCancelResponsePayload must be 12 bytes");
+
 #pragma pack(pop)
 
 inline const char *StatusToString(RealmStatus status) noexcept
@@ -817,6 +922,16 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Relay game session is no longer valid";
 	case RealmStatus::ERR_RELAY_PAYLOAD_TOO_LARGE:
 		return "Relay packet payload exceeds maximum size";
+	case RealmStatus::ERR_TRADE_INVALID_TARGET:
+		return "Invalid trade target (player must be in town in this game)";
+	case RealmStatus::ERR_TRADE_BUSY_OR_NONE:
+		return "Trade partner is busy or trade session is no longer active";
+	case RealmStatus::ERR_TRADE_ITEM_UNOWNED:
+		return "Offered item could not be verified by Server-Vault";
+	case RealmStatus::ERR_TRADE_OFFER_CHANGED:
+		return "Trade offer changed — please review before confirming";
+	case RealmStatus::ERR_TRADE_COOLDOWN_ACTIVE:
+		return "Offer recently changed — please wait before confirming";
 	default:
 		return "Unknown realm error";
 	}

@@ -73,6 +73,7 @@
 #include "qol/floatingnumbers.h"
 #include "qol/itemlabels.h"
 #include "qol/monhealthbar.h"
+#include "qol/realm_trade.h"
 #include "qol/stash.h"
 #include "qol/xpbar.h"
 #include "restrict.h"
@@ -119,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.7z";
+char gszProductName[64] = "DX-Eternity Beta v0.8a";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -144,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.7z";
+char gszVersionNumber[64] = "Beta v0.8a";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -183,6 +184,7 @@ void StartGame(interface_mode uMsg)
 
 void FreeGame()
 {
+	CloseRealmTrade(true);
 	FreeMonsterHealthBar();
 	FreeXPBar();
 	FreeControlPan();
@@ -238,6 +240,10 @@ void LeftMouseCmd(bool bShift)
 	assert(!GetMainPanel().contains(MousePosition));
 
 	if (leveltype == DTYPE_TOWN) {
+		if (gbIsClosedRealm && bShift && pcursplr != -1 && static_cast<size_t>(pcursplr) != MyPlayerId) {
+			TryInitiateRealmTradeBySlot(static_cast<uint8_t>(pcursplr));
+			return;
+		}
 		CloseGoldWithdraw();
 		CloseStash();
 		if (pcursitem != -1 && pcurs == CURSOR_HAND)
@@ -372,9 +378,13 @@ void LeftMouseDown(uint16_t modState)
 				if (!IsWithdrawGoldOpen)
 					CheckStashItem(MousePosition, isShiftHeld, isCtrlHeld);
 				CheckStashButtonPress(MousePosition);
+			} else if (IsRealmTradeOpen && GetLeftPanel().contains(MousePosition)) {
+				CheckRealmTradeClick(MousePosition);
 			} else if (sbookflag && GetRightPanel().contains(MousePosition)) {
+				CommitRealmTradeGoldInputIfActive();
 				CheckSBook();
 			} else if (!MyPlayer->HoldItem.isEmpty()) {
+				CommitRealmTradeGoldInputIfActive();
 				if (!TryOpenDungeonWithMouse()) {
 					Point currentPosition = MyPlayer->position.tile;
 					std::optional<Point> itemTile = FindAdjacentPositionForItem(currentPosition, GetDirection(currentPosition, cursPosition));
@@ -384,6 +394,7 @@ void LeftMouseDown(uint16_t modState)
 					}
 				}
 			} else {
+				CommitRealmTradeGoldInputIfActive();
 				CheckLvlBtn();
 				if (!lvlbtndown)
 					LeftMouseCmd(isShiftHeld);
@@ -474,6 +485,7 @@ void ClosePanels()
 	}
 	CloseInventory();
 	CloseCharPanel();
+	CloseRealmTrade(true);
 	sbookflag = false;
 	QuestLogIsOpen = false;
 }
@@ -523,6 +535,10 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 	}
 	if (IsWithdrawGoldOpen) {
 		WithdrawGoldKeyPress(vkey);
+		return;
+	}
+	if (IsRealmTradeGoldInputActive()) {
+		HandleRealmTradeKeyPress(vkey);
 		return;
 	}
 
@@ -718,6 +734,10 @@ bool HandleTextInput(string_view text)
 	}
 	if (IsWithdrawGoldOpen) {
 		GoldWithdrawNewText(text);
+		return true;
+	}
+	if (IsRealmTradeGoldInputActive()) {
+		HandleRealmTradeTextInput(text);
 		return true;
 	}
 	return false;
@@ -1168,8 +1188,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.7z") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.7z") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.8a") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.8a") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1260,7 +1280,7 @@ void DiabloInit()
 
 void DiabloSplash()
 {
-	if (!gbShowIntro)
+	if (!gbShowIntro || (*sgOptions.Gameplay.skipToRealm && *sgOptions.Gameplay.showRealmMenu))
 		return;
 
 	if (*sgOptions.StartUp.splash == StartUpSplash::LogoAndTitleDialog)
@@ -1493,8 +1513,10 @@ void GameLogic()
 	OnWeatherGameTick();
 	RedrawViewport();
 	pfile_update(false);
-	if (gbIsClosedRealm)
+	if (gbIsClosedRealm) {
 		GetRealmClient().TickKeepalive();
+		TickRealmTrade();
+	}
 
 	plrctrls_after_game_logic();
 }
@@ -2742,6 +2764,11 @@ bool PressEscKey()
 	if (IsWithdrawGoldOpen) {
 		WithdrawGoldKeyPress(SDLK_ESCAPE);
 		rv = true;
+	}
+
+	if (IsRealmTradeGoldInputActive()) {
+		HandleRealmTradeKeyPress(SDLK_ESCAPE);
+		return true;
 	}
 
 	if (spselflag) {

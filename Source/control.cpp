@@ -43,6 +43,8 @@
 #include "panels/spell_icons.hpp"
 #include "panels/spell_list.hpp"
 #include "playerdat.hpp"
+#include "plrmsg.h"
+#include "qol/realm_trade.h"
 #include "qol/stash.h"
 #include "qol/xpbar.h"
 #include "stores.h"
@@ -99,7 +101,7 @@ const Rectangle &GetRightPanel()
 }
 bool IsLeftPanelOpen()
 {
-	return chrflag || QuestLogIsOpen || IsStashOpen;
+	return chrflag || QuestLogIsOpen || IsStashOpen || IsRealmTradeOpen;
 }
 bool IsRightPanelOpen()
 {
@@ -595,11 +597,19 @@ std::string TextCmdLevelSeed(const string_view parameter)
 	    "Storybook: ", glSeedTbl[16]);
 }
 
+std::string TextCmdTrade(const string_view parameter)
+{
+	std::string feedback;
+	TryInitiateRealmTradeByName(parameter, feedback);
+	return feedback;
+}
+
 std::vector<TextCmdItem> TextCmdList = {
 	{ N_("/help"), N_("Prints help overview or help for a specific command."), N_("[command]"), &TextCmdHelp },
 	{ N_("/arena"), N_("Enter a PvP Arena."), N_("<arena-number>"), &TextCmdArena },
 	{ N_("/arenapot"), N_("Gives Arena Potions."), N_("<number>"), &TextCmdArenaPot },
 	{ N_("/inspect"), N_("Inspects stats and equipment of another player."), N_("<player name>"), &TextCmdInspect },
+	{ N_("/trade"), N_("Opens a Closed Realm Escrow Trade with another player in town."), N_("[player name]"), &TextCmdTrade },
 	{ N_("/seedinfo"), N_("Show seed infos for current level."), "", &TextCmdLevelSeed },
 };
 
@@ -1276,8 +1286,8 @@ void DrawInfoBox(const Surface &out)
 			}
 		}
 		if (pcursplr != -1) {
-			InfoColor = UiFlags::ColorWhitegold;
 			auto &target = Players[pcursplr];
+			InfoColor = GetPlayerClassNameColor(target._pClass);
 			InfoString = string_view(target._pName);
 			AddPanelString(fmt::format(fmt::runtime(_("{:s}, Level: {:d}")), _(PlayersData[static_cast<std::size_t>(target._pClass)].className), target._pLevel));
 			AddPanelString(fmt::format(fmt::runtime(_("Hit Points {:d} of {:d}")), target._pHitPoints >> 6, target._pMaxHP >> 6));
@@ -1518,7 +1528,8 @@ void DrawTalkPan(const Surface &out)
 			RenderClxSprite(out, (*TalkButton)[TalkButtonsDown[talkBtn] ? 1 : 0], talkPanPosition + Displacement { 4, -15 });
 		}
 		if (player.plractive) {
-			DrawString(out, player._pName, { { x, y + 60 + talkBtn * 18 }, { 204, 0 } }, color);
+			const UiFlags nameStyle = (color == UiFlags::ColorRed) ? color : GetPlayerClassNameColor(player._pClass);
+			DrawString(out, player._pName, { { x, y + 60 + talkBtn * 18 }, { 204, 0 } }, nameStyle);
 		}
 
 		talkBtn++;

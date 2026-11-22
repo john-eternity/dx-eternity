@@ -1,0 +1,28 @@
+Implement a native widescreen Battle Lobby UI in this DevilutionX (C++20 / SDL2) codebase using the attached `eternity_lobby_sdl_spec.html` as the exact visual, layout, and behavioral specification.
+
+### Scope (Phase 1 — Offline UI Shell Only)
+- Build the complete interactive lobby UI using mock data matching `eternity_lobby_sdl_spec.html`.
+- Do NOT wire up closed-realm networking, sockets, or `dvlnet` packets in this pass. Leave clean stub callbacks (`OnCreateGame`, `OnJoinGame`, `OnSendChat`, `OnQuitLobby`) for Phase 2.
+- Add a temporary `Eternity Lobby` button to the Main Menu that launches directly into this lobby screen for immediate testing. Clicking `Quit` inside the lobby must return cleanly to the Main Menu.
+
+### Rendering, Fonts & Scaling Constraints
+- Do NOT constrain this screen to DevilutionX's legacy 640×480 `GetUIRectangle()` or `.clx` art pipeline. Render directly to the full `SDL_Renderer` viewport so it fills 16:9 displays natively.
+- Use SDL2 primitives (`SDL_RenderFillRect`, `SDL_RenderDrawRect`, `SDL_RenderDrawLine`, `SDL_RenderSetClipRect`) for all backgrounds, 1–2px borders, 2-tone bevels, and panels. No external image assets.
+- Vendor `stb_truetype.h` into `3rdParty/` (single-header, zero external library or DLL dependencies) and build a lightweight glyph-atlas text renderer on top of `SDL_Renderer` that loads `assets/fonts/lobby.ttf`. Rebuild or cache glyph atlases per scaled pixel size so text stays sharp across viewport resizes.
+- Port every color constant from `:root` in the HTML file into a dedicated palette struct/namespace.
+- Port the responsive `clamp()` geometry into a layout solver (`ComputeLobbyLayout(int viewportW, int viewportH)`) that outputs exact `SDL_Rect`s for every region (left rail, channel tab bar, 2×2 chat/roster/input/actions grid, and slide-in drawer).
+- Layout must be strictly overflow-free at `1280×720`, `1920×1080`, `2560×1440`, and `3840×2160`.
+
+### Architecture & Behavior
+- Create a self-contained lobby module (e.g., `Source/DiabloUI/eternity_lobby.hpp` and `.cpp`) mirroring the `LobbyState` data model and discrete `render*()` passes in `eternity_lobby_sdl_spec.html`.
+- **Channel Tabs:** Docked on top of the chat panel, unread indicators on inactive tabs, `+` tab opens the Channels drawer.
+- **Chat Panel:** Clipped viewport, word-wrapped multi-color lines (system, user, whisper, action, error), mouse-wheel scrolling, auto-scroll to bottom when already pinned to bottom.
+- **Roster Panel:** Clipped scrollable list of players in the active channel; single-click selects whisper target, double-click pre-fills `/w <player> ` and focuses chat input.
+- **Slide-In Drawers (`Create`, `Join`, `Channels`):** Animate X-offset smoothly from behind the left rail over the chat area (do not shift the chat/roster layout). Dismiss via `ESC`, `×`, clicking the active rail button again, or clicking outside the drawer. Creating a game appends it to the mock Join list and posts a system line in chat.
+- **Input & Focus Management:** Properly handle `SDL_StartTextInput` / `SDL_StopTextInput`, `SDL_TEXTINPUT`, Backspace, Enter, Tab (cycling fields inside Create drawer), and `ESC`. Enforce strict focus routing so typing in a drawer input never leaks into the main chat bar.
+- **Commands:** Implement `/w <player> <msg>`, `/join <channel>`, `/me <action>`, `/clear`, and `/help`.
+
+### Deliverable Requirements
+- Inspect the existing `CMakeLists.txt` and `Source/DiabloUI/` structure first and match the project's coding style and C++20 conventions.
+- Ensure the project compiles cleanly with zero new warnings.
+- Do not modify unrelated gameplay or legacy UI screens (aside from adding the temporary Main Menu entry point).

@@ -694,6 +694,74 @@ OptionalOwnedClxSpriteList LoadCustomPortraitPNG(const char *pngPath, const SDL_
 	return SurfaceToClx(palSurface, 1, 250);
 }
 
+OptionalOwnedClxSpriteList ArtOnlineFocus;
+bool ArtOnlineFocusLoaded = false;
+
+OptionalOwnedClxSpriteList LoadCustomFocusPNG(const char *mpqBackslashPath, const char *slashPath, int maxTargetHeight)
+{
+	auto openValidRw = [](const char *path) -> SDL_RWops * {
+		SDL_RWops *rw = OpenAssetAsSdlRwOps(path);
+		if (rw != nullptr && SDL_RWsize(rw) <= 0) {
+			SDL_RWclose(rw);
+			return nullptr;
+		}
+		return rw;
+	};
+
+	SDL_RWops *rwops = openValidRw(mpqBackslashPath);
+	if (rwops == nullptr)
+		rwops = openValidRw(slashPath);
+	if (rwops == nullptr)
+		return std::nullopt;
+
+	SDL_Surface *pngSurface = IMG_LoadPNG_RW(rwops);
+	SDL_RWclose(rwops);
+	if (pngSurface == nullptr || pngSurface->w <= 0 || pngSurface->h <= 0) {
+		if (pngSurface != nullptr)
+			SDL_FreeSurface(pngSurface);
+		return std::nullopt;
+	}
+
+	int dstW = pngSurface->w;
+	int dstH = pngSurface->h;
+	if (maxTargetHeight > 0 && dstH > maxTargetHeight) {
+		dstW = std::max(1, (dstW * maxTargetHeight) / dstH);
+		dstH = maxTargetHeight;
+	}
+
+	OwnedSurface palSurface(dstW, dstH);
+	if (SDL_MUSTLOCK(pngSurface))
+		SDL_LockSurface(pngSurface);
+
+	SDL_Color uiPal[256] {};
+	for (int i = 0; i < 256; ++i)
+		uiPal[i] = orig_palette[i];
+
+	for (int y = 0; y < dstH; ++y) {
+		const int srcY = (pngSurface->h == dstH) ? y : (y * pngSurface->h) / dstH;
+		for (int x = 0; x < dstW; ++x) {
+			const int srcX = (pngSurface->w == dstW) ? x : (x * pngSurface->w) / dstW;
+			const uint32_t pixel = ReadSdlSurfacePixel(pngSurface, srcX, srcY);
+			uint8_t r = 0;
+			uint8_t g = 0;
+			uint8_t b = 0;
+			uint8_t a = 255;
+			SDL_GetRGBA(pixel, pngSurface->format, &r, &g, &b, &a);
+			if (a < 128) {
+				palSurface[{ x, y }] = 250;
+			} else {
+				palSurface[{ x, y }] = FindClosestUiPaletteIndex(uiPal, r, g, b);
+			}
+		}
+	}
+
+	if (SDL_MUSTLOCK(pngSurface))
+		SDL_UnlockSurface(pngSurface);
+	SDL_FreeSurface(pngSurface);
+
+	return SurfaceToClx(palSurface, 1, 250);
+}
+
 void LoadHeros()
 {
 	constexpr unsigned PortraitHeight = 76;
@@ -713,7 +781,9 @@ void LoadHeros()
 
 	for (size_t i = 0; i <= enum_size<HeroClass>::value; ++i) {
 		if (i == static_cast<size_t>(HeroClass::Barbarian)) {
-			ArtHeroOverrides[i] = LoadCustomPortraitPNG("ui_art\\vanguard.png", heroPal);
+			ArtHeroOverrides[i] = LoadCustomPortraitPNG("ui_art\\slayer.png", heroPal);
+			if (!ArtHeroOverrides[i])
+				ArtHeroOverrides[i] = LoadCustomPortraitPNG("ui_art\\vanguard.png", heroPal);
 			if (!ArtHeroOverrides[i])
 				ArtHeroOverrides[i] = LoadCustomPortraitPNG("ui_art\\hero5.png", heroPal);
 			if (!ArtHeroOverrides[i])
@@ -770,6 +840,8 @@ void UnloadUiGFX()
 	ArtCursor = std::nullopt;
 	for (auto &art : ArtFocus)
 		art = std::nullopt;
+	ArtOnlineFocus = std::nullopt;
+	ArtOnlineFocusLoaded = false;
 	ArtLogo = std::nullopt;
 	DifficultyIndicator = std::nullopt;
 }
@@ -910,8 +982,23 @@ void UiFadeIn()
 	RenderPresent();
 }
 
-void DrawSelector(const SDL_Rect &rect)
+void DrawSelector(const SDL_Rect &rect, bool useOnlineIcon = false)
 {
+	if (useOnlineIcon) {
+		if (!ArtOnlineFocusLoaded) {
+			ArtOnlineFocusLoaded = true;
+			ArtOnlineFocus = LoadCustomFocusPNG("ui_art\\online.png", "ui_art/online.png", std::max(24, rect.h));
+		}
+		if (ArtOnlineFocus) {
+			const ClxSprite sprite = (*ArtOnlineFocus)[0];
+			const int y = rect.y + (rect.h - static_cast<int>(sprite.height())) / 2;
+			const Surface &out = Surface(DiabloUiSurface());
+			RenderClxSprite(out, sprite, { rect.x, y });
+			RenderClxSprite(out, sprite, { rect.x + rect.w - sprite.width(), y });
+			return;
+		}
+	}
+
 	int size = FOCUS_SMALL;
 	if (rect.h >= 42)
 		size = FOCUS_BIG;
@@ -1010,7 +1097,7 @@ void Render(const UiList &uiList)
 		SDL_Rect rect = uiList.itemRect(i - listOffset);
 		const UiListItem &item = *uiList.GetItem(i);
 		if (i == SelectedItem && !HasAnyOf(item.uiFlags, UiFlags::ElementDisabled))
-			DrawSelector(rect);
+			DrawSelector(rect, item.m_text == "eternal.monster");
 
 		UiFlags itemFlags = uiList.GetFlags() | item.uiFlags;
 		if (HasAnyOf(item.uiFlags, UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled)) {

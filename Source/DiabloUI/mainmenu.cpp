@@ -44,7 +44,8 @@ void MainmenuLoad(const char *name)
 	    ? UiFlags::None
 	    : (UiFlags::ColorUiSilver | UiFlags::ElementDisabled);
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Single Player"), MAINMENU_SINGLE_PLAYER));
-	vecMenuItems.push_back(std::make_unique<UiListItem>(_("DXE (Closed Realm)"), MAINMENU_CLOSED_REALM, realmMenuFlags));
+	vecMenuItems.push_back(std::make_unique<UiListItem>("eternal.monster", MAINMENU_CLOSED_REALM, realmMenuFlags));
+	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Eternity Lobby"), MAINMENU_ETERNITY_LOBBY));
 	if (*sgOptions.Gameplay.showMpMenu) {
 		vecMenuItems.push_back(std::make_unique<UiListItem>(_("Multi Player"), MAINMENU_MULTIPLAYER));
 	}
@@ -73,9 +74,10 @@ void MainmenuLoad(const char *name)
 		vecMainMenuDialog.push_back(std::make_unique<UiArtText>(_("Shareware").data(), rect1, UiFlags::FontSize30 | UiFlags::ColorUiSilver | UiFlags::AlignCenter, 8));
 	}
 
-	const int itemHeight = (vecMenuItems.size() > 6) ? 38 : 43;
-	const int itemSpacing = (vecMenuItems.size() > 6) ? 3 : 5;
-	vecMainMenuDialog.push_back(std::make_unique<UiList>(vecMenuItems, vecMenuItems.size(), uiPosition.x + 64, (uiPosition.y + 192), 510, itemHeight, UiFlags::FontSize42 | UiFlags::ColorUiGold | UiFlags::AlignCenter, itemSpacing));
+	const int itemHeight = (vecMenuItems.size() > 7) ? 33 : ((vecMenuItems.size() > 6) ? 36 : 43);
+	const int itemSpacing = (vecMenuItems.size() > 7) ? 2 : ((vecMenuItems.size() > 6) ? 3 : 5);
+	const UiFlags listFontFlags = (vecMenuItems.size() > 7) ? UiFlags::FontSize30 : UiFlags::FontSize42;
+	vecMainMenuDialog.push_back(std::make_unique<UiList>(vecMenuItems, vecMenuItems.size(), uiPosition.x + 64, (uiPosition.y + 192), 510, itemHeight, listFontFlags | UiFlags::ColorUiGold | UiFlags::AlignCenter, itemSpacing));
 
 	SDL_Rect rect2 = { 17, (Sint16)(gnScreenHeight - 36), 605, 21 };
 	vecMainMenuDialog.push_back(std::make_unique<UiArtText>(name, rect2, UiFlags::FontSize12 | UiFlags::ColorUiSilverDark));

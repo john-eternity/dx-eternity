@@ -13,6 +13,7 @@
 #include <fmt/format.h>
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "diablo.h"
 #include "engine/demomode.h"
 #include "engine/point.hpp"
@@ -498,6 +499,173 @@ bool InitMulti(GameData *gameData)
 		}
 
 		RegisterNetEventHandlers();
+		if (gbIsClosedRealm) {
+			bool enteredGame = false;
+			while (true) {
+				const uint64_t slotCharId = GetRealmClient().GetSlotCharId(gSaveNumber);
+				if (slotCharId != 0)
+					GetRealmClient().SetActiveCharId(slotCharId);
+
+				LobbyPlayer heroSelf {};
+				heroSelf.isSelf = true;
+				heroSelf.ping = 24;
+				heroSelf.name = GetRealmClient().GetUsername().empty() ? "Hero" : GetRealmClient().GetUsername();
+				heroSelf.level = 1;
+				heroSelf.cls = "Warrior";
+
+				realm::HeroSummaryInfo heroSum {};
+				if (GetRealmClient().GetSlotHeroSummary(gSaveNumber, heroSum)) {
+					if (heroSum.name[0] != '\0')
+						heroSelf.name = heroSum.name;
+					if (heroSum.level > 0)
+						heroSelf.level = static_cast<int>(heroSum.level);
+					switch (static_cast<HeroClass>(heroSum.heroClass)) {
+					case HeroClass::Warrior:
+						heroSelf.cls = "Warrior";
+						break;
+					case HeroClass::Rogue:
+						heroSelf.cls = "Rogue";
+						break;
+					case HeroClass::Sorcerer:
+						heroSelf.cls = "Mage";
+						break;
+					case HeroClass::Monk:
+						heroSelf.cls = "Monk";
+						break;
+					case HeroClass::Bard:
+						heroSelf.cls = "Rogue";
+						break;
+					case HeroClass::Barbarian:
+						heroSelf.cls = "Slayer";
+						break;
+					}
+				}
+
+				LobbyCallbacks realmCb {};
+				realmCb.OnRefreshGames = [](std::vector<LobbyGame> &outGames) {
+					outGames.clear();
+					std::vector<realm::GameLobbyInfo> realmGames;
+					std::string errMsg;
+					if (!GetRealmClient().ListGames(realmGames, errMsg))
+						return;
+					for (const auto &rg : realmGames) {
+						LobbyGame lg {};
+						lg.id = rg.gameName;
+						lg.name = rg.gameName;
+						switch (static_cast<_difficulty>(rg.difficulty)) {
+						case DIFF_NIGHTMARE:
+							lg.difficulty = "Nightmare";
+							break;
+						case DIFF_HELL:
+							lg.difficulty = "Hell";
+							break;
+						case DIFF_TORMENT:
+							lg.difficulty = "Torment";
+							break;
+						case DIFF_NORMAL:
+						default:
+							lg.difficulty = "Normal";
+							break;
+						}
+						lg.players = static_cast<int>(rg.currentPlayers);
+						lg.maxPlayers = rg.maxPlayers > 0 ? static_cast<int>(rg.maxPlayers) : 4;
+						lg.ping = 28;
+						lg.locked = rg.passwordProtected != 0;
+						outGames.push_back(std::move(lg));
+					}
+				};
+
+				realmCb.OnCreateGame = [gameData, &playerId](const LobbyGame &g, std::string &outError) -> bool {
+					uint8_t diffVal = static_cast<uint8_t>(DIFF_NORMAL);
+					if (g.difficulty == "Nightmare")
+						diffVal = static_cast<uint8_t>(DIFF_NIGHTMARE);
+					else if (g.difficulty == "Hell")
+						diffVal = static_cast<uint8_t>(DIFF_HELL);
+					else if (g.difficulty == "Torment")
+						diffVal = static_cast<uint8_t>(DIFF_TORMENT);
+
+					const uint8_t desiredTickRate = (*sgOptions.Gameplay.tickRate >= realm::MinClosedRealmTickRate && *sgOptions.Gameplay.tickRate <= realm::MaxClosedRealmTickRate)
+					    ? static_cast<uint8_t>(*sgOptions.Gameplay.tickRate)
+					    : realm::DefaultClosedRealmTickRate;
+
+					realm::GameCreateOrJoinResponsePayload createResp {};
+					if (!GetRealmClient().CreateGame(g.name, g.password, diffVal, desiredTickRate, createResp, outError)) {
+						if (outError.empty())
+							outError = "Failed to create game on Closed Realm.";
+						return false;
+					}
+
+					gameData->dwSeed = createResp.terrainInitSeed;
+					gameData->nDifficulty = static_cast<_difficulty>(diffVal);
+					gameData->nTickRate = (createResp.tickRate >= realm::MinClosedRealmTickRate && createResp.tickRate <= realm::MaxClosedRealmTickRate)
+					    ? createResp.tickRate
+					    : desiredTickRate;
+					gameData->bRunInTown = *sgOptions.Gameplay.runInTown ? 1 : 0;
+					gameData->bTheoQuest = *sgOptions.Gameplay.theoQuest ? 1 : 0;
+					gameData->bCowQuest = *sgOptions.Gameplay.cowQuest ? 1 : 0;
+
+					GameData gameInitInfo = *gameData;
+					gameInitInfo.swapLE();
+					const char *pwdPtr = g.password.empty() ? nullptr : g.password.c_str();
+					if (!SNetCreateGame(g.name.c_str(), pwdPtr, reinterpret_cast<char *>(&gameInitInfo), sizeof(gameInitInfo), &playerId)) {
+						InitGameInfo();
+						outError = "Failed to initialize Closed Realm game session.";
+						return false;
+					}
+					return true;
+				};
+
+				realmCb.OnJoinGame = [gameData, &playerId](const LobbyGame &g, const std::string &password, std::string &outError) -> bool {
+					realm::GameCreateOrJoinResponsePayload joinResp {};
+					if (!GetRealmClient().JoinGame(g.name, password, joinResp, outError)) {
+						InitGameInfo();
+						if (outError.empty())
+							outError = "Could not join Closed Realm game.";
+						return false;
+					}
+
+					gameData->dwSeed = joinResp.terrainInitSeed;
+					gameData->nDifficulty = static_cast<_difficulty>(joinResp.difficulty);
+					gameData->nTickRate = (joinResp.tickRate >= realm::MinClosedRealmTickRate && joinResp.tickRate <= realm::MaxClosedRealmTickRate)
+					    ? joinResp.tickRate
+					    : realm::DefaultClosedRealmTickRate;
+					gameData->bRunInTown = 1;
+					gameData->bTheoQuest = 1;
+					gameData->bCowQuest = 1;
+
+					std::string gameNameBuf = g.name;
+					std::string pwdBuf = password;
+					char *pwdPtr = pwdBuf.empty() ? nullptr : pwdBuf.data();
+					if (!SNetJoinGame(gameNameBuf.data(), pwdPtr, &playerId)) {
+						InitGameInfo();
+						outError = "Failed to initialize Closed Realm session.";
+						return false;
+					}
+					return true;
+				};
+
+				const LobbyExitReason exitReason = RunEternityLobby(realmCb, &heroSelf, true);
+				if (exitReason == LobbyExitReason::EnteredGame) {
+					enteredGame = true;
+					break;
+				}
+				if (exitReason == LobbyExitReason::QuitApp) {
+					gbIsClosedRealm = false;
+					return false;
+				}
+
+				// Character Select button returns straight to hero list without re-prompting Account Login.
+				if (!SNetInitializeProvider(SELCONN_REALM, gameData)) {
+					gbIsClosedRealm = false;
+					return false;
+				}
+				RegisterNetEventHandlers();
+			}
+			if (enteredGame)
+				break;
+			return false;
+		}
+
 		if (UiSelectGame(gameData, &playerId))
 			break;
 

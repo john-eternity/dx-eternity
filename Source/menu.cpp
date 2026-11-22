@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "DiabloUI/settingsmenu.h"
 #include "engine/demomode.h"
 #include "init.h"
@@ -154,16 +155,21 @@ void mainmenu_wait_for_button_sound()
 void mainmenu_loop()
 {
 	bool done;
+	static bool sAutoSkippedToRealmOnce = false;
 
 	RefreshMusic();
 	done = false;
 
 	do {
 		_mainmenu_selections menu = MAINMENU_NONE;
-		if (demo::IsRunning())
+		if (demo::IsRunning()) {
 			menu = MAINMENU_SINGLE_PLAYER;
-		else if (!UiMainMenuDialog(gszProductName, &menu, 30))
+		} else if (!sAutoSkippedToRealmOnce && *sgOptions.Gameplay.skipToRealm && *sgOptions.Gameplay.showRealmMenu) {
+			sAutoSkippedToRealmOnce = true;
+			menu = MAINMENU_CLOSED_REALM;
+		} else if (!UiMainMenuDialog(gszProductName, &menu, 30)) {
 			app_fatal(_("Unable to display mainmenu"));
+		}
 
 		switch (menu) {
 		case MAINMENU_NONE:
@@ -179,6 +185,9 @@ void mainmenu_loop()
 		case MAINMENU_CLOSED_REALM:
 			if (!InitClosedRealmMenu())
 				done = true;
+			break;
+		case MAINMENU_ETERNITY_LOBBY:
+			RunEternityLobby();
 			break;
 		case MAINMENU_ATTRACT_MODE:
 			if (gbIsSpawn && !HaveDiabdat())
