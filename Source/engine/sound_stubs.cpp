@@ -21,12 +21,18 @@ void snd_init() { }
 void snd_deinit() { }
 void music_stop() { }
 void music_start(_music_id nTrack) { }
-bool music_start_lobby() { return false; }
+bool music_start_lobby(bool resumeWithFadeIn) { return false; }
+void music_save_lobby_position() { }
+void music_reset_lobby_position() { }
+bool music_is_lobby_fading() { return false; }
+bool music_update_lobby_fade() { return false; }
 void sound_disable_music(bool disable) { }
 int sound_get_or_set_music_volume(int volume) { return 0; }
 int sound_get_or_set_sound_volume(int volume) { return 0; }
 void music_mute() { }
 void music_unmute() { }
+void sound_set_window_focused(bool focused) { }
+bool sound_is_window_focused() { return true; }
 _music_id GetLevelMusic(dungeon_type dungeonType) { return TMUSIC_TOWN; }
 // clang-format on
 

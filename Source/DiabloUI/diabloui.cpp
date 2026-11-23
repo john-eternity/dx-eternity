@@ -521,8 +521,12 @@ void UiHandleEvents(SDL_Event *event)
 	if (event->type == SDL_WINDOWEVENT) {
 		if (IsAnyOf(event->window.event, SDL_WINDOWEVENT_SHOWN, SDL_WINDOWEVENT_EXPOSED, SDL_WINDOWEVENT_RESTORED)) {
 			gbActive = true;
+			if (ghMainWnd != nullptr && (SDL_GetWindowFlags(ghMainWnd) & SDL_WINDOW_INPUT_FOCUS) != 0) {
+				diablo_focus_unpause();
+			}
 		} else if (IsAnyOf(event->window.event, SDL_WINDOWEVENT_HIDDEN, SDL_WINDOWEVENT_MINIMIZED)) {
 			gbActive = false;
+			sound_set_window_focused(false);
 		} else if (event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
 			// We reinitialize immediately (by calling `DoReinitializeHardwareCursor` instead of `ReinitializeHardwareCursor`)
 			// because the cursor's Enabled state may have changed, resulting in changes to visibility.
@@ -531,7 +535,7 @@ void UiHandleEvents(SDL_Event *event)
 			// but may now become visible.
 			DoReinitializeHardwareCursor();
 		} else if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-			music_mute();
+			sound_set_window_focused(false);
 		} else if (event->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
 			diablo_focus_unpause();
 		}
@@ -539,7 +543,7 @@ void UiHandleEvents(SDL_Event *event)
 #else
 	if (event->type == SDL_ACTIVEEVENT && (event->active.state & SDL_APPINPUTFOCUS) != 0) {
 		if (event->active.gain == 0)
-			music_mute();
+			sound_set_window_focused(false);
 		else
 			diablo_focus_unpause();
 	}

@@ -50,7 +50,7 @@ inline constexpr SDL_Color TextWhite { 0xFF, 0xFF, 0xFF, 0xFF };
 // Chat Message Semantic Colors
 inline constexpr SDL_Color ChatSystem { 0xC8, 0xA0, 0x55, 0xFF };
 inline constexpr SDL_Color ChatWelcome { 0xFF, 0xD7, 0x40, 0xFF };      // Yellow welcome banner (#FFD740)
-inline constexpr SDL_Color ChatAnnouncement { 0xFF, 0x77, 0xD9, 0xFF }; // Pink system announcements (#FF77D9)
+inline constexpr SDL_Color ChatAnnouncement { 0xFF, 0x7A, 0x1A, 0xFF }; // Vibrant Orange system announcements (#FF7A1A)
 inline constexpr SDL_Color ChatWhisper { 0xB5, 0x7B, 0xFF, 0xFF };      // Purple whispers
 inline constexpr SDL_Color ChatPlayer { 0xE6, 0xE1, 0xD6, 0xFF };
 inline constexpr SDL_Color ChatSelf { 0xFF, 0xFF, 0xFF, 0xFF };
@@ -270,15 +270,29 @@ struct LobbyState {
 	int joinTableScrollOffset = 0;
 	int presetListScrollOffset = 0;
 
+	// Live Realm Stats (OP_REALM_STATS_REQ / OP_REALM_STATS_RESP)
+	bool hasRealmStats = false;
+	uint32_t realmPlayersOnline = 0;
+	uint32_t realmPlayersInGame = 0;
+	uint32_t realmActiveGames = 0;
+
 	// Caret, Selection, Double-click & Double-ESC tracking
 	uint32_t caretResetTick = 0;
 	bool inputAllSelected = false;
+	size_t inputCaret = 0;
+	size_t inputSelAnchor = 0;
+	bool draggingInputSel = false;
+	LobbyFocusField dragFocusField = LobbyFocusField::None;
+	int dragStartX = 0;
+	size_t dragAnchorIndex = 0;
+	bool dragSelectAllOnNoDrag = false;
 	uint32_t lastEscTick = 0;
 	uint32_t lastRosterClickTick = 0;
 	std::string lastRosterClickName;
 };
 
 LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH);
+void ResetLobbyClearedChatState();
 LobbyExitReason RunEternityLobby(
     const LobbyCallbacks &callbacks = {},
     const LobbyPlayer *initialSelf = nullptr,

@@ -30,6 +30,7 @@
 #include <fmt/format.h>
 #include <sodium.h>
 
+#include "DiabloUI/eternity_lobby.hpp"
 #include "engine/random.hpp"
 #include "inv.h"
 #include "items.h"
@@ -321,6 +322,8 @@ realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 		return realm::RealmOpcode::OP_CHAT_SEND_RESP;
 	case realm::RealmOpcode::OP_CHAT_POLL_REQ:
 		return realm::RealmOpcode::OP_CHAT_POLL_RESP;
+	case realm::RealmOpcode::OP_REALM_STATS_REQ:
+		return realm::RealmOpcode::OP_REALM_STATS_RESP;
 	default:
 		return static_cast<realm::RealmOpcode>(static_cast<uint16_t>(reqOpcode) + 1U);
 	}
@@ -584,6 +587,7 @@ void RealmClient::Disconnect()
 	hasLatestChatRoster_ = false;
 	nextSeq_ = 1;
 	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
+	ResetLobbyClearedChatState();
 }
 
 bool RealmClient::OpenAndAttestSocket(std::string &outError)
@@ -1582,6 +1586,40 @@ bool RealmClient::GetLatestChatRoster(realm::ChatChannelRosterNotifyPayload &out
 	if (!hasLatestChatRoster_)
 		return false;
 	outRoster = latestChatRoster_;
+	return true;
+}
+
+bool RealmClient::GetRealmStats(realm::RealmStatsResponsePayload &outStats, std::string *errorOut)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outStats, 0, sizeof(outStats));
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (errorOut != nullptr)
+			*errorOut = "Not connected to Realm server.";
+		return false;
+	}
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	if (!SendAndReceive(realm::RealmOpcode::OP_REALM_STATS_REQ, nullptr, 0, hdr, payload, err)) {
+		if (errorOut != nullptr)
+			*errorOut = err;
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_REALM_STATS_RESP
+	    || payload.size() != sizeof(realm::RealmStatsResponsePayload)) {
+		if (errorOut != nullptr)
+			*errorOut = "Unexpected realm stats response.";
+		return false;
+	}
+
+	std::memcpy(&outStats, payload.data(), sizeof(outStats));
+	if (static_cast<realm::RealmStatus>(outStats.statusCode) != realm::RealmStatus::OK) {
+		if (errorOut != nullptr)
+			*errorOut = realm::StatusToString(static_cast<realm::RealmStatus>(outStats.statusCode));
+		return false;
+	}
 	return true;
 }
 

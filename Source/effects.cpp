@@ -1161,7 +1161,8 @@ void PlaySfxLoc(_sfx_id psfx, Point position, bool randomizeByCategory)
 
 void PlayWeatherSFX(_sfx_id psfx, int lVolume)
 {
-	if (!gbSndInited || !gbSoundOn || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || psfx < 0) {
+	if (!gbSndInited || !gbSoundOn || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || psfx < 0
+	    || !sound_is_window_focused() || !diablo_is_focused()) {
 		return;
 	}
 
@@ -1193,11 +1194,11 @@ void PlayLoopingSFX(_sfx_id psfx, int lVolume)
 	const int combinedLogVol = lVolume + *sgOptions.Audio.soundVolume * (ATTENUATION_MIN / VOLUME_MIN);
 	sfx.pSnd->DSB.SetVolume(combinedLogVol, ATTENUATION_MIN, 0);
 
-	if (!diablo_is_focused()) {
+	if (!sound_is_window_focused() || !diablo_is_focused()) {
 		sfx.pSnd->DSB.Mute();
-	} else {
-		sfx.pSnd->DSB.Unmute();
+		return;
 	}
+	sfx.pSnd->DSB.Unmute();
 
 	if (!sfx.pSnd->isPlaying()) {
 		sfx.pSnd->DSB.PlayWith3D(lVolume, *sgOptions.Audio.soundVolume, 0, 0, 0, /*isPositional=*/false, /*applyReverb=*/false, /*isOccluded=*/false, /*loop=*/true);

@@ -402,11 +402,15 @@ void MainWndProc(const SDL_Event &event)
 	case SDL_WINDOWEVENT_HIDDEN:
 	case SDL_WINDOWEVENT_MINIMIZED:
 		gbActive = false;
+		diablo_focus_pause();
 		break;
 	case SDL_WINDOWEVENT_SHOWN:
 	case SDL_WINDOWEVENT_EXPOSED:
 	case SDL_WINDOWEVENT_RESTORED:
 		gbActive = true;
+		if (ghMainWnd != nullptr && (SDL_GetWindowFlags(ghMainWnd) & SDL_WINDOW_INPUT_FOCUS) != 0) {
+			diablo_focus_unpause();
+		}
 		RedrawEverything();
 		break;
 	case SDL_WINDOWEVENT_SIZE_CHANGED:

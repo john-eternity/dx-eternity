@@ -127,6 +127,8 @@ enum class RealmOpcode : uint16_t {
 	OP_CHAT_POLL_REQ = 0x0405,
 	OP_CHAT_POLL_RESP = 0x0406,
 	OP_CHAT_CHANNEL_ROSTER_NOTIFY = 0x0407,
+	OP_REALM_STATS_REQ = 0x0408,
+	OP_REALM_STATS_RESP = 0x0409,
 
 	// Phase 6.5: Eternity Warden Runtime Memory, Module & Speedhack Attestation (0x05xx)
 	OP_WARDEN_CHALLENGE_REQ = 0x0501,
@@ -877,6 +879,20 @@ struct TradeCancelResponsePayload {
 	uint64_t tradeId;    // offset 4
 };
 static_assert(sizeof(TradeCancelResponsePayload) == 12, "TradeCancelResponsePayload must be 12 bytes");
+
+struct RealmStatsResponsePayload {
+	uint16_t statusCode;    // [0..1]   0 = OK
+	uint16_t reserved;      // [2..3]   0
+	uint32_t playersOnline; // [4..7]   Total authenticated sessions online (lobby + in-game)
+	uint32_t playersInGame; // [8..11]  Authenticated sessions currently seated in an active game
+	uint32_t activeGames;   // [12..15] Current count of active non-empty games
+};
+static_assert(sizeof(RealmStatsResponsePayload) == 16, "RealmStatsResponsePayload must be 16 bytes");
+static_assert(offsetof(RealmStatsResponsePayload, statusCode) == 0, "statusCode offset");
+static_assert(offsetof(RealmStatsResponsePayload, reserved) == 2, "reserved offset");
+static_assert(offsetof(RealmStatsResponsePayload, playersOnline) == 4, "playersOnline offset");
+static_assert(offsetof(RealmStatsResponsePayload, playersInGame) == 8, "playersInGame offset");
+static_assert(offsetof(RealmStatsResponsePayload, activeGames) == 12, "activeGames offset");
 
 #pragma pack(pop)
 

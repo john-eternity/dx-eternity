@@ -120,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.8e";
+char gszProductName[64] = "DX-Eternity Beta v0.8g";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.8e";
+char gszVersionNumber[64] = "Beta v0.8g";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1188,8 +1188,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.8e") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.8e") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.8g") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.8g") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -2671,10 +2671,17 @@ bool MinimizePaused = false;
 bool diablo_is_focused()
 {
 #ifndef USE_SDL1
-	return SDL_GetKeyboardFocus() == ghMainWnd;
+	if (ghMainWnd == nullptr)
+		return sound_is_window_focused();
+	const Uint32 flags = SDL_GetWindowFlags(ghMainWnd);
+	if ((flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0)
+		return false;
+	if ((flags & SDL_WINDOW_INPUT_FOCUS) == 0 && SDL_GetKeyboardFocus() != ghMainWnd)
+		return false;
+	return sound_is_window_focused();
 #else
 	Uint8 appState = SDL_GetAppState();
-	return (appState & SDL_APPINPUTFOCUS) != 0;
+	return (appState & SDL_APPINPUTFOCUS) != 0 && sound_is_window_focused();
 #endif
 }
 
@@ -2682,6 +2689,12 @@ void diablo_focus_pause()
 {
 	sgbMouseDown = CLICK_NONE;
 	LastMouseButtonAction = MouseActionType::None;
+
+	// Always silence music, OpenAL SFX, weather loops, and thunder while alt-tabbed/minimized,
+	// including in Closed Realm / multiplayer games where simulation ticks keep running.
+	sound_set_window_focused(false);
+	SVidMute();
+	music_mute();
 
 	if (!movie_playing && (gbIsMultiplayer || MinimizePaused)) {
 		return;
@@ -2695,9 +2708,6 @@ void diablo_focus_pause()
 		LastMouseButtonAction = MouseActionType::None;
 	}
 
-	SVidMute();
-	music_mute();
-
 	MinimizePaused = true;
 }
 
@@ -2706,12 +2716,15 @@ void diablo_focus_unpause()
 	sgbMouseDown = CLICK_NONE;
 	LastMouseButtonAction = MouseActionType::None;
 
-	if (!GameWasAlreadyPaused) {
+	if (MinimizePaused && !GameWasAlreadyPaused) {
 		PauseMode = 0;
 	}
 
+	sound_set_window_focused(true);
 	SVidUnmute();
-	music_unmute();
+	if (gbMusicOn) {
+		music_unmute();
+	}
 
 	MinimizePaused = false;
 }
@@ -3091,7 +3104,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	if (sgnMusicTrack != neededTrack)
 		music_start(neededTrack);
 
-	if (MinimizePaused) {
+	if (MinimizePaused || !sound_is_window_focused()) {
 		music_mute();
 	}
 

@@ -57,6 +57,7 @@ ALuint gFilterOccludedDirect = 0;
 ALuint gFilterOccludedSend = 0;
 ALuint gFilterStereoSend = 0;
 dungeon_type gActiveReverbDungeon = DTYPE_NONE;
+bool gSoundWindowFocused = true;
 
 float GetOpenAlReverbGain()
 {
@@ -162,6 +163,7 @@ void InitOpenAl()
 	alListener3f(AL_POSITION, 0.0F, 0.0F, 0.0F);
 	alListener3f(AL_VELOCITY, 0.0F, 0.0F, 0.0F);
 	alListenerfv(AL_ORIENTATION, listenerOri);
+	alListenerf(AL_GAIN, gSoundWindowFocused ? 1.0F : 0.0F);
 
 	if (alcIsExtensionPresent(gAlDevice, "ALC_EXT_EFX") == ALC_TRUE) {
 		alGetError();
@@ -247,6 +249,12 @@ void DeinitOpenAl()
 }
 
 SoundSample music;
+constexpr uint32_t kLobbyMusicFadeInMs = 3000U;
+uint64_t gLobbyMusicResumeMs = 0;
+uint64_t gLobbyMusicPlayOffsetMs = 0;
+uint32_t gLobbyMusicPlayStartTick = 0;
+bool gLobbyMusicFadeActive = false;
+uint32_t gLobbyMusicFadeStartTick = 0;
 
 std::string GetMp3Path(const char *path)
 {
@@ -531,7 +539,7 @@ void ClearDuplicateSounds()
 
 void snd_play_snd_ex(TSnd *pSnd, int lVolume, int lPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded)
 {
-	if (pSnd == nullptr || !gbSoundOn) {
+	if (pSnd == nullptr || !gbSoundOn || !gSoundWindowFocused) {
 		return;
 	}
 
@@ -635,9 +643,64 @@ void music_stop()
 {
 	music.Release();
 	sgnMusicTrack = NUM_MUSIC;
+	gLobbyMusicFadeActive = false;
 }
 
-bool music_start_lobby()
+void music_save_lobby_position()
+{
+	if (!gbSndInited || sgnMusicTrack != TMUSIC_LOBBY || !music.IsLoaded())
+		return;
+
+	uint64_t posMs = 0;
+	if (auto exactMs = music.GetPlaybackPositionMs(); exactMs.has_value()) {
+		posMs = *exactMs;
+	} else {
+		const uint32_t nowTick = SDL_GetTicks();
+		const uint64_t elapsedMs = static_cast<uint64_t>(nowTick - gLobbyMusicPlayStartTick);
+		posMs = gLobbyMusicPlayOffsetMs + elapsedMs;
+	}
+
+	const int trackLenMs = music.GetLength();
+	if (trackLenMs > 0) {
+		posMs %= static_cast<uint64_t>(trackLenMs);
+	}
+	gLobbyMusicResumeMs = posMs;
+}
+
+void music_reset_lobby_position()
+{
+	gLobbyMusicResumeMs = 0;
+	gLobbyMusicPlayOffsetMs = 0;
+	gLobbyMusicPlayStartTick = 0;
+	gLobbyMusicFadeActive = false;
+}
+
+bool music_is_lobby_fading()
+{
+	return gLobbyMusicFadeActive && sgnMusicTrack == TMUSIC_LOBBY && music.IsLoaded();
+}
+
+bool music_update_lobby_fade()
+{
+	if (!gLobbyMusicFadeActive)
+		return false;
+	if (!gbSndInited || !gbMusicOn || sgnMusicTrack != TMUSIC_LOBBY || !music.IsLoaded()) {
+		gLobbyMusicFadeActive = false;
+		return false;
+	}
+
+	const uint32_t elapsedMs = SDL_GetTicks() - gLobbyMusicFadeStartTick;
+	const float progress = clamp(static_cast<float>(elapsedMs) / static_cast<float>(kLobbyMusicFadeInMs), 0.0F, 1.0F);
+	music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
+	music.SetFadeScale(progress);
+	if (progress >= 1.0F) {
+		gLobbyMusicFadeActive = false;
+		return false;
+	}
+	return true;
+}
+
+bool music_start_lobby(bool resumeWithFadeIn)
 {
 	if (!gbSndInited)
 		return false;
@@ -647,7 +710,12 @@ bool music_start_lobby()
 	}
 	if (sgnMusicTrack == TMUSIC_LOBBY && music.IsLoaded() && music.IsPlaying()) {
 		music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
-		if (!diablo_is_focused())
+		if (gLobbyMusicFadeActive) {
+			music_update_lobby_fade();
+		} else {
+			music.SetFadeScale(1.0F);
+		}
+		if (!gSoundWindowFocused || !diablo_is_focused())
 			music_mute();
 		else
 			music_unmute();
@@ -712,8 +780,19 @@ bool music_start_lobby()
 		return false;
 	}
 
+	const bool shouldResume = resumeWithFadeIn && (gLobbyMusicResumeMs > 0);
+	uint64_t appliedOffsetMs = 0;
+	if (shouldResume) {
+		const int trackLenMs = music.GetLength();
+		appliedOffsetMs = (trackLenMs > 0)
+		    ? (gLobbyMusicResumeMs % static_cast<uint64_t>(trackLenMs))
+		    : gLobbyMusicResumeMs;
+		music.SeekToMs(appliedOffsetMs);
+	}
+
 	music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
-	if (!diablo_is_focused())
+	music.SetFadeScale(shouldResume ? 0.0F : 1.0F);
+	if (!gSoundWindowFocused || !diablo_is_focused())
 		music_mute();
 	if (!music.Play(/*numIterations=*/0)) {
 		music_stop();
@@ -723,6 +802,11 @@ bool music_start_lobby()
 		return false;
 	}
 
+	const uint32_t nowTick = SDL_GetTicks();
+	gLobbyMusicPlayOffsetMs = appliedOffsetMs;
+	gLobbyMusicPlayStartTick = nowTick;
+	gLobbyMusicFadeActive = shouldResume;
+	gLobbyMusicFadeStartTick = nowTick;
 	sgnMusicTrack = TMUSIC_LOBBY;
 	return true;
 }
@@ -755,7 +839,7 @@ void music_start(_music_id nTrack)
 	}
 
 	music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
-	if (!diablo_is_focused())
+	if (!gSoundWindowFocused || !diablo_is_focused())
 		music_mute();
 	if (!music.Play(/*numIterations=*/0)) {
 		LogError(LogCategory::Audio, "Aulib::Stream::play (from music_start): {}", SDL_GetError());
@@ -806,8 +890,31 @@ void music_mute()
 
 void music_unmute()
 {
+	if (!gSoundWindowFocused || !gbMusicOn)
+		return;
 	if (music.IsLoaded())
 		music.Unmute();
+}
+
+bool sound_is_window_focused()
+{
+	return gSoundWindowFocused;
+}
+
+void sound_set_window_focused(bool focused)
+{
+	gSoundWindowFocused = focused;
+
+	if (IsOpenAlActive()) {
+		alListenerf(AL_GAIN, focused ? 1.0F : 0.0F);
+	}
+
+	if (!focused) {
+		music_mute();
+	} else if (gbMusicOn && music.IsLoaded()) {
+		music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
+		music.Unmute();
+	}
 }
 
 } // namespace devilution

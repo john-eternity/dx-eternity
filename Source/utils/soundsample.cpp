@@ -259,6 +259,8 @@ void SoundSample::Release()
 	stream_ = nullptr;
 	file_data_ = nullptr;
 	file_data_size_ = 0;
+	fade_scale_ = 1.0F;
+	muted_ = false;
 }
 
 bool SoundSample::IsPlaying()
@@ -275,11 +277,19 @@ bool SoundSample::Play(int numIterations)
 {
 	if (al_source_ != 0 && IsOpenAlActive()) {
 		alSourcef(al_source_, AL_PITCH, 1.0F);
+		alSourcef(al_source_, AL_GAIN, (muted_ || !sound_is_window_focused()) ? 0.0F : (saved_gain_ * fade_scale_));
 		alSourcei(al_source_, AL_LOOPING, numIterations == 0 ? AL_TRUE : AL_FALSE);
 		alSourcePlay(al_source_);
 		return alGetError() == AL_NO_ERROR;
 	}
-	if (!stream_ || !stream_->play(numIterations)) {
+	if (!stream_) {
+		LogError(LogCategory::Audio, "Aulib::Stream::play (from SoundSample::Play): {}", SDL_GetError());
+		return false;
+	}
+	if (muted_ || !sound_is_window_focused()) {
+		stream_->mute();
+	}
+	if (!stream_->play(numIterations)) {
 		LogError(LogCategory::Audio, "Aulib::Stream::play (from SoundSample::Play): {}", SDL_GetError());
 		return false;
 	}
@@ -374,12 +384,17 @@ void SoundSample::Mute()
 void SoundSample::Unmute()
 {
 	muted_ = false;
+	const bool allowAudio = sound_is_window_focused();
 	if (al_source_ != 0 && IsOpenAlActive()) {
-		alSourcef(al_source_, AL_GAIN, saved_gain_);
+		alSourcef(al_source_, AL_GAIN, allowAudio ? (saved_gain_ * fade_scale_) : 0.0F);
 		return;
 	}
-	if (stream_)
-		stream_->unmute();
+	if (stream_) {
+		if (allowAudio)
+			stream_->unmute();
+		else
+			stream_->mute();
+	}
 }
 
 int SoundSample::DuplicateFrom(const SoundSample &other)
@@ -482,12 +497,33 @@ int SoundSample::SetChunk(ArraySharedPtr<std::uint8_t> fileData, std::size_t dwB
 void SoundSample::SetVolume(int logVolume, int logMin, int logMax)
 {
 	saved_gain_ = clamp(VolumeLogToLinear(logVolume, logMin, logMax), 0.0F, 1.0F);
+	const float effectiveGain = saved_gain_ * fade_scale_;
+	const bool shouldMute = muted_ || !sound_is_window_focused();
 	if (al_source_ != 0 && IsOpenAlActive()) {
-		alSourcef(al_source_, AL_GAIN, muted_ ? 0.0F : saved_gain_);
+		alSourcef(al_source_, AL_GAIN, shouldMute ? 0.0F : effectiveGain);
 		return;
 	}
-	if (stream_)
-		stream_->setVolume(saved_gain_);
+	if (stream_) {
+		stream_->setVolume(effectiveGain);
+		if (shouldMute)
+			stream_->mute();
+	}
+}
+
+void SoundSample::SetFadeScale(float fadeScale)
+{
+	fade_scale_ = clamp(fadeScale, 0.0F, 1.0F);
+	const float effectiveGain = saved_gain_ * fade_scale_;
+	const bool shouldMute = muted_ || !sound_is_window_focused();
+	if (al_source_ != 0 && IsOpenAlActive()) {
+		alSourcef(al_source_, AL_GAIN, shouldMute ? 0.0F : effectiveGain);
+		return;
+	}
+	if (stream_) {
+		stream_->setVolume(effectiveGain);
+		if (shouldMute)
+			stream_->mute();
+	}
 }
 
 void SoundSample::SetStereoPosition(int logPan)
@@ -508,6 +544,36 @@ int SoundSample::GetLength() const
 	if (!stream_)
 		return 0;
 	return std::chrono::duration_cast<std::chrono::milliseconds>(stream_->duration()).count();
+}
+
+std::optional<std::uint64_t> SoundSample::GetPlaybackPositionMs() const
+{
+	if (al_source_ != 0 && IsOpenAlActive()) {
+		ALfloat secOffset = 0.0F;
+		alGetError();
+		alGetSourcef(al_source_, AL_SEC_OFFSET, &secOffset);
+		if (alGetError() == AL_NO_ERROR && secOffset >= 0.0F) {
+			return static_cast<std::uint64_t>(secOffset * 1000.0F);
+		}
+	}
+	return std::nullopt;
+}
+
+bool SoundSample::SeekToMs(std::uint64_t posMs)
+{
+	const int lengthMs = GetLength();
+	if (lengthMs > 0) {
+		posMs %= static_cast<std::uint64_t>(lengthMs);
+	}
+	if (al_source_ != 0 && IsOpenAlActive()) {
+		alGetError();
+		alSourcef(al_source_, AL_SEC_OFFSET, static_cast<float>(posMs) * 0.001F);
+		return alGetError() == AL_NO_ERROR;
+	}
+	if (stream_) {
+		return stream_->seekToTime(std::chrono::milliseconds(posMs));
+	}
+	return false;
 }
 
 } // namespace devilution

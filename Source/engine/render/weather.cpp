@@ -24,6 +24,7 @@
 #include "effects.h"
 #include "engine/palette.h"
 #include "engine/random.hpp"
+#include "engine/sound.h"
 #include "gmenu.h"
 #include "levels/gendung.h"
 #include "multi.h"
@@ -716,9 +717,14 @@ void PlayCrossfadedWeatherLoops(_sfx_id lightSfx, _sfx_id heavySfx)
 void SyncWeatherAudio()
 {
 	const bool isMenuPaused = (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active()));
-	if (!gbRunGame || !gbSoundOn || isMenuPaused || leveltype != DTYPE_TOWN || setlevel
+	const bool isFocused = sound_is_window_focused() && diablo_is_focused();
+	if (!gbRunGame || !gbSoundOn || !isFocused || isMenuPaused || leveltype != DTYPE_TOWN || setlevel
 	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.02F) {
 		StopAllTownWeatherLoops();
+		if (!isFocused) {
+			StopSFX(LS_THUNDERA);
+			StopSFX(LS_THUNDERB);
+		}
 		return;
 	}
 
@@ -1344,7 +1350,9 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	if (gTownWeatherKind == TownWeatherKind::Rain && gRenderWeatherKind == TownWeatherKind::Rain && gWeatherVisibility >= 0.50F) {
 		if (gPendingThunderTick != 0 && nowTick >= gPendingThunderTick) {
 			gPendingThunderTick = 0;
-			PlayWeatherSFX(gPendingThunderSfx, gPendingThunderVolume);
+			if (sound_is_window_focused() && diablo_is_focused()) {
+				PlayWeatherSFX(gPendingThunderSfx, gPendingThunderVolume);
+			}
 		}
 
 		if (gSecondaryFlashTick != 0 && nowTick >= gSecondaryFlashTick) {

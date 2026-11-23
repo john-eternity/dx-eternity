@@ -8,6 +8,7 @@
 #include <Aulib/Stream.h>
 
 #include "engine/sound_defs.hpp"
+#include "utils/stdcompat/optional.hpp"
 #include "utils/stdcompat/shared_ptr_array.hpp"
 
 namespace devilution {
@@ -85,6 +86,7 @@ public:
 	void Stop();
 
 	void SetVolume(int logVolume, int logMin, int logMax);
+	void SetFadeScale(float fadeScale);
 	void SetStereoPosition(int logPan);
 
 	void Mute();
@@ -95,11 +97,22 @@ public:
 	 */
 	int GetLength() const;
 
+	/**
+	 * @return Exact current playback position in ms if supported by the active backend (OpenAL).
+	 */
+	std::optional<std::uint64_t> GetPlaybackPositionMs() const;
+
+	/**
+	 * @brief Seek playback position to the given millisecond offset (wrapping modulo track duration).
+	 */
+	bool SeekToMs(std::uint64_t posMs);
+
 private:
 	// OpenAL Soft fields for low-latency 3D/HRTF/EFX playback:
 	std::shared_ptr<OpenAlBuffer> al_buffer_;
 	std::uint32_t al_source_ = 0;
 	float saved_gain_ = 1.0F;
+	float fade_scale_ = 1.0F;
 	bool muted_ = false;
 
 	// Non-streaming fallback audio fields:

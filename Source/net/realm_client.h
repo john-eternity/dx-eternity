@@ -186,6 +186,7 @@ public:
 	    std::string &outError);
 	bool ConsumeChatRosterUpdate(realm::ChatChannelRosterNotifyPayload &outRoster);
 	bool GetLatestChatRoster(realm::ChatChannelRosterNotifyPayload &outRoster) const;
+	bool GetRealmStats(realm::RealmStatsResponsePayload &outStats, std::string *errorOut = nullptr);
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
