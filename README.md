@@ -3,7 +3,7 @@
 </p>
 
 # DX:Eternity
-Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, **DX:Eternity** is *Hellfire* done right. Instead of cutting the weird stuff out of Hellfire, it brings the good parts into vanilla Diablo.  Free of bloat or custom assets, it adds more variety, new visual effects and modern audio output while keeping the pace and tone of the original.
+Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, **Eternity** is *Hellfire* done right. Instead of cutting the weird stuff out of Hellfire, it brings the good parts into vanilla Diablo.  Free of bloat or custom assets, it adds more variety, new visual effects and modern audio output while keeping the pace and tone of the original.
 
 ---
 
