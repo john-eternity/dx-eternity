@@ -187,7 +187,9 @@ void SelheroListSelect(int value)
 		memset(&selhero_heroInfo.name, 0, sizeof(selhero_heroInfo.name));
 		selhero_heroInfo.saveNumber = pfile_ui_get_first_unused_save_num();
 		SelheroSetStats();
-		title = selhero_isMultiPlayer ? _("New Multi Player Hero").data() : _("New Single Player Hero").data();
+		title = selhero_isMultiPlayer
+		    ? (gbIsClosedRealm ? _("New Closed Realm Hero").data() : _("New Multi Player Hero").data())
+		    : _("New Single Player Hero").data();
 		selhero_isSavegame = false;
 		return;
 	}
@@ -278,7 +280,9 @@ void SelheroClassSelectorSelect(int value)
 
 	const Point uiPosition = GetUIRectangle().position;
 
-	title = selhero_isMultiPlayer ? _("New Multi Player Hero").data() : _("New Single Player Hero").data();
+	title = selhero_isMultiPlayer
+	    ? (gbIsClosedRealm ? _("New Closed Realm Hero").data() : _("New Multi Player Hero").data())
+	    : _("New Single Player Hero").data();
 	memset(selhero_heroInfo.name, '\0', sizeof(selhero_heroInfo.name));
 	if (ShouldPrefillHeroName())
 		strcpy(selhero_heroInfo.name, SelheroGenerateName(selhero_heroInfo.heroclass));

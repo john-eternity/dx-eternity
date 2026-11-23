@@ -599,6 +599,7 @@ bool RunRealmCredentialsDialog(
 	const uint8_t colDangerHover = FindNearestUiPaletteIndex(132, 26, 22);
 
 	int activeField = (userBuf[0] != '\0' && passBuf[0] == '\0') ? 1 : 0; // 0 = Account Name, 1 = Password
+	bool fieldAllSelected = false;
 	bool dropdownOpen = false;
 	int dropdownSelected = 0;
 	int pressedBtn = 0; // 1 = OK, 2 = CANCEL
@@ -616,6 +617,7 @@ bool RunRealmCredentialsDialog(
 			return;
 		CopyUtf8(userBuf, savedAccounts[idx].accountName, userMaxLen + 1);
 		CopyUtf8(passBuf, savedAccounts[idx].password, passMaxLen + 1);
+		fieldAllSelected = false;
 		dropdownOpen = false;
 		effects_play_sound(IS_TITLSLCT);
 	};
@@ -634,11 +636,11 @@ bool RunRealmCredentialsDialog(
 
 		// Account Name label & input box
 		DrawString(out, _("Account Name"), MakeRectangle(rectUserLabel), UiFlags::FontSize12 | UiFlags::ColorUiSilver);
-		FillSurfaceRect(out, rectUserBox, colBgBox);
+		FillSurfaceRect(out, rectUserBox, (activeField == 0 && fieldAllSelected && userBuf[0] != '\0') ? colBgHover : colBgBox);
 		DrawSurfaceBorder(out, rectUserBox, activeField == 0 ? colBorderActive : colBorderIdle);
 		{
 			const Rectangle textRect = MakeRectangle(rectUserBox).inset({ 8, 1 });
-			const UiFlags cursorFlag = (activeField == 0 && !dropdownOpen) ? UiFlags::TextCursor : UiFlags::None;
+			const UiFlags cursorFlag = (activeField == 0 && !dropdownOpen && !fieldAllSelected) ? UiFlags::TextCursor : UiFlags::None;
 			DrawString(out, userBuf, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter | cursorFlag);
 		}
 
@@ -653,11 +655,11 @@ bool RunRealmCredentialsDialog(
 
 		// Password label & input box
 		DrawString(out, _("Password"), MakeRectangle(rectPassLabel), UiFlags::FontSize12 | UiFlags::ColorUiSilver);
-		FillSurfaceRect(out, rectPassBox, colBgBox);
+		FillSurfaceRect(out, rectPassBox, (activeField == 1 && fieldAllSelected && passBuf[0] != '\0') ? colBgHover : colBgBox);
 		DrawSurfaceBorder(out, rectPassBox, activeField == 1 ? colBorderActive : colBorderIdle);
 		{
 			const Rectangle textRect = MakeRectangle(rectPassBox).inset({ 8, 1 });
-			const UiFlags cursorFlag = (activeField == 1 && !dropdownOpen) ? UiFlags::TextCursor : UiFlags::None;
+			const UiFlags cursorFlag = (activeField == 1 && !dropdownOpen && !fieldAllSelected) ? UiFlags::TextCursor : UiFlags::None;
 			if (maskPassword) {
 				std::string masked(std::strlen(passBuf), '*');
 				DrawString(out, masked, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter | cursorFlag);
@@ -740,19 +742,44 @@ bool RunRealmCredentialsDialog(
 		}
 
 		UiPollAndRender([&](SDL_Event &event) -> bool {
+			auto pasteIntoActiveField = [&]() {
+				char *clip = SDL_GetClipboardText();
+				if (clip != nullptr) {
+					if (activeField == 0) {
+						if (fieldAllSelected)
+							userBuf[0] = '\0';
+						AppendTextToField(userBuf, userMaxLen, clip);
+					} else {
+						if (fieldAllSelected)
+							passBuf[0] = '\0';
+						AppendTextToField(passBuf, passMaxLen, clip);
+					}
+					fieldAllSelected = false;
+					SDL_free(clip);
+				}
+			};
+
 			if (event.type == SDL_TEXTINPUT) {
 				if (dropdownOpen)
 					return true;
-				if (activeField == 0)
+				if (activeField == 0) {
+					if (fieldAllSelected)
+						userBuf[0] = '\0';
 					AppendTextToField(userBuf, userMaxLen, event.text.text);
-				else
+				} else {
+					if (fieldAllSelected)
+						passBuf[0] = '\0';
 					AppendTextToField(passBuf, passMaxLen, event.text.text);
+				}
+				fieldAllSelected = false;
 				return true;
 			}
 
 			if (event.type == SDL_KEYDOWN) {
 				const SDL_Keycode sym = event.key.keysym.sym;
 				const Uint16 mod = event.key.keysym.mod;
+				const bool ctrlHeld = (mod & (KMOD_CTRL | KMOD_GUI)) != 0;
+				const bool shiftHeld = (mod & KMOD_SHIFT) != 0;
 
 				if (sym == SDLK_ESCAPE) {
 					if (dropdownOpen) {
@@ -775,6 +802,7 @@ bool RunRealmCredentialsDialog(
 				if (sym == SDLK_TAB) {
 					dropdownOpen = false;
 					activeField = 1 - activeField;
+					fieldAllSelected = false;
 					effects_play_sound(IS_TITLEMOV);
 					return true;
 				}
@@ -797,23 +825,47 @@ bool RunRealmCredentialsDialog(
 					return true;
 				}
 
-				if (sym == SDLK_BACKSPACE) {
-					if (activeField == 0)
-						BackspaceField(userBuf);
-					else
-						BackspaceField(passBuf);
+				if (sym == SDLK_a && ctrlHeld) {
+					const char *activeText = (activeField == 0) ? userBuf : passBuf;
+					fieldAllSelected = (activeText[0] != '\0');
 					return true;
 				}
 
-				if (sym == SDLK_v && (mod & KMOD_CTRL) != 0) {
-					char *clip = SDL_GetClipboardText();
-					if (clip != nullptr) {
-						if (activeField == 0)
-							AppendTextToField(userBuf, userMaxLen, clip);
-						else
-							AppendTextToField(passBuf, passMaxLen, clip);
-						SDL_free(clip);
+				if ((sym == SDLK_v && ctrlHeld) || (sym == SDLK_INSERT && shiftHeld)) {
+					pasteIntoActiveField();
+					return true;
+				}
+
+				// Never allow copying or cutting from the password field (protects masked credentials)
+				if (sym == SDLK_c && ctrlHeld) {
+					if (activeField == 0 && userBuf[0] != '\0') {
+						SDL_SetClipboardText(userBuf);
 					}
+					return true;
+				}
+
+				if (sym == SDLK_x && ctrlHeld) {
+					if (activeField == 0 && userBuf[0] != '\0') {
+						SDL_SetClipboardText(userBuf);
+						userBuf[0] = '\0';
+						fieldAllSelected = false;
+					}
+					return true;
+				}
+
+				if (sym == SDLK_BACKSPACE || sym == SDLK_DELETE) {
+					if (activeField == 0) {
+						if (fieldAllSelected)
+							userBuf[0] = '\0';
+						else if (sym == SDLK_BACKSPACE)
+							BackspaceField(userBuf);
+					} else {
+						if (fieldAllSelected)
+							passBuf[0] = '\0';
+						else if (sym == SDLK_BACKSPACE)
+							BackspaceField(passBuf);
+					}
+					fieldAllSelected = false;
 					return true;
 				}
 
@@ -876,10 +928,12 @@ bool RunRealmCredentialsDialog(
 
 				if (PointInSdlRect(mx, my, rectUserBox)) {
 					activeField = 0;
+					fieldAllSelected = false;
 					return true;
 				}
 				if (PointInSdlRect(mx, my, rectPassBox)) {
 					activeField = 1;
+					fieldAllSelected = false;
 					return true;
 				}
 				if (PointInSdlRect(mx, my, rectShowPassBtn)) {

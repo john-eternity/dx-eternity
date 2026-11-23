@@ -81,6 +81,8 @@ UiList *gUiList = nullptr;
 bool UiItemsWraps;
 char *UiTextInput;
 int UiTextInputLen;
+bool UiTextInputMasked = false;
+bool UiTextInputAllSelected = false;
 bool allowEmptyTextInput = false;
 
 uint32_t fadeTc;
@@ -120,6 +122,8 @@ void UiInitList(void (*fnFocus)(int value), void (*fnSelect)(int value), void (*
 	gUiList = nullptr;
 	UiTextInput = nullptr;
 	UiTextInputLen = 0;
+	UiTextInputMasked = false;
+	UiTextInputAllSelected = false;
 	allowEmptyTextInput = false;
 	gUiItems.clear();
 	for (const auto &item : items)
@@ -151,6 +155,8 @@ void UiInitList(void (*fnFocus)(int value), void (*fnSelect)(int value), void (*
 #endif
 			UiTextInput = pItemUIEdit->m_value;
 			UiTextInputLen = pItemUIEdit->m_max_length;
+			UiTextInputMasked = pItemUIEdit->m_masked;
+			UiTextInputAllSelected = false;
 		} else if (item->IsType(UiType::List)) {
 			auto *uiList = static_cast<UiList *>(item.get());
 			SelectedItemMax = uiList->m_vecItems.empty() ? 0 : (uiList->m_vecItems.size() - 1);
@@ -199,6 +205,8 @@ void UiInitList_clear()
 	allowEmptyTextInput = false;
 	UiTextInput = nullptr;
 	UiTextInputLen = 0;
+	UiTextInputMasked = false;
+	UiTextInputAllSelected = false;
 	gUiItems.clear();
 	UiItemsWraps = false;
 }
@@ -436,23 +444,61 @@ void UiFocusNavigation(SDL_Event *event)
 	if (textInputActive && UiTextInput != nullptr) {
 		switch (event->type) {
 		case SDL_KEYDOWN: {
-			switch (event->key.keysym.sym) {
+			const SDL_Keycode sym = event->key.keysym.sym;
 #ifndef USE_SDL1
-			case SDLK_v:
-				if ((SDL_GetModState() & KMOD_CTRL) != 0) {
-					char *clipboard = SDL_GetClipboardText();
-					if (clipboard == nullptr) {
-						Log("{}", SDL_GetError());
-					} else {
-						SelheroCatToName(clipboard, UiTextInput, UiTextInputLen);
-						SDL_free(clipboard);
-					}
+			const SDL_Keymod mod = SDL_GetModState();
+			const bool ctrlHeld = (mod & (KMOD_CTRL | KMOD_GUI)) != 0;
+			const bool shiftHeld = (mod & KMOD_SHIFT) != 0;
+
+			if (sym == SDLK_a && ctrlHeld) {
+				UiTextInputAllSelected = (UiTextInput[0] != '\0');
+				return;
+			}
+			if (sym == SDLK_c && ctrlHeld) {
+				if (!UiTextInputMasked && UiTextInput[0] != '\0') {
+					SDL_SetClipboardText(UiTextInput);
 				}
 				return;
+			}
+			if (sym == SDLK_x && ctrlHeld) {
+				if (!UiTextInputMasked && UiTextInput[0] != '\0') {
+					SDL_SetClipboardText(UiTextInput);
+					UiTextInput[0] = '\0';
+					UiTextInputAllSelected = false;
+				}
+				return;
+			}
+			if ((sym == SDLK_v && ctrlHeld) || (sym == SDLK_INSERT && shiftHeld)) {
+				char *clipboard = SDL_GetClipboardText();
+				if (clipboard == nullptr) {
+					Log("{}", SDL_GetError());
+				} else {
+					if (UiTextInputAllSelected) {
+						UiTextInput[0] = '\0';
+						UiTextInputAllSelected = false;
+					}
+					std::string clean;
+					for (const char *p = clipboard; *p != '\0'; ++p) {
+						if (*p == '\r' || *p == '\n' || *p == '\t')
+							continue;
+						clean.push_back(*p);
+					}
+					SelheroCatToName(clean.c_str(), UiTextInput, UiTextInputLen);
+					SDL_free(clipboard);
+				}
+				return;
+			}
 #endif
+			switch (sym) {
 			case SDLK_BACKSPACE:
+			case SDLK_DELETE:
 			case SDLK_LEFT: {
-				UiTextInput[FindLastUtf8Symbols(UiTextInput)] = '\0';
+				if (UiTextInputAllSelected) {
+					UiTextInput[0] = '\0';
+					UiTextInputAllSelected = false;
+				} else if (sym != SDLK_DELETE) {
+					UiTextInput[FindLastUtf8Symbols(UiTextInput)] = '\0';
+				}
 				return;
 			}
 			default:
@@ -470,6 +516,10 @@ void UiFocusNavigation(SDL_Event *event)
 #ifndef USE_SDL1
 		case SDL_TEXTINPUT:
 			if (textInputActive && UiTextInput != nullptr) {
+				if (UiTextInputAllSelected) {
+					UiTextInput[0] = '\0';
+					UiTextInputAllSelected = false;
+				}
 #ifdef __vita__
 				CopyUtf8(UiTextInput, event->text.text, UiTextInputLen);
 #else

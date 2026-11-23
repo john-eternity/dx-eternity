@@ -7,9 +7,11 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -190,6 +192,7 @@ public:
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
+	std::optional<uint32_t> GetPingMs() const;
 
 private:
 	bool OpenAndAttestSocket(std::string &outError);
@@ -242,6 +245,14 @@ private:
 	uint8_t currentServerFloor_ = 0;
 	uint32_t lastPacketSentTick_ = 0;
 	uint32_t keepaliveTickCounter_ = 0;
+	std::array<uint32_t, 3> pingSamplesMs_ {};
+	uint8_t pingSampleCount_ = 0;
+	uint8_t pingSampleWriteIdx_ = 0;
+	uint32_t lastPingMs_ = 0;
+	uint32_t smoothedPingMs_ = 0;
+	bool hasPingSample_ = false;
+	std::chrono::steady_clock::time_point lastPingPollTime_ {};
+	bool hasPingPollTime_ = false;
 
 	std::deque<RelayIncomingPacket> relayIncomingQueue_;
 	std::deque<realm::GameRelayPeersNotifyPayload> relayPeersQueue_;

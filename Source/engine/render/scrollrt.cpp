@@ -30,6 +30,7 @@
 #include "lighting.h"
 #include "minitext.h"
 #include "missiles.h"
+#include "net/realm_client.h"
 #include "nthread.h"
 #include "options.h"
 #include "panels/charpanel.hpp"
@@ -1309,6 +1310,39 @@ void DrawFPS(const Surface &out)
 }
 
 /**
+ * @brief Display live Closed Realm ping (ms) in the top-right HUD corner (hidden in Single Player)
+ */
+void DrawRealmPing(const Surface &out)
+{
+	if (!gbIsClosedRealm || !gbActive) {
+		return;
+	}
+
+	const std::optional<uint32_t> pingOpt = GetRealmClient().GetPingMs();
+	char buf[24] {};
+	UiFlags colorFlag = UiFlags::ColorWhitegold;
+	if (pingOpt.has_value()) {
+		const uint32_t ms = *pingOpt;
+		std::snprintf(buf, sizeof(buf), "Ping: %u ms", static_cast<unsigned>(ms));
+		if (ms < 80U) {
+			colorFlag = UiFlags::ColorGreen;
+		} else if (ms <= 150U) {
+			colorFlag = UiFlags::ColorYellow;
+		} else {
+			colorFlag = UiFlags::ColorRed;
+		}
+	} else {
+		std::snprintf(buf, sizeof(buf), "Ping: --");
+	}
+
+	DrawString(
+	    out,
+	    buf,
+	    Rectangle { Point { 0, 8 }, Size { gnScreenWidth - 8, 0 } },
+	    colorFlag | UiFlags::AlignRight | UiFlags::Outlined);
+}
+
+/**
  * @brief Update part of the screen from the back buffer
  * @param x Back buffer coordinate
  * @param y Back buffer coordinate
@@ -1707,6 +1741,7 @@ void DrawAndBlit()
 	DrawCursor(out);
 
 	DrawFPS(out);
+	DrawRealmPing(out);
 
 	DrawMain(out, hgt, drawInfoBox, drawHealth, drawMana, drawBelt, drawControlButtons);
 

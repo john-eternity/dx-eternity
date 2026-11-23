@@ -63,9 +63,9 @@ inline constexpr SDL_Color DiffNightmare { 0x6F, 0xA8, 0xDC, 0xFF };
 inline constexpr SDL_Color DiffHell { 0xE0, 0x91, 0x45, 0xFF };
 inline constexpr SDL_Color DiffTorment { 0xD9, 0x45, 0x3D, 0xFF };
 
-inline constexpr SDL_Color PingGood { 0x4C, 0xC4, 0x62, 0xFF };
-inline constexpr SDL_Color PingMed { 0xC8, 0xA0, 0x55, 0xFF };
-inline constexpr SDL_Color PingBad { 0xD9, 0x45, 0x3D, 0xFF };
+inline constexpr SDL_Color PingGood { 0x4C, 0xD9, 0x64, 0xFF }; // #4CD964 (< 80 ms)
+inline constexpr SDL_Color PingMed { 0xFF, 0xD7, 0x40, 0xFF };  // #FFD740 (80..150 ms)
+inline constexpr SDL_Color PingBad { 0xFF, 0x52, 0x52, 0xFF };  // #FF5252 (> 150 ms)
 inline constexpr SDL_Color PingOff { 0x2A, 0x29, 0x30, 0xFF };
 
 // Class Colors (Chat Sender Names & Class Square Badges)
@@ -270,11 +270,13 @@ struct LobbyState {
 	int joinTableScrollOffset = 0;
 	int presetListScrollOffset = 0;
 
-	// Live Realm Stats (OP_REALM_STATS_REQ / OP_REALM_STATS_RESP)
+	// Live Realm Stats & Ping (OP_REALM_STATS / OP_PING)
 	bool hasRealmStats = false;
 	uint32_t realmPlayersOnline = 0;
 	uint32_t realmPlayersInGame = 0;
 	uint32_t realmActiveGames = 0;
+	bool hasPingMs = false;
+	uint32_t pingMs = 0;
 
 	// Caret, Selection, Double-click & Double-ESC tracking
 	uint32_t caretResetTick = 0;

@@ -586,6 +586,13 @@ void RealmClient::Disconnect()
 	hasChatRosterUpdate_ = false;
 	hasLatestChatRoster_ = false;
 	nextSeq_ = 1;
+	pingSamplesMs_.fill(0);
+	pingSampleCount_ = 0;
+	pingSampleWriteIdx_ = 0;
+	lastPingMs_ = 0;
+	smoothedPingMs_ = 0;
+	hasPingSample_ = false;
+	hasPingPollTime_ = false;
 	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
 	ResetLobbyClearedChatState();
 }
@@ -1704,9 +1711,28 @@ bool RealmClient::SendKeepalivePing()
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	std::string err;
+	const auto t0 = std::chrono::steady_clock::now();
 	const bool ok = SendAndReceive(realm::RealmOpcode::OP_PING, &req, sizeof(req), hdr, payload, err);
+	const auto t1 = std::chrono::steady_clock::now();
 	lastPacketSentTick_ = SDL_GetTicks();
-	if (!ok) {
+	lastPingPollTime_ = t1;
+	hasPingPollTime_ = true;
+
+	if (ok) {
+		const auto rttMsRaw = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+		const uint32_t rttMs = static_cast<uint32_t>(std::min<int64_t>(std::max<int64_t>(0, rttMsRaw), 9999));
+		lastPingMs_ = rttMs;
+		pingSamplesMs_[pingSampleWriteIdx_] = rttMs;
+		pingSampleWriteIdx_ = static_cast<uint8_t>((pingSampleWriteIdx_ + 1U) % pingSamplesMs_.size());
+		if (pingSampleCount_ < pingSamplesMs_.size())
+			++pingSampleCount_;
+
+		uint64_t sum = 0;
+		for (uint8_t i = 0; i < pingSampleCount_; ++i)
+			sum += pingSamplesMs_[i];
+		smoothedPingMs_ = static_cast<uint32_t>((sum + (pingSampleCount_ / 2U)) / pingSampleCount_);
+		hasPingSample_ = true;
+	} else {
 		RealmTraceLog("[KEEPALIVE] OP_PING failed activeGameId=%llu err='%s'",
 		    static_cast<unsigned long long>(activeGameId_), err.c_str());
 	}
@@ -1715,18 +1741,25 @@ bool RealmClient::SendKeepalivePing()
 
 void RealmClient::TickKeepalive()
 {
-	if (!gbIsClosedRealm || !connected_ || !authenticated_ || activeGameId_ == 0)
+	if (!gbIsClosedRealm || !connected_ || !authenticated_)
 		return;
 
-	if (++keepaliveTickCounter_ < 20U)
-		return;
-	keepaliveTickCounter_ = 0;
-
-	const uint32_t now = SDL_GetTicks();
-	if (now - lastPacketSentTick_ < 15000U)
-		return;
+	const auto now = std::chrono::steady_clock::now();
+	if (hasPingPollTime_) {
+		const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPingPollTime_).count();
+		if (elapsedMs < 5000)
+			return;
+	}
 
 	SendKeepalivePing();
+}
+
+std::optional<uint32_t> RealmClient::GetPingMs() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!connected_ || !authenticated_ || !hasPingSample_)
+		return std::nullopt;
+	return smoothedPingMs_;
 }
 
 bool RealmClient::RegisterAccount(const std::string &username, const std::string &password, std::string &outError)

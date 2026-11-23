@@ -965,6 +965,7 @@ struct DiabloTextTex {
 	SDL_Texture *texture = nullptr;
 	int w = 0;
 	int h = 0;
+	int cropMinY = 0;
 };
 
 class DiabloFontCache {
@@ -1031,6 +1032,8 @@ public:
 			}
 		}
 		cache_.clear();
+		refCapH_ = 0;
+		refTopY_ = 0;
 		renderer_ = nullptr;
 	}
 
@@ -1054,15 +1057,17 @@ public:
 			return true;
 		}
 
+		EnsureRefMetrics();
 		const DiabloTextTex *tex = GetOrRender(text);
 		if (tex == nullptr || tex->texture == nullptr || tex->w <= 0 || tex->h <= 0) {
 			fallback.DrawTextCentered(targetHeight, rect, text, tint, true, dropShadow);
 			return false;
 		}
 
+		const int refH = (refCapH_ > 0) ? refCapH_ : tex->h;
 		const int maxH = std::max(10, std::min(targetHeight, rect.h - 6));
 		const int maxW = std::max(12, rect.w - 10);
-		float scale = static_cast<float>(maxH) / static_cast<float>(tex->h);
+		float scale = static_cast<float>(maxH) / static_cast<float>(refH);
 		int drawW = static_cast<int>(std::lround(static_cast<float>(tex->w) * scale));
 		int drawH = static_cast<int>(std::lround(static_cast<float>(tex->h) * scale));
 		if (drawW > maxW) {
@@ -1070,10 +1075,18 @@ public:
 			drawW = maxW;
 			drawH = std::max(8, static_cast<int>(std::lround(static_cast<float>(tex->h) * scale)));
 		}
+		if (drawH > rect.h - 2) {
+			scale = static_cast<float>(std::max(8, rect.h - 2)) / static_cast<float>(tex->h);
+			drawH = std::max(8, rect.h - 2);
+			drawW = std::max(8, static_cast<int>(std::lround(static_cast<float>(tex->w) * scale)));
+		}
 
+		const int scaledCapH = static_cast<int>(std::lround(static_cast<float>(refH) * scale));
+		const int topDelta = static_cast<int>(std::lround(static_cast<float>(tex->cropMinY - refTopY_) * scale));
+		const int dstY = ClampInt(rect.y + (rect.h - scaledCapH) / 2 + topDelta, rect.y + 1, rect.y + std::max(1, rect.h - drawH));
 		SDL_Rect dst {
 			rect.x + (rect.w - drawW) / 2,
-			rect.y + (rect.h - drawH) / 2,
+			dstY,
 			drawW,
 			drawH
 		};
@@ -1111,15 +1124,17 @@ public:
 			return true;
 		}
 
+		EnsureRefMetrics();
 		const DiabloTextTex *tex = GetOrRender(text);
 		if (tex == nullptr || tex->texture == nullptr || tex->w <= 0 || tex->h <= 0) {
 			fallback.DrawTextVertCentered(targetHeight, x, rect, fallback.Ellipsize(targetHeight, text, maxWidth), tint, true, dropShadow);
 			return false;
 		}
 
+		const int refH = (refCapH_ > 0) ? refCapH_ : tex->h;
 		const int maxH = std::max(10, std::min(targetHeight, rect.h - 6));
 		const int safeMaxW = std::max(12, maxWidth);
-		float scale = static_cast<float>(maxH) / static_cast<float>(tex->h);
+		float scale = static_cast<float>(maxH) / static_cast<float>(refH);
 		int drawW = static_cast<int>(std::lround(static_cast<float>(tex->w) * scale));
 		int drawH = static_cast<int>(std::lround(static_cast<float>(tex->h) * scale));
 		if (drawW > safeMaxW) {
@@ -1127,10 +1142,18 @@ public:
 			drawW = safeMaxW;
 			drawH = std::max(8, static_cast<int>(std::lround(static_cast<float>(tex->h) * scale)));
 		}
+		if (drawH > rect.h - 2) {
+			scale = static_cast<float>(std::max(8, rect.h - 2)) / static_cast<float>(tex->h);
+			drawH = std::max(8, rect.h - 2);
+			drawW = std::max(8, static_cast<int>(std::lround(static_cast<float>(tex->w) * scale)));
+		}
 
+		const int scaledCapH = static_cast<int>(std::lround(static_cast<float>(refH) * scale));
+		const int topDelta = static_cast<int>(std::lround(static_cast<float>(tex->cropMinY - refTopY_) * scale));
+		const int dstY = ClampInt(rect.y + (rect.h - scaledCapH) / 2 + topDelta, rect.y + 1, rect.y + std::max(1, rect.h - drawH));
 		SDL_Rect dst {
 			x,
-			rect.y + (rect.h - drawH) / 2,
+			dstY,
 			drawW,
 			drawH
 		};
@@ -1147,7 +1170,21 @@ public:
 	}
 
 private:
+	void EnsureRefMetrics()
+	{
+		if (refCapH_ > 0 || renderer_ == nullptr)
+			return;
+		if (const DiabloTextTex *ref = GetOrRender("CHANNELS")) {
+			if (ref->h > 0) {
+				refCapH_ = ref->h;
+				refTopY_ = ref->cropMinY;
+			}
+		}
+	}
+
 	LobbyFontCache exocetTtf_;
+	int refCapH_ = 0;
+	int refTopY_ = 0;
 	const DiabloTextTex *GetOrRender(const std::string &text)
 	{
 		if (renderer_ == nullptr || text.empty())
@@ -1257,6 +1294,7 @@ private:
 #endif
 				result.w = cropW;
 				result.h = cropH;
+				result.cropMinY = minY;
 			}
 		}
 
@@ -2994,6 +3032,14 @@ void RenderFlatButton(
 	}
 }
 
+bool IsWhisperChatInput(const std::string &text)
+{
+	const std::string lo = ToLowerAscii(text);
+	return lo.rfind("/w ", 0) == 0
+	    || lo.rfind("/whisper ", 0) == 0
+	    || lo.rfind("/msg ", 0) == 0;
+}
+
 void RenderTextInputBox(
     SDL_Renderer *r,
     LobbyFontCache &fonts,
@@ -3006,7 +3052,8 @@ void RenderTextInputBox(
     uint32_t caretResetTick,
     bool allSelected = false,
     size_t caretPos = std::string::npos,
-    size_t selAnchor = std::string::npos)
+    size_t selAnchor = std::string::npos,
+    SDL_Color textColorOverride = LobbyPalette::TextPrimary)
 {
 	FillRect(r, rect, LobbyPalette::BgWell);
 	if (focused) {
@@ -3070,7 +3117,7 @@ void RenderTextInputBox(
 
 		const SDL_Color textColor = (hasSel && selLo == 0 && selHi == display.size())
 		    ? LobbyPalette::TextWhite
-		    : LobbyPalette::TextPrimary;
+		    : textColorOverride;
 		fonts.DrawTextVertCentered(fontSize, drawX, inner, display, textColor, false);
 
 		if (focused && !hasSel) {
@@ -3108,14 +3155,13 @@ void RenderLeftRail(
 	FillRect(r, layout.leftRailRect, LobbyPalette::BgChrome);
 	DrawBevelOut(r, layout.leftRailRect);
 
-	// 1. Top-Left Logo Sprite (assets/infinity-small.gif priority, fallback assets/infinity-small.png)
+	// 1. Top-Left Logo Sprite (assets/infinity-small.gif priority, fallback assets/infinity-small.png; 599x337)
 	SDL_Texture *logoTex = assets.logo.GetTexture();
 	const int logoW = assets.logo.Width();
 	const int logoH = assets.logo.Height();
 	if (logoTex != nullptr && logoW > 0 && logoH > 0) {
-		const int pad = 2;
-		const int maxW = std::max(16, layout.logoSlotRect.w - pad * 2);
-		const int maxH = std::max(16, layout.logoSlotRect.h - pad * 2);
+		const int maxW = std::max(16, static_cast<int>(std::lround(static_cast<float>(layout.logoSlotRect.w) * 0.90f)));
+		const int maxH = std::max(16, layout.logoSlotRect.h);
 		const float scale = std::min(
 		    static_cast<float>(maxW) / static_cast<float>(logoW),
 		    static_cast<float>(maxH) / static_cast<float>(logoH));
@@ -3220,41 +3266,56 @@ void RenderLeftRail(
 	SetColor(r, LobbyPalette::BorderIron);
 	SDL_RenderDrawLine(r, statsLeftX, divY, statsRightX, divY);
 
-	// Live Realm Stats (+50% font size, 3 clean rows)
+	// Live Realm Stats & Ping (+50% font size, 4 clean rows)
 	const int statsAreaTop = divY + 5;
 	const int statsAreaH = std::max(1, (layout.charPlateRect.y + layout.charPlateRect.h - cpPadY) - statsAreaTop);
 	int statFs = ClampRound(static_cast<float>(layout.fsTiny) * 1.50f, 17, 23);
 	int statLH = fonts.GetLineHeight(statFs);
-	while (statLH * 3 > statsAreaH && statFs > 13) {
+	while (statLH * 4 > statsAreaH && statFs > 13) {
 		--statFs;
 		statLH = fonts.GetLineHeight(statFs);
 	}
-	const int rowStride = std::max(statLH + 1, statsAreaH / 3);
-	const int totalStatsH = rowStride * 2 + statLH;
+	const int rowStride = std::max(statLH + 1, statsAreaH / 4);
+	const int totalStatsH = rowStride * 3 + statLH;
 	const int statStartY = statsAreaTop + std::max(0, (statsAreaH - totalStatsH) / 2);
 
 	struct RealmStatRow {
 		const char *label;
 		std::string value;
+		SDL_Color color;
 	};
 	const std::string vOnline = state.hasRealmStats ? std::to_string(state.realmPlayersOnline) : "--";
 	const std::string vInGame = state.hasRealmStats ? std::to_string(state.realmPlayersInGame) : "--";
 	const std::string vGames = state.hasRealmStats ? std::to_string(state.realmActiveGames) : "--";
-	const RealmStatRow statRows[3] = {
-		{ "Players Online:", vOnline },
-		{ "Players in-game:", vInGame },
-		{ "Active games:", vGames },
-	};
-	const SDL_Color valColor = state.hasRealmStats ? LobbyPalette::TextWhite : LobbyPalette::TextMuted;
+	const SDL_Color statValColor = state.hasRealmStats ? LobbyPalette::TextWhite : LobbyPalette::TextMuted;
 
-	for (int i = 0; i < 3; ++i) {
+	std::string vPing = "--";
+	SDL_Color pingValColor = LobbyPalette::TextMuted;
+	if (state.hasPingMs) {
+		vPing = std::to_string(state.pingMs) + " ms";
+		if (state.pingMs < 80U)
+			pingValColor = LobbyPalette::PingGood;
+		else if (state.pingMs <= 150U)
+			pingValColor = LobbyPalette::PingMed;
+		else
+			pingValColor = LobbyPalette::PingBad;
+	}
+
+	const RealmStatRow statRows[4] = {
+		{ "Players Online:", vOnline, statValColor },
+		{ "Players in-game:", vInGame, statValColor },
+		{ "Active games:", vGames, statValColor },
+		{ "Ping:", vPing, pingValColor },
+	};
+
+	for (int i = 0; i < 4; ++i) {
 		const int ry = statStartY + i * rowStride;
 		const int valW = fonts.MeasureText(statFs, statRows[i].value, true);
 		const int valX = std::max(statsLeftX, statsRightX - valW);
 		const int labelMaxW = std::max(24, valX - statsLeftX - 4);
 		const std::string clippedLabel = fonts.Ellipsize(statFs, statRows[i].label, labelMaxW, false);
 		fonts.DrawText(statFs, statsLeftX, ry, clippedLabel, LobbyPalette::TextGold, false);
-		fonts.DrawText(statFs, valX, ry, statRows[i].value, valColor, true);
+		fonts.DrawText(statFs, valX, ry, statRows[i].value, statRows[i].color, true);
 	}
 
 	SDL_RenderSetClipRect(r, nullptr);
@@ -3720,10 +3781,13 @@ void RenderBottomBar(
     bool inputBlocked)
 {
 	const std::string placeholder = "Message #" + state.activeChannel + " - or /w <player> <msg>, /me, /clear, /help";
+	const SDL_Color chatInputColor = IsWhisperChatInput(state.chatInputText)
+	    ? LobbyPalette::ChatWhisper
+	    : LobbyPalette::TextPrimary;
 	RenderTextInputBox(
 	    r, fonts, layout.chatInputRect, state.chatInputText, placeholder,
 	    layout.fsChat, state.focus == LobbyFocusField::ChatInput, false, state.caretResetTick,
-	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor, chatInputColor);
 
 	const bool hoverSend = !inputBlocked && PointInRect(mouseX, mouseY, layout.btnSendRect);
 	const bool hoverWhisper = !inputBlocked && PointInRect(mouseX, mouseY, layout.btnWhisperRect);
@@ -4350,7 +4414,8 @@ void RenderLobbyFrame(
     LobbyState &state,
     LobbyHitRegions &hit,
     int mouseX,
-    int mouseY)
+    int mouseY,
+    uint8_t fadeOverlayAlpha = 0)
 {
 	hit.Reset();
 	SDL_RenderSetClipRect(r, nullptr);
@@ -4371,6 +4436,14 @@ void RenderLobbyFrame(
 
 	// Draw Left Rail ON TOP of drawer so the drawer slides seamlessly from behind it
 	RenderLeftRail(r, fonts, diabloFonts, assets, layout, state, mouseX, mouseY, false);
+
+	// Classic Diablo menu fade-in overlay from black (returns to 0-GPU idle once alpha reaches 0)
+	if (fadeOverlayAlpha > 0) {
+		SDL_RenderSetClipRect(r, nullptr);
+		SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+		SDL_SetRenderDrawColor(r, 0, 0, 0, fadeOverlayAlpha);
+		SDL_RenderFillRect(r, &layout.rootRect);
+	}
 
 	SDL_RenderPresent(r);
 }
@@ -5022,9 +5095,11 @@ LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH)
 
 	// Bottom-pinned stack heights: Character & Realm Stats Plate -> Send Feedback -> Game Settings -> Character Select
 	const int utilBtnH = ClampRound(vh * 0.040f, 32, 40);
-	const int charPlateH = ClampRound(vh * 0.215f, 152, 204);
-	const int logoAspectH = static_cast<int>(std::lround(static_cast<float>(railInnerW) * (343.0f / 750.0f)));
-	const int logoH = ClampInt(logoAspectH, 64, 128);
+	const int charPlateH = ClampRound(vh * 0.245f, 174, 228);
+	// Burning infinity logo (599x337): ~90% of left-rail button width, matching native aspect ratio
+	const int logoTargetW = std::max(64, static_cast<int>(std::lround(static_cast<float>(railInnerW) * 0.90f)));
+	const int logoAspectH = static_cast<int>(std::lround(static_cast<float>(logoTargetW) * (337.0f / 599.0f)));
+	const int logoH = ClampInt(logoAspectH, 84, 168);
 
 	// Top stack: Logo -> Channels -> Create -> Join
 	int railY = L.leftRailRect.y + L.railPad;
@@ -5229,10 +5304,24 @@ LobbyExitReason RunEternityLobby(
 	if (callbacks.OnRefreshGames) {
 		RefreshLobbyGames(state, callbacks);
 	}
+	auto syncLivePingToState = [&]() -> bool {
+		const std::optional<uint32_t> pingOpt = GetRealmClient().GetPingMs();
+		const bool newHas = pingOpt.has_value();
+		const uint32_t newVal = newHas ? *pingOpt : 0U;
+		if (state.hasPingMs != newHas || state.pingMs != newVal) {
+			state.hasPingMs = newHas;
+			state.pingMs = newVal;
+			return true;
+		}
+		return false;
+	};
+
 	if (isClosedRealmLive) {
 		SyncJoinLiveChannel(state, static_cast<uint8_t>(realm::RealmChatChannel::General));
 		PollLiveActiveChannel(state);
 		PollLiveRealmStats(state);
+		GetRealmClient().TickKeepalive();
+		syncLivePingToState();
 	}
 	LobbyHitRegions hit;
 
@@ -5241,15 +5330,21 @@ LobbyExitReason RunEternityLobby(
 	SDL_GetMouseState(&mouseX, &mouseY);
 	MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
 
-	// Initial frame so hit regions are populated immediately
-	RenderLobbyFrame(renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY);
+	// Classic Diablo menu fade-in from black (~280ms), returning cleanly to 0-GPU idle once complete
+	constexpr uint32_t kLobbyFadeInMs = 280u;
+	const uint32_t fadeInStartTick = SDL_GetTicks();
+	bool fadeInActive = true;
+	uint8_t fadeOverlayAlpha = 255;
+
+	// Initial frame so hit regions are populated immediately (faded from black)
+	RenderLobbyFrame(renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY, fadeOverlayAlpha);
 
 	uint32_t lastTick = SDL_GetTicks();
 	assets.ResetPlayback(lastTick);
 	uint32_t lastKeepaliveTick = lastTick;
 	uint32_t lastChatPollTick = lastTick;
 	uint32_t lastRealmStatsPollTick = lastTick;
-	bool needsRedraw = false;
+	bool needsRedraw = true;
 	bool windowMinimized = (ghMainWnd != nullptr && (SDL_GetWindowFlags(ghMainWnd) & SDL_WINDOW_MINIMIZED) != 0);
 	bool lastCaretVisible = (((lastTick - state.caretResetTick) / 530) % 2) == 0;
 
@@ -5273,7 +5368,7 @@ LobbyExitReason RunEternityLobby(
 
 		SDL_Event ev;
 		bool hadEvent = false;
-		if (!needsRedraw && !animatingDrawer) {
+		if (!needsRedraw && !animatingDrawer && !fadeInActive) {
 			uint32_t waitMs = windowMinimized ? 100u : 40u;
 			if (music_is_lobby_fading()) {
 				waitMs = std::min<uint32_t>(waitMs, 33u);
@@ -5464,10 +5559,13 @@ LobbyExitReason RunEternityLobby(
 			}
 		}
 
-		// Keep Closed Realm session alive while idling in the lobby
+		// Keep Closed Realm session alive & update live Ping readout (dirty-flag ONLY when integer ping changes)
 		if (isClosedRealmLive && (frameStart - lastKeepaliveTick) >= 1000u) {
 			lastKeepaliveTick = frameStart;
 			GetRealmClient().TickKeepalive();
+			if (syncLivePingToState()) {
+				needsRedraw = true;
+			}
 			if (ApplyLiveRosterUpdates(state)) {
 				needsRedraw = true;
 			}
@@ -5553,10 +5651,22 @@ LobbyExitReason RunEternityLobby(
 			needsRedraw = true;
 		}
 
+		// Classic Diablo menu fade-in ramp (280ms from black -> 0, then stops forcing redraws)
+		if (fadeInActive) {
+			const uint32_t fadeElapsed = frameStart - fadeInStartTick;
+			if (fadeElapsed >= kLobbyFadeInMs) {
+				fadeOverlayAlpha = 0;
+				fadeInActive = false;
+			} else {
+				fadeOverlayAlpha = static_cast<uint8_t>(255u - (fadeElapsed * 255u) / kLobbyFadeInMs);
+			}
+			needsRedraw = true;
+		}
+
 		if (needsRedraw && !windowMinimized && vpW > 0 && vpH > 0) {
-			RenderLobbyFrame(renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY);
+			RenderLobbyFrame(renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY, fadeOverlayAlpha);
 			needsRedraw = false;
-			if (animatingDrawer) {
+			if (animatingDrawer || fadeInActive) {
 				const uint32_t frameMs = SDL_GetTicks() - frameStart;
 				if (frameMs < 16)
 					SDL_Delay(16 - frameMs);
