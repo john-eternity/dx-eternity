@@ -3,7 +3,7 @@
 </p>
 
 # DX:Eternity
-Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), **DX:Eternity** to *Hellfire* zrobione jak należy. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego Diablo. Bez zbędnych zapychaczy i dorabianych grafik, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
+Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), **Eternity** to *Hellfire* zrobione jak należy. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego Diablo. Bez zbędnych zapychaczy i dorabianych grafik, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
 
 ---
 
