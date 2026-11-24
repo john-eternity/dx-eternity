@@ -107,6 +107,8 @@ enum class RealmOpcode : uint16_t {
 	OP_SHOP_BUY_RESP = 0x0319,
 	OP_ITEM_REPAIR_REQ = 0x031A,
 	OP_ITEM_REPAIR_RESP = 0x031B,
+	OP_SHOP_SELL_REQ = 0x031C,
+	OP_SHOP_SELL_RESP = 0x031D,
 	OP_TRADE_REQUEST_REQ = 0x0320,
 	OP_TRADE_REQUEST_RESP = 0x0321,
 	OP_TRADE_SET_OFFER_REQ = 0x0322,
@@ -770,6 +772,22 @@ struct ItemRepairResponsePayload {
 	PkItemStruct repairedItem;         // Repaired item (bDur = bMDur)
 };
 static_assert(sizeof(ItemRepairResponsePayload) == 31, "ItemRepairResponsePayload must be 31 bytes");
+
+struct ShopSellRequestPayload {
+	uint64_t gameId;
+	PkItemStruct item;
+	uint8_t reserved;
+};
+static_assert(sizeof(ShopSellRequestPayload) == 28, "ShopSellRequestPayload must be 28 bytes");
+
+struct ShopSellResponsePayload {
+	uint16_t statusCode;   // RealmStatus::OK, ERR_SHOP_ITEM_INVALID, ERR_GAME_NOT_FOUND, ERR_UNAUTHORIZED
+	uint16_t reserved;     // 0
+	uint32_t goldEarned;   // Authoritative gold proceeds: max(1, effectiveValue / 4)
+	int32_t remainingGold; // Updated combined verified Hero+Stash gold pool
+	uint64_t retiredUid;   // Retired item_ledger item_uid (ConsumedOrSold)
+};
+static_assert(sizeof(ShopSellResponsePayload) == 20, "ShopSellResponsePayload must be 20 bytes");
 
 struct GameRelaySendRequestHeader {
 	uint64_t gameId;        // offset 0..7  (8 bytes)

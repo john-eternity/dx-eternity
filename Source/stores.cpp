@@ -127,7 +127,24 @@ int GetStoreItemBuyPrice(const Item &item)
 	return item._iIvalue;
 }
 
-void SetRealmShopErrorMessage(uint16_t statusCode, const std::string &serverError, bool isStatElixir, bool isRepair)
+bool IsStockTownConsumableOrScroll(const Item &item)
+{
+	if (IsAnyOf(item.IDidx, IDI_HEAL, IDI_FULLHEAL, IDI_MANA, IDI_FULLMANA, IDI_PORTAL, IDI_RESURRECT, IDI_IDENTIFY))
+		return true;
+	if (item._iLoc != ILOC_UNEQUIPABLE)
+		return false;
+	return IsAnyOf(item._iMiscId,
+	    IMISC_HEAL,
+	    IMISC_FULLHEAL,
+	    IMISC_MANA,
+	    IMISC_FULLMANA,
+	    IMISC_REJUV,
+	    IMISC_FULLREJUV,
+	    IMISC_SCROLL,
+	    IMISC_SCROLLT);
+}
+
+void SetRealmShopErrorMessage(uint16_t statusCode, const std::string &serverError, bool isStatElixir, bool isRepair, bool isSell = false)
 {
 	const auto status = static_cast<realm::RealmStatus>(statusCode);
 	if (status == realm::RealmStatus::ERR_SHOP_INSUFFICIENT_GOLD) {
@@ -139,6 +156,9 @@ void SetRealmShopErrorMessage(uint16_t statusCode, const std::string &serverErro
 	} else if (status == realm::RealmStatus::ERR_SHOP_ITEM_INVALID && isRepair) {
 		sRealmStoreErrorText = !serverError.empty() ? serverError : std::string(_("Item cannot be repaired on realm"));
 		MyPlayer->Say(HeroSpeech::ICantDoThat);
+	} else if (status == realm::RealmStatus::ERR_SHOP_ITEM_INVALID && isSell) {
+		sRealmStoreErrorText = !serverError.empty() ? serverError : std::string(_("Item cannot be sold on realm"));
+		MyPlayer->Say(HeroSpeech::ICantDoThat);
 	} else if (status == realm::RealmStatus::ERR_SHOP_ITEM_INVALID) {
 		sRealmStoreErrorText = !serverError.empty() ? serverError : std::string(_("Item unavailable on realm"));
 		MyPlayer->Say(HeroSpeech::ICantDoThat);
@@ -146,8 +166,11 @@ void SetRealmShopErrorMessage(uint16_t statusCode, const std::string &serverErro
 		const std::string detail = !serverError.empty()
 		    ? serverError
 		    : std::string(realm::StatusToString(status));
+		const string_view actionLabel = isSell
+		    ? _("Realm sale failed")
+		    : (isRepair ? _("Realm repair failed") : _("Realm purchase failed"));
 		sRealmStoreErrorText = fmt::format("{}: {} (code {})",
-		    isRepair ? _("Realm repair failed") : _("Realm purchase failed"),
+		    actionLabel,
 		    detail,
 		    static_cast<unsigned>(statusCode));
 		PlaySFX(IS_TITLEMOV);
@@ -622,6 +645,9 @@ bool SmithSellOk(int i)
 	if (pI->isEmpty())
 		return false;
 
+	if (gbIsClosedRealm && IsStockTownConsumableOrScroll(*pI) && GetRealmClient().LookupOwnedItemUid(*pI) == 0)
+		return false;
+
 	if (pI->_iMiscId > IMISC_OILFIRST && pI->_iMiscId < IMISC_OILLAST)
 		return true;
 
@@ -913,6 +939,11 @@ bool WitchSellOk(int i)
 		pI = &MyPlayer->InvList[i];
 	else
 		pI = &MyPlayer->SpdList[-(i + 1)];
+
+	if (pI->isEmpty())
+		return false;
+	if (gbIsClosedRealm && IsStockTownConsumableOrScroll(*pI) && GetRealmClient().LookupOwnedItemUid(*pI) == 0)
+		return false;
 
 	if (pI->_itype == ItemType::Misc)
 		rv = true;
@@ -1725,34 +1756,84 @@ void SmithPremiumBuyEnter()
 	StartStore(TalkID::Confirm);
 }
 
-bool StoreGoldFit(Item &item)
+bool StoreGoldFitForProceeds(const Item &item, bool isInInventory, int goldProceeds)
 {
-	int cost = item._iIvalue;
+	if (goldProceeds <= 0)
+		return true;
 
-	Size itemSize = GetInventorySize(item);
-	int itemRoomForGold = itemSize.width * itemSize.height * MaxGold;
+	int itemRoomForGold = 0;
+	if (isInInventory) {
+		Size itemSize = GetInventorySize(item);
+		itemRoomForGold = itemSize.width * itemSize.height * MaxGold;
+	}
 
-	if (cost <= itemRoomForGold) {
+	if (goldProceeds <= itemRoomForGold) {
 		return true;
 	}
 
-	return cost <= itemRoomForGold + RoomForGold();
+	return goldProceeds <= itemRoomForGold + RoomForGold();
+}
+
+bool StoreGoldFit(const Item &item, bool isInInventory = true)
+{
+	return StoreGoldFitForProceeds(item, isInInventory, item._iIvalue);
 }
 
 /**
  * @brief Sells an item from the player's inventory or belt.
  */
-void StoreSellItem()
+bool StoreSellItem()
 {
 	Player &myPlayer = *MyPlayer;
 
 	int idx = stextvhold + ((stextlhold - stextup) / 4);
-	if (storehidx[idx] >= 0)
-		myPlayer.RemoveInvItem(storehidx[idx]);
-	else
-		myPlayer.RemoveSpdBarItem(-(storehidx[idx] + 1));
+	const int8_t slotIdx = storehidx[idx];
+	const bool isInInventory = (slotIdx >= 0);
 
 	int cost = storehold[idx]._iIvalue;
+
+	if (gbIsClosedRealm) {
+		const Item *targetItem = nullptr;
+		if (isInInventory) {
+			if (slotIdx < myPlayer._pNumInv)
+				targetItem = &myPlayer.InvList[slotIdx];
+		} else {
+			const int beltIdx = -(slotIdx + 1);
+			if (beltIdx >= 0 && beltIdx < MaxBeltItems)
+				targetItem = &myPlayer.SpdList[beltIdx];
+		}
+
+		if (targetItem == nullptr || targetItem->isEmpty()) {
+			SetRealmShopErrorMessage(static_cast<uint16_t>(realm::RealmStatus::ERR_SHOP_ITEM_INVALID), "Selected item is empty", false, false, true);
+			return false;
+		}
+
+		const int effectiveVal = (targetItem->_iIdentified && targetItem->_iIvalue > 0) ? targetItem->_iIvalue : targetItem->_ivalue;
+		const int serverExpectedProceeds = std::max(1, effectiveVal / 4);
+		const int requiredGoldSpace = std::max(cost, serverExpectedProceeds);
+		if (!StoreGoldFitForProceeds(*targetItem, isInInventory, requiredGoldSpace)) {
+			sRealmStoreErrorText = std::string(_("You do not have enough room in inventory"));
+			MyPlayer->Say(HeroSpeech::ICantDoThat);
+			return false;
+		}
+
+		uint32_t goldEarned = 0;
+		int32_t remainingGold = 0;
+		uint64_t retiredUid = 0;
+		uint16_t statusCode = 0;
+		std::string errMsg;
+		if (!GetRealmClient().RequestShopSell(*targetItem, goldEarned, remainingGold, retiredUid, statusCode, errMsg)) {
+			SetRealmShopErrorMessage(statusCode, errMsg, false, false, true);
+			return false;
+		}
+		cost = static_cast<int>(goldEarned);
+	}
+
+	if (isInInventory)
+		myPlayer.RemoveInvItem(slotIdx);
+	else
+		myPlayer.RemoveSpdBarItem(-(slotIdx + 1));
+
 	storenumh--;
 	if (idx != storenumh) {
 		while (idx < storenumh) {
@@ -1764,7 +1845,8 @@ void StoreSellItem()
 
 	AddGoldToInventory(myPlayer, cost);
 
-	myPlayer._pGold += cost;
+	myPlayer._pGold = CalculateGold(myPlayer);
+	return true;
 }
 
 void SmithSellEnter()
@@ -1781,7 +1863,7 @@ void SmithSellEnter()
 
 	int idx = stextsval + ((stextsel - stextup) / 4);
 
-	if (!StoreGoldFit(storehold[idx])) {
+	if (!StoreGoldFit(storehold[idx], storehidx[idx] >= 0)) {
 		StartStore(TalkID::NoRoom);
 		return;
 	}
@@ -1984,7 +2066,7 @@ void WitchSellEnter()
 
 	int idx = stextsval + ((stextsel - stextup) / 4);
 
-	if (!StoreGoldFit(storehold[idx])) {
+	if (!StoreGoldFit(storehold[idx], storehidx[idx] >= 0)) {
 		StartStore(TalkID::NoRoom);
 		return;
 	}
@@ -2202,7 +2284,7 @@ void ConfirmEnter(Item &item)
 			break;
 		case TalkID::SmithSell:
 		case TalkID::WitchSell:
-			StoreSellItem();
+			txOk = StoreSellItem();
 			break;
 		case TalkID::SmithRepair:
 			txOk = SmithRepairItem(item._iIvalue);

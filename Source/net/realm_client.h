@@ -109,6 +109,13 @@ public:
 	    int32_t &outRemainingGold,
 	    uint16_t &outStatus,
 	    std::string &outError);
+	bool RequestShopSell(
+	    const Item &soldItem,
+	    uint32_t &outGoldEarned,
+	    int32_t &outRemainingGold,
+	    uint64_t &outRetiredUid,
+	    uint16_t &outStatus,
+	    std::string &outError);
 
 	bool SendRawRpc(
 	    realm::RealmOpcode reqOpcode,

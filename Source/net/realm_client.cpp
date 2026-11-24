@@ -310,6 +310,8 @@ realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 		return realm::RealmOpcode::OP_SHOP_BUY_RESP;
 	case realm::RealmOpcode::OP_ITEM_REPAIR_REQ:
 		return realm::RealmOpcode::OP_ITEM_REPAIR_RESP;
+	case realm::RealmOpcode::OP_SHOP_SELL_REQ:
+		return realm::RealmOpcode::OP_SHOP_SELL_RESP;
 	case realm::RealmOpcode::OP_TRADE_REQUEST_REQ:
 		return realm::RealmOpcode::OP_TRADE_REQUEST_RESP;
 	case realm::RealmOpcode::OP_TRADE_SET_OFFER_REQ:
@@ -3509,6 +3511,138 @@ bool RealmClient::RequestItemRepair(
 	    static_cast<int>(resp.remainingGold),
 	    outRepairedItem._iDurability,
 	    outRepairedItem._iMaxDur);
+	return true;
+}
+
+bool RealmClient::RequestShopSell(
+    const Item &soldItem,
+    uint32_t &outGoldEarned,
+    int32_t &outRemainingGold,
+    uint64_t &outRetiredUid,
+    uint16_t &outStatus,
+    std::string &outError)
+{
+	outGoldEarned = 0;
+	outRemainingGold = 0;
+	outRetiredUid = 0;
+	outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_MALFORMED_PACKET);
+	outError.clear();
+
+	if (!gbIsClosedRealm) {
+		outError = "Closed Realm is not active";
+		return false;
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (activeGameId_ == 0) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
+		outError = "No active realm game session";
+		RealmTraceLog("[SHOP_SELL] ABORT activeGameId=0 idx=%d", static_cast<int>(soldItem.IDidx));
+		return false;
+	}
+	if (soldItem.isEmpty() || soldItem.IDidx == IDI_NONE || soldItem.IDidx == IDI_GOLD) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_SHOP_ITEM_INVALID);
+		outError = "Invalid sell item";
+		RealmTraceLog("[SHOP_SELL] ABORT empty/invalid item gameId=%llu idx=%d",
+		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(soldItem.IDidx));
+		return false;
+	}
+
+	std::string err;
+	if (!EnsureAuthenticatedSession(err)) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_UNAUTHORIZED);
+		outError = !err.empty() ? err : "Realm session disconnected";
+		RealmTraceLog("[SHOP_SELL] AUTH_FAIL gameId=%llu idx=%d err='%s'",
+		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(soldItem.IDidx), outError.c_str());
+		return false;
+	}
+
+	ItemPack pk {};
+	PackItem(pk, soldItem, true);
+	const int itemPrice = (soldItem._iIdentified && soldItem._iIvalue > 0) ? soldItem._iIvalue : soldItem._ivalue;
+	if (soldItem.IDidx != IDI_GOLD && soldItem.IDidx != IDI_EAR && itemPrice > 0) {
+		pk.wValue = SDL_SwapLE16(static_cast<uint16_t>(std::min<int>(itemPrice, 65535)));
+	}
+
+	realm::ShopSellRequestPayload req {};
+	req.gameId = activeGameId_;
+	CopyItemPackToRealm(pk, req.item);
+	req.reserved = 0;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	if (!SendAndReceive(realm::RealmOpcode::OP_SHOP_SELL_REQ, &req, sizeof(req), hdr, payload, err)) {
+		const auto rxOp = static_cast<realm::RealmOpcode>(hdr.opcode);
+		if (rxOp == realm::RealmOpcode::OP_ERROR_RESPONSE && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+			realm::ErrorResponsePayload errResp {};
+			std::memcpy(&errResp, payload.data(), sizeof(errResp));
+			errResp.message[sizeof(errResp.message) - 1] = '\0';
+			outStatus = errResp.statusCode;
+			outError = errResp.message[0] != '\0'
+			    ? errResp.message
+			    : realm::StatusToString(static_cast<realm::RealmStatus>(outStatus));
+		} else {
+			outError = !err.empty() ? err : "Realm transport error";
+		}
+		RealmTraceLog("[SHOP_SELL] FAIL op=0x%04X rxOp=0x%04X status=%u gameId=%llu idx=%u ci=0x%04X seed=0x%08X wValue=%u err='%s'",
+		    static_cast<unsigned>(realm::RealmOpcode::OP_SHOP_SELL_REQ),
+		    static_cast<unsigned>(hdr.opcode),
+		    static_cast<unsigned>(outStatus),
+		    static_cast<unsigned long long>(activeGameId_),
+		    static_cast<unsigned>(req.item.idx),
+		    static_cast<unsigned>(req.item.iCreateInfo),
+		    static_cast<unsigned>(req.item.iSeed),
+		    static_cast<unsigned>(req.item.wValue),
+		    outError.c_str());
+		RealmClientLog("WARN", "SHOP", "OP_SHOP_SELL_REQ failed rxOp=0x%04X status=%u err=%s",
+		    static_cast<unsigned>(hdr.opcode), static_cast<unsigned>(outStatus), outError.c_str());
+		return false;
+	}
+
+	const auto rxOp = static_cast<realm::RealmOpcode>(hdr.opcode);
+	if (rxOp != realm::RealmOpcode::OP_SHOP_SELL_RESP || payload.size() < sizeof(realm::ShopSellResponsePayload)) {
+		outError = fmt::format("Unexpected sell response 0x{:04X}", static_cast<unsigned>(hdr.opcode));
+		RealmTraceLog("[SHOP_SELL] UNEXPECTED_RESP rxOp=0x%04X len=%zu gameId=%llu idx=%u",
+		    static_cast<unsigned>(hdr.opcode), payload.size(),
+		    static_cast<unsigned long long>(activeGameId_), static_cast<unsigned>(req.item.idx));
+		RealmClientLog("WARN", "SHOP", "OP_SHOP_SELL_REQ unexpected response opcode=0x%04X size=%zu", static_cast<unsigned>(hdr.opcode), payload.size());
+		return false;
+	}
+
+	realm::ShopSellResponsePayload resp {};
+	std::memcpy(&resp, payload.data(), sizeof(resp));
+	outStatus = resp.statusCode;
+	outGoldEarned = resp.goldEarned;
+	outRemainingGold = resp.remainingGold;
+	outRetiredUid = resp.retiredUid;
+
+	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+		outError = realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
+		RealmTraceLog("[SHOP_SELL] REJECTED status=%u (%s) gameId=%llu idx=%u ci=0x%04X seed=0x%08X",
+		    static_cast<unsigned>(resp.statusCode),
+		    outError.c_str(),
+		    static_cast<unsigned long long>(activeGameId_),
+		    static_cast<unsigned>(req.item.idx),
+		    static_cast<unsigned>(req.item.iCreateInfo),
+		    static_cast<unsigned>(req.item.iSeed));
+		RealmClientLog("INFO", "SHOP", "OP_SHOP_SELL_RESP rejected status=%u (%s)",
+		    static_cast<unsigned>(resp.statusCode),
+		    outError.c_str());
+		return false;
+	}
+
+	RealmTraceLog("[SHOP_SELL] OK retiredUid=%llu earned=%u remaining=%d idx=%u seed=0x%08X",
+	    static_cast<unsigned long long>(resp.retiredUid),
+	    static_cast<unsigned>(resp.goldEarned),
+	    static_cast<int>(resp.remainingGold),
+	    static_cast<unsigned>(req.item.idx),
+	    static_cast<unsigned>(req.item.iSeed));
+	RealmClientLog("INFO", "SHOP", "OP_SHOP_SELL_RESP OK retiredUid=%llu earned=%u remaining=%d idx=%u seed=0x%08X",
+	    static_cast<unsigned long long>(resp.retiredUid),
+	    static_cast<unsigned>(resp.goldEarned),
+	    static_cast<int>(resp.remainingGold),
+	    static_cast<unsigned>(req.item.idx),
+	    static_cast<unsigned>(req.item.iSeed));
 	return true;
 }
 

@@ -93,6 +93,12 @@ struct RealmTradeSessionState {
 
 	// Hover tracking (-1 = none, 0..3 = partner slot, 4..7 = self slot)
 	int hoveredSlot = -1;
+
+	// Deduplication & late-receipt recovery so goldSent/items are never skipped on settlement
+	uint64_t lastFinalizedTradeId = 0;
+	uint64_t lastClosedTradeId = 0;
+	std::string lastClosedPartnerName;
+	std::vector<int> lastClosedOfferedInvIndices;
 };
 
 RealmTradeSessionState gTrade;
@@ -294,7 +300,7 @@ void ApplyTradeUpdate(const realm::TradeUpdateNotifyPayload &notify, bool localM
 	}
 }
 
-void DeductInventoryGoldOnly(Player &player, uint32_t goldToDeduct)
+uint32_t DeductInventoryGoldOnly(Player &player, uint32_t goldToDeduct)
 {
 	int remaining = static_cast<int>(goldToDeduct);
 	for (int i = player._pNumInv - 1; i >= 0 && remaining > 0; --i) {
@@ -307,9 +313,11 @@ void DeductInventoryGoldOnly(Player &player, uint32_t goldToDeduct)
 		} else {
 			item._ivalue -= remaining;
 			SetPlrHandGoldCurs(item);
+			NetSyncInvItem(player, i);
 			remaining = 0;
 		}
 	}
+	return remaining > 0 ? static_cast<uint32_t>(remaining) : 0U;
 }
 
 void AddInventoryGoldStacks(Player &player, uint32_t goldToAdd)
@@ -330,17 +338,38 @@ void AddInventoryGoldStacks(Player &player, uint32_t goldToAdd)
 
 void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 {
+	if (resp.tradeId != 0 && resp.tradeId == gTrade.lastFinalizedTradeId) {
+		ClearActiveTradeState();
+		return;
+	}
 	if (MyPlayer == nullptr) {
 		ClearActiveTradeState();
 		return;
 	}
 
+	if (resp.tradeId != 0)
+		gTrade.lastFinalizedTradeId = resp.tradeId;
+
 	Player &player = *MyPlayer;
-	const std::string completedPartner = gTrade.partnerName.empty() ? "Partner" : gTrade.partnerName;
+	const bool useClosedSnapshot = (!IsRealmTradeOpen || gTrade.tradeId == 0)
+	    && resp.tradeId != 0
+	    && resp.tradeId == gTrade.lastClosedTradeId;
+	const std::string &partnerSrc = useClosedSnapshot ? gTrade.lastClosedPartnerName : gTrade.partnerName;
+	const std::string completedPartner = partnerSrc.empty() ? "Partner" : partnerSrc;
 
 	// 1. Remove offered InvList items in strictly descending index order so earlier indices stay valid.
-	PruneInvalidOfferedIndices();
-	std::vector<int> descendingIndices = gTrade.offeredInvIndices;
+	std::vector<int> descendingIndices;
+	if (useClosedSnapshot) {
+		for (int idx : gTrade.lastClosedOfferedInvIndices) {
+			if (idx >= 0 && idx < player._pNumInv && !player.InvList[idx].isEmpty() && player.InvList[idx]._itype != ItemType::Gold) {
+				if (std::find(descendingIndices.begin(), descendingIndices.end(), idx) == descendingIndices.end())
+					descendingIndices.push_back(idx);
+			}
+		}
+	} else {
+		PruneInvalidOfferedIndices();
+		descendingIndices = gTrade.offeredInvIndices;
+	}
 	std::sort(descendingIndices.begin(), descendingIndices.end(), std::greater<int>());
 	for (int idx : descendingIndices) {
 		if (idx >= 0 && idx < player._pNumInv) {
@@ -348,9 +377,25 @@ void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 		}
 	}
 
-	// 2. Deduct sent gold strictly from inventory IDI_GOLD stacks (never Stash).
+	// 2. Deduct sent gold from inventory IDI_GOLD stacks (with cursor/stash fallback if remainder exists).
 	if (resp.goldSent > 0) {
-		DeductInventoryGoldOnly(player, resp.goldSent);
+		uint32_t remainingGoldToDeduct = DeductInventoryGoldOnly(player, resp.goldSent);
+		if (remainingGoldToDeduct > 0 && !player.HoldItem.isEmpty() && player.HoldItem._itype == ItemType::Gold) {
+			if (static_cast<uint32_t>(player.HoldItem._ivalue) <= remainingGoldToDeduct) {
+				remainingGoldToDeduct -= static_cast<uint32_t>(player.HoldItem._ivalue);
+				player.HoldItem.clear();
+				NewCursor(CURSOR_HAND);
+			} else {
+				player.HoldItem._ivalue -= static_cast<int>(remainingGoldToDeduct);
+				SetPlrHandGoldCurs(player.HoldItem);
+				remainingGoldToDeduct = 0;
+			}
+		}
+		if (remainingGoldToDeduct > 0) {
+			const bool spentFromStash = DeductClosedRealmGold(player, static_cast<int>(remainingGoldToDeduct));
+			if (spentFromStash)
+				sfile_write_stash();
+		}
 	}
 
 	// 3. Spawn received gold as valid <= 5,000g IDI_GOLD stacks.
@@ -380,6 +425,9 @@ void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 
 	// 6. Close Trade Window and notify player.
 	ClearActiveTradeState();
+	gTrade.lastClosedTradeId = 0;
+	gTrade.lastClosedPartnerName.clear();
+	gTrade.lastClosedOfferedInvIndices.clear();
 	gTrade.pendingTradeId = 0;
 	gTrade.pendingPartnerCharId = 0;
 	gTrade.pendingPartnerName.clear();
@@ -423,12 +471,24 @@ bool SyncLocalOfferToServer(bool pollOnly)
 		}
 		if (notify.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_BUSY_OR_NONE)) {
 			// Check if an async finalization arrived while polling before closing.
+			client.PollAsyncPackets();
 			RealmClient::TradeAsyncEvent ev {};
 			while (client.PopTradeEvent(ev)) {
 				if (ev.opcode == realm::RealmOpcode::OP_TRADE_FINALIZE_RESP
 				    && ev.finalizeResp.statusCode == static_cast<uint16_t>(realm::RealmStatus::OK)
 				    && ev.finalizeResp.waitingForPartner == 0) {
 					ApplyTradeFinalization(ev.finalizeResp);
+					return true;
+				}
+			}
+			// Partner may have already settled and purged activeTrades; poll completedTradeReceipts by explicit tradeId.
+			if (gTrade.tradeId != 0) {
+				realm::TradeFinalizeResponsePayload finalizeResp {};
+				std::string finalizeErr;
+				if (client.ConfirmTrade(gTrade.tradeId, gTrade.offerHash, finalizeResp, finalizeErr)
+				    && finalizeResp.statusCode == static_cast<uint16_t>(realm::RealmStatus::OK)
+				    && finalizeResp.waitingForPartner == 0) {
+					ApplyTradeFinalization(finalizeResp);
 					return true;
 				}
 			}
@@ -497,6 +557,17 @@ void HandleConfirmClick()
 			SyncLocalOfferToServer(/*pollOnly=*/true);
 			StartOfferCooldownLock();
 		} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_BUSY_OR_NONE)) {
+			RealmClient &client = GetRealmClient();
+			client.PollAsyncPackets();
+			RealmClient::TradeAsyncEvent ev {};
+			while (client.PopTradeEvent(ev)) {
+				if (ev.opcode == realm::RealmOpcode::OP_TRADE_FINALIZE_RESP
+				    && ev.finalizeResp.statusCode == static_cast<uint16_t>(realm::RealmStatus::OK)
+				    && ev.finalizeResp.waitingForPartner == 0) {
+					ApplyTradeFinalization(ev.finalizeResp);
+					return;
+				}
+			}
 			EventPlrMsg("Trade session ended.", UiFlags::ColorWhitegold);
 			CloseRealmTrade(false);
 		} else {
@@ -770,6 +841,11 @@ bool TryInitiateRealmTradeBySlot(uint8_t slot)
 void CloseRealmTrade(bool sendCancelRpc)
 {
 	StopGoldInputFocus();
+	if (gTrade.tradeId != 0 && gTrade.tradeId != gTrade.lastFinalizedTradeId) {
+		gTrade.lastClosedTradeId = gTrade.tradeId;
+		gTrade.lastClosedPartnerName = gTrade.partnerName;
+		gTrade.lastClosedOfferedInvIndices = gTrade.offeredInvIndices;
+	}
 	if (sendCancelRpc && gTrade.tradeId != 0 && gbIsClosedRealm && GetRealmClient().IsConnected()) {
 		realm::TradeCancelResponsePayload resp {};
 		std::string err;
@@ -895,8 +971,16 @@ void TickRealmTrade()
 			break;
 		}
 		case realm::RealmOpcode::OP_TRADE_FINALIZE_RESP: {
-			if (!IsRealmTradeOpen)
+			if (!IsRealmTradeOpen) {
+				if (ev.finalizeResp.statusCode == static_cast<uint16_t>(realm::RealmStatus::OK)
+				    && ev.finalizeResp.waitingForPartner == 0
+				    && ev.finalizeResp.tradeId != 0
+				    && ev.finalizeResp.tradeId == gTrade.lastClosedTradeId
+				    && ev.finalizeResp.tradeId != gTrade.lastFinalizedTradeId) {
+					ApplyTradeFinalization(ev.finalizeResp);
+				}
 				break;
+			}
 			if (ev.finalizeResp.tradeId != 0 && gTrade.tradeId != 0 && ev.finalizeResp.tradeId != gTrade.tradeId)
 				break;
 			if (ev.finalizeResp.statusCode == static_cast<uint16_t>(realm::RealmStatus::OK)) {

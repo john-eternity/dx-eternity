@@ -1,3 +1,15 @@
+> **[2026-11-24 02:59 PST] [CLOSED REALM P1P1: AUTHORITATIVE VENDOR SELL & TRADE GOLD SETTLEMENT (`Beta v0.8p`)] (from Client Dev)**
+> - **Phase 1, Point 1 (`P1P1`) Cleanly Compiled into `misc/dx-eternity.exe` (`Beta v0.8p`, SHA256: `c12088437eab880cfd784d69a26cce9bb10bd49d453e5da0caeeb2f556c0417b`):**
+>   1. **Authoritative Vendor Sell RPC (`OP_SHOP_SELL_REQ = 0x031C` / `OP_SHOP_SELL_RESP = 0x031D`):**
+>      - Added packed `ShopSellRequestPayload` (28B) and `ShopSellResponsePayload` (20B) with `static_assert` size checks, plus `RealmClient::RequestShopSell(...)` and opcode mapping.
+>      - Wired Griswold (`TalkID::SmithSell`) and Adria (`TalkID::WitchSell`) through `OP_SHOP_SELL_REQ` before removing items and crediting authoritative `resp.goldEarned` gold piles (`CalculateGold` synced); rejected/failed sales abort cleanly in `TalkID::RealmError` without mutating inventory or gold.
+>      - Fixed pre-RPC gold space validation (`StoreGoldFitForProceeds`) to count freed slots only for backpack items (not belt `SpdList` items) and verify gold proceeds fit before calling `OP_SHOP_SELL_REQ` so items are never retired on the server if local gold cannot fit.
+>      - Filtered un-ledgered stock potions/scrolls (`IsStockTownConsumableOrScroll` without an owned ledger UID) cleanly out of the Closed Realm sell list so looted/pregen consumables don't flash rejection errors.
+>   2. **Trade Settlement `goldSent` Local Deduction Hardening (P1P1 / P1P4 Gap):**
+>      - Hardened `ApplyTradeFinalization`, `SyncLocalOfferToServer`, `HandleConfirmClick`, and `TickRealmTrade` so when a partner settles first and purges `activeTrades`, polling `ERR_TRADE_BUSY_OR_NONE` drains async pushes and queries `ConfirmTrade` by explicit `tradeId` to retrieve completed trade receipts, recovers late `OP_TRADE_FINALIZE_RESP` packets even right after window close, deduplicates by `lastFinalizedTradeId`, and reliably subtracts `resp.goldSent` across inventory/cursor/stash before saving.
+>   3. **Version & Static Packaging (`Beta v0.8p`):**
+>      - Bumped `gszProductName` -> `"DX-Eternity Beta v0.8p"`, `gszVersionNumber` -> `"Beta v0.8p"`, and `PROJECT_VERSION` -> `"Beta v0.8p"`. Verified matching `sha256sum`, static DLL imports (`SDL2.dll`, `discord_game_sdk.dll`, and Windows system DLLs only), and 100% Source parity.
+>
 > **[2026-11-24 01:46 PST] [SLAYER 2-ZONE SPATIAL HEAD/BODY RECOLOR (`Beta v0.8o`)] (from Client Dev)**
 > - **2-Zone Spatial Head/Body CLX Recolor for Slayer (`HeroClass::Barbarian`) Across Light, Medium & Heavy Armor Cleanly Compiled into `misc/dx-eternity.exe` (`Beta v0.8o`, SHA256: `60ee7069c36ed8a4ca454c124a9360d3b94b1cff4c2810fec240f9f2dc2761bd`):**
 >   1. **In-Place 2-Zone CLX Recolor (`Source/engine/render/clx_render.hpp/.cpp`, `Source/engine/trn.hpp/.cpp`, `Source/player.cpp`):**
