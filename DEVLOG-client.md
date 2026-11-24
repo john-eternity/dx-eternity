@@ -1,3 +1,16 @@
+> **[2026-11-24 04:10 PST] [CLOSED REALM P1P2 CURSOR FIX & P1P3 STRICT STASH ORDERING/ROLLBACK (`Beta v0.8r`)] (from Client Dev)**
+> - **P1P2 Shop Cursor-Fallback Removal + Phase 1, Point 3 (`P1P3`) Cleanly Compiled into `misc/dx-eternity.exe` (`Beta v0.8r`, SHA256: `056ab90696a0bd36c4797a2beaaf5ce6225cdf7c90057ab83c078b5b3410c7c2`):**
+>   1. **P1P2 Fix — Removed Cursor (`HoldItem`) & Ground Fallbacks (`Source/stores.cpp`):**
+>      - Removed the `HoldItem` cursor and ground-drop fallbacks from `PlaceClosedRealmPurchasedItem` and hardened `ExecuteClosedRealmShopBuy`'s pre-RPC room check (`StoreAutoPlace(probeItem, false)` with synced `_iStatFlag`) so purchases are rejected before sending `OP_SHOP_BUY_REQ` unless the item fits in auto-equip (`InvBody`), belt (`SpdList`), or backpack (`InvList`).
+>   2. **P1P3 Checked Saves & Autosave Pause Guard (`Source/pfile.h`, `Source/pfile.cpp`):**
+>      - Added boolean-returning `pfile_write_hero_sync` and `sfile_write_stash_sync`, plus RAII `ScopedStashTransferGuard` / `IsClosedRealmStashTransferInProgress()`, pausing `pfile_update`'s 60s periodic autosave while any multi-step stash transfer is executing.
+>   3. **P1P3 Strict Transfer Ordering, Direct Swaps, Gold Conservation & Rollback (`Source/qol/stash.h`, `Source/qol/stash.cpp`, `Source/inv.cpp`):**
+>      - **Deposits (`TransferItemToStash`, `CheckStashPaste`):** Pre-check Stash room, remove item/gold from Hero first, commit `OP_HERO_SAVE_REQ` -> await `OK` -> add to Stash and commit `OP_STASH_SAVE_REQ`. On Step 2 failure, restore local Stash + Hero snapshots (`TryRestoreHoldItemToHero` for cursor items/gold) and re-flush `OP_HERO_SAVE_REQ`. Removed out-of-order embedded saves from `AutoPlaceItemInStash`.
+>      - **Withdrawals (`TransferItemToInventory`, `CheckStashCut`, `CheckInvPaste`, `CloseStash`, `UseStashItem`):** Pre-check Hero room (`RoomForGold()` for physical gold stacks, belt/equip/inventory for items), remove from Stash first, commit `OP_STASH_SAVE_REQ` -> await `OK` -> place into Hero (`AddGoldToInventory` / `CalculateGold` for gold) and commit `OP_HERO_SAVE_REQ`. On Step 2 failure, restore Hero + Stash snapshots and re-flush `OP_STASH_SAVE_REQ`.
+>      - **Direct Swaps (`CheckStashPaste` + `CheckInvPaste`):** Serialized strictly as **Step 1 `OP_HERO_SAVE_REQ` (neither A nor B)** -> **Step 2 `OP_STASH_SAVE_REQ` (with A, without B)** -> **Step 3 `OP_HERO_SAVE_REQ` (with B on placement via `CheckInvPaste` / `CloseStash`)**, with full snapshot rollback and server re-flush on failure at any step.
+>   4. **Version & Static Packaging (`Beta v0.8r`):**
+>      - Bumped `gszProductName` -> `"DX-Eternity Beta v0.8r"`, `gszVersionNumber` -> `"Beta v0.8r"`, and `PROJECT_VERSION` -> `"Beta v0.8r"`. Verified matching `sha256sum`, static DLL imports (`SDL2.dll`, `discord_game_sdk.dll`, Windows system DLLs only), and 100% Source parity.
+>
 > **[2026-11-24 03:12 PST] [CLOSED REALM P1P1 TRADE SANITY FIX & P1P2 VENDOR PROVENANCE (`Beta v0.8q`)] (from Client Dev)**
 > - **P1P1 Trade Gold Sanity Fix + Phase 1, Point 2 (`P1P2`) Cleanly Compiled into `misc/dx-eternity.exe` (`Beta v0.8q`, SHA256: `58c5c3735862d3695dc1c4932088d836834e0bf785ce9d49f26c4ff1560d6bbd`):**
 >   1. **P1P1 Trade Gold Inventory-Only Alignment (`Source/qol/realm_trade.cpp`):**

@@ -593,23 +593,58 @@ const char *pfile_get_password()
 	return gbIsMultiplayer ? PASSWORD_MULTI : PASSWORD_SINGLE;
 }
 
-void pfile_write_hero(bool writeGameData)
+namespace {
+
+int gClosedRealmStashTransferDepth = 0;
+
+} // namespace
+
+bool IsClosedRealmStashTransferInProgress()
+{
+	return gClosedRealmStashTransferDepth > 0;
+}
+
+ScopedStashTransferGuard::ScopedStashTransferGuard()
+{
+	++gClosedRealmStashTransferDepth;
+}
+
+ScopedStashTransferGuard::~ScopedStashTransferGuard()
+{
+	if (gClosedRealmStashTransferDepth > 0)
+		--gClosedRealmStashTransferDepth;
+}
+
+bool pfile_write_hero_sync(bool writeGameData, std::string *outError)
 {
 	if (gbIsClosedRealm) {
-		if (Players.empty() || MyPlayer == nullptr)
-			return;
+		if (Players.empty() || MyPlayer == nullptr) {
+			if (outError != nullptr)
+				*outError = "No active player.";
+			return false;
+		}
 		PlayerPack pkplr {};
 		Player &myPlayer = *MyPlayer;
 		myPlayer._pGold = CalculateGold(myPlayer);
 		PackPlayer(pkplr, myPlayer);
 		pkplr.pDifficulty = sgGameInitInfo.nDifficulty;
 		std::string errMsg;
-		GetRealmClient().SaveHero(GetRealmClient().GetActiveCharId(), pkplr, errMsg);
-		GetRealmClient().WriteLocalCharacterBackup(pkplr);
-		return;
+		const bool ok = GetRealmClient().SaveHero(GetRealmClient().GetActiveCharId(), pkplr, errMsg);
+		if (outError != nullptr)
+			*outError = errMsg;
+		if (ok) {
+			GetRealmClient().WriteLocalCharacterBackup(pkplr);
+		}
+		return ok;
 	}
 	SaveWriter saveWriter = GetSaveWriter(gSaveNumber);
 	pfile_write_hero(saveWriter, writeGameData);
+	return true;
+}
+
+void pfile_write_hero(bool writeGameData)
+{
+	pfile_write_hero_sync(writeGameData);
 }
 
 #ifndef DISABLE_DEMOMODE
@@ -639,15 +674,17 @@ HeroCompareResult pfile_compare_hero_demo(int demo, bool logDetails)
 }
 #endif
 
-void sfile_write_stash()
+bool sfile_write_stash_sync(bool forceWrite)
 {
-	if (!Stash.dirty)
-		return;
+	if (!forceWrite && !Stash.dirty)
+		return true;
 
 	if (gbIsClosedRealm) {
-		if (GetRealmClient().SaveStashToRealm())
+		if (GetRealmClient().SaveStashToRealm()) {
 			Stash.dirty = false;
-		return;
+			return true;
+		}
+		return false;
 	}
 
 	SaveWriter stashWriter = GetStashWriter();
@@ -655,6 +692,12 @@ void sfile_write_stash()
 	SaveStash(stashWriter);
 
 	Stash.dirty = false;
+	return true;
+}
+
+void sfile_write_stash()
+{
+	sfile_write_stash_sync(false);
 }
 
 bool pfile_ui_set_hero_infos(bool (*uiAddHeroInfo)(_uiheroinfo *))
@@ -954,6 +997,9 @@ void pfile_update(bool forceSave)
 	static Uint32 prevTick;
 
 	if (!gbIsMultiplayer)
+		return;
+
+	if (gbIsClosedRealm && !forceSave && IsClosedRealmStashTransferInProgress())
 		return;
 
 	Uint32 tick = SDL_GetTicks();

@@ -1,5 +1,7 @@
 #include "qol/stash.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <utility>
 
@@ -8,6 +10,7 @@
 #include "control.h"
 #include "controls/plrctrls.h"
 #include "cursor.h"
+#include "engine/backbuffer_state.hpp"
 #include "engine/clx_sprite.hpp"
 #include "engine/load_clx.hpp"
 #include "engine/points_in_rectangle_range.hpp"
@@ -20,6 +23,7 @@
 #include "multi.h"
 #include "net/realm_client.h"
 #include "pfile.h"
+#include "plrmsg.h"
 #include "stores.h"
 #include "utils/format_int.hpp"
 #include "utils/language.h"
@@ -44,6 +48,60 @@ constexpr int kMaxClosedRealmGoldPile = 5000;
 constexpr int kMaxClosedRealmStashGold = 300000;
 
 int InitialWithdrawGoldValue;
+bool gHoldItemFromStash = false;
+
+struct PlayerInventorySnapshot {
+	std::array<Item, NUM_INVLOC> invBody {};
+	std::array<Item, InventoryGridCells> invList {};
+	std::array<Item, MaxBeltItems> spdList {};
+	std::array<int8_t, InventoryGridCells> invGrid {};
+	Item holdItem {};
+	int numInv = 0;
+	int gold = 0;
+
+	static PlayerInventorySnapshot Capture(const Player &player)
+	{
+		PlayerInventorySnapshot snap {};
+		std::copy_n(player.InvBody, NUM_INVLOC, snap.invBody.begin());
+		std::copy_n(player.InvList, InventoryGridCells, snap.invList.begin());
+		std::copy_n(player.SpdList, MaxBeltItems, snap.spdList.begin());
+		std::copy_n(player.InvGrid, InventoryGridCells, snap.invGrid.begin());
+		snap.holdItem = player.HoldItem;
+		snap.numInv = player._pNumInv;
+		snap.gold = player._pGold;
+		return snap;
+	}
+
+	void Restore(Player &player) const
+	{
+		std::copy_n(invBody.begin(), NUM_INVLOC, player.InvBody);
+		std::copy_n(invList.begin(), InventoryGridCells, player.InvList);
+		std::copy_n(spdList.begin(), MaxBeltItems, player.SpdList);
+		std::copy_n(invGrid.begin(), InventoryGridCells, player.InvGrid);
+		player.HoldItem = holdItem;
+		player._pNumInv = numInv;
+		player._pGold = gold;
+		CalcPlrInv(player, true);
+		if (&player == MyPlayer) {
+			NewCursor(player.HoldItem);
+			RedrawComponent(PanelDrawComponent::Belt);
+		}
+	}
+};
+
+void RollbackClosedRealmStashDeposit(Player &player, const StashStruct &stashBefore, const PlayerInventorySnapshot &heroBefore, bool wasHeldFromStash, string_view message)
+{
+	Stash = stashBefore;
+	heroBefore.Restore(player);
+	if (!wasHeldFromStash && !player.HoldItem.isEmpty()) {
+		if (TryRestoreHoldItemToHero(player)) {
+			pfile_write_hero_sync(false);
+		}
+	}
+	SetHoldItemFromStash(wasHeldFromStash && !player.HoldItem.isEmpty());
+	EventPlrMsg(message, UiFlags::ColorRed);
+	PlaySFX(IS_TITLEMOV);
+}
 
 constexpr Size ButtonSize { 27, 16 };
 /** Contains mappings for the buttons in the stash (2 navigation buttons, withdraw gold buttons, 2 navigation buttons) */
@@ -160,6 +218,11 @@ void CheckStashPaste(Point cursorPosition)
 	}
 
 	if (gbIsClosedRealm) {
+		ScopedStashTransferGuard transferGuard;
+		const StashStruct stashBefore = Stash;
+		const PlayerInventorySnapshot heroBefore = PlayerInventorySnapshot::Capture(player);
+		const bool wasHeldFromStash = IsHoldItemFromStash();
+
 		if (player.HoldItem._itype == ItemType::Gold) {
 			const int currentStashGold = GetPhysicalStashGoldTotal();
 			const int totalRoom = std::max(0, kMaxClosedRealmStashGold - currentStashGold);
@@ -171,20 +234,39 @@ void CheckStashPaste(Point cursorPosition)
 				if (deposit <= 0)
 					return;
 
+				// Step 1: Persist Hero without the held gold first.
+				if (!pfile_write_hero_sync(false)) {
+					EventPlrMsg("Stash gold deposit failed: could not save hero.", UiFlags::ColorRed);
+					PlaySFX(IS_TITLEMOV);
+					return;
+				}
+
 				existingGold._ivalue += deposit;
 				SetPlrHandGoldCurs(existingGold);
 				player.HoldItem._ivalue -= deposit;
-				PlaySFX(IS_GOLD);
 				Stash.dirty = true;
 				if (player.HoldItem._ivalue <= 0) {
 					player.HoldItem.clear();
-					NewCursor(CURSOR_HAND);
 				} else {
 					SetPlrHandGoldCurs(player.HoldItem);
+				}
+
+				// Step 2: Persist Stash with the merged gold; rollback and re-flush Hero on failure.
+				if (!sfile_write_stash_sync(true)) {
+					RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, wasHeldFromStash,
+					    "Stash gold deposit failed: could not save stash. Gold restored.");
+					return;
+				}
+
+				PlaySFX(IS_GOLD);
+				if (player.HoldItem.isEmpty()) {
+					SetHoldItemFromStash(false);
+					NewCursor(CURSOR_HAND);
+				} else {
+					// Remainder is absent from both persisted Hero and Stash until placed.
+					SetHoldItemFromStash(true);
 					NewCursor(player.HoldItem);
 				}
-				sfile_write_stash();
-				pfile_write_hero(true);
 				return;
 			}
 
@@ -194,6 +276,13 @@ void CheckStashPaste(Point cursorPosition)
 				const int deposit = std::min({ player.HoldItem._ivalue, kMaxClosedRealmGoldPile, totalRoom });
 				if (deposit <= 0)
 					return;
+
+				// Step 1: Persist Hero without the held gold first.
+				if (!pfile_write_hero_sync(false)) {
+					EventPlrMsg("Stash gold deposit failed: could not save hero.", UiFlags::ColorRed);
+					PlaySFX(IS_TITLEMOV);
+					return;
+				}
 
 				if (deposit < player.HoldItem._ivalue) {
 					Item splitGold = player.HoldItem;
@@ -206,24 +295,96 @@ void CheckStashPaste(Point cursorPosition)
 
 					player.HoldItem._ivalue -= deposit;
 					SetPlrHandGoldCurs(player.HoldItem);
-					PlaySFX(IS_GOLD);
 					Stash.dirty = true;
+
+					// Step 2: Persist Stash with split gold pile; rollback on failure.
+					if (!sfile_write_stash_sync(true)) {
+						RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, wasHeldFromStash,
+						    "Stash gold deposit failed: could not save stash. Gold restored.");
+						return;
+					}
+
+					PlaySFX(IS_GOLD);
+					SetHoldItemFromStash(true);
 					NewCursor(player.HoldItem);
-					sfile_write_stash();
-					pfile_write_hero(true);
 					return;
 				}
-				SetPlrHandGoldCurs(player.HoldItem);
-			} else {
-				// Swapping held gold with a non-gold stash item
-				if (player.HoldItem._ivalue > kMaxClosedRealmGoldPile || player.HoldItem._ivalue > totalRoom)
+
+				Item goldToDeposit = player.HoldItem;
+				SetPlrHandGoldCurs(goldToDeposit);
+				goldToDeposit.position = firstSlot + Displacement { 0, itemSize.height - 1 };
+				Stash.stashList.emplace_back(goldToDeposit);
+				const auto newIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
+				AddItemToStashGrid(0, firstSlot, newIndex, itemSize);
+				player.HoldItem.clear();
+				Stash.dirty = true;
+
+				// Step 2: Persist Stash with full gold pile; rollback on failure.
+				if (!sfile_write_stash_sync(true)) {
+					RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, wasHeldFromStash,
+					    "Stash gold deposit failed: could not save stash. Gold restored.");
 					return;
-				SetPlrHandGoldCurs(player.HoldItem);
+				}
+
+				PlaySFX(IS_GOLD);
+				SetHoldItemFromStash(false);
+				NewCursor(CURSOR_HAND);
+				return;
 			}
+
+			// Swapping held gold (Item A) with a non-gold stash item (Item B)
+			if (player.HoldItem._ivalue > kMaxClosedRealmGoldPile || player.HoldItem._ivalue > totalRoom)
+				return;
+			SetPlrHandGoldCurs(player.HoldItem);
 		} else {
 			if (stashIndex == StashStruct::EmptyCell && Stash.stashList.size() >= kMaxClosedRealmStashItems)
 				return;
 		}
+
+		// Step 1 (Deposit or Direct Swap): Save Hero FIRST (neither Item A nor Item B in Hero pack).
+		if (!pfile_write_hero_sync(false)) {
+			EventPlrMsg(stashIndex == StashStruct::EmptyCell
+			        ? "Stash deposit failed: could not save hero."
+			        : "Stash swap failed: could not save hero.",
+			    UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return;
+		}
+
+		const bool isSwap = (stashIndex != StashStruct::EmptyCell);
+		const _sfx_id sfxId = ItemInvSnds[ItemCAnimTbl[player.HoldItem._iCurs]];
+		player.HoldItem.position = firstSlot + Displacement { 0, itemSize.height - 1 };
+
+		if (!isSwap) {
+			Stash.stashList.emplace_back(player.HoldItem.pop());
+			stashIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
+		} else {
+			std::swap(Stash.stashList[stashIndex], player.HoldItem);
+			for (auto &row : Stash.GetCurrentGrid()) {
+				for (auto &itemId : row) {
+					if (itemId - 1 == stashIndex)
+						itemId = 0;
+				}
+			}
+		}
+
+		AddItemToStashGrid(Stash.GetPage(), firstSlot, stashIndex, itemSize);
+		Stash.dirty = true;
+
+		// Step 2: Save Stash (with Item A, without Item B). Rollback both Stash & Hero on failure.
+		if (!sfile_write_stash_sync(true)) {
+			RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, wasHeldFromStash,
+			    isSwap
+			        ? "Stash swap failed: could not save stash. Items restored."
+			        : "Stash deposit failed: could not save stash. Item restored.");
+			return;
+		}
+
+		PlaySFX(sfxId);
+		// On swap, Item B is now on cursor and Step 3 (Hero Save with B) commits when placed into Hero.
+		SetHoldItemFromStash(isSwap && !player.HoldItem.isEmpty());
+		NewCursor(player.HoldItem);
+		return;
 	}
 
 	PlaySFX(ItemInvSnds[ItemCAnimTbl[player.HoldItem._iCurs]]);
@@ -253,10 +414,6 @@ void CheckStashPaste(Point cursorPosition)
 	Stash.dirty = true;
 
 	NewCursor(player.HoldItem);
-	if (gbIsClosedRealm) {
-		sfile_write_stash();
-		pfile_write_hero(true);
-	}
 }
 
 void CheckStashCut(Point cursorPosition, bool automaticMove)
@@ -284,6 +441,89 @@ void CheckStashCut(Point cursorPosition, bool automaticMove)
 	}
 
 	if (slot == InvalidStashPoint) {
+		return;
+	}
+
+	if (gbIsClosedRealm) {
+		StashStruct::StashCell iv = Stash.GetItemIdAtPosition(slot);
+		if (iv == StashStruct::EmptyCell || iv >= Stash.stashList.size())
+			return;
+
+		const Item itemToCut = Stash.stashList[iv];
+		if (itemToCut.isEmpty())
+			return;
+
+		ScopedStashTransferGuard transferGuard;
+		const StashStruct stashBefore = Stash;
+		const PlayerInventorySnapshot heroBefore = PlayerInventorySnapshot::Capture(player);
+
+		if (automaticMove) {
+			const bool toBelt = CanBePlacedOnBelt(itemToCut);
+			const bool canMove = toBelt
+			    ? AutoPlaceItemInBelt(player, itemToCut, false)
+			    : AutoEquip(player, itemToCut, false);
+			if (!canMove) {
+				player.SaySpecific(toBelt ? HeroSpeech::IHaveNoRoom : HeroSpeech::ICantDoThat);
+				return;
+			}
+
+			// Step 1: Remove from Stash and commit OP_STASH_SAVE_REQ FIRST.
+			Stash.RemoveStashItem(iv);
+			Stash.dirty = true;
+			if (!sfile_write_stash_sync(true)) {
+				Stash = stashBefore;
+				EventPlrMsg("Stash withdrawal failed: could not save stash.", UiFlags::ColorRed);
+				PlaySFX(IS_TITLEMOV);
+				return;
+			}
+
+			// Place into Hero (Belt or Equipment).
+			const bool moved = toBelt
+			    ? AutoPlaceItemInBelt(player, itemToCut, true)
+			    : AutoEquip(player, itemToCut, true);
+			if (!moved) {
+				Stash = stashBefore;
+				Stash.dirty = true;
+				sfile_write_stash_sync(true);
+				EventPlrMsg("Stash withdrawal failed: no room on hero. Item restored to stash.", UiFlags::ColorRed);
+				PlaySFX(IS_TITLEMOV);
+				return;
+			}
+
+			CalcPlrInv(player, true);
+
+			// Step 2: Commit OP_HERO_SAVE_REQ; rollback Hero & Stash and re-flush Stash on failure.
+			if (!pfile_write_hero_sync(false)) {
+				heroBefore.Restore(player);
+				Stash = stashBefore;
+				Stash.dirty = true;
+				sfile_write_stash_sync(true);
+				EventPlrMsg("Stash withdrawal failed: could not save hero. Item restored to stash.", UiFlags::ColorRed);
+				PlaySFX(IS_TITLEMOV);
+				return;
+			}
+
+			SetHoldItemFromStash(false);
+			PlaySFX(!toBelt ? ItemInvSnds[ItemCAnimTbl[itemToCut._iCurs]] : IS_IGRAB);
+			return;
+		}
+
+		// Left-click pickup to cursor: Step 1 commits Stash removal first; Step 2 commits Hero when placed.
+		Stash.RemoveStashItem(iv);
+		Stash.dirty = true;
+		if (!sfile_write_stash_sync(true)) {
+			Stash = stashBefore;
+			EventPlrMsg("Stash withdrawal failed: could not save stash.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return;
+		}
+
+		player.HoldItem = itemToCut;
+		player.HoldItem._iStatFlag = player.CanUseItem(player.HoldItem);
+		CalcPlrInv(player, true);
+		SetHoldItemFromStash(true);
+		PlaySFX(IS_IGRAB);
+		NewCursor(player.HoldItem);
 		return;
 	}
 
@@ -331,22 +571,61 @@ void CheckStashCut(Point cursorPosition, bool automaticMove)
 		} else {
 			NewCursor(holdItem);
 		}
-
-		if (gbIsClosedRealm && (!automaticMove || automaticallyMoved)) {
-			sfile_write_stash();
-			pfile_write_hero(true);
-		}
 	}
 }
 
 void WithdrawGold(Player &player, int amount)
 {
+	if (gbIsClosedRealm)
+		return;
 	AddGoldToInventory(player, amount);
 	Stash.gold -= amount;
 	Stash.dirty = true;
 }
 
 } // namespace
+
+bool IsHoldItemFromStash()
+{
+	return gHoldItemFromStash && MyPlayer != nullptr && !MyPlayer->HoldItem.isEmpty();
+}
+
+void SetHoldItemFromStash(bool fromStash)
+{
+	gHoldItemFromStash = fromStash;
+}
+
+bool TryRestoreHoldItemToHero(Player &player)
+{
+	if (player.HoldItem.isEmpty())
+		return true;
+
+	if (player.HoldItem._itype == ItemType::Gold) {
+		if (RoomForGold() < player.HoldItem._ivalue)
+			return false;
+		AddGoldToInventory(player, player.HoldItem._ivalue);
+		player.HoldItem.clear();
+		player._pGold = CalculateGold(player);
+		CalcPlrInv(player, true);
+		if (&player == MyPlayer)
+			NewCursor(CURSOR_HAND);
+		return true;
+	}
+
+	if (AutoPlaceItemInInventory(player, player.HoldItem, true)
+	    || AutoPlaceItemInBelt(player, player.HoldItem, true)
+	    || AutoEquip(player, player.HoldItem, true)) {
+		player.HoldItem.clear();
+		CalcPlrInv(player, true);
+		if (&player == MyPlayer) {
+			NewCursor(CURSOR_HAND);
+			RedrawComponent(PanelDrawComponent::Belt);
+		}
+		return true;
+	}
+
+	return false;
+}
 
 Point GetStashSlotCoord(Point slot)
 {
@@ -364,6 +643,7 @@ void FreeStashGFX()
 void InitStash()
 {
 	InitialWithdrawGoldValue = 0;
+	gHoldItemFromStash = false;
 
 	if (!HeadlessMode) {
 		StashPanelArt = LoadClx("data\\stash.clx");
@@ -373,16 +653,82 @@ void InitStash()
 
 void TransferItemToInventory(Player &player, uint16_t itemId)
 {
-	if (itemId == StashStruct::EmptyCell) {
+	if (itemId == StashStruct::EmptyCell || itemId >= Stash.stashList.size()) {
 		return;
 	}
 
-	Item &item = Stash.stashList[itemId];
+	const Item item = Stash.stashList[itemId];
 	if (item.isEmpty()) {
 		return;
 	}
 
-	if (!AutoPlaceItemInInventory(player, item, true)) {
+	if (gbIsClosedRealm) {
+		const bool isGold = (item._itype == ItemType::Gold);
+		const bool hasRoom = isGold
+		    ? (RoomForGold() >= item._ivalue)
+		    : AutoPlaceItemInInventory(player, item, false);
+		if (!hasRoom) {
+			player.SaySpecific(HeroSpeech::IHaveNoRoom);
+			return;
+		}
+
+		ScopedStashTransferGuard transferGuard;
+		const StashStruct stashBefore = Stash;
+		const PlayerInventorySnapshot heroBefore = PlayerInventorySnapshot::Capture(player);
+
+		// Step 1: Remove from Stash and commit OP_STASH_SAVE_REQ FIRST.
+		Stash.RemoveStashItem(itemId);
+		Stash.dirty = true;
+		if (!sfile_write_stash_sync(true)) {
+			Stash = stashBefore;
+			EventPlrMsg("Stash withdrawal failed: could not save stash.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return;
+		}
+
+		// Place item or gold into Hero inventory.
+		bool placed = false;
+		if (isGold) {
+			AddGoldToInventory(player, item._ivalue);
+			player._pGold = CalculateGold(player);
+			placed = true;
+		} else {
+			placed = AutoPlaceItemInInventory(player, item, true);
+		}
+		if (!placed) {
+			Stash = stashBefore;
+			Stash.dirty = true;
+			sfile_write_stash_sync(true);
+			EventPlrMsg("Stash withdrawal failed: could not place item. Item restored to stash.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return;
+		}
+
+		CalcPlrInv(player, true);
+
+		// Step 2: Commit OP_HERO_SAVE_REQ; rollback Hero & Stash and re-flush Stash on failure.
+		if (!pfile_write_hero_sync(false)) {
+			heroBefore.Restore(player);
+			Stash = stashBefore;
+			Stash.dirty = true;
+			sfile_write_stash_sync(true);
+			EventPlrMsg("Stash withdrawal failed: could not save hero. Item restored to stash.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return;
+		}
+
+		PlaySFX(isGold ? IS_GOLD : ItemInvSnds[ItemCAnimTbl[item._iCurs]]);
+		return;
+	}
+
+	if (item._itype == ItemType::Gold) {
+		if (RoomForGold() < item._ivalue) {
+			player.SaySpecific(HeroSpeech::IHaveNoRoom);
+			return;
+		}
+		AddGoldToInventory(player, item._ivalue);
+		player._pGold = CalculateGold(player);
+	} else if (!AutoPlaceItemInInventory(player, item, true)) {
 		player.SaySpecific(HeroSpeech::IHaveNoRoom);
 		return;
 	}
@@ -390,10 +736,6 @@ void TransferItemToInventory(Player &player, uint16_t itemId)
 	PlaySFX(ItemInvSnds[ItemCAnimTbl[item._iCurs]]);
 
 	Stash.RemoveStashItem(itemId);
-	if (gbIsClosedRealm) {
-		sfile_write_stash();
-		pfile_write_hero(true);
-	}
 }
 
 int StashButtonPressed = -1;
@@ -611,12 +953,36 @@ bool UseStashItem(uint16_t c)
 		return true;
 	}
 
-	if (item->_iMiscId == IMISC_BOOK)
+	const item_misc_id miscId = item->_iMiscId;
+	const SpellID spellId = item->_iSpell;
+	const int cursId = item->_iCurs;
+
+	if (gbIsClosedRealm && miscId != IMISC_MAPOFDOOM && miscId != IMISC_NOTE) {
+		ScopedStashTransferGuard transferGuard;
+		const StashStruct stashBefore = Stash;
+		Stash.RemoveStashItem(c);
+		Stash.dirty = true;
+		if (!sfile_write_stash_sync(true)) {
+			Stash = stashBefore;
+			EventPlrMsg("Could not consume stash item: failed to save stash.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return true;
+		}
+		if (miscId == IMISC_BOOK)
+			PlaySFX(IS_RBOOK);
+		else
+			PlaySFX(ItemInvSnds[ItemCAnimTbl[cursId]]);
+		UseItem(MyPlayerId, miscId, spellId, -1);
+		pfile_write_hero_sync(false);
+		return true;
+	}
+
+	if (miscId == IMISC_BOOK)
 		PlaySFX(IS_RBOOK);
 	else
-		PlaySFX(ItemInvSnds[ItemCAnimTbl[item->_iCurs]]);
+		PlaySFX(ItemInvSnds[ItemCAnimTbl[cursId]]);
 
-	UseItem(MyPlayerId, item->_iMiscId, item->_iSpell, -1);
+	UseItem(MyPlayerId, miscId, spellId, -1);
 
 	if (Stash.stashList[c]._iMiscId == IMISC_MAPOFDOOM)
 		return true;
@@ -922,10 +1288,7 @@ bool AutoPlaceItemInStash(Player &player, const Item &item, bool persistItem)
 				toDeposit -= pileAmount;
 			}
 
-			PlaySFX(IS_GOLD);
 			Stash.dirty = true;
-			sfile_write_stash();
-			pfile_write_hero(true);
 		}
 		return true;
 	}
@@ -961,10 +1324,6 @@ bool AutoPlaceItemInStash(Player &player, const Item &item, bool persistItem)
 				Stash.stashList[stashIndex].position = stashPosition + Displacement { 0, itemSize.height - 1 };
 				AddItemToStashGrid(pageIndex, stashPosition, stashIndex, itemSize);
 				Stash.dirty = true;
-				if (gbIsClosedRealm) {
-					sfile_write_stash();
-					pfile_write_hero(true);
-				}
 			}
 			return true;
 		}

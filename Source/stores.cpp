@@ -182,6 +182,7 @@ bool StoreAutoPlace(Item &item, bool persistItem);
 bool ExecuteClosedRealmShopBuy(const Item &vendorItem, Item &outPurchasedItem)
 {
 	Item probeItem = vendorItem;
+	probeItem._iStatFlag = MyPlayer->CanUseItem(probeItem);
 	if (!StoreAutoPlace(probeItem, false)) {
 		sRealmStoreErrorText = std::string(_("You do not have enough room in inventory"));
 		MyPlayer->Say(HeroSpeech::ICantDoThat);
@@ -210,12 +211,7 @@ void PlaceClosedRealmPurchasedItem(Item &purchased)
 		return;
 	if (AutoPlaceItemInInventory(player, purchased, true))
 		return;
-	if (player.HoldItem.isEmpty()) {
-		player.HoldItem = purchased;
-		NewCursor(purchased._iCurs + CURSOR_FIRSTITEM);
-		return;
-	}
-	NetSendCmdPItem(true, CMD_SYNCPUTITEM, player.position.tile, purchased);
+	Log("Closed Realm shop purchase placement failed after pre-check for item idx={}", static_cast<int>(purchased.IDidx));
 }
 
 /** Number of text lines in the current dialog */
