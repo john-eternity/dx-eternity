@@ -140,4 +140,55 @@ This document tracks every wire protocol addition, behavioral requirement, and s
 4. **Vanguard Equipment Parity:**
    - Matches the DX:Eternity Vanguard rework: 2H weapon + Shield and dual-wielding two 1H weapons on `HeroClass::Barbarian` will be rejected on `OP_HERO_SAVE_REQ` with `ERR_SAVE_AUDIT_FAILED`.
 
+---
 
+## Phase 2, Point 1 (`P2P1`) — Eliminate Active-Game Rebinding & Split Idle Timeouts (`SEC-06`, `SEC-08`)
+
+**Status:** Implemented & Verified on Server.
+
+### What Changed on the Server
+1. **Zero Wire Protocol Changes:** No opcodes or structs were added or modified.
+2. **Removed `GAME_SESSION_REBIND` Completely:**
+   - `OP_AUTH_RESUME_REQ (0x0104)` now restores a **Lobby session ONLY** (`activeGameId == 0`, `activeCharId == 0`). It will **never** re-attach a resumed TCP socket back into an active lockstep game.
+   - Whenever an active-game socket disconnects, times out, or is superseded by a new login or `OP_AUTH_RESUME_REQ`, the server immediately calls `LeaveCurrentGame(...)` and broadcasts `OP_GAME_RELAY_PEERS_NOTIFY` (`activeSlotMask` updated) to remaining peers so lockstep never freezes on a ghost slot.
+   - **10-Second One-Shot Exit-Save Preserved:** If a player drops or leaves a game, resuming into the Lobby within 10 seconds still preserves their unconsumed one-shot exit-save snapshot so their final earned XP/gold/items can still be saved once via `OP_HERO_SAVE_REQ` from the Lobby (without re-entering the lockstep game).
+3. **`OP_AUTH_RESUME_REQ` Hardening:**
+   - Now enforces the same `MaxAuthAttemptsPerSession = 3` per-connection limit and rejects already-authenticated sockets (disconnecting on violation), matching `OP_AUTH_LOGIN_REQ`.
+4. **Split Idle Timeouts:**
+   - **In-Game (`activeGameId != 0`):** `20 seconds` (`inGameIdleTimeoutMs_ = 20000`) — dead/half-open lockstep peers are evicted within 20s and remaining peers receive `OP_GAME_RELAY_PEERS_NOTIFY` immediately.
+   - **Authenticated Lobby (`activeGameId == 0`):** `180 seconds` (`IdleSessionTimeoutMs = 180000`) unchanged.
+   - **Unauthenticated Pre-Auth:** `10 seconds` (`PreAuthTimeoutMs = 10000`) unchanged.
+
+### Client Action Required
+1. **Treat In-Game Disconnects as Permanent Game Leaves (No Mid-Game Rebind):**
+   - If an in-game `OP_GAME_RELAY_POLL` / `OP_PING` / TCP read or write fails while in an active game, **drop the player cleanly back to the Closed Realm Lobby / Main Menu** rather than trying to silently resume mid-dungeon via `OP_AUTH_RESUME_REQ`.
+   - After reconnecting to the Lobby via `OP_AUTH_RESUME_REQ`, the client may still issue one final `OP_HERO_SAVE_REQ` within 10 seconds to persist last-known progress, and then the player can rejoin the game normally from the Lobby game list via `OP_GAME_JOIN_REQ` if desired.
+2. **Disable Local Fallback Loot Drops in Closed Realm Mode:**
+   - When `gbIsClosedRealm == true`, never fall back to local client-side item spawning if a monster/chest drop RPC fails due to disconnect — drop back to Lobby instead (any locally spawned item would fail `item_ledger` provenance anyway).
+3. **Keep In-Game Keepalive / Heartbeat Under 20 Seconds:**
+   - Ensure the in-game client sends `OP_PING` or relay traffic at least every **5–10 seconds** (well below the new 20s in-game idle timeout).
+
+---
+
+## Phase 2, Point 3 (`P2P3`) — Async Argon2id Worker Pool, Per-IP Limits & Login Backoff
+
+**Status:** Implemented & Verified on Server.
+
+### What Changed on the Server
+1. **Wire Protocol Addition (Status Code Only):** No opcodes or payload structs were changed; added `ERR_AUTH_RATE_LIMITED = 49` to `RealmStatusCode`.
+2. **Non-Blocking 2-Thread Argon2id Auth Worker Pool:**
+   - `OP_AUTH_REGISTER_REQ` and `OP_AUTH_LOGIN_REQ` now run libsodium Argon2id hashing/verification on a dedicated 2-thread background worker pool with a bounded queue (`max 16 pending` jobs), waking the main `poll()` loop via `eventfd` on Linux.
+   - Active games, lockstep relay packets, and `OP_PING` heartbeats no longer stall during concurrent logins.
+   - Reserved/impersonation account names (`IsReservedOrScamName`) are rejected immediately with `ERR_ACCOUNT_INVALID` (`32`) before queueing Argon2id work.
+   - If the auth queue is temporarily full (16 pending jobs) or a single socket sends a second auth request while one is already in flight, the server returns `OP_AUTH_RESULT` with `ERR_AUTH_RATE_LIMITED` (`49`).
+3. **Per-IP Connection Caps & Raised Linux Capacity:**
+   - Enforces max **4 concurrent connections per IP** and max **2 concurrent unauthenticated connections per IP** at `accept()`.
+   - Raised `MaxConcurrentSessions` on Linux (`poll()`) from `60` to `512` (Windows remains `60` due to Winsock `select()` `FD_SETSIZE`).
+4. **Per-IP Failed-Login Exponential Backoff:**
+   - After 5 consecutive failed logins/resumes from the same IP, subsequent auth attempts from that IP return `OP_AUTH_RESULT` with `ERR_AUTH_RATE_LIMITED` (`49`) (exponential backoff starting at 2s, capped at 60s) before Argon2id runs. A successful auth clears the IP's backoff state.
+
+### Client Action Required
+1. **Handle `ERR_AUTH_RATE_LIMITED` (`49`) on `OP_AUTH_RESULT`:**
+   - Display `AuthResultPayload::message` cleanly in the Login / Register UI (e.g., *"Too many failed login attempts; please wait before retrying"* or *"Authentication server busy; please retry shortly"*) and disable rapid auto-retry loops.
+2. **Do Not Pipeline Multiple Auth Requests on One Socket:**
+   - Wait for `OP_AUTH_RESULT` before sending another login/register request on the same connection, and close superseded/abandoned TCP sockets promptly so clients behind a shared NAT stay within the 4-connections-per-IP / 2-unauthenticated-per-IP limits.

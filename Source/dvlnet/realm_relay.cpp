@@ -270,8 +270,12 @@ void realm_relay::send(packet &pkt)
 		return;
 
 	RealmClient &client = GetRealmClient();
-	if (!client.IsConnected() || client.GetActiveGameId() == 0)
+	if (client.GetActiveGameId() == 0)
 		return;
+	if (!client.IsConnected() || !client.IsAuthenticated()) {
+		client.MarkInGameDisconnected("Lost connection to the Realm relay server.", true);
+		return;
+	}
 
 	const packet_type pktType = pkt.Type();
 	const plr_t dest = pkt.Destination();
@@ -324,10 +328,16 @@ void realm_relay::poll()
 		return;
 
 	RealmClient &client = GetRealmClient();
-	if (!client.IsConnected() || client.GetActiveGameId() == 0)
+	if (client.GetActiveGameId() == 0)
 		return;
+	if (!client.IsConnected() || !client.IsAuthenticated()) {
+		client.MarkInGameDisconnected("Lost connection to the Realm relay server.", true);
+		return;
+	}
 
 	client.PollAsyncPackets();
+	if (client.HasInGameDisconnectPending())
+		return;
 	DrainPeersUpdates();
 
 	const uint64_t activeGameId = client.GetActiveGameId();

@@ -2124,7 +2124,7 @@ void OperateChest(const Player &player, Object &chest, bool sendLootMsg)
 	chest._oSelFlag = 0;
 	chest._oAnimFrame += 2;
 	SetRndSeed(chest._oRndSeed);
-	if (gbIsClosedRealm && !setlevel) {
+	if (gbIsClosedRealm) {
 		GetRealmClient().HandleChestOpen(chest, sendLootMsg, realm::DungeonContainerType::ChestStandard);
 	} else if (setlevel) {
 		for (int j = 0; j < chest._oVar1; j++) {
@@ -2239,7 +2239,7 @@ void OperateSlainHero(const Player &player, Object &corpse, bool sendmsg)
 
 	SetRndSeed(corpse._oRndSeed);
 
-	if (gbIsClosedRealm && !setlevel) {
+	if (gbIsClosedRealm) {
 		GetRealmClient().HandleChestOpen(corpse, sendmsg, realm::DungeonContainerType::DecapitatedBody);
 	} else if (player._pClass == HeroClass::Warrior) {
 		CreateMagicArmor(corpse.position, ItemType::HeavyArmor, ICURS_BREAST_PLATE, sendmsg, false);
@@ -2299,7 +2299,7 @@ void OperateSarcophagus(Object &sarcophagus, bool sendMsg, bool sendLootMsg)
 	sarcophagus._oAnimDelay = 3;
 	SetRndSeed(sarcophagus._oRndSeed);
 	if (sarcophagus._oVar1 <= 2) {
-		if (gbIsClosedRealm && !setlevel)
+		if (gbIsClosedRealm)
 			GetRealmClient().HandleChestOpen(sarcophagus, sendLootMsg, realm::DungeonContainerType::Sarcophagus);
 		else
 			CreateRndItem(sarcophagus.position, false, sendLootMsg, false);
@@ -2765,14 +2765,16 @@ void OperateShrineSpiritual(Player &player)
 	if (&player != MyPlayer)
 		return;
 
-	for (int8_t &itemIndex : player.InvGrid) {
-		if (itemIndex == 0) {
-			Item &goldItem = player.InvList[player._pNumInv];
-			MakeGoldStack(goldItem, 5 * leveltype + GenerateRnd(10 * leveltype));
-			player._pNumInv++;
-			itemIndex = player._pNumInv;
+	if (!gbIsClosedRealm) {
+		for (int8_t &itemIndex : player.InvGrid) {
+			if (itemIndex == 0) {
+				Item &goldItem = player.InvList[player._pNumInv];
+				MakeGoldStack(goldItem, 5 * leveltype + GenerateRnd(10 * leveltype));
+				player._pNumInv++;
+				itemIndex = player._pNumInv;
 
-			player._pGold += goldItem._ivalue;
+				player._pGold += goldItem._ivalue;
+			}
 		}
 	}
 
@@ -3227,7 +3229,7 @@ void OperateBookStand(Object &bookStand, bool sendmsg, bool sendLootMsg)
 	bookStand._oSelFlag = 0;
 	bookStand._oAnimFrame += 2;
 	SetRndSeed(bookStand._oRndSeed);
-	if (gbIsClosedRealm && !setlevel) {
+	if (gbIsClosedRealm) {
 		GetRealmClient().HandleChestOpen(bookStand, sendLootMsg, realm::DungeonContainerType::BookshelfOrTome);
 	} else if (FlipCoin(5)) {
 		CreateTypeItem(bookStand.position, false, ItemType::Misc, IMISC_BOOK, sendLootMsg, false);
@@ -3248,7 +3250,7 @@ void OperateBookcase(Object &bookcase, bool sendmsg, bool sendLootMsg)
 	bookcase._oSelFlag = 0;
 	bookcase._oAnimFrame -= 2;
 	SetRndSeed(bookcase._oRndSeed);
-	if (gbIsClosedRealm && !setlevel)
+	if (gbIsClosedRealm)
 		GetRealmClient().HandleChestOpen(bookcase, sendLootMsg, realm::DungeonContainerType::BookshelfOrTome);
 	else
 		CreateTypeItem(bookcase.position, false, ItemType::Misc, IMISC_BOOK, sendLootMsg, false);
@@ -3277,7 +3279,7 @@ void OperateDecapitatedBody(Object &corpse, bool sendmsg, bool sendLootMsg)
 	}
 	corpse._oSelFlag = 0;
 	SetRndSeed(corpse._oRndSeed);
-	if (gbIsClosedRealm && !setlevel)
+	if (gbIsClosedRealm)
 		GetRealmClient().HandleChestOpen(corpse, sendLootMsg, realm::DungeonContainerType::DecapitatedBody);
 	else
 		CreateRndItem(corpse.position, false, sendLootMsg, false);
@@ -3293,7 +3295,7 @@ void OperateArmorStand(Object &armorStand, bool sendmsg, bool sendLootMsg)
 	armorStand._oSelFlag = 0;
 	armorStand._oAnimFrame++;
 	SetRndSeed(armorStand._oRndSeed);
-	if (gbIsClosedRealm && !setlevel) {
+	if (gbIsClosedRealm) {
 		GetRealmClient().HandleChestOpen(armorStand, sendLootMsg, realm::DungeonContainerType::ArmorStand);
 	} else {
 		bool uniqueRnd = !FlipCoin();
@@ -3455,7 +3457,7 @@ void OperateWeaponRack(Object &weaponRack, bool sendmsg, bool sendLootMsg)
 	weaponRack._oSelFlag = 0;
 	weaponRack._oAnimFrame++;
 
-	if (gbIsClosedRealm && !setlevel)
+	if (gbIsClosedRealm)
 		GetRealmClient().HandleChestOpen(weaponRack, sendLootMsg, realm::DungeonContainerType::WeaponRack);
 	else
 		CreateTypeItem(weaponRack.position, leveltype != DTYPE_CATHEDRAL, weaponType, IMISC_NONE, sendLootMsg, false);
@@ -3634,7 +3636,7 @@ void BreakBarrel(const Player &player, Object &barrel, bool forcebreak, bool sen
 			PlaySfxLoc(IS_BARREL, barrel.position);
 		SetRndSeed(barrel._oRndSeed);
 		if (barrel._oVar2 <= 1) {
-			if (gbIsClosedRealm && !setlevel) {
+			if (gbIsClosedRealm) {
 				GetRealmClient().HandleChestOpen(barrel, sendmsg, realm::DungeonContainerType::Barrel);
 			} else if (barrel._oVar3 == 0) {
 				CreateRndUseful(barrel.position, sendmsg);

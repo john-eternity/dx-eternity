@@ -14,6 +14,7 @@
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/eternity_lobby.hpp"
+#include "DiabloUI/selok.h"
 #include "diablo.h"
 #include "engine/demomode.h"
 #include "engine/point.hpp"
@@ -500,6 +501,48 @@ bool InitMulti(GameData *gameData)
 
 		RegisterNetEventHandlers();
 		if (gbIsClosedRealm) {
+			if (GetRealmClient().HasInGameDisconnectPending()) {
+				std::string disconnectReason;
+				bool canOneShotSave = false;
+				GetRealmClient().ConsumeInGameDisconnect(disconnectReason, canOneShotSave);
+
+				bool exitSaveSaved = false;
+				bool lobbyResumed = false;
+				if (canOneShotSave) {
+					std::string saveErr;
+					exitSaveSaved = GetRealmClient().TryOneShotLobbyExitSave(gSaveNumber, saveErr);
+					lobbyResumed = GetRealmClient().IsConnected() && GetRealmClient().IsAuthenticated();
+					RealmTraceLog("[DISCONNECT_RECOVERY] oneShotSave=%d lobbyResumed=%d err='%s'",
+					    exitSaveSaved ? 1 : 0, lobbyResumed ? 1 : 0, saveErr.c_str());
+				}
+
+				const std::string cleanReason = disconnectReason.empty()
+				    ? "Connection to the Closed Realm server was lost."
+				    : disconnectReason;
+				std::string dialogBody = cleanReason;
+				if (exitSaveSaved) {
+					dialogBody += "\n\nYour character progress was saved to the Server-Vault.";
+				} else if (lobbyResumed) {
+					dialogBody += "\n\nYou have been returned to the Closed Realm Lobby.";
+				} else {
+					dialogBody += "\n\nPlease log in again to reconnect to the Closed Realm.";
+				}
+
+				UiSelOkDialog(_("Disconnected from Game").data(), dialogBody.c_str(), false);
+
+				if (!lobbyResumed) {
+					GetRealmClient().Disconnect();
+					gbIsClosedRealm = false;
+					gbSelectProvider = true;
+					return false;
+				}
+
+				GetRealmClient().SetPendingLobbyNotice(
+				    exitSaveSaved
+				        ? ("Disconnected from game (" + cleanReason + "). Character progress saved.")
+				        : ("Disconnected from game (" + cleanReason + ")."));
+			}
+
 			bool enteredGame = false;
 			while (true) {
 				const uint64_t slotCharId = GetRealmClient().GetSlotCharId(gSaveNumber);
@@ -966,7 +1009,7 @@ void NetClose()
 	tmsg_cleanup();
 	UnregisterNetEventHandlers();
 	SNetLeaveGame(3);
-	if (gbIsMultiplayer)
+	if (gbIsMultiplayer && !(gbIsClosedRealm && GetRealmClient().HasInGameDisconnectPending()))
 		SDL_Delay(2000);
 	if (!demo::IsRunning()) {
 		Players.clear();

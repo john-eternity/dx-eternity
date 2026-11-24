@@ -120,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.8r";
+char gszProductName[64] = "DX-Eternity Beta v0.8t";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.8r";
+char gszVersionNumber[64] = "Beta v0.8t";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -393,6 +393,8 @@ void LeftMouseDown(uint16_t modState)
 					std::optional<Point> itemTile = FindAdjacentPositionForItem(currentPosition, GetDirection(currentPosition, cursPosition));
 					if (itemTile) {
 						NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, MyPlayer->HoldItem);
+						MyPlayer->HoldItem.clear();
+						SetHoldItemFromStash(false);
 						NewCursor(CURSOR_HAND);
 					}
 				}
@@ -947,6 +949,22 @@ void RunGameLoop(interface_mode uMsg)
 		if (!gbRunGame)
 			break;
 
+		if (gbIsClosedRealm) {
+			GetRealmClient().TickKeepalive();
+			if (GetRealmClient().HasInGameDisconnectPending()) {
+				if (!Players.empty() && MyPlayer != nullptr) {
+					SettleClosedRealmHoldItemForExit(*MyPlayer);
+					PlayerPack finalPack {};
+					PackPlayer(finalPack, *MyPlayer);
+					GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
+				}
+				gbRunGame = false;
+				gbRunGameResult = true;
+				ReturnToMainMenu = false;
+				break;
+			}
+		}
+
 		bool drawGame = true;
 		bool processInput = true;
 		bool runGameLoop = demo::IsRunning() ? demo::GetRunGameLoop(drawGame, processInput) : nthread_has_500ms_passed(&drawGame);
@@ -966,8 +984,32 @@ void RunGameLoop(interface_mode uMsg)
 		}
 
 		multi_process_network_packets();
+		if (gbIsClosedRealm && GetRealmClient().HasInGameDisconnectPending()) {
+			if (!Players.empty() && MyPlayer != nullptr) {
+				SettleClosedRealmHoldItemForExit(*MyPlayer);
+				PlayerPack finalPack {};
+				PackPlayer(finalPack, *MyPlayer);
+				GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
+			}
+			gbRunGame = false;
+			gbRunGameResult = true;
+			ReturnToMainMenu = false;
+			break;
+		}
 		if (game_loop(gbGameLoopStartup))
 			diablo_color_cyc_logic();
+		if (gbIsClosedRealm && GetRealmClient().HasInGameDisconnectPending()) {
+			if (!Players.empty() && MyPlayer != nullptr) {
+				SettleClosedRealmHoldItemForExit(*MyPlayer);
+				PlayerPack finalPack {};
+				PackPlayer(finalPack, *MyPlayer);
+				GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
+			}
+			gbRunGame = false;
+			gbRunGameResult = true;
+			ReturnToMainMenu = false;
+			break;
+		}
 		gbGameLoopStartup = false;
 		if (drawGame)
 			DrawAndBlit();
@@ -1194,8 +1236,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.8r") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.8r") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.8t") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.8t") = '\0';
 }
 
 void CheckArchivesUpToDate()

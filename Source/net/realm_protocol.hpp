@@ -184,6 +184,7 @@ enum class RealmStatus : uint16_t {
 	ERR_CHAT_EMPTY_MESSAGE = 28,
 	ERR_WARDEN_INTEGRITY_VIOLATION = 29,
 	ERR_WARDEN_SPEEDHACK_DETECTED = 30,
+	ERR_ACCOUNT_INVALID = 32,
 	ERR_SHOP_INSUFFICIENT_GOLD = 33,
 	ERR_SHOP_ITEM_INVALID = 34,
 	ERR_TRADE_INVALID_TARGET = 35,
@@ -199,6 +200,7 @@ enum class RealmStatus : uint16_t {
 	ERR_FRIEND_NOT_FOUND = 46,
 	ERR_FRIEND_INVALID_TARGET = 47,
 	ERR_FRIEND_LIMIT_REACHED = 48,
+	ERR_AUTH_RATE_LIMITED = 49,
 };
 
 enum class WardenMemoryTableId : uint8_t {
@@ -1132,6 +1134,8 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Warden runtime memory or module integrity violation";
 	case RealmStatus::ERR_WARDEN_SPEEDHACK_DETECTED:
 		return "Warden Speedhack clock-skew violation";
+	case RealmStatus::ERR_ACCOUNT_INVALID:
+		return "Account name is invalid or reserved";
 	case RealmStatus::ERR_SHOP_INSUFFICIENT_GOLD:
 		return "Not enough gold on realm";
 	case RealmStatus::ERR_SHOP_ITEM_INVALID:
@@ -1162,6 +1166,8 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Invalid friend target";
 	case RealmStatus::ERR_FRIEND_LIMIT_REACHED:
 		return "Friends list is full (32 max)";
+	case RealmStatus::ERR_AUTH_RATE_LIMITED:
+		return "Too many authentication attempts; please wait before retrying";
 	default:
 		return "Unknown realm error";
 	}

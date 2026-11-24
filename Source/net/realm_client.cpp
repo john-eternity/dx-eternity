@@ -345,6 +345,84 @@ realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 	}
 }
 
+bool IsKnownAsyncServerPushOpcode(realm::RealmOpcode op) noexcept
+{
+	switch (op) {
+	case realm::RealmOpcode::OP_GAME_RELAY_PACKET_NOTIFY:
+	case realm::RealmOpcode::OP_GAME_RELAY_PEERS_NOTIFY:
+	case realm::RealmOpcode::OP_TRADE_REQUEST_RESP:
+	case realm::RealmOpcode::OP_TRADE_UPDATE_NOTIFY:
+	case realm::RealmOpcode::OP_TRADE_FINALIZE_RESP:
+	case realm::RealmOpcode::OP_TRADE_CANCEL_RESP:
+	case realm::RealmOpcode::OP_TRADE_INCOMING_NOTIFY:
+	case realm::RealmOpcode::OP_TRADE_CANCEL_NOTIFY:
+	case realm::RealmOpcode::OP_CHAT_CHANNEL_ROSTER_NOTIFY:
+	case realm::RealmOpcode::OP_WARDEN_CHALLENGE_REQ:
+	case realm::RealmOpcode::OP_WARDEN_VERDICT_RESP:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool ContainsAsciiCaseInsensitive(std::string_view haystack, std::string_view needle) noexcept
+{
+	if (needle.empty() || haystack.size() < needle.size())
+		return false;
+	for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+		bool match = true;
+		for (std::size_t j = 0; j < needle.size(); ++j) {
+			unsigned char a = static_cast<unsigned char>(haystack[i + j]);
+			unsigned char b = static_cast<unsigned char>(needle[j]);
+			if (a >= 'A' && a <= 'Z')
+				a = static_cast<unsigned char>(a - 'A' + 'a');
+			if (b >= 'A' && b <= 'Z')
+				b = static_cast<unsigned char>(b - 'A' + 'a');
+			if (a != b) {
+				match = false;
+				break;
+			}
+		}
+		if (match)
+			return true;
+	}
+	return false;
+}
+
+bool IsFatalSessionErrorPayload(const realm::ErrorResponsePayload &errPayload, bool &outSupersededOrBanned) noexcept
+{
+	outSupersededOrBanned = false;
+	const auto st = static_cast<realm::RealmStatus>(errPayload.statusCode);
+	const std::string_view msg(errPayload.message, strnlen(errPayload.message, sizeof(errPayload.message)));
+	if (ContainsAsciiCaseInsensitive(msg, "superseded")
+	    || ContainsAsciiCaseInsensitive(msg, "another location")
+	    || ContainsAsciiCaseInsensitive(msg, "session_superseded")) {
+		outSupersededOrBanned = true;
+		return true;
+	}
+	if (st == realm::RealmStatus::ERR_AUTH_ACCOUNT_BANNED || st == realm::RealmStatus::ERR_UNAUTHORIZED) {
+		outSupersededOrBanned = true;
+		return true;
+	}
+	if (st == realm::RealmStatus::ERR_RELAY_INVALID_SESSION) {
+		return true;
+	}
+	return false;
+}
+
+struct ScopedBoolFlag {
+	bool &flag;
+	explicit ScopedBoolFlag(bool &f) noexcept
+	    : flag(f)
+	{
+		flag = true;
+	}
+	~ScopedBoolFlag()
+	{
+		flag = false;
+	}
+};
+
 } // namespace
 
 void ConvertClientPackToRealmPack(const PlayerPack &src, realm::RealmPlayerPack &dst)
@@ -593,6 +671,7 @@ void RealmClient::Disconnect()
 	activeGameMaxPlayers_ = static_cast<uint8_t>(realm::MaxPlayersPerGame);
 	activeGameIsHellfire_ = false;
 	currentServerFloor_ = 0;
+	serverFloorSynced_ = false;
 	floorItemUids_.clear();
 	relayIncomingQueue_.clear();
 	relayPeersQueue_.clear();
@@ -616,6 +695,15 @@ void RealmClient::Disconnect()
 	sharedChatWatermark_ = 0;
 	lastWhisperSender_.clear();
 	hasInGameInboxPollTime_ = false;
+	authInFlight_ = false;
+	inGameDisconnectPending_ = false;
+	allowOneShotExitSave_ = false;
+	inGameDisconnectReason_.clear();
+	hasStagedExitSave_ = false;
+	stagedExitSaveCharId_ = 0;
+	stagedExitSavePack_ = {};
+	oneShotExitSaveAttempted_ = false;
+	pendingLobbyNotice_.clear();
 	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
 	ResetLobbyClearedChatState();
 }
@@ -777,10 +865,27 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	if (connected_ && authenticated_ && sock_ != ~uintptr_t(0))
 		return true;
 
+	// Server P2.1: GAME_SESSION_REBIND was permanently removed. OP_AUTH_RESUME_REQ is Lobby-only
+	// (activeGameId == 0) and must never attempt to rebind an active game session.
+	if (activeGameId_ != 0) {
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
+		outError = "Connection to the Realm server was lost during gameplay.";
+		MarkInGameDisconnected(outError, hasResumeToken_);
+		return false;
+	}
+
 	if (!hasResumeToken_ || accountId_ == 0) {
 		outError = "Not logged in to Closed Realm.";
 		return false;
 	}
+
+	if (authInFlight_) {
+		outError = "An authentication request is already in progress.";
+		return false;
+	}
+	ScopedBoolFlag authGuard(authInFlight_);
 
 	if (!OpenAndAttestSocket(outError))
 		return false;
@@ -791,19 +896,34 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
-	if (!SendAndReceive(realm::RealmOpcode::OP_AUTH_RESUME_REQ, &req, sizeof(req), hdr, payload, outError))
+	if (!SendAndReceive(realm::RealmOpcode::OP_AUTH_RESUME_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		return false;
+	}
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_AUTH_RESULT
 	    || payload.size() < sizeof(realm::AuthResultPayload)) {
 		outError = "Session resume failed.";
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		return false;
 	}
 
 	realm::AuthResultPayload res {};
 	std::memcpy(&res, payload.data(), sizeof(res));
-	if (static_cast<realm::RealmStatus>(res.statusCode) != realm::RealmStatus::OK) {
-		outError = res.message[0] != '\0' ? res.message : realm::StatusToString(static_cast<realm::RealmStatus>(res.statusCode));
+	res.message[sizeof(res.message) - 1] = '\0';
+	const auto st = static_cast<realm::RealmStatus>(res.statusCode);
+	if (st != realm::RealmStatus::OK) {
+		outError = res.message[0] != '\0' ? res.message : realm::StatusToString(st);
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
+		if (st == realm::RealmStatus::ERR_UNAUTHORIZED || st == realm::RealmStatus::ERR_AUTH_ACCOUNT_BANNED) {
+			hasResumeToken_ = false;
+		}
 		return false;
 	}
 
@@ -822,6 +942,8 @@ bool RealmClient::ReceivePacket(
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
 	}
 
@@ -830,6 +952,8 @@ bool RealmClient::ReceivePacket(
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
 	}
 
@@ -840,6 +964,8 @@ bool RealmClient::ReceivePacket(
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
 	}
 
@@ -850,6 +976,8 @@ bool RealmClient::ReceivePacket(
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
 	}
 
@@ -1078,8 +1206,12 @@ void RealmClient::HandleAsyncNotification(
 bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const uint8_t *data, uint16_t len)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0) || activeGameId_ == 0)
+	if (activeGameId_ == 0)
 		return false;
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		MarkInGameDisconnected("Lost connection to the Realm relay server.", hasResumeToken_);
+		return false;
+	}
 	if (data == nullptr || len == 0 || len > realm::MaxRelayPayloadBytes)
 		return false;
 
@@ -1108,6 +1240,7 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
+		MarkInGameDisconnected("Lost connection to the Realm relay server.", hasResumeToken_);
 		return false;
 	}
 
@@ -1118,8 +1251,11 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 bool RealmClient::PollAsyncPackets()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
+	}
 
 	bool receivedAny = false;
 	constexpr int MaxFramesPerPoll = 1024;
@@ -1136,8 +1272,16 @@ bool RealmClient::PollAsyncPackets()
 		}
 		receivedAny = true;
 		const auto rxOpcode = static_cast<realm::RealmOpcode>(hdr.opcode);
-		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE
-		    && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE) {
+			if (payload.size() < sizeof(realm::ErrorResponsePayload)) {
+				RealmTraceLog("[RELAY_POLL] Malformed OP_ERROR_RESPONSE size=%zu", payload.size());
+				CloseRawSocketHandle(sock_);
+				connected_ = false;
+				authenticated_ = false;
+				if (activeGameId_ != 0)
+					MarkInGameDisconnected("Malformed error packet received from Realm server.", hasResumeToken_);
+				break;
+			}
 			realm::ErrorResponsePayload errPayload {};
 			std::memcpy(&errPayload, payload.data(), sizeof(errPayload));
 			errPayload.message[sizeof(errPayload.message) - 1] = '\0';
@@ -1145,7 +1289,31 @@ bool RealmClient::PollAsyncPackets()
 			    static_cast<unsigned>(errPayload.requestOpcode),
 			    static_cast<unsigned>(errPayload.statusCode),
 			    errPayload.message);
+			bool supersededOrBanned = false;
+			if (IsFatalSessionErrorPayload(errPayload, supersededOrBanned)) {
+				const std::string reason = errPayload.message[0] != '\0'
+				    ? std::string(errPayload.message)
+				    : std::string(realm::StatusToString(static_cast<realm::RealmStatus>(errPayload.statusCode)));
+				CloseRawSocketHandle(sock_);
+				connected_ = false;
+				authenticated_ = false;
+				if (supersededOrBanned)
+					hasResumeToken_ = false;
+				if (activeGameId_ != 0)
+					MarkInGameDisconnected(reason, !supersededOrBanned && hasResumeToken_);
+				break;
+			}
 			continue;
+		}
+		if (!IsKnownAsyncServerPushOpcode(rxOpcode)) {
+			RealmTraceLog("[RELAY_POLL] Unexpected non-async opcode=0x%04X len=%zu; closing socket",
+			    static_cast<unsigned>(rxOpcode), payload.size());
+			CloseRawSocketHandle(sock_);
+			connected_ = false;
+			authenticated_ = false;
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected("Unexpected protocol packet received from Realm server.", hasResumeToken_);
+			break;
 		}
 		HandleAsyncNotification(rxOpcode, payload);
 	}
@@ -1194,6 +1362,8 @@ void RealmClient::ClearActiveGameRelayState()
 	activeGameId_ = 0;
 	activeGameSeed_ = 0;
 	activePlayerSlot_ = 0;
+	currentServerFloor_ = 0;
+	serverFloorSynced_ = false;
 }
 
 uint64_t RealmClient::GetPeerCharIdBySlot(uint8_t slot) const
@@ -1204,6 +1374,20 @@ uint64_t RealmClient::GetPeerCharIdBySlot(uint8_t slot) const
 	if ((latestPeersState_.activeSlotMask & static_cast<uint8_t>(1U << slot)) == 0)
 		return 0;
 	return latestPeersState_.slotCharIds[slot];
+}
+
+int RealmClient::GetPeerSlotByCharId(uint64_t charId) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!hasLatestPeersState_ || charId == 0)
+		return -1;
+	for (size_t slot = 0; slot < realm::MaxPlayersPerGame; ++slot) {
+		if ((latestPeersState_.activeSlotMask & static_cast<uint8_t>(1U << slot)) == 0)
+			continue;
+		if (latestPeersState_.slotCharIds[slot] == charId)
+			return static_cast<int>(slot);
+	}
+	return -1;
 }
 
 uint64_t RealmClient::GetPeerCharIdByName(const std::string &name, std::string *outExactName) const
@@ -1313,6 +1497,12 @@ bool RealmClient::RequestTrade(
 		outError = "Invalid trade target.";
 		return false;
 	}
+	if (currlevel != 0 || !EnsureServerFloorSynced(0, &outError)) {
+		outResp.statusCode = static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION);
+		if (outError.empty())
+			outError = "You must be in Tristram to trade.";
+		return false;
+	}
 
 	realm::TradeRequestPayload req {};
 	req.gameId = activeGameId_;
@@ -1371,6 +1561,12 @@ bool RealmClient::SetTradeOffer(
 	}
 	if (items.size() > realm::MaxTradeOfferItems) {
 		outError = "Maximum 8 items per trade offer.";
+		return false;
+	}
+	if (currlevel != 0 || !EnsureServerFloorSynced(0, &outError)) {
+		outNotify.statusCode = static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION);
+		if (outError.empty())
+			outError = "You must be in Tristram to trade.";
 		return false;
 	}
 
@@ -1434,6 +1630,12 @@ bool RealmClient::ConfirmTrade(
 		return false;
 	if (activeGameId_ == 0 || tradeId == 0) {
 		outError = "No active trade session.";
+		return false;
+	}
+	if (currlevel != 0 || !EnsureServerFloorSynced(0, &outError)) {
+		outResp.statusCode = static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION);
+		if (outError.empty())
+			outError = "You must be in Tristram to trade.";
 		return false;
 	}
 
@@ -1986,6 +2188,8 @@ bool RealmClient::SendAndReceive(
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
 	}
 
@@ -1995,11 +2199,33 @@ bool RealmClient::SendAndReceive(
 			return false;
 
 		const auto rxOpcode = static_cast<realm::RealmOpcode>(outHdr.opcode);
-		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE
-		    && outPayload.size() >= sizeof(realm::ErrorResponsePayload)) {
+		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE) {
+			if (outPayload.size() < sizeof(realm::ErrorResponsePayload)) {
+				outError = "Malformed error packet received from Realm server.";
+				CloseRawSocketHandle(sock_);
+				connected_ = false;
+				authenticated_ = false;
+				if (activeGameId_ != 0)
+					MarkInGameDisconnected(outError, hasResumeToken_);
+				return false;
+			}
 			realm::ErrorResponsePayload errPayload {};
 			std::memcpy(&errPayload, outPayload.data(), sizeof(errPayload));
 			errPayload.message[sizeof(errPayload.message) - 1] = '\0';
+			bool supersededOrBanned = false;
+			if (IsFatalSessionErrorPayload(errPayload, supersededOrBanned)) {
+				outError = errPayload.message[0] != '\0'
+				    ? errPayload.message
+				    : realm::StatusToString(static_cast<realm::RealmStatus>(errPayload.statusCode));
+				CloseRawSocketHandle(sock_);
+				connected_ = false;
+				authenticated_ = false;
+				if (supersededOrBanned)
+					hasResumeToken_ = false;
+				if (activeGameId_ != 0)
+					MarkInGameDisconnected(outError, !supersededOrBanned && hasResumeToken_);
+				return false;
+			}
 			if (errPayload.requestOpcode != 0 && errPayload.requestOpcode != static_cast<uint16_t>(opcode)) {
 				RealmTraceLog("[ASYNC_ERR] Ignoring async OP_ERROR_RESPONSE req=0x%04X status=%u while waiting for req=0x%04X",
 				    static_cast<unsigned>(errPayload.requestOpcode),
@@ -2013,11 +2239,24 @@ bool RealmClient::SendAndReceive(
 			return false;
 		}
 
-		// Absorb asynchronous server push notifications (e.g., OP_GAME_RELAY_PACKET_NOTIFY 0x0329,
-		// OP_GAME_RELAY_PEERS_NOTIFY 0x032A, OP_CHAT_MSG_NOTIFY 0x0403) without overflowing or desyncing.
+		// Absorb known asynchronous server push notifications (relay frames, peer updates,
+		// trade pushes, roster notifications) without overflowing or desyncing.
 		if (rxOpcode != expectedRespOpcode) {
-			HandleAsyncNotification(rxOpcode, outPayload);
-			continue;
+			if (IsKnownAsyncServerPushOpcode(rxOpcode)) {
+				HandleAsyncNotification(rxOpcode, outPayload);
+				continue;
+			}
+			RealmTraceLog("[PROTO_ERR] Unexpected reply opcode=0x%04X expected=0x%04X for req=0x%04X; closing socket",
+			    static_cast<unsigned>(rxOpcode),
+			    static_cast<unsigned>(expectedRespOpcode),
+			    static_cast<unsigned>(opcode));
+			outError = "Unexpected protocol response received from Realm server.";
+			CloseRawSocketHandle(sock_);
+			connected_ = false;
+			authenticated_ = false;
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
 		}
 
 		lastPacketSentTick_ = SDL_GetTicks();
@@ -2025,14 +2264,22 @@ bool RealmClient::SendAndReceive(
 	}
 
 	outError = "Timed out draining async packets from Realm server.";
+	CloseRawSocketHandle(sock_);
+	connected_ = false;
+	authenticated_ = false;
+	if (activeGameId_ != 0)
+		MarkInGameDisconnected(outError, hasResumeToken_);
 	return false;
 }
 
 bool RealmClient::SendKeepalivePing()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
+	}
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
@@ -2083,20 +2330,38 @@ bool RealmClient::SendKeepalivePing()
 	} else {
 		RealmTraceLog("[KEEPALIVE] OP_PING failed activeGameId=%llu err='%s'",
 		    static_cast<unsigned long long>(activeGameId_), err.c_str());
+		if (activeGameId_ != 0) {
+			CloseRawSocketHandle(sock_);
+			connected_ = false;
+			authenticated_ = false;
+			MarkInGameDisconnected(
+			    err.empty() ? "Connection to the Realm server timed out (keepalive failed)." : err,
+			    hasResumeToken_);
+		}
 	}
 	return ok;
 }
 
 void RealmClient::TickKeepalive()
 {
-	if (!gbIsClosedRealm || !connected_ || !authenticated_)
+	if (!gbIsClosedRealm)
 		return;
 
-	const auto now = std::chrono::steady_clock::now();
-	if (hasPingPollTime_) {
-		const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPingPollTime_).count();
-		if (elapsedMs < 5000)
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		if (activeGameId_ != 0 && (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))) {
+			MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 			return;
+		}
+		if (!connected_ || !authenticated_)
+			return;
+
+		const auto now = std::chrono::steady_clock::now();
+		if (hasPingPollTime_) {
+			const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPingPollTime_).count();
+			if (elapsedMs < 5000)
+				return;
+		}
 	}
 
 	SendKeepalivePing();
@@ -2108,6 +2373,114 @@ std::optional<uint32_t> RealmClient::GetPingMs() const
 	if (!connected_ || !authenticated_ || !hasPingSample_)
 		return std::nullopt;
 	return smoothedPingMs_;
+}
+
+void RealmClient::MarkInGameDisconnected(const std::string &reason, bool allowOneShotExitSave)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	CloseRawSocketHandle(sock_);
+	connected_ = false;
+	authenticated_ = false;
+	if (!inGameDisconnectPending_) {
+		inGameDisconnectPending_ = true;
+		allowOneShotExitSave_ = allowOneShotExitSave && hasResumeToken_;
+		inGameDisconnectReason_ = reason.empty() ? "Connection to the Realm server was lost." : reason;
+		oneShotExitSaveAttempted_ = false;
+		RealmTraceLog("[DISCONNECT] Forced in-game disconnect marked activeGameId=%llu allowOneShotSave=%d reason='%s'",
+		    static_cast<unsigned long long>(activeGameId_),
+		    allowOneShotExitSave_ ? 1 : 0,
+		    inGameDisconnectReason_.c_str());
+	} else if (!allowOneShotExitSave) {
+		allowOneShotExitSave_ = false;
+	}
+}
+
+bool RealmClient::HasInGameDisconnectPending() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return inGameDisconnectPending_;
+}
+
+void RealmClient::ConsumeInGameDisconnect(std::string &outReason, bool &outAllowOneShotExitSave)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	outReason = inGameDisconnectReason_;
+	outAllowOneShotExitSave = allowOneShotExitSave_;
+	inGameDisconnectPending_ = false;
+	allowOneShotExitSave_ = false;
+	inGameDisconnectReason_.clear();
+}
+
+void RealmClient::StagePostDisconnectExitSave(uint64_t charId, const PlayerPack &pack)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (charId == 0)
+		charId = activeCharId_;
+	if (charId == 0)
+		return;
+	stagedExitSaveCharId_ = charId;
+	stagedExitSavePack_ = pack;
+	hasStagedExitSave_ = true;
+}
+
+bool RealmClient::TryOneShotLobbyExitSave(uint32_t saveNum, std::string &outError)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	outError.clear();
+	if (oneShotExitSaveAttempted_) {
+		outError = "One-shot post-disconnect exit save was already attempted.";
+		return false;
+	}
+	oneShotExitSaveAttempted_ = true;
+
+	const bool hasPackToSave = hasStagedExitSave_ && stagedExitSaveCharId_ != 0;
+	const uint64_t charIdToSave = stagedExitSaveCharId_;
+	const PlayerPack packToSave = stagedExitSavePack_;
+	hasStagedExitSave_ = false;
+	stagedExitSaveCharId_ = 0;
+	stagedExitSavePack_ = {};
+
+	// Must be in Lobby (activeGameId_ == 0) before attempting OP_AUTH_RESUME_REQ.
+	if (activeGameId_ != 0) {
+		outError = "Cannot run Lobby exit save while an active game ID is still set.";
+		return false;
+	}
+	if (!hasResumeToken_ || accountId_ == 0) {
+		outError = "No resumable Realm session token available.";
+		return false;
+	}
+
+	// Exactly ONE Lobby resume attempt (no retry loop).
+	if (!EnsureAuthenticatedSession(outError)) {
+		return false;
+	}
+	if (!hasPackToSave) {
+		return false;
+	}
+
+	// Exactly ONE OP_HERO_SAVE_REQ attempt within the server's 10-second post-disconnect window.
+	if (!SaveHero(charIdToSave, packToSave, outError)) {
+		return false;
+	}
+
+	CacheSlotHeroPack(saveNum, packToSave);
+	return true;
+}
+
+void RealmClient::SetPendingLobbyNotice(const std::string &notice)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	pendingLobbyNotice_ = notice;
+}
+
+bool RealmClient::ConsumePendingLobbyNotice(std::string &outNotice)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (pendingLobbyNotice_.empty())
+		return false;
+	outNotice = std::move(pendingLobbyNotice_);
+	pendingLobbyNotice_.clear();
+	return true;
 }
 
 namespace {
@@ -2346,6 +2719,12 @@ bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
 bool RealmClient::RegisterAccount(const std::string &username, const std::string &password, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (authInFlight_) {
+		outError = "An authentication request is already in progress.";
+		return false;
+	}
+	ScopedBoolFlag authGuard(authInFlight_);
+
 	if (!OpenAndAttestSocket(outError))
 		return false;
 
@@ -2357,22 +2736,33 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 	std::vector<uint8_t> payload;
 	const bool sentOk = SendAndReceive(realm::RealmOpcode::OP_AUTH_REGISTER_REQ, &req, sizeof(req), hdr, payload, outError);
 	sodium_memzero(&req, sizeof(req));
-	if (!sentOk)
+	if (!sentOk) {
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		return false;
+	}
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_AUTH_RESULT
 	    || payload.size() < sizeof(realm::AuthResultPayload)) {
 		outError = "Unexpected registration response from server.";
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		return false;
 	}
 
 	realm::AuthResultPayload resp {};
 	std::memcpy(&resp, payload.data(), sizeof(resp));
 	resp.message[sizeof(resp.message) - 1] = '\0';
-	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
+	if (st != realm::RealmStatus::OK) {
 		outError = resp.message[0] != '\0'
 		    ? resp.message
-		    : realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
+		    : realm::StatusToString(st);
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		return false;
 	}
 
@@ -2387,6 +2777,12 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 bool RealmClient::LoginAccount(const std::string &username, const std::string &password, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (authInFlight_) {
+		outError = "An authentication request is already in progress.";
+		return false;
+	}
+	ScopedBoolFlag authGuard(authInFlight_);
+
 	if (!OpenAndAttestSocket(outError))
 		return false;
 
@@ -2398,22 +2794,33 @@ bool RealmClient::LoginAccount(const std::string &username, const std::string &p
 	std::vector<uint8_t> payload;
 	const bool sentOk = SendAndReceive(realm::RealmOpcode::OP_AUTH_LOGIN_REQ, &req, sizeof(req), hdr, payload, outError);
 	sodium_memzero(&req, sizeof(req));
-	if (!sentOk)
+	if (!sentOk) {
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		return false;
+	}
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_AUTH_RESULT
 	    || payload.size() < sizeof(realm::AuthResultPayload)) {
 		outError = "Unexpected login response from server.";
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		return false;
 	}
 
 	realm::AuthResultPayload resp {};
 	std::memcpy(&resp, payload.data(), sizeof(resp));
 	resp.message[sizeof(resp.message) - 1] = '\0';
-	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
+	if (st != realm::RealmStatus::OK) {
 		outError = resp.message[0] != '\0'
 		    ? resp.message
-		    : realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
+		    : realm::StatusToString(st);
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		return false;
 	}
 
@@ -2924,7 +3331,14 @@ bool RealmClient::CreateGame(
 	activeGameMaxPlayers_ = outResp.maxPlayers > 0 ? outResp.maxPlayers : static_cast<uint8_t>(realm::MaxPlayersPerGame);
 	activeGameIsHellfire_ = outResp.bIsHellfire != 0;
 	currentServerFloor_ = 0;
+	serverFloorSynced_ = true;
 	floorItemUids_.clear();
+	inGameDisconnectPending_ = false;
+	allowOneShotExitSave_ = false;
+	inGameDisconnectReason_.clear();
+	hasStagedExitSave_ = false;
+	stagedExitSaveCharId_ = 0;
+	oneShotExitSaveAttempted_ = false;
 	RealmTraceLog("[2] CreateGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
 	    static_cast<unsigned long long>(outResp.gameId), outResp.playerSlot,
 	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate);
@@ -3011,7 +3425,14 @@ bool RealmClient::JoinGame(
 	activeGameMaxPlayers_ = outResp.maxPlayers > 0 ? outResp.maxPlayers : static_cast<uint8_t>(realm::MaxPlayersPerGame);
 	activeGameIsHellfire_ = outResp.bIsHellfire != 0;
 	currentServerFloor_ = 0;
+	serverFloorSynced_ = true;
 	floorItemUids_.clear();
+	inGameDisconnectPending_ = false;
+	allowOneShotExitSave_ = false;
+	inGameDisconnectReason_.clear();
+	hasStagedExitSave_ = false;
+	stagedExitSaveCharId_ = 0;
+	oneShotExitSaveAttempted_ = false;
 	RealmTraceLog("[2] JoinGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
 	    static_cast<unsigned long long>(outResp.gameId), outResp.playerSlot,
 	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate);
@@ -3021,31 +3442,102 @@ bool RealmClient::JoinGame(
 	return true;
 }
 
-void RealmClient::NotifyFloorTransition(uint8_t targetFloor, Point pos)
+namespace {
+constexpr int kMaxRealmDungeonTileCoord = 111;
+static_assert(kMaxRealmDungeonTileCoord == 111, "Closed Realm tile coordinates must stay clamped to [0..111]");
+
+uint8_t ClampRealmTileCoord(int coord) noexcept
+{
+	return static_cast<uint8_t>(std::clamp<int>(coord, 0, kMaxRealmDungeonTileCoord));
+}
+} // namespace
+
+uint8_t RealmClient::GetCurrentServerFloor() const
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
-		return;
+	return currentServerFloor_;
+}
+
+bool RealmClient::IsServerFloorSynced() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return serverFloorSynced_;
+}
+
+bool RealmClient::NotifyFloorTransition(uint8_t targetFloor, Point pos)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0) {
+		serverFloorSynced_ = false;
+		return false;
+	}
+
+	if (targetFloor != currentServerFloor_) {
+		serverFloorSynced_ = false;
+	}
 
 	realm::FloorTransitionRequestPayload req {};
 	req.gameId = activeGameId_;
 	req.fromLevel = currentServerFloor_;
 	req.toLevel = targetFloor;
-	req.tileX = static_cast<uint8_t>(std::clamp<int>(pos.x, 0, MAXDUNX - 1));
-	req.tileY = static_cast<uint8_t>(std::clamp<int>(pos.y, 0, MAXDUNY - 1));
+	req.tileX = ClampRealmTileCoord(pos.x);
+	req.tileY = ClampRealmTileCoord(pos.y);
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	std::string err;
-	if (SendAndReceive(realm::RealmOpcode::OP_FLOOR_TRANSITION_REQ, &req, sizeof(req), hdr, payload, err)) {
-		if (static_cast<realm::RealmOpcode>(hdr.opcode) == realm::RealmOpcode::OP_FLOOR_TRANSITION_RESP
-		    && payload.size() >= sizeof(realm::FloorTransitionResponsePayload)) {
-			realm::FloorTransitionResponsePayload resp {};
-			std::memcpy(&resp, payload.data(), sizeof(resp));
-			if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK)
-				currentServerFloor_ = resp.currentLevel;
-		}
+	if (!SendAndReceive(realm::RealmOpcode::OP_FLOOR_TRANSITION_REQ, &req, sizeof(req), hdr, payload, err)) {
+		serverFloorSynced_ = false;
+		RealmTraceLog("[FLOOR] OP_FLOOR_TRANSITION_REQ failed from=%u to=%u err='%s'",
+		    static_cast<unsigned>(req.fromLevel), static_cast<unsigned>(targetFloor), err.c_str());
+		return false;
 	}
+
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_FLOOR_TRANSITION_RESP
+	    || payload.size() < sizeof(realm::FloorTransitionResponsePayload)) {
+		serverFloorSynced_ = false;
+		RealmTraceLog("[FLOOR] Unexpected OP_FLOOR_TRANSITION_RESP opcode=0x%04X size=%zu",
+		    static_cast<unsigned>(hdr.opcode), payload.size());
+		return false;
+	}
+
+	realm::FloorTransitionResponsePayload resp {};
+	std::memcpy(&resp, payload.data(), sizeof(resp));
+	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+		serverFloorSynced_ = false;
+		RealmTraceLog("[FLOOR] OP_FLOOR_TRANSITION_RESP rejected status=%u (%s) target=%u serverFloor=%u",
+		    static_cast<unsigned>(resp.statusCode),
+		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)),
+		    static_cast<unsigned>(targetFloor),
+		    static_cast<unsigned>(resp.currentLevel));
+		return false;
+	}
+
+	currentServerFloor_ = resp.currentLevel;
+	serverFloorSynced_ = (resp.currentLevel == targetFloor);
+	return serverFloorSynced_;
+}
+
+bool RealmClient::EnsureServerFloorSynced(uint8_t expectedFloor, std::string *outError)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0) {
+		if (outError != nullptr)
+			*outError = "Not connected to an active Closed Realm game.";
+		return false;
+	}
+	if (serverFloorSynced_ && currentServerFloor_ == expectedFloor)
+		return true;
+
+	const Point syncPos = (MyPlayer != nullptr)
+	    ? Point { MyPlayer->position.tile.x, MyPlayer->position.tile.y }
+	    : Point { 0, 0 };
+	if (NotifyFloorTransition(expectedFloor, syncPos) && serverFloorSynced_ && currentServerFloor_ == expectedFloor)
+		return true;
+
+	if (outError != nullptr)
+		*outError = "Server floor transition did not complete.";
+	return false;
 }
 
 void RealmClient::RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid)
@@ -3064,15 +3556,26 @@ uint64_t RealmClient::LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t
 bool RealmClient::HandleMonsterKill(const Monster &monster, bool /*sendmsg*/)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
+	if (activeGameId_ == 0 || activeCharId_ == 0)
 		return false;
+	if (!connected_ || !authenticated_) {
+		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
+		return false;
+	}
+
+	std::string floorErr;
+	if (!EnsureServerFloorSynced(currlevel, &floorErr)) {
+		RealmTraceLog("[DROP] OP_MONSTER_DROP_REQ blocked: floor sync failed currlevel=%u err='%s'",
+		    static_cast<unsigned>(currlevel), floorErr.c_str());
+		return false;
+	}
 
 	const int32_t monsterHp = std::max<int32_t>(monster.maxHitPoints >> 6, 1);
 	realm::MonsterDropRequestPayload req {};
 	req.gameId = activeGameId_;
 	req.currlevel = currlevel;
-	req.tileX = static_cast<uint8_t>(std::clamp<int>(monster.position.tile.x, 0, MAXDUNX - 1));
-	req.tileY = static_cast<uint8_t>(std::clamp<int>(monster.position.tile.y, 0, MAXDUNY - 1));
+	req.tileX = ClampRealmTileCoord(monster.position.tile.x);
+	req.tileY = ClampRealmTileCoord(monster.position.tile.y);
 	req.isUniqueMonster = monster.isUnique() ? 1 : 0;
 	req.monsterIndex = static_cast<uint16_t>(monster.getId());
 	req.monsterTypeOrUid = monster.isUnique()
@@ -3094,12 +3597,16 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool /*sendmsg*/)
 
 	realm::MonsterOrChestDropResponsePayload resp {};
 	std::memcpy(&resp, payload.data(), sizeof(resp));
-	if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK) {
-		const uint8_t count = std::min<uint8_t>(resp.dropCount, realm::MaxDropsPerKill);
-		for (uint8_t i = 0; i < count; ++i) {
-			RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid);
-			UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, monster.position.tile);
-		}
+	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+		RealmTraceLog("[DROP] OP_MONSTER_DROP_RESP rejected status=%u (%s)",
+		    static_cast<unsigned>(resp.statusCode),
+		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
+		return false;
+	}
+	const uint8_t count = std::min<uint8_t>(resp.dropCount, realm::MaxDropsPerKill);
+	for (uint8_t i = 0; i < count; ++i) {
+		RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid);
+		UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, monster.position.tile);
 	}
 	return true;
 }
@@ -3107,14 +3614,28 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool /*sendmsg*/)
 bool RealmClient::RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, uint8_t chestQuality, uint16_t objectIndex, realm::DungeonContainerType containerType)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
+	if (activeGameId_ == 0 || activeCharId_ == 0)
 		return false;
+	if (!connected_ || !authenticated_) {
+		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
+		return false;
+	}
+
+	std::string floorErr;
+	if (!EnsureServerFloorSynced(level, &floorErr)) {
+		RealmTraceLog("[DROP] OP_CHEST_DROP_REQ blocked: floor sync failed level=%u err='%s'",
+		    static_cast<unsigned>(level), floorErr.c_str());
+		return false;
+	}
+
+	const uint8_t clampedX = ClampRealmTileCoord(static_cast<int>(tileX));
+	const uint8_t clampedY = ClampRealmTileCoord(static_cast<int>(tileY));
 
 	realm::ChestDropRequestPayload req {};
 	req.gameId = activeGameId_;
 	req.currlevel = level;
-	req.tileX = tileX;
-	req.tileY = tileY;
+	req.tileX = clampedX;
+	req.tileY = clampedY;
 	req.chestQuality = chestQuality;
 	req.objectIndex = objectIndex;
 	req.containerType = static_cast<uint8_t>(containerType);
@@ -3132,21 +3653,25 @@ bool RealmClient::RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, 
 
 	realm::MonsterOrChestDropResponsePayload resp {};
 	std::memcpy(&resp, payload.data(), sizeof(resp));
-	if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK) {
-		const Point dropPos { static_cast<int>(tileX), static_cast<int>(tileY) };
-		const uint8_t count = std::min<uint8_t>(resp.dropCount, realm::MaxDropsPerKill);
-		for (uint8_t i = 0; i < count; ++i) {
-			RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid);
-			UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, dropPos);
-		}
+	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+		RealmTraceLog("[DROP] OP_CHEST_DROP_RESP rejected status=%u (%s)",
+		    static_cast<unsigned>(resp.statusCode),
+		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
+		return false;
+	}
+	const Point dropPos { static_cast<int>(clampedX), static_cast<int>(clampedY) };
+	const uint8_t count = std::min<uint8_t>(resp.dropCount, realm::MaxDropsPerKill);
+	for (uint8_t i = 0; i < count; ++i) {
+		RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid);
+		UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, dropPos);
 	}
 	return true;
 }
 
 bool RealmClient::HandleChestOpen(const Object &chest, bool /*sendLootMsg*/, realm::DungeonContainerType containerType)
 {
-	const uint8_t tx = static_cast<uint8_t>(std::clamp<int>(chest.position.x, 0, MAXDUNX - 1));
-	const uint8_t ty = static_cast<uint8_t>(std::clamp<int>(chest.position.y, 0, MAXDUNY - 1));
+	const uint8_t tx = ClampRealmTileCoord(chest.position.x);
+	const uint8_t ty = ClampRealmTileCoord(chest.position.y);
 	const uint8_t quality = (chest._oVar2 >= 0 && chest._oVar2 <= 2) ? static_cast<uint8_t>(chest._oVar2) : 0;
 	const uint16_t objIdx = static_cast<uint16_t>(&chest - &Objects[0]);
 	return RequestChestDrop(currlevel, tx, ty, quality, objIdx, containerType);
@@ -3155,8 +3680,19 @@ bool RealmClient::HandleChestOpen(const Object &chest, bool /*sendLootMsg*/, rea
 bool RealmClient::NotifyItemPickup(const Item &item)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
-		return true;
+	if (activeGameId_ == 0 || activeCharId_ == 0)
+		return false;
+	if (!connected_ || !authenticated_) {
+		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
+		return false;
+	}
+
+	std::string floorErr;
+	if (!EnsureServerFloorSynced(currlevel, &floorErr)) {
+		RealmTraceLog("[PICKUP] OP_ITEM_PICKUP_REQ blocked: floor sync failed currlevel=%u err='%s'",
+		    static_cast<unsigned>(currlevel), floorErr.c_str());
+		return false;
+	}
 
 	const uint32_t seed = static_cast<uint32_t>(item._iSeed);
 	const uint16_t idx = static_cast<uint16_t>(item.IDidx);
@@ -3166,8 +3702,8 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 	req.gameId = activeGameId_;
 	req.itemUid = LookupGroundItemUid(seed, idx, ci);
 	req.currlevel = currlevel;
-	req.tileX = static_cast<uint8_t>(std::clamp<int>(item.position.x, 0, MAXDUNX - 1));
-	req.tileY = static_cast<uint8_t>(std::clamp<int>(item.position.y, 0, MAXDUNY - 1));
+	req.tileX = ClampRealmTileCoord(item.position.x);
+	req.tileY = ClampRealmTileCoord(item.position.y);
 	req.reserved = 0;
 	req.iSeed = seed;
 	req.idx = idx;
@@ -3176,15 +3712,27 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	std::string err;
-	SendAndReceive(realm::RealmOpcode::OP_ITEM_PICKUP_REQ, &req, sizeof(req), hdr, payload, err);
+	if (!SendAndReceive(realm::RealmOpcode::OP_ITEM_PICKUP_REQ, &req, sizeof(req), hdr, payload, err))
+		return false;
 	return true;
 }
 
 bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0)
-		return true;
+	if (activeGameId_ == 0 || activeCharId_ == 0)
+		return false;
+	if (!connected_ || !authenticated_) {
+		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
+		return false;
+	}
+
+	std::string floorErr;
+	if (!EnsureServerFloorSynced(currlevel, &floorErr)) {
+		RealmTraceLog("[DROP] OP_ITEM_DROP_REQ blocked: floor sync failed currlevel=%u err='%s'",
+		    static_cast<unsigned>(currlevel), floorErr.c_str());
+		return false;
+	}
 
 	ItemPack pk {};
 	PackItem(pk, item, true);
@@ -3192,22 +3740,22 @@ bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 	realm::ItemDropRequestPayload req {};
 	req.gameId = activeGameId_;
 	req.currlevel = currlevel;
-	req.tileX = static_cast<uint8_t>(std::clamp<int>(pos.x, 0, MAXDUNX - 1));
-	req.tileY = static_cast<uint8_t>(std::clamp<int>(pos.y, 0, MAXDUNY - 1));
+	req.tileX = ClampRealmTileCoord(pos.x);
+	req.tileY = ClampRealmTileCoord(pos.y);
 	req.reserved = 0;
 	CopyItemPackToRealm(pk, req.item);
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	std::string err;
-	if (SendAndReceive(realm::RealmOpcode::OP_ITEM_DROP_REQ, &req, sizeof(req), hdr, payload, err)) {
-		if (static_cast<realm::RealmOpcode>(hdr.opcode) == realm::RealmOpcode::OP_ITEM_DROP_RESP
-		    && payload.size() >= sizeof(realm::ItemDropResponsePayload)) {
-			realm::ItemDropResponsePayload resp {};
-			std::memcpy(&resp, payload.data(), sizeof(resp));
-			if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK)
-				RecordGroundItemUid(resp.dropped.packed, resp.dropped.itemUid);
-		}
+	if (!SendAndReceive(realm::RealmOpcode::OP_ITEM_DROP_REQ, &req, sizeof(req), hdr, payload, err))
+		return false;
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) == realm::RealmOpcode::OP_ITEM_DROP_RESP
+	    && payload.size() >= sizeof(realm::ItemDropResponsePayload)) {
+		realm::ItemDropResponsePayload resp {};
+		std::memcpy(&resp, payload.data(), sizeof(resp));
+		if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK)
+			RecordGroundItemUid(resp.dropped.packed, resp.dropped.itemUid);
 	}
 	return true;
 }
@@ -3255,6 +3803,14 @@ bool RealmClient::RequestShopBuy(
 		outError = !err.empty() ? err : "Realm session disconnected";
 		RealmTraceLog("[SHOP_BUY] AUTH_FAIL gameId=%llu idx=%d err='%s'",
 		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(vendorItem.IDidx), outError.c_str());
+		return false;
+	}
+	if (currlevel != 0 || !EnsureServerFloorSynced(0, &err)) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION);
+		outError = !err.empty() ? err : "Must be in Tristram to buy from vendors";
+		RealmTraceLog("[SHOP_BUY] FLOOR_GATE_BLOCKED currlevel=%u serverFloor=%u synced=%d err='%s'",
+		    static_cast<unsigned>(currlevel), static_cast<unsigned>(currentServerFloor_),
+		    serverFloorSynced_ ? 1 : 0, outError.c_str());
 		return false;
 	}
 
@@ -3433,6 +3989,14 @@ bool RealmClient::RequestItemRepair(
 		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(damagedItem.IDidx), outError.c_str());
 		return false;
 	}
+	if (currlevel != 0 || !EnsureServerFloorSynced(0, &err)) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION);
+		outError = !err.empty() ? err : "Must be in Tristram to repair items";
+		RealmTraceLog("[SHOP_REPAIR] FLOOR_GATE_BLOCKED currlevel=%u serverFloor=%u synced=%d err='%s'",
+		    static_cast<unsigned>(currlevel), static_cast<unsigned>(currentServerFloor_),
+		    serverFloorSynced_ ? 1 : 0, outError.c_str());
+		return false;
+	}
 
 	ItemPack pk {};
 	PackItem(pk, damagedItem, true);
@@ -3580,6 +4144,14 @@ bool RealmClient::RequestShopSell(
 		    static_cast<unsigned long long>(activeGameId_), static_cast<int>(soldItem.IDidx), outError.c_str());
 		return false;
 	}
+	if (currlevel != 0 || !EnsureServerFloorSynced(0, &err)) {
+		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION);
+		outError = !err.empty() ? err : "Must be in Tristram to sell to vendors";
+		RealmTraceLog("[SHOP_SELL] FLOOR_GATE_BLOCKED currlevel=%u serverFloor=%u synced=%d err='%s'",
+		    static_cast<unsigned>(currlevel), static_cast<unsigned>(currentServerFloor_),
+		    serverFloorSynced_ ? 1 : 0, outError.c_str());
+		return false;
+	}
 
 	ItemPack pk {};
 	PackItem(pk, soldItem, true);
@@ -3692,7 +4264,20 @@ void FlushClosedRealmExitSave(const char *reason)
 	if (Players.empty() || MyPlayer == nullptr)
 		return;
 
+	// If an unexpected in-game disconnect is already pending, settle cursor locally and
+	// skip live in-game saves — InitMulti will perform at most one Lobby OP_HERO_SAVE_REQ
+	// within the server's 10-second post-disconnect window.
+	if (GetRealmClient().HasInGameDisconnectPending()) {
+		sgbClosedRealmExitSaved = true;
+		SettleClosedRealmHoldItemForExit(*MyPlayer);
+		PlayerPack finalPack {};
+		PackPlayer(finalPack, *MyPlayer);
+		GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
+		return;
+	}
+
 	sgbClosedRealmExitSaved = true;
+	SettleClosedRealmHoldItemForExit(*MyPlayer);
 	RealmTraceLog("[SAVE_EXIT] reason=%s currlevel=%d xp=%u gold=%d activeGameId=%llu",
 	    reason != nullptr ? reason : "unknown",
 	    static_cast<int>(currlevel),

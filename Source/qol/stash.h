@@ -106,5 +106,6 @@ bool CanPlaceItemInClosedRealmStash(const Item &item);
 bool IsHoldItemFromStash();
 void SetHoldItemFromStash(bool fromStash);
 bool TryRestoreHoldItemToHero(Player &player);
+void SettleClosedRealmHoldItemForExit(Player &player);
 
 } // namespace devilution

@@ -3407,6 +3407,8 @@ Item *SpawnUnique(_unique_items uid, Point position, std::optional<int> level /*
 
 void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn /*= false*/)
 {
+	if (gbIsClosedRealm)
+		return;
 	_item_indexes idx;
 	bool onlygood = true;
 
@@ -3466,6 +3468,8 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn /*= fa
 
 void CreateRndItem(Point position, bool onlygood, bool sendmsg, bool delta)
 {
+	if (gbIsClosedRealm)
+		return;
 	_item_indexes idx = onlygood ? RndUItem(nullptr) : RndAllItems();
 
 	SetupBaseItem(position, idx, onlygood, sendmsg, delta);
@@ -3473,6 +3477,8 @@ void CreateRndItem(Point position, bool onlygood, bool sendmsg, bool delta)
 
 void CreateRndUseful(Point position, bool sendmsg)
 {
+	if (gbIsClosedRealm)
+		return;
 	if (ActiveItemCount >= MAXITEMS)
 		return;
 
@@ -3488,6 +3494,12 @@ void CreateRndUseful(Point position, bool sendmsg)
 
 void CreateTypeItem(Point position, bool onlygood, ItemType itemType, int imisc, bool sendmsg, bool delta, bool spawn)
 {
+	if (gbIsClosedRealm) {
+		const bool isExemptDivinePotion = (itemType == ItemType::Misc
+		    && (imisc == IMISC_FULLMANA || imisc == IMISC_FULLHEAL || imisc == IMISC_FULLREJUV));
+		if (!isExemptDivinePotion)
+			return;
+	}
 	_item_indexes idx;
 
 	int curlv = ItemsGetCurrlevel();
@@ -4689,6 +4701,8 @@ int ItemNoFlippy()
 
 void CreateSpellBook(Point position, SpellID ispell, bool sendmsg, bool delta)
 {
+	if (gbIsClosedRealm)
+		return;
 	int bookLvl = GetSpellBookLevel(ispell);
 	if (bookLvl < 0) {
 		return;
@@ -4722,17 +4736,23 @@ void CreateSpellBook(Point position, SpellID ispell, bool sendmsg, bool delta)
 
 void CreateMagicArmor(Point position, ItemType itemType, int icurs, bool sendmsg, bool delta)
 {
+	if (gbIsClosedRealm)
+		return;
 	int lvl = ItemsGetCurrlevel();
 	CreateMagicItem(position, lvl, itemType, IMISC_NONE, icurs, sendmsg, delta);
 }
 
 void CreateAmulet(Point position, int lvl, bool sendmsg, bool delta, bool spawn /*= false*/)
 {
+	if (gbIsClosedRealm)
+		return;
 	CreateMagicItem(position, lvl, ItemType::Amulet, IMISC_AMULET, ICURS_AMULET, sendmsg, delta, spawn);
 }
 
 void CreateMagicWeapon(Point position, ItemType itemType, int icurs, bool sendmsg, bool delta)
 {
+	if (gbIsClosedRealm)
+		return;
 	int imid = IMISC_NONE;
 	if (itemType == ItemType::Staff)
 		imid = IMISC_STAFF;

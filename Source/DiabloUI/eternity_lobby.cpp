@@ -6697,6 +6697,10 @@ LobbyExitReason RunEternityLobby(
 		SyncJoinLiveChannel(state, static_cast<uint8_t>(realm::RealmChatChannel::General));
 		PollLiveActiveChannel(state);
 		PollLiveRealmStats(state);
+		std::string pendingNotice;
+		if (GetRealmClient().ConsumePendingLobbyNotice(pendingNotice) && !pendingNotice.empty()) {
+			AppendMessage(state, state.activeChannel, LobbyMessageType::System, pendingNotice);
+		}
 	}
 	LobbyHitRegions hit;
 

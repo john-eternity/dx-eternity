@@ -37,6 +37,7 @@
 #include "pack.h"
 #include "pfile.h"
 #include "plrmsg.h"
+#include "qol/stash.h"
 #include "spells.h"
 #include "storm/storm_net.hpp"
 #include "sync.h"
@@ -1328,8 +1329,10 @@ size_t OnPutItem(const TCmd *pCmd, size_t pnum)
 				PutItemRecord(dwSeed, wCI, wIndx);
 				DeltaPutItem(message, Items[ii].position, player);
 				if (isSelf) {
-					if (gbIsClosedRealm)
+					if (gbIsClosedRealm) {
 						GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position);
+						SetHoldItemFromStash(false);
+					}
 					pfile_update(true);
 				}
 			}
@@ -1363,8 +1366,10 @@ size_t OnSyncPutItem(const TCmd *pCmd, size_t pnum)
 				PutItemRecord(dwSeed, wCI, wIndx);
 				DeltaPutItem(message, Items[ii].position, player);
 				if (&player == MyPlayer) {
-					if (gbIsClosedRealm)
+					if (gbIsClosedRealm) {
 						GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position);
+						SetHoldItemFromStash(false);
+					}
 					pfile_update(true);
 				}
 			}

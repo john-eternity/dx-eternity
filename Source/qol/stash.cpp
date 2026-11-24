@@ -234,8 +234,8 @@ void CheckStashPaste(Point cursorPosition)
 				if (deposit <= 0)
 					return;
 
-				// Step 1: Persist Hero without the held gold first.
-				if (!pfile_write_hero_sync(false)) {
+				// Step 1 (Hero-originated gold only): Persist Hero without the held gold first.
+				if (!wasHeldFromStash && !pfile_write_hero_sync(false)) {
 					EventPlrMsg("Stash gold deposit failed: could not save hero.", UiFlags::ColorRed);
 					PlaySFX(IS_TITLEMOV);
 					return;
@@ -277,8 +277,8 @@ void CheckStashPaste(Point cursorPosition)
 				if (deposit <= 0)
 					return;
 
-				// Step 1: Persist Hero without the held gold first.
-				if (!pfile_write_hero_sync(false)) {
+				// Step 1 (Hero-originated gold only): Persist Hero without the held gold first.
+				if (!wasHeldFromStash && !pfile_write_hero_sync(false)) {
 					EventPlrMsg("Stash gold deposit failed: could not save hero.", UiFlags::ColorRed);
 					PlaySFX(IS_TITLEMOV);
 					return;
@@ -341,8 +341,9 @@ void CheckStashPaste(Point cursorPosition)
 				return;
 		}
 
-		// Step 1 (Deposit or Direct Swap): Save Hero FIRST (neither Item A nor Item B in Hero pack).
-		if (!pfile_write_hero_sync(false)) {
+		// Step 1 (Hero-originated Deposit or Swap only): Save Hero FIRST (neither Item A nor Item B in Hero pack).
+		// If HoldItem originated from Stash, it is already absent from server Stash & Hero; commit Stash directly.
+		if (!wasHeldFromStash && !pfile_write_hero_sync(false)) {
 			EventPlrMsg(stashIndex == StashStruct::EmptyCell
 			        ? "Stash deposit failed: could not save hero."
 			        : "Stash swap failed: could not save hero.",
@@ -625,6 +626,76 @@ bool TryRestoreHoldItemToHero(Player &player)
 	}
 
 	return false;
+}
+
+void SettleClosedRealmHoldItemForExit(Player &player)
+{
+	if (!gbIsClosedRealm || player.HoldItem.isEmpty())
+		return;
+
+	ScopedStashTransferGuard transferGuard;
+	const bool wasFromStash = IsHoldItemFromStash();
+
+	// If the Realm connection already dropped (unexpected disconnect), we cannot issue live
+	// OP_STASH_SAVE_REQ / OP_HERO_SAVE_REQ here. Move the held cursor item into Hero inventory/belt/body
+	// locally so the upcoming one-shot Lobby OP_HERO_SAVE_REQ preserves it cleanly without loss.
+	RealmClient &realm = GetRealmClient();
+	if (!realm.IsConnected() || !realm.IsAuthenticated() || realm.HasInGameDisconnectPending()) {
+		if (TryRestoreHoldItemToHero(player)) {
+			SetHoldItemFromStash(false);
+		}
+		return;
+	}
+
+	const StashStruct stashBefore = Stash;
+	const PlayerInventorySnapshot heroBefore = PlayerInventorySnapshot::Capture(player);
+	const Item holdCopy = player.HoldItem;
+
+	if (wasFromStash) {
+		// Item is absent from both server Stash and server Hero: restore to Stash first, else Hero.
+		if (AutoPlaceItemInStash(player, holdCopy, true)) {
+			if (sfile_write_stash_sync(true)) {
+				player.HoldItem.clear();
+				SetHoldItemFromStash(false);
+				if (&player == MyPlayer)
+					NewCursor(CURSOR_HAND);
+				return;
+			}
+			Stash = stashBefore;
+		}
+
+		if (TryRestoreHoldItemToHero(player)) {
+			if (pfile_write_hero_sync(false)) {
+				SetHoldItemFromStash(false);
+				return;
+			}
+			heroBefore.Restore(player);
+		}
+		return;
+	}
+
+	// Hero-originated cursor item: restore back into Hero first, else strict P1P3 Hero -> Stash deposit.
+	if (TryRestoreHoldItemToHero(player)) {
+		if (pfile_write_hero_sync(false)) {
+			SetHoldItemFromStash(false);
+			return;
+		}
+		heroBefore.Restore(player);
+	}
+
+	if (AutoPlaceItemInStash(player, holdCopy, false)) {
+		if (pfile_write_hero_sync(false)) {
+			if (AutoPlaceItemInStash(player, holdCopy, true) && sfile_write_stash_sync(true)) {
+				player.HoldItem.clear();
+				SetHoldItemFromStash(false);
+				if (&player == MyPlayer)
+					NewCursor(CURSOR_HAND);
+				return;
+			}
+			Stash = stashBefore;
+			heroBefore.Restore(player);
+		}
+	}
 }
 
 Point GetStashSlotCoord(Point slot)

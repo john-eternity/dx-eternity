@@ -318,6 +318,7 @@ void NewCursor(int cursId)
 
 	if (cursId < CURSOR_HOURGLASS && MyPlayer != nullptr) {
 		MyPlayer->HoldItem.clear();
+		SetHoldItemFromStash(false);
 	}
 	pcurs = cursId;
 

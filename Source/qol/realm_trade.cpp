@@ -122,6 +122,40 @@ std::string SafeFixedCString(const char *buf, size_t maxLen)
 	return std::string(buf, len);
 }
 
+bool IsTradePartnerOnCurrentFloor(uint64_t partnerCharId, string_view partnerName, bool *outPartnerFound)
+{
+	if (outPartnerFound != nullptr)
+		*outPartnerFound = false;
+
+	const int slot = GetRealmClient().GetPeerSlotByCharId(partnerCharId);
+	if (slot >= 0 && static_cast<size_t>(slot) < Players.size() && Players[slot].plractive) {
+		if (outPartnerFound != nullptr)
+			*outPartnerFound = true;
+		return Players[slot].plrlevel == currlevel;
+	}
+
+	if (!partnerName.empty()) {
+		std::string lowerNeedle(partnerName);
+		for (char &ch : lowerNeedle)
+			ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+
+		for (size_t i = 0; i < Players.size(); ++i) {
+			if (i == MyPlayerId || !Players[i].plractive)
+				continue;
+			std::string plrLower = Players[i]._pName;
+			for (char &ch : plrLower)
+				ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+			if (plrLower == lowerNeedle) {
+				if (outPartnerFound != nullptr)
+					*outPartnerFound = true;
+				return Players[i].plrlevel == currlevel;
+			}
+		}
+	}
+
+	return true;
+}
+
 Rectangle ToPanelRect(const Rectangle &rel)
 {
 	const Point panelPos = GetLeftPanel().position;
@@ -464,6 +498,11 @@ bool SyncLocalOfferToServer(bool pollOnly)
 			gTrade.statusText = err.empty() ? "Trade update failed." : err;
 			gTrade.statusColor = UiFlags::ColorRed;
 		}
+		if (notify.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION)) {
+			EventPlrMsg("Trade canceled — both players must remain in Tristram.", UiFlags::ColorRed);
+			CloseRealmTrade(false);
+			return false;
+		}
 		if (notify.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_BUSY_OR_NONE)) {
 			// Check if an async finalization arrived while polling before closing.
 			client.PollAsyncPackets();
@@ -561,6 +600,9 @@ void HandleConfirmClick()
 			gTrade.statusColor = UiFlags::ColorRed;
 			SyncLocalOfferToServer(/*pollOnly=*/true);
 			StartOfferCooldownLock();
+		} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION)) {
+			EventPlrMsg("Trade canceled — both players must remain in Tristram.", UiFlags::ColorRed);
+			CloseRealmTrade(false);
 		} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_BUSY_OR_NONE)) {
 			RealmClient &client = GetRealmClient();
 			client.PollAsyncPackets();
@@ -617,11 +659,22 @@ bool OpenTradeSessionWithCharId(uint64_t targetCharId, const std::string &displa
 		outFeedback = "Cannot trade with yourself or an unknown player.";
 		return false;
 	}
+	bool partnerFound = false;
+	if (!IsTradePartnerOnCurrentFloor(targetCharId, displayName, &partnerFound) && partnerFound) {
+		outFeedback = "Both players must be in Tristram on the same floor to trade.";
+		EventPlrMsg(outFeedback, UiFlags::ColorRed);
+		return false;
+	}
 
 	realm::TradeRequestResponsePayload resp {};
 	std::string err;
 	if (!client.RequestTrade(targetCharId, resp, err)) {
 		outFeedback = err.empty() ? "Trade request failed." : err;
+		EventPlrMsg(outFeedback, UiFlags::ColorRed);
+		return false;
+	}
+	if (resp.tradeId == 0) {
+		outFeedback = "Server returned an invalid trade session ID.";
 		EventPlrMsg(outFeedback, UiFlags::ColorRed);
 		return false;
 	}
@@ -827,6 +880,10 @@ bool TryInitiateRealmTradeBySlot(uint8_t slot)
 		return false;
 	if (slot >= Players.size() || slot == MyPlayerId || !Players[slot].plractive)
 		return false;
+	if (Players[slot].plrlevel != currlevel) {
+		EventPlrMsg("That player must be in Tristram on the same floor to trade.", UiFlags::ColorRed);
+		return false;
+	}
 
 	RealmClient &client = GetRealmClient();
 	const uint64_t targetCharId = client.GetPeerCharIdBySlot(slot);
@@ -878,7 +935,7 @@ void TickRealmTrade()
 		return;
 	}
 
-	// Enforce town-only trade rule
+	// Enforce same-floor / town-only trade rule for both local player and partner
 	if (currlevel != 0 || leveltype != DTYPE_TOWN) {
 		if (IsRealmTradeOpen) {
 			EventPlrMsg("Left Tristram — trade canceled.", UiFlags::ColorWhitegold);
@@ -888,6 +945,21 @@ void TickRealmTrade()
 			DeclinePendingTradeInvite(/*showLocalMessage=*/false);
 		}
 		return;
+	}
+	if (IsRealmTradeOpen && gTrade.partnerCharId != 0) {
+		bool partnerFound = false;
+		if (!IsTradePartnerOnCurrentFloor(gTrade.partnerCharId, gTrade.partnerName, &partnerFound) && partnerFound) {
+			const std::string partnerLabel = gTrade.partnerName.empty() ? "Trade partner" : gTrade.partnerName;
+			EventPlrMsg(fmt::format("{} left Tristram — trade canceled.", partnerLabel), UiFlags::ColorWhitegold);
+			CloseRealmTrade(true);
+			return;
+		}
+	}
+	if (HasPendingRealmTradeInvite() && gTrade.pendingPartnerCharId != 0) {
+		bool pendingPartnerFound = false;
+		if (!IsTradePartnerOnCurrentFloor(gTrade.pendingPartnerCharId, gTrade.pendingPartnerName, &pendingPartnerFound) && pendingPartnerFound) {
+			DeclinePendingTradeInvite(/*showLocalMessage=*/false);
+		}
 	}
 
 	// Non-blocking poll for any server-pushed trade notifications

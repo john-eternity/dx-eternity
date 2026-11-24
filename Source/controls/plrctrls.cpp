@@ -2048,6 +2048,7 @@ bool TryDropItem()
 
 	NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, myPlayer.HoldItem);
 	myPlayer.HoldItem.clear();
+	SetHoldItemFromStash(false);
 	NewCursor(CURSOR_HAND);
 	return true;
 }

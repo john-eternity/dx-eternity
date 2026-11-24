@@ -87,7 +87,10 @@ public:
 	bool CreateGame(const std::string &gameName, const std::string &gamePassword, uint8_t difficulty, uint8_t tickRate, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
 	bool JoinGame(const std::string &gameName, const std::string &gamePassword, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
 
-	void NotifyFloorTransition(uint8_t targetFloor, Point pos);
+	bool NotifyFloorTransition(uint8_t targetFloor, Point pos);
+	bool EnsureServerFloorSynced(uint8_t expectedFloor, std::string *outError = nullptr);
+	uint8_t GetCurrentServerFloor() const;
+	bool IsServerFloorSynced() const;
 	bool HandleMonsterKill(const Monster &monster, bool sendmsg);
 	bool RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, uint8_t chestQuality, uint16_t objectIndex, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
 	bool HandleChestOpen(const Object &chest, bool sendLootMsg, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
@@ -150,6 +153,7 @@ public:
 	};
 
 	uint64_t GetPeerCharIdBySlot(uint8_t slot) const;
+	int GetPeerSlotByCharId(uint64_t charId) const;
 	uint64_t GetPeerCharIdByName(const std::string &name, std::string *outExactName = nullptr) const;
 	std::string GetPeerNameByCharId(uint64_t charId) const;
 	uint64_t LookupOwnedItemUid(const Item &item) const;
@@ -222,6 +226,15 @@ public:
 	void TickKeepalive();
 	std::optional<uint32_t> GetPingMs() const;
 
+	// Batch 2 (Server P2.1): Immediate In-Game Disconnect Enforcement & One-Shot Post-Disconnect Lobby Exit Save
+	void MarkInGameDisconnected(const std::string &reason, bool allowOneShotExitSave = true);
+	bool HasInGameDisconnectPending() const;
+	void ConsumeInGameDisconnect(std::string &outReason, bool &outAllowOneShotExitSave);
+	void StagePostDisconnectExitSave(uint64_t charId, const PlayerPack &pack);
+	bool TryOneShotLobbyExitSave(uint32_t saveNum, std::string &outError);
+	void SetPendingLobbyNotice(const std::string &notice);
+	bool ConsumePendingLobbyNotice(std::string &outNotice);
+
 private:
 	bool OpenAndAttestSocket(std::string &outError);
 	bool EnsureAuthenticatedSession(std::string &outError);
@@ -271,6 +284,7 @@ private:
 	uint8_t activeGameMaxPlayers_ = static_cast<uint8_t>(realm::MaxPlayersPerGame);
 	bool activeGameIsHellfire_ = false;
 	uint8_t currentServerFloor_ = 0;
+	bool serverFloorSynced_ = false;
 	uint32_t lastPacketSentTick_ = 0;
 	uint32_t keepaliveTickCounter_ = 0;
 	std::array<uint32_t, 3> pingSamplesMs_ {};
@@ -297,6 +311,15 @@ private:
 	std::string lastWhisperSender_;
 	std::chrono::steady_clock::time_point lastInGameInboxPollTime_ {};
 	bool hasInGameInboxPollTime_ = false;
+	bool authInFlight_ = false;
+	bool inGameDisconnectPending_ = false;
+	bool allowOneShotExitSave_ = false;
+	std::string inGameDisconnectReason_;
+	bool hasStagedExitSave_ = false;
+	uint64_t stagedExitSaveCharId_ = 0;
+	PlayerPack stagedExitSavePack_ {};
+	bool oneShotExitSaveAttempted_ = false;
+	std::string pendingLobbyNotice_;
 
 	struct GroundItemKey {
 		uint32_t iSeed;

@@ -219,6 +219,17 @@ bool CanWield(Player &player, const Item &item)
 		}
 	}
 
+	// Slayer (HeroClass::Barbarian) parity: strictly 2H with empty off-hand OR 1H weapon + Shield only.
+	// Never allow 2H + Shield or dual-wielding two 1H weapons.
+	if (player._pClass == HeroClass::Barbarian) {
+		if (item._iLoc != ILOC_ONEHAND || occupiedHand._iLoc != ILOC_ONEHAND)
+			return false;
+		const bool itemIsShield = (item._itype == ItemType::Shield);
+		const bool occupiedIsShield = (occupiedHand._itype == ItemType::Shield);
+		return itemIsShield != occupiedIsShield
+		    && item._iClass != occupiedHand._iClass;
+	}
+
 	return player.GetItemLocation(item) == ILOC_ONEHAND
 	    && player.GetItemLocation(occupiedHand) == ILOC_ONEHAND
 	    && item._iClass != occupiedHand._iClass;
@@ -794,8 +805,12 @@ void CheckInvCut(Player &player, Point cursorPosition, bool automaticMove, bool 
 							invloc = INVLOC_HAND_RIGHT;
 						}
 						// A two-hand item can always be replaced with a one-hand item
-						if (player.GetItemLocation(player.InvBody[INVLOC_HAND_LEFT]) == ILOC_TWOHAND) {
+						if (!player.InvBody[INVLOC_HAND_LEFT].isEmpty()
+						    && player.GetItemLocation(player.InvBody[INVLOC_HAND_LEFT]) == ILOC_TWOHAND) {
 							invloc = INVLOC_HAND_LEFT;
+						} else if (!player.InvBody[INVLOC_HAND_RIGHT].isEmpty()
+						    && player.GetItemLocation(player.InvBody[INVLOC_HAND_RIGHT]) == ILOC_TWOHAND) {
+							invloc = INVLOC_HAND_RIGHT;
 						}
 						break;
 					case ILOC_TWOHAND:
@@ -803,15 +818,17 @@ void CheckInvCut(Player &player, Point cursorPosition, bool automaticMove, bool 
 						if (!player.InvBody[INVLOC_HAND_RIGHT].isEmpty()) {
 							holdItem = player.InvBody[INVLOC_HAND_RIGHT];
 							if (!AutoPlaceItemInInventory(player, holdItem, true)) {
-								// No space to  move right hand item to inventory, abort.
+								// No space to move right hand item to inventory, abort.
 								break;
 							}
-							holdItem = player.InvBody[INVLOC_HAND_LEFT];
-							if (!AutoPlaceItemInInventory(player, holdItem, false)) {
-								// No space for left item. Move back right item to right hand and abort.
-								player.InvBody[INVLOC_HAND_RIGHT] = player.InvList[player._pNumInv - 1];
-								player.RemoveInvItem(player._pNumInv - 1, false);
-								break;
+							if (!player.InvBody[INVLOC_HAND_LEFT].isEmpty()) {
+								holdItem = player.InvBody[INVLOC_HAND_LEFT];
+								if (!AutoPlaceItemInInventory(player, holdItem, false)) {
+									// No space for left item. Move back right item to right hand and abort.
+									player.InvBody[INVLOC_HAND_RIGHT] = player.InvList[player._pNumInv - 1];
+									player.RemoveInvItem(player._pNumInv - 1, false);
+									break;
+								}
 							}
 							RemoveEquipment(player, INVLOC_HAND_RIGHT, false);
 							invloc = INVLOC_HAND_LEFT;
@@ -2294,6 +2311,7 @@ void CloseStash()
 				RedrawComponent(PanelDrawComponent::Belt);
 			};
 
+			const bool wasHeldFromStash = IsHoldItemFromStash();
 			bool settled = false;
 			if (TryRestoreHoldItemToHero(myPlayer)) {
 				if (pfile_write_hero_sync(false)) {
@@ -2306,7 +2324,9 @@ void CloseStash()
 			}
 
 			if (!settled && AutoPlaceItemInStash(myPlayer, holdBefore, false)) {
-				if (pfile_write_hero_sync(false)) {
+				// If HoldItem originated from Stash, restore directly to Stash without a Hero Step 1 save.
+				const bool step1Ok = wasHeldFromStash || pfile_write_hero_sync(false);
+				if (step1Ok) {
 					if (AutoPlaceItemInStash(myPlayer, holdBefore, true) && sfile_write_stash_sync(true)) {
 						myPlayer.HoldItem.clear();
 						SetHoldItemFromStash(false);
@@ -2316,11 +2336,13 @@ void CloseStash()
 					} else {
 						Stash = stashBefore;
 						restoreHero();
+						SetHoldItemFromStash(wasHeldFromStash && !myPlayer.HoldItem.isEmpty());
 					}
 				}
 			}
 
 			if (!settled) {
+				SetHoldItemFromStash(wasHeldFromStash && !myPlayer.HoldItem.isEmpty());
 				EventPlrMsg("Could not store held item while closing stash.", UiFlags::ColorRed);
 				PlaySFX(IS_TITLEMOV);
 			}
