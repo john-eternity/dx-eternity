@@ -377,7 +377,7 @@ void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 		}
 	}
 
-	// 2. Deduct sent gold from inventory IDI_GOLD stacks (with cursor/stash fallback if remainder exists).
+	// 2. Deduct sent gold strictly from hero inventory/cursor IDI_GOLD stacks (matching server characters.gold; never Stash).
 	if (resp.goldSent > 0) {
 		uint32_t remainingGoldToDeduct = DeductInventoryGoldOnly(player, resp.goldSent);
 		if (remainingGoldToDeduct > 0 && !player.HoldItem.isEmpty() && player.HoldItem._itype == ItemType::Gold) {
@@ -390,11 +390,6 @@ void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 				SetPlrHandGoldCurs(player.HoldItem);
 				remainingGoldToDeduct = 0;
 			}
-		}
-		if (remainingGoldToDeduct > 0) {
-			const bool spentFromStash = DeductClosedRealmGold(player, static_cast<int>(remainingGoldToDeduct));
-			if (spentFromStash)
-				sfile_write_stash();
 		}
 	}
 
@@ -532,11 +527,21 @@ void CommitGoldInputInternal(bool sendToServer)
 
 void HandleConfirmClick()
 {
-	if (!IsRealmTradeOpen || gTrade.tradeId == 0)
+	if (!IsRealmTradeOpen || gTrade.tradeId == 0 || MyPlayer == nullptr)
 		return;
 	CommitGoldInputInternal(/*sendToServer=*/true);
 	if (gTrade.selfConfirmed)
 		return;
+	const uint32_t maxInvGold = static_cast<uint32_t>(std::max(0, CalculateGold(*MyPlayer)));
+	if (gTrade.offeredGold > maxInvGold) {
+		gTrade.offeredGold = maxInvGold;
+		gTrade.goldInputText = StrCat(gTrade.offeredGold);
+		SyncLocalOfferToServer(/*pollOnly=*/false);
+		gTrade.statusText = "Gold offer exceeded inventory — adjusted & locked.";
+		gTrade.statusColor = UiFlags::ColorRed;
+		PlaySFX(IS_TITLEMOV);
+		return;
+	}
 	if (GetOfferLockRemainingMs() > 0) {
 		gTrade.statusText = "Wait for 1.5s safety lock before confirming.";
 		gTrade.statusColor = UiFlags::ColorRed;

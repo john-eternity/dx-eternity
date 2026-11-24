@@ -177,8 +177,17 @@ void SetRealmShopErrorMessage(uint16_t statusCode, const std::string &serverErro
 	}
 }
 
+bool StoreAutoPlace(Item &item, bool persistItem);
+
 bool ExecuteClosedRealmShopBuy(const Item &vendorItem, Item &outPurchasedItem)
 {
+	Item probeItem = vendorItem;
+	if (!StoreAutoPlace(probeItem, false)) {
+		sRealmStoreErrorText = std::string(_("You do not have enough room in inventory"));
+		MyPlayer->Say(HeroSpeech::ICantDoThat);
+		return false;
+	}
+
 	uint64_t itemUid = 0;
 	uint32_t goldCost = 0;
 	int32_t remainingGold = 0;
@@ -192,6 +201,21 @@ bool ExecuteClosedRealmShopBuy(const Item &vendorItem, Item &outPurchasedItem)
 	if (spentFromStash)
 		sfile_write_stash();
 	return true;
+}
+
+void PlaceClosedRealmPurchasedItem(Item &purchased)
+{
+	Player &player = *MyPlayer;
+	if (StoreAutoPlace(purchased, true))
+		return;
+	if (AutoPlaceItemInInventory(player, purchased, true))
+		return;
+	if (player.HoldItem.isEmpty()) {
+		player.HoldItem = purchased;
+		NewCursor(purchased._iCurs + CURSOR_FIRSTITEM);
+		return;
+	}
+	NetSendCmdPItem(true, CMD_SYNCPUTITEM, player.position.tile, purchased);
 }
 
 /** Number of text lines in the current dialog */
@@ -1640,7 +1664,7 @@ bool SmithBuyItem(Item &item)
 		Item purchased {};
 		if (!ExecuteClosedRealmShopBuy(item, purchased))
 			return false;
-		StoreAutoPlace(purchased, true);
+		PlaceClosedRealmPurchasedItem(purchased);
 		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(item._iIvalue);
@@ -1697,7 +1721,7 @@ bool SmithBuyPItem(Item &item)
 		Item purchased {};
 		if (!ExecuteClosedRealmShopBuy(item, purchased))
 			return false;
-		StoreAutoPlace(purchased, true);
+		PlaceClosedRealmPurchasedItem(purchased);
 		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(item._iIvalue);
@@ -1718,6 +1742,7 @@ bool SmithBuyPItem(Item &item)
 	premiumitems[xx].clear();
 	numpremium--;
 	SpawnPremium(*MyPlayer);
+	CalcPlrInv(*MyPlayer, true);
 	return true;
 }
 
@@ -2002,7 +2027,7 @@ bool WitchBuyItem(Item &item)
 		Item purchased {};
 		if (!ExecuteClosedRealmShopBuy(item, purchased))
 			return false;
-		StoreAutoPlace(purchased, true);
+		PlaceClosedRealmPurchasedItem(purchased);
 		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(item._iIvalue);
@@ -2155,7 +2180,7 @@ bool BoyBuyItem(Item &item, int itemPrice)
 		Item purchased {};
 		if (!ExecuteClosedRealmShopBuy(boyReqItem, purchased))
 			return false;
-		StoreAutoPlace(purchased, true);
+		PlaceClosedRealmPurchasedItem(purchased);
 		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(itemPrice);
@@ -2186,7 +2211,7 @@ bool HealerBuyItem(Item &item)
 		Item purchased {};
 		if (!ExecuteClosedRealmShopBuy(item, purchased))
 			return false;
-		StoreAutoPlace(purchased, true);
+		PlaceClosedRealmPurchasedItem(purchased);
 		CalcPlrInv(*MyPlayer, false);
 	} else {
 		TakePlrsMoney(item._iIvalue);

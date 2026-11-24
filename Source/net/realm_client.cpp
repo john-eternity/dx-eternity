@@ -3340,11 +3340,35 @@ bool RealmClient::RequestShopBuy(
 	Player fallbackPlayer {};
 	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
 	UnPackItem(outPk, refPlayer, outPurchasedItem, true);
-	if (outPurchasedItem.isEmpty()) {
-		outPurchasedItem = vendorItem;
-		outPurchasedItem._iSeed = SDL_SwapLE32(resp.item.iSeed);
-		outPurchasedItem._iCreateInfo = SDL_SwapLE16(resp.item.iCreateInfo);
+
+	const auto respIdx = static_cast<_item_indexes>(SDL_SwapLE16(resp.item.idx));
+	const uint16_t respCreateInfo = SDL_SwapLE16(resp.item.iCreateInfo);
+	const uint32_t respSeed = SDL_SwapLE32(resp.item.iSeed);
+	const uint32_t respDwBuff = resp.item.dwBuff;
+
+	if (outPurchasedItem.isEmpty() || outPurchasedItem.IDidx != respIdx) {
+		if (vendorItem.IDidx == respIdx) {
+			outPurchasedItem = vendorItem;
+		} else if (outPurchasedItem.isEmpty() && respIdx >= 0 && respIdx <= IDI_LAST && AllItemsList[static_cast<size_t>(respIdx)].iName != nullptr) {
+			InitializeItem(outPurchasedItem, respIdx);
+		} else if (outPurchasedItem.isEmpty()) {
+			outPurchasedItem = vendorItem;
+		}
+		if (resp.item.bMDur > 0) {
+			outPurchasedItem._iMaxDur = resp.item.bMDur;
+			outPurchasedItem._iDurability = std::min<int>(resp.item.bDur, resp.item.bMDur);
+		}
+		if (resp.item.bMCh > 0) {
+			outPurchasedItem._iMaxCharges = resp.item.bMCh;
+			outPurchasedItem._iCharges = std::min<int>(resp.item.bCh, resp.item.bMCh);
+		}
 	}
+
+	// Preserve exact server-minted provenance fields (idx, iCreateInfo, iSeed, dwBuff) for P1P2 item_ledger conservation.
+	outPurchasedItem.IDidx = respIdx;
+	outPurchasedItem._iCreateInfo = respCreateInfo;
+	outPurchasedItem._iSeed = respSeed;
+	outPurchasedItem.dwBuff = respDwBuff;
 	outPurchasedItem._iStatFlag = (!Players.empty() && MyPlayerId < Players.size()) ? Players[MyPlayerId].CanUseItem(outPurchasedItem) : true;
 	if ((resp.item.bId & 1U) != 0U || vendorItem._iIdentified) {
 		outPurchasedItem._iIdentified = true;

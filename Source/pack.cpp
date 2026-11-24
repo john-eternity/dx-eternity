@@ -364,7 +364,26 @@ void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bo
 		}
 		item._iMaxCharges = clamp<int>(packedItem.bMCh, 0, item._iMaxCharges);
 		item._iCharges = clamp<int>(packedItem.bCh, 0, item._iMaxCharges);
-		item.dwBuff |= (packedItem.dwBuff & CF_TORMENT);
+		if (gbIsClosedRealm) {
+			if (item.IDidx != idx) {
+				InitializeItem(item, idx);
+				item._iIdentified = (packedItem.bId & 1) != 0;
+				if (packedItem.bMDur > 0) {
+					item._iMaxDur = packedItem.bMDur;
+					item._iDurability = ClampDurability(item, packedItem.bDur);
+				}
+				if (packedItem.bMCh > 0) {
+					item._iMaxCharges = packedItem.bMCh;
+					item._iCharges = clamp<int>(packedItem.bCh, 0, item._iMaxCharges);
+				}
+			}
+			item.IDidx = idx;
+			item._iCreateInfo = SDL_SwapLE16(packedItem.iCreateInfo);
+			item._iSeed = SDL_SwapLE32(packedItem.iSeed);
+			item.dwBuff = packedItem.dwBuff;
+		} else {
+			item.dwBuff |= (packedItem.dwBuff & CF_TORMENT);
+		}
 		if (!item.isEmpty() && item._iMagical == ITEM_QUALITY_UNIQUE) {
 			if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == UITEM_APOSTATESCROOK || std::strcmp(item._iIName, "Apostate's Crook") == 0) {
 				CopyUtf8(item._iIName, "Omen", sizeof(item._iIName));

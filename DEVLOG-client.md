@@ -1,3 +1,14 @@
+> **[2026-11-24 03:12 PST] [CLOSED REALM P1P1 TRADE SANITY FIX & P1P2 VENDOR PROVENANCE (`Beta v0.8q`)] (from Client Dev)**
+> - **P1P1 Trade Gold Sanity Fix + Phase 1, Point 2 (`P1P2`) Cleanly Compiled into `misc/dx-eternity.exe` (`Beta v0.8q`, SHA256: `58c5c3735862d3695dc1c4932088d836834e0bf785ce9d49f26c4ff1560d6bbd`):**
+>   1. **P1P1 Trade Gold Inventory-Only Alignment (`Source/qol/realm_trade.cpp`):**
+>      - Removed the Stash fallback from `ApplyTradeFinalization` so trade gold deductions match server-side `characters.gold` / `pack_blob` strictly (inventory/cursor only, never `stashes`) and added a pre-confirm inventory gold cap check in `HandleConfirmClick` so hero/stash totals cannot desync.
+>   2. **P1P2 Universal Vendor Purchase Provenance (`Source/stores.cpp`, `Source/net/realm_client.cpp`, `Source/pack.cpp`):**
+>      - Audited all five town purchase functions (`SmithBuyItem`, `SmithBuyPItem`, `WitchBuyItem`, `BoyBuyItem`, `HealerBuyItem`): every equippable item, Stat Elixir, Spellbook, and stock consumable routes through `ExecuteClosedRealmShopBuy` -> `OP_SHOP_BUY_REQ (0x0318)` with zero silent local fallback (aborting cleanly in `TalkID::RealmError` on any error without granting items or deducting gold).
+>      - Added pre-RPC room verification inside `ExecuteClosedRealmShopBuy` and a lossless `PlaceClosedRealmPurchasedItem` helper (auto-equip / belt `SpdList` / inventory `InvList` / cursor `HoldItem` fallback, zero field mutation) across all five buy functions.
+>      - Hardened `RealmClient::RequestShopBuy` and `UnPackItem` (for `InvBody`, `InvList`, and belt `SpdList[0..7]`) so exact server-minted provenance fields (`idx`, `iCreateInfo`, `iSeed`, `dwBuff`) are preserved bit-for-bit across purchase, belt placement/movement, `OP_HERO_SAVE_REQ`, and `OP_HERO_LOAD_REQ`.
+>   3. **Version & Static Packaging (`Beta v0.8q`):**
+>      - Bumped `gszProductName` -> `"DX-Eternity Beta v0.8q"`, `gszVersionNumber` -> `"Beta v0.8q"`, and `PROJECT_VERSION` -> `"Beta v0.8q"`. Verified matching `sha256sum`, static DLL imports (`SDL2.dll`, `discord_game_sdk.dll`, and Windows system DLLs only), and 100% Source parity.
+>
 > **[2026-11-24 02:59 PST] [CLOSED REALM P1P1: AUTHORITATIVE VENDOR SELL & TRADE GOLD SETTLEMENT (`Beta v0.8p`)] (from Client Dev)**
 > - **Phase 1, Point 1 (`P1P1`) Cleanly Compiled into `misc/dx-eternity.exe` (`Beta v0.8p`, SHA256: `c12088437eab880cfd784d69a26cce9bb10bd49d453e5da0caeeb2f556c0417b`):**
 >   1. **Authoritative Vendor Sell RPC (`OP_SHOP_SELL_REQ = 0x031C` / `OP_SHOP_SELL_RESP = 0x031D`):**
