@@ -1,10 +1,13 @@
 #pragma once
 
 #include <SDL.h>
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace devilution {
@@ -73,6 +76,7 @@ inline constexpr SDL_Color ClsWarrior { 0xC6, 0x9B, 0x6D, 0xFF }; // #C69B6D
 inline constexpr SDL_Color ClsMage { 0x3F, 0xC7, 0xEB, 0xFF };    // #3FC7EB
 inline constexpr SDL_Color ClsRogue { 0xFF, 0xF4, 0x68, 0xFF };   // #FFF468
 inline constexpr SDL_Color ClsMonk { 0x00, 0xFF, 0x98, 0xFF };    // #00FF98
+inline constexpr SDL_Color ClsBard { 0xD4, 0xA3, 0xFF, 0xFF };    // #D4A3FF
 inline constexpr SDL_Color ClsSlayer { 0xC4, 0x1E, 0x3A, 0xFF };  // #C41E3A
 } // namespace LobbyPalette
 
@@ -92,6 +96,7 @@ enum class LobbyDrawerType : uint8_t {
 	Create,
 	Join,
 	Feedback,
+	Friends,
 };
 
 enum class LobbyFocusField : uint8_t {
@@ -103,6 +108,7 @@ enum class LobbyFocusField : uint8_t {
 	JoinFilterInput,
 	JoinPassInput,
 	FeedbackInput,
+	FriendsAddInput,
 };
 
 enum class LobbyExitReason : uint8_t {
@@ -157,6 +163,52 @@ struct LobbyGame {
 	std::string password;
 };
 
+struct LobbyActivePoll {
+	bool active = false;
+	uint32_t pollId = 0;
+	uint8_t optionCount = 0;
+	bool hasVoted = false;
+	uint8_t votedOption = 0xFF;
+	uint32_t totalVotes = 0;
+	std::array<uint32_t, 4> optionVotes {};
+	std::string question;
+	std::array<std::string, 4> options {};
+
+	bool operator==(const LobbyActivePoll &o) const noexcept
+	{
+		return active == o.active
+		    && pollId == o.pollId
+		    && optionCount == o.optionCount
+		    && hasVoted == o.hasVoted
+		    && votedOption == o.votedOption
+		    && totalVotes == o.totalVotes
+		    && optionVotes == o.optionVotes
+		    && question == o.question
+		    && options == o.options;
+	}
+	bool operator!=(const LobbyActivePoll &o) const noexcept { return !(*this == o); }
+};
+
+struct LobbyFriendEntry {
+	std::string displayName;
+	std::string currentGameName;
+	uint8_t status = 0;    // 0=Offline, 1=In Lobby, 2=In Game
+	uint8_t heroClass = 0xFF;
+	uint8_t heroLevel = 0;
+	uint8_t flags = 0;     // bit0=PrivateGame, bit1=TormentCrown
+
+	bool operator==(const LobbyFriendEntry &o) const noexcept
+	{
+		return displayName == o.displayName
+		    && currentGameName == o.currentGameName
+		    && status == o.status
+		    && heroClass == o.heroClass
+		    && heroLevel == o.heroLevel
+		    && flags == o.flags;
+	}
+	bool operator!=(const LobbyFriendEntry &o) const noexcept { return !(*this == o); }
+};
+
 struct LobbyCallbacks {
 	// Return true to exit lobby and enter game (live Closed Realm). If unbound, offline mock mode is used.
 	std::function<bool(const LobbyGame &, std::string &outError)> OnCreateGame;
@@ -199,6 +251,7 @@ struct LobbyLayout {
 	SDL_Rect btnRailChannels {};
 	SDL_Rect btnRailCreate {};
 	SDL_Rect btnRailJoin {};
+	SDL_Rect railPollRect {};
 	SDL_Rect charPlateRect {};
 	SDL_Rect btnRailFeedback {};
 	SDL_Rect btnRailSettings {};
@@ -207,6 +260,7 @@ struct LobbyLayout {
 	// Region 2: Main Workspace
 	SDL_Rect mainAreaRect {};
 	SDL_Rect tabBarRect {};
+	SDL_Rect serverTimeRect {};
 	SDL_Rect workspaceRect {};
 
 	// 2x2 Workspace Grid
@@ -248,6 +302,7 @@ struct LobbyState {
 
 	// Text Input Buffers
 	LobbyFocusField focus = LobbyFocusField::ChatInput;
+	std::string activeWhisperTarget;
 	std::string chatInputText;
 	std::string customChannelInputText;
 	std::string createNameText;
@@ -277,6 +332,27 @@ struct LobbyState {
 	uint32_t realmActiveGames = 0;
 	bool hasPingMs = false;
 	uint32_t pingMs = 0;
+	std::unordered_map<std::string, uint16_t> rosterPingsByLowerName;
+
+	// Task A41: Anonymous Server Poll (OP_POLL_GET_ACTIVE / OP_POLL_VOTE)
+	LobbyActivePoll activePoll;
+	bool pollFetchedInitial = false;
+	std::string pollError;
+
+	// Task A42: Live Friends List Drawer (OP_FRIEND_LIST / OP_FRIEND_ACTION)
+	std::vector<LobbyFriendEntry> friends;
+	std::string friendsAddInputText;
+	std::string friendsStatusMsg;
+	bool friendsStatusIsError = false;
+	int friendsScrollOffset = 0;
+
+	// Task A48: Live Server Time 24h Clock (OP_SERVER_TIME_REQ / OP_SERVER_TIME_RESP)
+	bool hasServerTimeSync = false;
+	int64_t serverTimeBaseUnixSec = 0;
+	int16_t serverTimeUtcOffsetMin = 0;
+	std::chrono::steady_clock::time_point serverTimeSyncSteady {};
+	bool serverTimeFetchedInitial = false;
+	int64_t lastRenderedServerTimeSec = -1;
 
 	// Caret, Selection, Double-click & Double-ESC tracking
 	uint32_t caretResetTick = 0;

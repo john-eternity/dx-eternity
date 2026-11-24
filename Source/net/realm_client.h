@@ -169,6 +169,8 @@ public:
 	    realm::TradeCancelResponsePayload &outResp,
 	    std::string &outError);
 	bool PopTradeEvent(TradeAsyncEvent &outEvent);
+	bool ConsumePendingTradeIncoming(realm::TradeIncomingNotifyPayload &outNotify);
+	bool ConsumePendingTradeCancel(realm::TradeCancelNotifyPayload &outNotify);
 
 	// Lobby Live Chat & Channel Roster (0x0401..0x0407)
 	bool JoinChatChannel(
@@ -189,6 +191,25 @@ public:
 	bool ConsumeChatRosterUpdate(realm::ChatChannelRosterNotifyPayload &outRoster);
 	bool GetLatestChatRoster(realm::ChatChannelRosterNotifyPayload &outRoster) const;
 	bool GetRealmStats(realm::RealmStatsResponsePayload &outStats, std::string *errorOut = nullptr);
+	bool GetChatRosterPings(uint8_t channelId, realm::ChatRosterPingsResponsePayload &outResp, std::string *errorOut = nullptr);
+	bool GetServerTime(realm::ServerTimeResponsePayload &outResp, std::string *errorOut = nullptr);
+
+	// Task A41: Anonymous Server Polls (0x040C..0x040F)
+	bool GetActivePoll(realm::PollActiveResponsePayload &outPoll, std::string *errorOut = nullptr);
+	bool VoteActivePoll(uint32_t pollId, uint8_t optionIndex, realm::PollActiveResponsePayload &outPoll, std::string *errorOut = nullptr);
+
+	// Task A42: Live Friends List & Online / In-Game Status (0x0410..0x0413)
+	bool GetFriendsList(realm::FriendListResponsePayload &outList, std::string *errorOut = nullptr);
+	bool FriendAction(realm::FriendActionKind action, std::string_view targetName, realm::FriendActionResponsePayload &outResp, std::string *errorOut = nullptr);
+
+	// Task A45: Shared Chat Watermark & In-Game Cross-Game Whispers / Announcements (0xFF Private Inbox)
+	uint64_t GetSharedChatWatermark() const;
+	void AdvanceSharedChatWatermark(uint64_t messageId);
+	std::string GetLastWhisperSender() const;
+	void SetLastWhisperSender(std::string_view sender);
+	bool PollInGamePrivateInboxNow();
+	void TickInGamePrivateInbox();
+	bool HandleInGameRealmChatCommand(std::string_view rawInput);
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
@@ -253,15 +274,22 @@ private:
 	bool hasPingSample_ = false;
 	std::chrono::steady_clock::time_point lastPingPollTime_ {};
 	bool hasPingPollTime_ = false;
+	bool useLegacyPingPayload_ = false;
 
 	std::deque<RelayIncomingPacket> relayIncomingQueue_;
 	std::deque<realm::GameRelayPeersNotifyPayload> relayPeersQueue_;
 	std::deque<TradeAsyncEvent> tradeEventQueue_;
+	std::deque<realm::TradeIncomingNotifyPayload> pendingTradeIncomingQueue_;
+	std::deque<realm::TradeCancelNotifyPayload> pendingTradeCancelQueue_;
 	realm::GameRelayPeersNotifyPayload latestPeersState_ {};
 	bool hasLatestPeersState_ = false;
 	realm::ChatChannelRosterNotifyPayload latestChatRoster_ {};
 	bool hasChatRosterUpdate_ = false;
 	bool hasLatestChatRoster_ = false;
+	uint64_t sharedChatWatermark_ = 0;
+	std::string lastWhisperSender_;
+	std::chrono::steady_clock::time_point lastInGameInboxPollTime_ {};
+	bool hasInGameInboxPollTime_ = false;
 
 	struct GroundItemKey {
 		uint32_t iSeed;

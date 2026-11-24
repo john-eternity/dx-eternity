@@ -26,6 +26,7 @@ namespace devilution {
  */
 void ClxApplyTrans(ClxSpriteList list, const uint8_t *trn);
 void ClxApplyTrans(ClxSpriteSheet sheet, const uint8_t *trn);
+void ClxApplySplitHeadTrans(ClxSpriteSheet sheet, const uint8_t *headTrn, const uint8_t *bodyTrn, int headHeight, bool isHeavyTier);
 
 /**
  * @brief Blit CL2 sprite, to the back buffer at the given coordianates

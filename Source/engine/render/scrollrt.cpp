@@ -1271,6 +1271,9 @@ void DrawView(const Surface &out, Point startPosition)
 
 	DrawControllerModifierHints(out);
 	DrawPlrMsg(out);
+	if (!gmenu_is_active()) {
+		DrawRealmTradeInvitePopup(out);
+	}
 	gmenu_draw(out);
 	doom_draw(out);
 	DrawInfoBox(out);

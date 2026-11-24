@@ -631,6 +631,167 @@ void ClxApplyTrans(ClxSprite sprite, const uint8_t *trn)
 	}
 }
 
+void ClxApplySplitHeadTrans(ClxSprite sprite, const uint8_t *headTrn, const uint8_t *bodyTrn, int headHeight, bool isHeavyTier)
+{
+	const int width = static_cast<int>(sprite.width());
+	const int height = static_cast<int>(sprite.height());
+	if (width <= 0 || height <= 0) {
+		ClxApplyTrans(sprite, bodyTrn);
+		return;
+	}
+
+	constexpr int kMaxTrackedRows = 256;
+	const int trackedHeight = std::min(height, kMaxTrackedRows);
+	const int upperLimitY = (trackedHeight * 65) / 100;
+	const int cxLo = std::max(0, width / 2 - 18);
+	const int cxHi = std::min(width - 1, width / 2 + 18);
+
+	std::array<int, kMaxTrackedRows> rowHairCount {};
+	std::array<int, kMaxTrackedRows> rowHairXSum {};
+
+	const auto isHairMarker = [isHeavyTier](uint8_t c) -> bool {
+		return (c >= 167 && c <= 171) || (isHeavyTier && c == 229);
+	};
+
+	// Pass 1: Locate hair crown (hairTopY, hairCenterX) in bottom-to-top CLX scanline order.
+	{
+		const uint8_t *src = sprite.pixelData();
+		uint16_t remaining = sprite.pixelDataSize();
+		int x = 0;
+		int y = height - 1;
+		while (remaining != 0 && y >= 0) {
+			const uint8_t val = *src++;
+			--remaining;
+			if (!IsClxOpaque(val)) {
+				x += val;
+				while (x >= width) {
+					x -= width;
+					--y;
+				}
+				continue;
+			}
+			if (IsClxOpaqueFill(val)) {
+				if (remaining == 0)
+					break;
+				const uint8_t fillW = GetClxOpaqueFillWidth(val);
+				const uint8_t color = *src++;
+				--remaining;
+				const bool marker = isHairMarker(color);
+				for (uint8_t k = 0; k < fillW && y >= 0; ++k) {
+					if (marker && y < upperLimitY && x >= cxLo && x <= cxHi) {
+						rowHairCount[static_cast<size_t>(y)]++;
+						rowHairXSum[static_cast<size_t>(y)] += x;
+					}
+					++x;
+					if (x >= width) {
+						x -= width;
+						--y;
+					}
+				}
+			} else {
+				const uint8_t pixW = GetClxOpaquePixelsWidth(val);
+				if (pixW > remaining)
+					break;
+				remaining -= pixW;
+				for (uint8_t k = 0; k < pixW && y >= 0; ++k) {
+					const uint8_t color = *src++;
+					if (isHairMarker(color) && y < upperLimitY && x >= cxLo && x <= cxHi) {
+						rowHairCount[static_cast<size_t>(y)]++;
+						rowHairXSum[static_cast<size_t>(y)] += x;
+					}
+					++x;
+					if (x >= width) {
+						x -= width;
+						--y;
+					}
+				}
+			}
+		}
+	}
+
+	int hairTopY = -1;
+	for (int ry = 0; ry < upperLimitY; ++ry) {
+		if (rowHairCount[static_cast<size_t>(ry)] >= 2) {
+			hairTopY = ry;
+			break;
+		}
+	}
+	if (hairTopY < 0) {
+		for (int ry = 0; ry < upperLimitY; ++ry) {
+			if (rowHairCount[static_cast<size_t>(ry)] >= 1) {
+				hairTopY = ry;
+				break;
+			}
+		}
+	}
+
+	if (hairTopY < 0) {
+		ClxApplyTrans(sprite, bodyTrn);
+		return;
+	}
+
+	int sumX = 0;
+	int cntX = 0;
+	const int sampleEndY = std::min(upperLimitY, hairTopY + 5);
+	for (int ry = hairTopY; ry < sampleEndY; ++ry) {
+		sumX += rowHairXSum[static_cast<size_t>(ry)];
+		cntX += rowHairCount[static_cast<size_t>(ry)];
+	}
+	const int hairCenterX = (cntX > 0) ? (sumX / cntX) : (width / 2);
+	const int headYMin = std::max(0, hairTopY - 1);
+	const int headYMax = hairTopY + headHeight;
+	const int headXMin = hairCenterX - 10;
+	const int headXMax = hairCenterX + 10;
+
+	// Pass 2: Apply headTrn inside tight head box and bodyTrn everywhere else in-place.
+	auto *dst = const_cast<uint8_t *>(sprite.pixelData());
+	uint16_t remaining = sprite.pixelDataSize();
+	int x = 0;
+	int y = height - 1;
+	while (remaining != 0 && y >= 0) {
+		const uint8_t val = *dst++;
+		--remaining;
+		if (!IsClxOpaque(val)) {
+			x += val;
+			while (x >= width) {
+				x -= width;
+				--y;
+			}
+			continue;
+		}
+		if (IsClxOpaqueFill(val)) {
+			if (remaining == 0)
+				break;
+			const uint8_t fillW = GetClxOpaqueFillWidth(val);
+			--remaining;
+			const int midX = x + static_cast<int>(fillW) / 2;
+			const bool inHead = (y >= headYMin && y <= headYMax && midX >= headXMin && midX <= headXMax);
+			*dst = inHead ? headTrn[*dst] : bodyTrn[*dst];
+			++dst;
+			x += fillW;
+			while (x >= width) {
+				x -= width;
+				--y;
+			}
+		} else {
+			const uint8_t pixW = GetClxOpaquePixelsWidth(val);
+			if (pixW > remaining)
+				break;
+			remaining -= pixW;
+			for (uint8_t k = 0; k < pixW && y >= 0; ++k) {
+				const bool inHead = (y >= headYMin && y <= headYMax && x >= headXMin && x <= headXMax);
+				*dst = inHead ? headTrn[*dst] : bodyTrn[*dst];
+				++dst;
+				++x;
+				if (x >= width) {
+					x -= width;
+					--y;
+				}
+			}
+		}
+	}
+}
+
 } // namespace
 
 void ClxApplyTrans(ClxSpriteList list, const uint8_t *trn)
@@ -644,6 +805,15 @@ void ClxApplyTrans(ClxSpriteSheet sheet, const uint8_t *trn)
 {
 	for (ClxSpriteList list : sheet) {
 		ClxApplyTrans(list, trn);
+	}
+}
+
+void ClxApplySplitHeadTrans(ClxSpriteSheet sheet, const uint8_t *headTrn, const uint8_t *bodyTrn, int headHeight, bool isHeavyTier)
+{
+	for (ClxSpriteList list : sheet) {
+		for (ClxSprite sprite : list) {
+			ClxApplySplitHeadTrans(sprite, headTrn, bodyTrn, headHeight, isHeavyTier);
+		}
 	}
 }
 

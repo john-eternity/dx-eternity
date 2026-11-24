@@ -86,6 +86,7 @@ struct RealmTradeSessionState {
 	UiFlags statusColor = UiFlags::ColorWhitegold;
 
 	// Pending incoming request (when Trade Window is not yet open)
+	uint64_t pendingGameId = 0;
 	uint64_t pendingTradeId = 0;
 	uint64_t pendingPartnerCharId = 0;
 	std::string pendingPartnerName;
@@ -620,6 +621,74 @@ void DrawTradeSlotItem(const Surface &out, const Rectangle &rect, const Item &it
 	DrawItem(item, out, drawPos, sprite);
 }
 
+void ClearPendingTradeInvite()
+{
+	gTrade.pendingGameId = 0;
+	gTrade.pendingTradeId = 0;
+	gTrade.pendingPartnerCharId = 0;
+	gTrade.pendingPartnerName.clear();
+}
+
+struct TradeInvitePopupLayout {
+	Rectangle box;
+	Rectangle acceptBtn;
+	Rectangle declineBtn;
+};
+
+TradeInvitePopupLayout GetTradeInvitePopupLayout(int screenW)
+{
+	const int boxW = std::min(352, std::max(260, screenW - 24));
+	const int boxH = 68;
+	const int boxX = std::max(8, (screenW - boxW) / 2);
+	const int boxY = 26;
+	const int btnW = 128;
+	const int btnH = 22;
+	const int btnGap = 16;
+	const int totalBtnW = btnW * 2 + btnGap;
+	const int btnStartX = boxX + (boxW - totalBtnW) / 2;
+	const int btnY = boxY + 37;
+
+	TradeInvitePopupLayout lay {};
+	lay.box = Rectangle { { boxX, boxY }, { boxW, boxH } };
+	lay.acceptBtn = Rectangle { { btnStartX, btnY }, { btnW, btnH } };
+	lay.declineBtn = Rectangle { { btnStartX + btnW + btnGap, btnY }, { btnW, btnH } };
+	return lay;
+}
+
+void AcceptPendingTradeInvite()
+{
+	if (gTrade.pendingPartnerCharId == 0)
+		return;
+	const uint64_t targetCharId = gTrade.pendingPartnerCharId;
+	const std::string partnerName = gTrade.pendingPartnerName;
+	ClearPendingTradeInvite();
+	PlaySFX(IS_TITLSLCT);
+
+	std::string feedback;
+	if (!OpenTradeSessionWithCharId(targetCharId, partnerName, feedback) && !feedback.empty()) {
+		EventPlrMsg(feedback, UiFlags::ColorRed);
+	}
+}
+
+void DeclinePendingTradeInvite(bool showLocalMessage)
+{
+	if (gTrade.pendingTradeId == 0 && gTrade.pendingPartnerCharId == 0)
+		return;
+	const uint64_t tradeId = gTrade.pendingTradeId;
+	const std::string partnerName = gTrade.pendingPartnerName.empty() ? "Player" : gTrade.pendingPartnerName;
+	ClearPendingTradeInvite();
+	PlaySFX(IS_TITLSLCT);
+
+	if (tradeId != 0 && gbIsClosedRealm && GetRealmClient().IsConnected()) {
+		realm::TradeCancelResponsePayload resp {};
+		std::string err;
+		GetRealmClient().CancelTrade(tradeId, resp, err);
+	}
+	if (showLocalMessage) {
+		EventPlrMsg(fmt::format("Declined trade request from {}.", partnerName), UiFlags::ColorWhitegold);
+	}
+}
+
 } // namespace
 
 bool TryInitiateRealmTradeByName(string_view name, std::string &outFeedback)
@@ -714,6 +783,7 @@ void TickRealmTrade()
 	if (!gbIsClosedRealm) {
 		if (IsRealmTradeOpen)
 			ClearActiveTradeState();
+		ClearPendingTradeInvite();
 		return;
 	}
 
@@ -723,18 +793,80 @@ void TickRealmTrade()
 			EventPlrMsg("Disconnected — trade canceled.", UiFlags::ColorRed);
 			ClearActiveTradeState();
 		}
+		ClearPendingTradeInvite();
 		return;
 	}
 
 	// Enforce town-only trade rule
-	if (IsRealmTradeOpen && (currlevel != 0 || leveltype != DTYPE_TOWN)) {
-		EventPlrMsg("Left Tristram — trade canceled.", UiFlags::ColorWhitegold);
-		CloseRealmTrade(true);
+	if (currlevel != 0 || leveltype != DTYPE_TOWN) {
+		if (IsRealmTradeOpen) {
+			EventPlrMsg("Left Tristram — trade canceled.", UiFlags::ColorWhitegold);
+			CloseRealmTrade(true);
+		}
+		if (HasPendingRealmTradeInvite()) {
+			DeclinePendingTradeInvite(/*showLocalMessage=*/false);
+		}
 		return;
 	}
 
 	// Non-blocking poll for any server-pushed trade notifications
 	client.PollAsyncPackets();
+
+	// Task A39: Unsolicited incoming trade invite (0x032B)
+	realm::TradeIncomingNotifyPayload incoming {};
+	while (client.ConsumePendingTradeIncoming(incoming)) {
+		if (incoming.gameId != 0 && client.GetActiveGameId() != 0 && incoming.gameId != client.GetActiveGameId())
+			continue;
+		if (IsRealmTradeOpen)
+			continue;
+		gTrade.pendingGameId = incoming.gameId;
+		gTrade.pendingTradeId = incoming.tradeId;
+		gTrade.pendingPartnerCharId = incoming.initiatorCharId;
+		const std::string initiatorName = SafeFixedCString(incoming.initiatorName, sizeof(incoming.initiatorName));
+		gTrade.pendingPartnerName = !initiatorName.empty() ? initiatorName : client.GetPeerNameByCharId(incoming.initiatorCharId);
+		if (gTrade.pendingPartnerName.empty())
+			gTrade.pendingPartnerName = "A player";
+		PlaySFX(IS_TITLSLCT);
+	}
+
+	// Task A39: Unsolicited partner cancel / decline / disconnect notification (0x032C)
+	realm::TradeCancelNotifyPayload cancelNotify {};
+	while (client.ConsumePendingTradeCancel(cancelNotify)) {
+		if (cancelNotify.gameId != 0 && client.GetActiveGameId() != 0 && cancelNotify.gameId != client.GetActiveGameId())
+			continue;
+		std::string actorName = SafeFixedCString(cancelNotify.actorName, sizeof(cancelNotify.actorName));
+		if (actorName.empty()) {
+			if (!gTrade.partnerName.empty())
+				actorName = gTrade.partnerName;
+			else if (!gTrade.pendingPartnerName.empty())
+				actorName = gTrade.pendingPartnerName;
+			else
+				actorName = "Trade partner";
+		}
+
+		std::string statusMsg;
+		if (cancelNotify.reason == realm::TRADE_CANCEL_REASON_DECLINED) {
+			statusMsg = fmt::format("{} declined your trade request.", actorName);
+		} else if (cancelNotify.reason == realm::TRADE_CANCEL_REASON_DISCONNECTED) {
+			statusMsg = fmt::format("{} left the game; trade cancelled.", actorName);
+		} else {
+			statusMsg = fmt::format("{} cancelled the trade.", actorName);
+		}
+
+		const bool matchesOpenTrade = IsRealmTradeOpen
+		    && (cancelNotify.tradeId == 0 || gTrade.tradeId == 0 || cancelNotify.tradeId == gTrade.tradeId);
+		const bool matchesPendingInvite = (gTrade.pendingTradeId != 0 || gTrade.pendingPartnerCharId != 0)
+		    && (cancelNotify.tradeId == 0 || gTrade.pendingTradeId == 0 || cancelNotify.tradeId == gTrade.pendingTradeId);
+
+		if (matchesOpenTrade) {
+			CloseRealmTrade(false);
+			PlaySFX(IS_TITLSLCT);
+			EventPlrMsg(statusMsg, UiFlags::ColorWhitegold);
+		} else if (matchesPendingInvite) {
+			ClearPendingTradeInvite();
+			EventPlrMsg(statusMsg, UiFlags::ColorWhitegold);
+		}
+	}
 
 	RealmClient::TradeAsyncEvent ev {};
 	while (client.PopTradeEvent(ev)) {
@@ -744,16 +876,13 @@ void TickRealmTrade()
 				break;
 			const std::string partnerName = SafeFixedCString(ev.requestResp.partnerName, sizeof(ev.requestResp.partnerName));
 			if (!IsRealmTradeOpen) {
+				gTrade.pendingGameId = client.GetActiveGameId();
 				gTrade.pendingTradeId = ev.requestResp.tradeId;
 				gTrade.pendingPartnerCharId = ev.requestResp.partnerCharId;
 				gTrade.pendingPartnerName = !partnerName.empty() ? partnerName : client.GetPeerNameByCharId(ev.requestResp.partnerCharId);
 				if (gTrade.pendingPartnerName.empty())
 					gTrade.pendingPartnerName = "A player";
-				PlaySFX(IS_TITLEMOV);
-				EventPlrMsg(
-				    fmt::format("{} wants to trade! Type /trade {} or Shift-Click them in town.",
-				        gTrade.pendingPartnerName, gTrade.pendingPartnerName),
-				    UiFlags::ColorGold);
+				PlaySFX(IS_TITLSLCT);
 			}
 			break;
 		}
@@ -796,9 +925,7 @@ void TickRealmTrade()
 				EventPlrMsg("Trade was canceled.", UiFlags::ColorWhitegold);
 				CloseRealmTrade(false);
 			} else if (gTrade.pendingTradeId != 0 && ev.cancelResp.tradeId == gTrade.pendingTradeId) {
-				gTrade.pendingTradeId = 0;
-				gTrade.pendingPartnerCharId = 0;
-				gTrade.pendingPartnerName.clear();
+				ClearPendingTradeInvite();
 			}
 			break;
 		}
@@ -1223,6 +1350,88 @@ void DrawRealmTrade(const Surface &out)
 	    static_cast<uint8_t>(PAL16_RED + 5),
 	    cancelHovered,
 	    false);
+}
+
+bool HasPendingRealmTradeInvite()
+{
+	return gbIsClosedRealm && !IsRealmTradeOpen && gTrade.pendingPartnerCharId != 0;
+}
+
+void DrawRealmTradeInvitePopup(const Surface &out)
+{
+	if (!HasPendingRealmTradeInvite())
+		return;
+
+	const TradeInvitePopupLayout lay = GetTradeInvitePopupLayout(out.w());
+	// Double half-transparent dark obsidian backdrop for crisp contrast over Tristram ground
+	DrawHalfTransparentRectTo(out, lay.box.position.x, lay.box.position.y, lay.box.size.width, lay.box.size.height);
+	DrawHalfTransparentRectTo(out, lay.box.position.x + 1, lay.box.position.y + 1, lay.box.size.width - 2, lay.box.size.height - 2);
+
+	// Double Gothic bronze/gold border
+	DrawBoxBorder(out, lay.box, static_cast<uint8_t>(PAL16_YELLOW + 2));
+	const Rectangle innerBorder { lay.box.position + Displacement { 2, 2 }, { lay.box.size.width - 4, lay.box.size.height - 4 } };
+	DrawBoxBorder(out, innerBorder, static_cast<uint8_t>(PAL16_BEIGE + 11));
+
+	const std::string prompt = fmt::format("{} wants to trade with you", gTrade.pendingPartnerName);
+	DrawString(
+	    out,
+	    prompt,
+	    { lay.box.position + Displacement { 10, 10 }, { lay.box.size.width - 20, 20 } },
+	    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::ColorGold);
+
+	const bool acceptHovered = lay.acceptBtn.contains(MousePosition);
+	DrawButton(
+	    out,
+	    lay.acceptBtn,
+	    "Accept [Y]",
+	    acceptHovered ? UiFlags::ColorYellow : UiFlags::ColorGold,
+	    static_cast<uint8_t>(PAL16_YELLOW + 2),
+	    acceptHovered,
+	    false);
+
+	const bool declineHovered = lay.declineBtn.contains(MousePosition);
+	DrawButton(
+	    out,
+	    lay.declineBtn,
+	    "Decline [N]",
+	    declineHovered ? UiFlags::ColorRed : UiFlags::ColorWhitegold,
+	    static_cast<uint8_t>(PAL16_RED + 5),
+	    declineHovered,
+	    false);
+}
+
+bool CheckRealmTradeInviteClick(Point mousePosition)
+{
+	if (!HasPendingRealmTradeInvite())
+		return false;
+
+	const TradeInvitePopupLayout lay = GetTradeInvitePopupLayout(gnScreenWidth);
+	if (lay.acceptBtn.contains(mousePosition)) {
+		AcceptPendingTradeInvite();
+		return true;
+	}
+	if (lay.declineBtn.contains(mousePosition)) {
+		DeclinePendingTradeInvite(/*showLocalMessage=*/true);
+		return true;
+	}
+	// Consume clicks inside the banner frame so they never fall through to world movement
+	return lay.box.contains(mousePosition);
+}
+
+bool HandleRealmTradeInviteKeyPress(SDL_Keycode vkey)
+{
+	if (!HasPendingRealmTradeInvite())
+		return false;
+
+	if (vkey == SDLK_y || vkey == SDLK_RETURN || vkey == SDLK_KP_ENTER) {
+		AcceptPendingTradeInvite();
+		return true;
+	}
+	if (vkey == SDLK_n || vkey == SDLK_ESCAPE) {
+		DeclinePendingTradeInvite(/*showLocalMessage=*/true);
+		return true;
+	}
+	return false;
 }
 
 } // namespace devilution

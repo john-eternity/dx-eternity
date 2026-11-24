@@ -44,7 +44,7 @@ constexpr std::array<int, 6> LineHeights = { 12, 26, 38, 42, 50, 22 };
 constexpr int SmallFontTallLineHeight = 16;
 std::array<int, 6> BaseLineOffset = { -3, -2, -3, -6, -7, 3 };
 
-std::array<const char *, 16> ColorTranslations = {
+std::array<const char *, 17> ColorTranslations = {
 	"fonts\\goldui.trn",
 	"fonts\\grayui.trn",
 	"fonts\\golduis.trn",
@@ -65,21 +65,23 @@ std::array<const char *, 16> ColorTranslations = {
 	"fonts\\buttonface.trn",
 	"fonts\\buttonpushed.trn",
 	nullptr, // ColorGreen (synthesized dynamically against active palette)
+	nullptr, // ColorPurple (synthesized dynamically against active palette)
 };
 
-std::array<std::optional<std::array<uint8_t, 256>>, 16> ColorTranslationsData;
+std::array<std::optional<std::array<uint8_t, 256>>, 17> ColorTranslationsData;
 unsigned int GreenTranslationPaletteVersion = 0;
+unsigned int PurpleTranslationPaletteVersion = 0;
 
-void RefreshGreenColorTranslation()
+void SynthesizeDynamicColorTranslation(text_color dstColor, unsigned int &cachedVersion, int rScale, int gScale, int bScale)
 {
-	if (ColorTranslationsData[ColorGreen] && GreenTranslationPaletteVersion == pal_surface_palette_version)
+	if (ColorTranslationsData[dstColor] && cachedVersion == pal_surface_palette_version)
 		return;
 	if (!ColorTranslationsData[ColorWhite]) {
 		ColorTranslationsData[ColorWhite].emplace();
 		LoadFileInMem(ColorTranslations[ColorWhite], *ColorTranslationsData[ColorWhite]);
 	}
 
-	auto &greenTrn = ColorTranslationsData[ColorGreen].emplace();
+	auto &dstTrn = ColorTranslationsData[dstColor].emplace();
 	const auto &whiteTrn = *ColorTranslationsData[ColorWhite];
 
 	auto findClosestPaletteIdx = [](int tr, int tg, int tb) -> uint8_t {
@@ -104,16 +106,27 @@ void RefreshGreenColorTranslation()
 		const SDL_Color &wc = orig_palette[whiteIdx];
 		const int luma = std::max({ static_cast<int>(wc.r), static_cast<int>(wc.g), static_cast<int>(wc.b) });
 		if (luma < 36) {
-			greenTrn[i] = whiteIdx; // Keep dark glyph outlines crisp
+			dstTrn[i] = whiteIdx; // Keep dark glyph outlines crisp
 		} else {
-			// Target Monk mint-green (#00FF98) modulated by glyph luminance
-			const int targetR = 0;
-			const int targetG = luma;
-			const int targetB = (luma * 152) / 255;
-			greenTrn[i] = findClosestPaletteIdx(targetR, targetG, targetB);
+			const int targetR = (luma * rScale) / 255;
+			const int targetG = (luma * gScale) / 255;
+			const int targetB = (luma * bScale) / 255;
+			dstTrn[i] = findClosestPaletteIdx(targetR, targetG, targetB);
 		}
 	}
-	GreenTranslationPaletteVersion = pal_surface_palette_version;
+	cachedVersion = pal_surface_palette_version;
+}
+
+void RefreshGreenColorTranslation()
+{
+	// Target Monk mint-green (#00FF98) modulated by glyph luminance
+	SynthesizeDynamicColorTranslation(ColorGreen, GreenTranslationPaletteVersion, 0, 255, 152);
+}
+
+void RefreshPurpleColorTranslation()
+{
+	// Target whisper / Bard lavender-purple (#D48EFF) modulated by glyph luminance
+	SynthesizeDynamicColorTranslation(ColorPurple, PurpleTranslationPaletteVersion, 212, 142, 255);
 }
 
 GameFontTables GetSizeFromFlags(UiFlags flags)
@@ -164,6 +177,8 @@ text_color GetColorFromFlags(UiFlags flags)
 		return ColorButtonpushed;
 	else if (HasAnyOf(flags, UiFlags::ColorGreen))
 		return ColorGreen;
+	else if (HasAnyOf(flags, UiFlags::ColorPurple))
+		return ColorPurple;
 
 	return ColorWhitegold;
 }
@@ -207,6 +222,8 @@ OptionalClxSpriteList LoadFont(GameFontTables size, text_color color, uint16_t r
 {
 	if (color == ColorGreen) {
 		RefreshGreenColorTranslation();
+	} else if (color == ColorPurple) {
+		RefreshPurpleColorTranslation();
 	} else if (ColorTranslations[color] != nullptr && !ColorTranslationsData[color]) {
 		ColorTranslationsData[color].emplace();
 		LoadFileInMem(ColorTranslations[color], *ColorTranslationsData[color]);

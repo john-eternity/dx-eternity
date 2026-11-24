@@ -455,13 +455,13 @@ void UiFocusNavigation(SDL_Event *event)
 				return;
 			}
 			if (sym == SDLK_c && ctrlHeld) {
-				if (!UiTextInputMasked && UiTextInput[0] != '\0') {
+				if (UiTextInput[0] != '\0') {
 					SDL_SetClipboardText(UiTextInput);
 				}
 				return;
 			}
 			if (sym == SDLK_x && ctrlHeld) {
-				if (!UiTextInputMasked && UiTextInput[0] != '\0') {
+				if (UiTextInput[0] != '\0') {
 					SDL_SetClipboardText(UiTextInput);
 					UiTextInput[0] = '\0';
 					UiTextInputAllSelected = false;

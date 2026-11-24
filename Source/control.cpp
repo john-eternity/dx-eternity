@@ -36,6 +36,7 @@
 #include "lighting.h"
 #include "minitext.h"
 #include "missiles.h"
+#include "net/realm_client.h"
 #include "options.h"
 #include "panels/charpanel.hpp"
 #include "panels/mainpanel.hpp"
@@ -640,6 +641,8 @@ void ResetTalkMsg()
 	if (CheckDebugTextCommand(TalkMessage))
 		return;
 #endif
+	if (gbIsClosedRealm && GetRealmClient().HandleInGameRealmChatCommand(TalkMessage))
+		return;
 	if (CheckTextCommand(TalkMessage))
 		return;
 

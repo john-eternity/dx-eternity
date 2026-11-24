@@ -120,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.8h";
+char gszProductName[64] = "DX-Eternity Beta v0.8o";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.8h";
+char gszVersionNumber[64] = "Beta v0.8o";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -364,6 +364,9 @@ void LeftMouseDown(uint16_t modState)
 
 	if (!GetMainPanel().contains(MousePosition)) {
 		if (!gmenu_is_active() && !TryIconCurs()) {
+			if (CheckRealmTradeInviteClick(MousePosition)) {
+				return;
+			}
 			if (QuestLogIsOpen && GetLeftPanel().contains(MousePosition)) {
 				QuestlogESC();
 			} else if (qtextflag) {
@@ -539,6 +542,9 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 	}
 	if (IsRealmTradeGoldInputActive()) {
 		HandleRealmTradeKeyPress(vkey);
+		return;
+	}
+	if (HasPendingRealmTradeInvite() && !talkflag && !gmenu_is_active() && HandleRealmTradeInviteKeyPress(vkey)) {
 		return;
 	}
 
@@ -1188,8 +1194,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.8h") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.8h") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.8o") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.8o") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1516,6 +1522,7 @@ void GameLogic()
 	if (gbIsClosedRealm) {
 		GetRealmClient().TickKeepalive();
 		TickRealmTrade();
+		GetRealmClient().TickInGamePrivateInbox();
 	}
 
 	plrctrls_after_game_logic();
@@ -2781,6 +2788,10 @@ bool PressEscKey()
 
 	if (IsRealmTradeGoldInputActive()) {
 		HandleRealmTradeKeyPress(SDLK_ESCAPE);
+		return true;
+	}
+
+	if (HasPendingRealmTradeInvite() && HandleRealmTradeInviteKeyPress(SDLK_ESCAPE)) {
 		return true;
 	}
 

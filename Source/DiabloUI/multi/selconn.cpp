@@ -400,34 +400,6 @@ bool PointInSdlRect(int x, int y, const SDL_Rect &rect)
 	return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
 }
 
-void AppendTextToField(char *dst, std::size_t maxLen, const char *src)
-{
-	if (dst == nullptr || src == nullptr || maxLen == 0)
-		return;
-	std::size_t curLen = std::strlen(dst);
-	for (const char *p = src; *p != '\0' && curLen < maxLen; ++p) {
-		const unsigned char ch = static_cast<unsigned char>(*p);
-		if (ch < 0x20U || ch == 0x7FU)
-			continue;
-		dst[curLen++] = static_cast<char>(ch);
-	}
-	dst[curLen] = '\0';
-}
-
-void BackspaceField(char *dst)
-{
-	if (dst == nullptr)
-		return;
-	std::size_t len = std::strlen(dst);
-	if (len == 0)
-		return;
-	// Step back over UTF-8 continuation bytes if present
-	do {
-		--len;
-	} while (len > 0 && (static_cast<unsigned char>(dst[len]) & 0xC0U) == 0x80U);
-	dst[len] = '\0';
-}
-
 bool RunTextPromptDialog(const char *heading, const char *prompt, const char *descText, char *buffer, std::size_t maxLen, bool allowEmpty, bool isPassword = false, bool *ioMaskPassword = nullptr)
 {
 	std::vector<std::unique_ptr<UiItemBase>> dlg;
@@ -593,18 +565,183 @@ bool RunRealmCredentialsDialog(
 	const uint8_t colBgPanel = FindNearestUiPaletteIndex(12, 10, 10);
 	const uint8_t colBgBox = FindNearestUiPaletteIndex(20, 16, 14);
 	const uint8_t colBgHover = FindNearestUiPaletteIndex(58, 42, 20);
+	const uint8_t colSelHighlight = FindNearestUiPaletteIndex(108, 80, 32);
+	const uint8_t colCaret = FindNearestUiPaletteIndex(244, 212, 128);
 	const uint8_t colBorderIdle = FindNearestUiPaletteIndex(108, 90, 62);
 	const uint8_t colBorderActive = FindNearestUiPaletteIndex(224, 184, 88);
 	const uint8_t colInnerLine = FindNearestUiPaletteIndex(48, 38, 26);
 	const uint8_t colDangerHover = FindNearestUiPaletteIndex(132, 26, 22);
 
 	int activeField = (userBuf[0] != '\0' && passBuf[0] == '\0') ? 1 : 0; // 0 = Account Name, 1 = Password
-	bool fieldAllSelected = false;
+	std::size_t fieldCaret[2] = { std::strlen(userBuf), std::strlen(passBuf) };
+	std::size_t fieldSelAnchor[2] = { fieldCaret[0], fieldCaret[1] };
+	bool draggingFieldSel = false;
+	uint32_t caretResetTick = SDL_GetTicks();
+	uint32_t lastFieldClickTick = 0;
+	int lastFieldClickIdx = -1;
 	bool dropdownOpen = false;
 	int dropdownSelected = 0;
 	int pressedBtn = 0; // 1 = OK, 2 = CANCEL
 	bool accepted = false;
 	bool done = false;
+
+	auto getFieldBuf = [&](int f) -> char * { return (f == 0) ? userBuf : passBuf; };
+	auto getFieldMaxLen = [&](int f) -> std::size_t { return (f == 0) ? userMaxLen : passMaxLen; };
+	auto getFieldBox = [&](int f) -> const SDL_Rect & { return (f == 0) ? rectUserBox : rectPassBox; };
+
+	auto getFieldDisplay = [&](int f) -> std::string {
+		const char *raw = getFieldBuf(f);
+		const std::size_t len = std::strlen(raw);
+		if (f == 1 && maskPassword)
+			return std::string(len, '*');
+		return std::string(raw, len);
+	};
+
+	auto clampFieldCursor = [&](int f) {
+		const std::size_t len = std::strlen(getFieldBuf(f));
+		if (fieldCaret[f] > len)
+			fieldCaret[f] = len;
+		if (fieldSelAnchor[f] > len)
+			fieldSelAnchor[f] = len;
+	};
+
+	auto getFieldSelRange = [&](int f) -> std::pair<std::size_t, std::size_t> {
+		clampFieldCursor(f);
+		const std::size_t lo = std::min(fieldCaret[f], fieldSelAnchor[f]);
+		const std::size_t hi = std::max(fieldCaret[f], fieldSelAnchor[f]);
+		return { lo, hi };
+	};
+
+	auto setFieldCaret = [&](int f, std::size_t pos, bool keepSelection) {
+		const std::size_t len = std::strlen(getFieldBuf(f));
+		const std::size_t clamped = std::min(pos, len);
+		fieldCaret[f] = clamped;
+		if (!keepSelection)
+			fieldSelAnchor[f] = clamped;
+		caretResetTick = SDL_GetTicks();
+	};
+
+	auto selectAllField = [&](int f) {
+		const std::size_t len = std::strlen(getFieldBuf(f));
+		fieldSelAnchor[f] = 0;
+		fieldCaret[f] = len;
+		caretResetTick = SDL_GetTicks();
+	};
+
+	auto deleteFieldSelection = [&](int f) -> bool {
+		auto [lo, hi] = getFieldSelRange(f);
+		if (lo >= hi)
+			return false;
+		char *buf = getFieldBuf(f);
+		const std::size_t len = std::strlen(buf);
+		std::memmove(buf + lo, buf + hi, len - hi + 1);
+		fieldCaret[f] = lo;
+		fieldSelAnchor[f] = lo;
+		caretResetTick = SDL_GetTicks();
+		return true;
+	};
+
+	auto insertTextIntoField = [&](int f, const char *src) {
+		if (src == nullptr)
+			return;
+		char *buf = getFieldBuf(f);
+		const std::size_t maxLen = getFieldMaxLen(f);
+		std::string clean;
+		for (const char *p = src; *p != '\0'; ++p) {
+			const unsigned char ch = static_cast<unsigned char>(*p);
+			if (ch < 0x20U || ch == 0x7FU)
+				continue;
+			clean.push_back(static_cast<char>(ch));
+		}
+		if (clean.empty())
+			return;
+
+		deleteFieldSelection(f);
+		clampFieldCursor(f);
+		std::string s(buf);
+		const std::size_t pos = std::min(fieldCaret[f], s.size());
+		const std::size_t remaining = (s.size() < maxLen) ? (maxLen - s.size()) : 0;
+		if (remaining > 0) {
+			if (clean.size() > remaining)
+				clean.resize(remaining);
+			s.insert(pos, clean);
+			std::memcpy(buf, s.c_str(), s.size() + 1);
+			fieldCaret[f] = pos + clean.size();
+			fieldSelAnchor[f] = fieldCaret[f];
+		}
+		caretResetTick = SDL_GetTicks();
+	};
+
+	auto hitTestFieldIndex = [&](int f, int mx) -> std::size_t {
+		const std::string display = getFieldDisplay(f);
+		if (display.empty())
+			return 0;
+		const int textOriginX = getFieldBox(f).x + 8;
+		const int relX = mx - textOriginX;
+		if (relX <= 0)
+			return 0;
+
+		int prevW = 0;
+		for (std::size_t i = 1; i <= display.size(); ++i) {
+			const int curW = GetLineWidth(string_view(display.data(), i), GameFont24, 1);
+			const int mid = (prevW + curW) / 2;
+			if (relX < mid)
+				return i - 1;
+			prevW = curW;
+		}
+		return display.size();
+	};
+
+	auto renderCredentialBox = [&](const Surface &out, int f, const SDL_Rect &boxRect) {
+		const bool isActive = (activeField == f);
+		clampFieldCursor(f);
+		FillSurfaceRect(out, boxRect, colBgBox);
+		DrawSurfaceBorder(out, boxRect, isActive ? colBorderActive : colBorderIdle);
+
+		const std::string display = getFieldDisplay(f);
+		const Rectangle textRect = MakeRectangle(boxRect).inset({ 8, 1 });
+		const int textOriginX = textRect.position.x;
+		const int boxInnerRight = boxRect.x + boxRect.w - 4;
+		const auto [selLo, selHi] = getFieldSelRange(f);
+		const bool hasSel = isActive && !dropdownOpen && (selLo < selHi);
+
+		if (hasSel) {
+			const int selStartPx = (selLo > 0) ? GetLineWidth(string_view(display.data(), selLo), GameFont24, 1) : 0;
+			const int selEndPx = GetLineWidth(string_view(display.data(), selHi), GameFont24, 1);
+			const int rx0 = std::max<int>(boxRect.x + 2, textOriginX + selStartPx - 1);
+			const int rx1 = std::min<int>(boxInnerRight, textOriginX + selEndPx + 2);
+			if (rx1 > rx0) {
+				SDL_Rect selRect {
+					static_cast<Sint16>(rx0),
+					static_cast<Sint16>(boxRect.y + 3),
+					static_cast<Uint16>(rx1 - rx0),
+					static_cast<Uint16>(std::max(1, boxRect.h - 6))
+				};
+				FillSurfaceRect(out, selRect, colSelHighlight);
+			}
+		}
+
+		if (!display.empty()) {
+			DrawString(out, display, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter);
+		}
+
+		if (isActive && !dropdownOpen && !hasSel) {
+			const bool showCaret = (((SDL_GetTicks() - caretResetTick) / 530U) % 2U) == 0U;
+			if (showCaret) {
+				const int caretPx = (fieldCaret[f] > 0)
+				    ? GetLineWidth(string_view(display.data(), fieldCaret[f]), GameFont24, 1)
+				    : 0;
+				const int cx = std::min<int>(boxInnerRight - 2, textOriginX + caretPx);
+				SDL_Rect caretRect {
+					static_cast<Sint16>(cx),
+					static_cast<Sint16>(boxRect.y + 4),
+					2,
+					static_cast<Uint16>(std::max(1, boxRect.h - 8))
+				};
+				FillSurfaceRect(out, caretRect, colCaret);
+			}
+		}
+	};
 
 	auto getDropdownRect = [&]() -> SDL_Rect {
 		const int rows = std::max<int>(1, static_cast<int>(savedAccounts.size()));
@@ -617,8 +754,13 @@ bool RunRealmCredentialsDialog(
 			return;
 		CopyUtf8(userBuf, savedAccounts[idx].accountName, userMaxLen + 1);
 		CopyUtf8(passBuf, savedAccounts[idx].password, passMaxLen + 1);
-		fieldAllSelected = false;
+		fieldCaret[0] = std::strlen(userBuf);
+		fieldSelAnchor[0] = fieldCaret[0];
+		fieldCaret[1] = std::strlen(passBuf);
+		fieldSelAnchor[1] = fieldCaret[1];
+		draggingFieldSel = false;
 		dropdownOpen = false;
+		caretResetTick = SDL_GetTicks();
 		effects_play_sound(IS_TITLSLCT);
 	};
 
@@ -636,13 +778,7 @@ bool RunRealmCredentialsDialog(
 
 		// Account Name label & input box
 		DrawString(out, _("Account Name"), MakeRectangle(rectUserLabel), UiFlags::FontSize12 | UiFlags::ColorUiSilver);
-		FillSurfaceRect(out, rectUserBox, (activeField == 0 && fieldAllSelected && userBuf[0] != '\0') ? colBgHover : colBgBox);
-		DrawSurfaceBorder(out, rectUserBox, activeField == 0 ? colBorderActive : colBorderIdle);
-		{
-			const Rectangle textRect = MakeRectangle(rectUserBox).inset({ 8, 1 });
-			const UiFlags cursorFlag = (activeField == 0 && !dropdownOpen && !fieldAllSelected) ? UiFlags::TextCursor : UiFlags::None;
-			DrawString(out, userBuf, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter | cursorFlag);
-		}
+		renderCredentialBox(out, 0, rectUserBox);
 
 		// Saved Accounts dropdown toggle button (Login mode)
 		if (!isRegister) {
@@ -655,18 +791,7 @@ bool RunRealmCredentialsDialog(
 
 		// Password label & input box
 		DrawString(out, _("Password"), MakeRectangle(rectPassLabel), UiFlags::FontSize12 | UiFlags::ColorUiSilver);
-		FillSurfaceRect(out, rectPassBox, (activeField == 1 && fieldAllSelected && passBuf[0] != '\0') ? colBgHover : colBgBox);
-		DrawSurfaceBorder(out, rectPassBox, activeField == 1 ? colBorderActive : colBorderIdle);
-		{
-			const Rectangle textRect = MakeRectangle(rectPassBox).inset({ 8, 1 });
-			const UiFlags cursorFlag = (activeField == 1 && !dropdownOpen && !fieldAllSelected) ? UiFlags::TextCursor : UiFlags::None;
-			if (maskPassword) {
-				std::string masked(std::strlen(passBuf), '*');
-				DrawString(out, masked, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter | cursorFlag);
-			} else {
-				DrawString(out, passBuf, textRect, UiFlags::FontSize24 | UiFlags::ColorUiGold | UiFlags::VerticalCenter | cursorFlag);
-			}
-		}
+		renderCredentialBox(out, 1, rectPassBox);
 
 		// Show/Hide Password button
 		{
@@ -745,16 +870,7 @@ bool RunRealmCredentialsDialog(
 			auto pasteIntoActiveField = [&]() {
 				char *clip = SDL_GetClipboardText();
 				if (clip != nullptr) {
-					if (activeField == 0) {
-						if (fieldAllSelected)
-							userBuf[0] = '\0';
-						AppendTextToField(userBuf, userMaxLen, clip);
-					} else {
-						if (fieldAllSelected)
-							passBuf[0] = '\0';
-						AppendTextToField(passBuf, passMaxLen, clip);
-					}
-					fieldAllSelected = false;
+					insertTextIntoField(activeField, clip);
 					SDL_free(clip);
 				}
 			};
@@ -762,16 +878,7 @@ bool RunRealmCredentialsDialog(
 			if (event.type == SDL_TEXTINPUT) {
 				if (dropdownOpen)
 					return true;
-				if (activeField == 0) {
-					if (fieldAllSelected)
-						userBuf[0] = '\0';
-					AppendTextToField(userBuf, userMaxLen, event.text.text);
-				} else {
-					if (fieldAllSelected)
-						passBuf[0] = '\0';
-					AppendTextToField(passBuf, passMaxLen, event.text.text);
-				}
-				fieldAllSelected = false;
+				insertTextIntoField(activeField, event.text.text);
 				return true;
 			}
 
@@ -801,8 +908,9 @@ bool RunRealmCredentialsDialog(
 
 				if (sym == SDLK_TAB) {
 					dropdownOpen = false;
+					draggingFieldSel = false;
 					activeField = 1 - activeField;
-					fieldAllSelected = false;
+					setFieldCaret(activeField, std::strlen(getFieldBuf(activeField)), false);
 					effects_play_sound(IS_TITLEMOV);
 					return true;
 				}
@@ -826,8 +934,7 @@ bool RunRealmCredentialsDialog(
 				}
 
 				if (sym == SDLK_a && ctrlHeld) {
-					const char *activeText = (activeField == 0) ? userBuf : passBuf;
-					fieldAllSelected = (activeText[0] != '\0');
+					selectAllField(activeField);
 					return true;
 				}
 
@@ -836,42 +943,86 @@ bool RunRealmCredentialsDialog(
 					return true;
 				}
 
-				// Never allow copying or cutting from the password field (protects masked credentials)
-				if (sym == SDLK_c && ctrlHeld) {
-					if (activeField == 0 && userBuf[0] != '\0') {
-						SDL_SetClipboardText(userBuf);
+				// Allow copying and cutting on BOTH Login and Password fields (copies underlying text while preserving screen masking)
+				if ((sym == SDLK_c && ctrlHeld) || (sym == SDLK_INSERT && ctrlHeld)) {
+					const char *buf = getFieldBuf(activeField);
+					const std::size_t len = std::strlen(buf);
+					if (len > 0) {
+						const auto [lo, hi] = getFieldSelRange(activeField);
+						if (lo < hi) {
+							const std::string slice(buf + lo, hi - lo);
+							SDL_SetClipboardText(slice.c_str());
+						} else {
+							SDL_SetClipboardText(buf);
+						}
 					}
 					return true;
 				}
 
 				if (sym == SDLK_x && ctrlHeld) {
-					if (activeField == 0 && userBuf[0] != '\0') {
-						SDL_SetClipboardText(userBuf);
-						userBuf[0] = '\0';
-						fieldAllSelected = false;
+					char *buf = getFieldBuf(activeField);
+					const std::size_t len = std::strlen(buf);
+					if (len > 0) {
+						const auto [lo, hi] = getFieldSelRange(activeField);
+						if (lo < hi) {
+							const std::string slice(buf + lo, hi - lo);
+							SDL_SetClipboardText(slice.c_str());
+							deleteFieldSelection(activeField);
+						} else {
+							SDL_SetClipboardText(buf);
+							buf[0] = '\0';
+							setFieldCaret(activeField, 0, false);
+						}
+					}
+					return true;
+				}
+
+				if (sym == SDLK_LEFT || sym == SDLK_RIGHT || sym == SDLK_HOME || sym == SDLK_END) {
+					clampFieldCursor(activeField);
+					const std::size_t len = std::strlen(getFieldBuf(activeField));
+					const auto [lo, hi] = getFieldSelRange(activeField);
+					const std::size_t cur = fieldCaret[activeField];
+					if (sym == SDLK_HOME) {
+						setFieldCaret(activeField, 0, shiftHeld);
+					} else if (sym == SDLK_END) {
+						setFieldCaret(activeField, len, shiftHeld);
+					} else if (sym == SDLK_LEFT) {
+						if (!shiftHeld && lo < hi) {
+							setFieldCaret(activeField, lo, false);
+						} else {
+							setFieldCaret(activeField, (cur > 0) ? (cur - 1) : 0, shiftHeld);
+						}
+					} else if (sym == SDLK_RIGHT) {
+						if (!shiftHeld && lo < hi) {
+							setFieldCaret(activeField, hi, false);
+						} else {
+							setFieldCaret(activeField, (cur < len) ? (cur + 1) : len, shiftHeld);
+						}
 					}
 					return true;
 				}
 
 				if (sym == SDLK_BACKSPACE || sym == SDLK_DELETE) {
-					if (activeField == 0) {
-						if (fieldAllSelected)
-							userBuf[0] = '\0';
-						else if (sym == SDLK_BACKSPACE)
-							BackspaceField(userBuf);
-					} else {
-						if (fieldAllSelected)
-							passBuf[0] = '\0';
-						else if (sym == SDLK_BACKSPACE)
-							BackspaceField(passBuf);
+					if (!deleteFieldSelection(activeField)) {
+						clampFieldCursor(activeField);
+						char *buf = getFieldBuf(activeField);
+						const std::size_t len = std::strlen(buf);
+						const std::size_t cur = fieldCaret[activeField];
+						if (sym == SDLK_BACKSPACE && cur > 0) {
+							std::memmove(buf + cur - 1, buf + cur, len - cur + 1);
+							setFieldCaret(activeField, cur - 1, false);
+						} else if (sym == SDLK_DELETE && cur < len) {
+							std::memmove(buf + cur, buf + cur + 1, len - cur);
+							setFieldCaret(activeField, cur, false);
+						}
 					}
-					fieldAllSelected = false;
 					return true;
 				}
 
 				if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
 					if (activeField == 0 && passBuf[0] == '\0') {
 						activeField = 1;
+						setFieldCaret(1, std::strlen(passBuf), false);
 						effects_play_sound(IS_TITLEMOV);
 					} else if (userBuf[0] != '\0' && passBuf[0] != '\0') {
 						accepted = true;
@@ -883,11 +1034,18 @@ bool RunRealmCredentialsDialog(
 				return false;
 			}
 
+			if (event.type == SDL_MOUSEMOTION && draggingFieldSel) {
+				const std::size_t idx = hitTestFieldIndex(activeField, event.motion.x);
+				setFieldCaret(activeField, idx, true);
+				return true;
+			}
+
 			if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
 				const int mx = event.button.x;
 				const int my = event.button.y;
 
 				if (!isRegister && PointInSdlRect(mx, my, rectDropdownBtn)) {
+					draggingFieldSel = false;
 					dropdownOpen = !dropdownOpen;
 					dropdownSelected = 0;
 					effects_play_sound(IS_TITLEMOV);
@@ -926,34 +1084,48 @@ bool RunRealmCredentialsDialog(
 					return true;
 				}
 
-				if (PointInSdlRect(mx, my, rectUserBox)) {
-					activeField = 0;
-					fieldAllSelected = false;
-					return true;
-				}
-				if (PointInSdlRect(mx, my, rectPassBox)) {
-					activeField = 1;
-					fieldAllSelected = false;
+				if (PointInSdlRect(mx, my, rectUserBox) || PointInSdlRect(mx, my, rectPassBox)) {
+					const int clickedField = PointInSdlRect(mx, my, rectUserBox) ? 0 : 1;
+					const uint32_t nowTick = SDL_GetTicks();
+					const bool isDoubleClick = (event.button.clicks >= 2)
+					    || (lastFieldClickIdx == clickedField && (nowTick - lastFieldClickTick) <= 400U);
+					lastFieldClickIdx = clickedField;
+					lastFieldClickTick = nowTick;
+
+					activeField = clickedField;
+					if (isDoubleClick && getFieldBuf(clickedField)[0] != '\0') {
+						selectAllField(clickedField);
+						draggingFieldSel = false;
+					} else {
+						const std::size_t idx = hitTestFieldIndex(clickedField, mx);
+						setFieldCaret(clickedField, idx, false);
+						draggingFieldSel = true;
+					}
 					return true;
 				}
 				if (PointInSdlRect(mx, my, rectShowPassBtn)) {
+					draggingFieldSel = false;
 					maskPassword = !maskPassword;
 					effects_play_sound(IS_TITLEMOV);
 					return true;
 				}
 				if (PointInSdlRect(mx, my, rectOkBtn)) {
+					draggingFieldSel = false;
 					pressedBtn = 1;
 					return true;
 				}
 				if (PointInSdlRect(mx, my, rectCancelBtn)) {
+					draggingFieldSel = false;
 					pressedBtn = 2;
 					return true;
 				}
+				draggingFieldSel = false;
 				pressedBtn = 0;
 				return true;
 			}
 
 			if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+				draggingFieldSel = false;
 				const int mx = event.button.x;
 				const int my = event.button.y;
 				const int wasPressed = pressedBtn;

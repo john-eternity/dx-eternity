@@ -51,6 +51,7 @@ enum text_color : uint8_t {
 	ColorButtonface,
 	ColorButtonpushed,
 	ColorGreen,
+	ColorPurple,
 };
 
 /**

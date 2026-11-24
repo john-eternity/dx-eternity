@@ -24,6 +24,7 @@
 #include "minitext.h"
 #include "plrmsg.h"
 #include "stores.h"
+#include "utils/class_color_spans.hpp"
 #include "utils/language.h"
 #include "utils/stdcompat/string_view.hpp"
 
@@ -127,7 +128,44 @@ void AddMessageToChatLog(string_view message, Player *player, UiFlags flags)
 	int oldSize = ChatLogLines.size();
 	ChatLogLines.emplace_back(MultiColoredText { "", { {} } });
 	if (player == nullptr) {
-		ChatLogLines.emplace_back(MultiColoredText { "{0} {1}", { { timestamp, UiFlags::ColorRed }, { std::string(message), flags } } });
+		if (!HasAnyOf(flags, UiFlags::ColorPurple) && HasClassColorSpan(message)) {
+			const auto spans = SplitClassColorSpans(message);
+			std::string fmtLine = "{0} ";
+			std::vector<ColoredText> colors;
+			colors.reserve(1 + spans.size());
+			colors.push_back(ColoredText { timestamp, UiFlags::ColorRed });
+			for (const ClassColorSpan &span : spans) {
+				UiFlags spanColor = flags;
+				switch (span.kind) {
+				case ClassColorKind::Warrior:
+					spanColor = UiFlags::ColorGold;
+					break;
+				case ClassColorKind::Rogue:
+					spanColor = UiFlags::ColorYellow;
+					break;
+				case ClassColorKind::Mage:
+					spanColor = UiFlags::ColorBlue;
+					break;
+				case ClassColorKind::Monk:
+					spanColor = UiFlags::ColorGreen;
+					break;
+				case ClassColorKind::Bard:
+					spanColor = UiFlags::ColorPurple;
+					break;
+				case ClassColorKind::Slayer:
+					spanColor = UiFlags::ColorRed;
+					break;
+				case ClassColorKind::Default:
+				default:
+					break;
+				}
+				fmtLine += "{" + std::to_string(colors.size()) + "}";
+				colors.push_back(ColoredText { std::string(span.text), spanColor });
+			}
+			ChatLogLines.emplace_back(MultiColoredText { std::move(fmtLine), std::move(colors) });
+		} else {
+			ChatLogLines.emplace_back(MultiColoredText { "{0} {1}", { { timestamp, UiFlags::ColorRed }, { std::string(message), flags } } });
+		}
 	} else {
 		std::string playerInfo = fmt::format(fmt::runtime(_("{:s} (lvl {:d}): ")), player->_pName, player->_pLevel);
 		ChatLogLines.emplace_back(MultiColoredText { std::string(message), { {} }, 20 });

@@ -587,7 +587,7 @@ void selhero_List_Init()
 
 	UiInitList(SelheroListFocus, SelheroListSelect, SelheroListEsc, vecSelDlgItems, false, nullptr, SelheroListDeleteYesNo, selectedItem);
 	if (selhero_isMultiPlayer) {
-		title = _("Multi Player Characters").data();
+		title = gbIsClosedRealm ? _("Closed Realm Characters").data() : _("Multi Player Characters").data();
 	} else {
 		title = _("Single Player Characters").data();
 	}

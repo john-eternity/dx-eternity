@@ -31,6 +31,7 @@
 #include <sodium.h>
 
 #include "DiabloUI/eternity_lobby.hpp"
+#include "effects.h"
 #include "engine/random.hpp"
 #include "inv.h"
 #include "items.h"
@@ -42,6 +43,7 @@
 #include "pack.h"
 #include "pfile.h"
 #include "player.h"
+#include "plrmsg.h"
 #include "qol/stash.h"
 #include "utils/log.hpp"
 #include "utils/paths.h"
@@ -324,6 +326,18 @@ realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 		return realm::RealmOpcode::OP_CHAT_POLL_RESP;
 	case realm::RealmOpcode::OP_REALM_STATS_REQ:
 		return realm::RealmOpcode::OP_REALM_STATS_RESP;
+	case realm::RealmOpcode::OP_POLL_GET_ACTIVE_REQ:
+		return realm::RealmOpcode::OP_POLL_GET_ACTIVE_RESP;
+	case realm::RealmOpcode::OP_POLL_VOTE_REQ:
+		return realm::RealmOpcode::OP_POLL_VOTE_RESP;
+	case realm::RealmOpcode::OP_FRIEND_LIST_REQ:
+		return realm::RealmOpcode::OP_FRIEND_LIST_RESP;
+	case realm::RealmOpcode::OP_FRIEND_ACTION_REQ:
+		return realm::RealmOpcode::OP_FRIEND_ACTION_RESP;
+	case realm::RealmOpcode::OP_CHAT_ROSTER_PINGS_REQ:
+		return realm::RealmOpcode::OP_CHAT_ROSTER_PINGS_RESP;
+	case realm::RealmOpcode::OP_SERVER_TIME_REQ:
+		return realm::RealmOpcode::OP_SERVER_TIME_RESP;
 	default:
 		return static_cast<realm::RealmOpcode>(static_cast<uint16_t>(reqOpcode) + 1U);
 	}
@@ -580,6 +594,9 @@ void RealmClient::Disconnect()
 	floorItemUids_.clear();
 	relayIncomingQueue_.clear();
 	relayPeersQueue_.clear();
+	tradeEventQueue_.clear();
+	pendingTradeIncomingQueue_.clear();
+	pendingTradeCancelQueue_.clear();
 	latestPeersState_ = {};
 	hasLatestPeersState_ = false;
 	latestChatRoster_ = {};
@@ -593,6 +610,10 @@ void RealmClient::Disconnect()
 	smoothedPingMs_ = 0;
 	hasPingSample_ = false;
 	hasPingPollTime_ = false;
+	useLegacyPingPayload_ = false;
+	sharedChatWatermark_ = 0;
+	lastWhisperSender_.clear();
+	hasInGameInboxPollTime_ = false;
 	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
 	ResetLobbyClearedChatState();
 }
@@ -986,6 +1007,48 @@ void RealmClient::HandleAsyncNotification(
 		return;
 	}
 
+	if (rxOpcode == realm::RealmOpcode::OP_TRADE_INCOMING_NOTIFY) {
+		if (payload.size() != sizeof(realm::TradeIncomingNotifyPayload)) {
+			RealmTraceLog("[TRADE_ASYNC] Drop 0x032B bad size=%zu expected=%zu",
+			    payload.size(), sizeof(realm::TradeIncomingNotifyPayload));
+			return;
+		}
+		realm::TradeIncomingNotifyPayload notify {};
+		std::memcpy(&notify, payload.data(), sizeof(notify));
+		notify.initiatorName[sizeof(notify.initiatorName) - 1] = '\0';
+		constexpr size_t MaxQueuedTradeNotifies = 16U;
+		if (pendingTradeIncomingQueue_.size() >= MaxQueuedTradeNotifies)
+			pendingTradeIncomingQueue_.pop_front();
+		pendingTradeIncomingQueue_.push_back(notify);
+		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_INCOMING_NOTIFY gameId=%llu tradeId=%llu initiator='%s' (%llu)",
+		    static_cast<unsigned long long>(notify.gameId),
+		    static_cast<unsigned long long>(notify.tradeId),
+		    notify.initiatorName,
+		    static_cast<unsigned long long>(notify.initiatorCharId));
+		return;
+	}
+
+	if (rxOpcode == realm::RealmOpcode::OP_TRADE_CANCEL_NOTIFY) {
+		if (payload.size() != sizeof(realm::TradeCancelNotifyPayload)) {
+			RealmTraceLog("[TRADE_ASYNC] Drop 0x032C bad size=%zu expected=%zu",
+			    payload.size(), sizeof(realm::TradeCancelNotifyPayload));
+			return;
+		}
+		realm::TradeCancelNotifyPayload notify {};
+		std::memcpy(&notify, payload.data(), sizeof(notify));
+		notify.actorName[sizeof(notify.actorName) - 1] = '\0';
+		constexpr size_t MaxQueuedTradeNotifies = 16U;
+		if (pendingTradeCancelQueue_.size() >= MaxQueuedTradeNotifies)
+			pendingTradeCancelQueue_.pop_front();
+		pendingTradeCancelQueue_.push_back(notify);
+		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_CANCEL_NOTIFY gameId=%llu tradeId=%llu reason=%u actor='%s'",
+		    static_cast<unsigned long long>(notify.gameId),
+		    static_cast<unsigned long long>(notify.tradeId),
+		    static_cast<unsigned>(notify.reason),
+		    notify.actorName);
+		return;
+	}
+
 	if (rxOpcode == realm::RealmOpcode::OP_CHAT_CHANNEL_ROSTER_NOTIFY) {
 		if (payload.size() != sizeof(realm::ChatChannelRosterNotifyPayload)) {
 			RealmTraceLog("[CHAT_ASYNC] Drop 0x0407 bad size=%zu expected=%zu",
@@ -1122,6 +1185,8 @@ void RealmClient::ClearActiveGameRelayState()
 	relayIncomingQueue_.clear();
 	relayPeersQueue_.clear();
 	tradeEventQueue_.clear();
+	pendingTradeIncomingQueue_.clear();
+	pendingTradeCancelQueue_.clear();
 	latestPeersState_ = {};
 	hasLatestPeersState_ = false;
 	activeGameId_ = 0;
@@ -1503,7 +1568,8 @@ bool RealmClient::SendChatMessage(
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
-	if (channelId >= static_cast<uint8_t>(realm::RealmChatChannel::COUNT))
+	if (channelId != realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY
+	    && channelId >= static_cast<uint8_t>(realm::RealmChatChannel::COUNT))
 		channelId = static_cast<uint8_t>(realm::RealmChatChannel::General);
 
 	realm::ChatSendRequestPayload req {};
@@ -1545,7 +1611,8 @@ bool RealmClient::PollChatMessages(
 		return false;
 	}
 
-	if (channelId >= static_cast<uint8_t>(realm::RealmChatChannel::COUNT))
+	if (channelId != realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY
+	    && channelId >= static_cast<uint8_t>(realm::RealmChatChannel::COUNT))
 		channelId = static_cast<uint8_t>(realm::RealmChatChannel::General);
 
 	realm::ChatPollRequestPayload req {};
@@ -1630,6 +1697,267 @@ bool RealmClient::GetRealmStats(realm::RealmStatsResponsePayload &outStats, std:
 	return true;
 }
 
+bool RealmClient::GetChatRosterPings(uint8_t channelId, realm::ChatRosterPingsResponsePayload &outResp, std::string *errorOut)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outResp, 0, sizeof(outResp));
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (errorOut != nullptr)
+			*errorOut = "Not connected to Realm server.";
+		return false;
+	}
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	if (!SendAndReceive(realm::RealmOpcode::OP_CHAT_ROSTER_PINGS_REQ, &channelId, sizeof(channelId), hdr, payload, err)) {
+		if (errorOut != nullptr)
+			*errorOut = err;
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_CHAT_ROSTER_PINGS_RESP
+	    || payload.size() != sizeof(realm::ChatRosterPingsResponsePayload)) {
+		if (errorOut != nullptr)
+			*errorOut = "Unexpected channel roster pings response.";
+		return false;
+	}
+
+	std::memcpy(&outResp, payload.data(), sizeof(outResp));
+	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
+		if (errorOut != nullptr)
+			*errorOut = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::GetServerTime(realm::ServerTimeResponsePayload &outResp, std::string *errorOut)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outResp, 0, sizeof(outResp));
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (errorOut != nullptr)
+			*errorOut = "Not connected to Realm server.";
+		return false;
+	}
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	if (!SendAndReceive(realm::RealmOpcode::OP_SERVER_TIME_REQ, nullptr, 0, hdr, payload, err)) {
+		if (errorOut != nullptr)
+			*errorOut = err;
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_SERVER_TIME_RESP
+	    || payload.size() != sizeof(realm::ServerTimeResponsePayload)) {
+		if (errorOut != nullptr)
+			*errorOut = "Unexpected server time response.";
+		return false;
+	}
+
+	std::memcpy(&outResp, payload.data(), sizeof(outResp));
+	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
+		if (errorOut != nullptr)
+			*errorOut = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::ConsumePendingTradeIncoming(realm::TradeIncomingNotifyPayload &outNotify)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (pendingTradeIncomingQueue_.empty())
+		return false;
+	outNotify = pendingTradeIncomingQueue_.front();
+	pendingTradeIncomingQueue_.pop_front();
+	return true;
+}
+
+bool RealmClient::ConsumePendingTradeCancel(realm::TradeCancelNotifyPayload &outNotify)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (pendingTradeCancelQueue_.empty())
+		return false;
+	outNotify = pendingTradeCancelQueue_.front();
+	pendingTradeCancelQueue_.pop_front();
+	return true;
+}
+
+bool RealmClient::GetActivePoll(realm::PollActiveResponsePayload &outPoll, std::string *errorOut)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outPoll, 0, sizeof(outPoll));
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (errorOut != nullptr)
+			*errorOut = "Not connected to Realm server.";
+		return false;
+	}
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	if (!SendAndReceive(realm::RealmOpcode::OP_POLL_GET_ACTIVE_REQ, nullptr, 0, hdr, payload, err)) {
+		if (errorOut != nullptr)
+			*errorOut = err;
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_POLL_GET_ACTIVE_RESP
+	    || payload.size() != sizeof(realm::PollActiveResponsePayload)) {
+		if (errorOut != nullptr)
+			*errorOut = "Unexpected active poll response.";
+		return false;
+	}
+
+	std::memcpy(&outPoll, payload.data(), sizeof(outPoll));
+	outPoll.question[sizeof(outPoll.question) - 1] = '\0';
+	for (auto &opt : outPoll.options) {
+		opt[sizeof(opt) - 1] = '\0';
+	}
+	if (outPoll.optionCount > 4)
+		outPoll.optionCount = 4;
+
+	if (static_cast<realm::RealmStatus>(outPoll.statusCode) != realm::RealmStatus::OK) {
+		if (errorOut != nullptr)
+			*errorOut = realm::StatusToString(static_cast<realm::RealmStatus>(outPoll.statusCode));
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::VoteActivePoll(uint32_t pollId, uint8_t optionIndex, realm::PollActiveResponsePayload &outPoll, std::string *errorOut)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outPoll, 0, sizeof(outPoll));
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (errorOut != nullptr)
+			*errorOut = "Not connected to Realm server.";
+		return false;
+	}
+
+	realm::PollVoteRequestPayload req {};
+	req.pollId = pollId;
+	req.optionIndex = optionIndex;
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	if (!SendAndReceive(realm::RealmOpcode::OP_POLL_VOTE_REQ, &req, sizeof(req), hdr, payload, err)) {
+		if (errorOut != nullptr)
+			*errorOut = err;
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_POLL_VOTE_RESP
+	    || payload.size() != sizeof(realm::PollActiveResponsePayload)) {
+		if (errorOut != nullptr)
+			*errorOut = "Unexpected poll vote response.";
+		return false;
+	}
+
+	std::memcpy(&outPoll, payload.data(), sizeof(outPoll));
+	outPoll.question[sizeof(outPoll.question) - 1] = '\0';
+	for (auto &opt : outPoll.options) {
+		opt[sizeof(opt) - 1] = '\0';
+	}
+	if (outPoll.optionCount > 4)
+		outPoll.optionCount = 4;
+
+	if (static_cast<realm::RealmStatus>(outPoll.statusCode) != realm::RealmStatus::OK) {
+		if (errorOut != nullptr)
+			*errorOut = realm::StatusToString(static_cast<realm::RealmStatus>(outPoll.statusCode));
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::GetFriendsList(realm::FriendListResponsePayload &outList, std::string *errorOut)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outList, 0, sizeof(outList));
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (errorOut != nullptr)
+			*errorOut = "Not connected to Realm server.";
+		return false;
+	}
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	if (!SendAndReceive(realm::RealmOpcode::OP_FRIEND_LIST_REQ, nullptr, 0, hdr, payload, err)) {
+		if (errorOut != nullptr)
+			*errorOut = err;
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_FRIEND_LIST_RESP
+	    || payload.size() != sizeof(realm::FriendListResponsePayload)) {
+		if (errorOut != nullptr)
+			*errorOut = "Unexpected friends list response.";
+		return false;
+	}
+
+	std::memcpy(&outList, payload.data(), sizeof(outList));
+	if (outList.friendCount > 32)
+		outList.friendCount = 32;
+	for (size_t i = 0; i < outList.friendCount; ++i) {
+		outList.entries[i].displayName[sizeof(outList.entries[i].displayName) - 1] = '\0';
+		outList.entries[i].currentGameName[sizeof(outList.entries[i].currentGameName) - 1] = '\0';
+	}
+
+	if (static_cast<realm::RealmStatus>(outList.statusCode) != realm::RealmStatus::OK) {
+		if (errorOut != nullptr)
+			*errorOut = realm::StatusToString(static_cast<realm::RealmStatus>(outList.statusCode));
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::FriendAction(realm::FriendActionKind action, std::string_view targetName, realm::FriendActionResponsePayload &outResp, std::string *errorOut)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outResp, 0, sizeof(outResp));
+	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		if (errorOut != nullptr)
+			*errorOut = "Not connected to Realm server.";
+		return false;
+	}
+
+	realm::FriendActionRequestPayload req {};
+	req.action = static_cast<uint8_t>(action);
+	const size_t copyLen = std::min<size_t>(targetName.size(), sizeof(req.targetName) - 1);
+	if (copyLen > 0)
+		std::memcpy(req.targetName, targetName.data(), copyLen);
+	req.targetName[copyLen] = '\0';
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	if (!SendAndReceive(realm::RealmOpcode::OP_FRIEND_ACTION_REQ, &req, sizeof(req), hdr, payload, err)) {
+		if (errorOut != nullptr)
+			*errorOut = err;
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_FRIEND_ACTION_RESP
+	    || payload.size() != sizeof(realm::FriendActionResponsePayload)) {
+		if (errorOut != nullptr)
+			*errorOut = "Unexpected friend action response.";
+		return false;
+	}
+
+	std::memcpy(&outResp, payload.data(), sizeof(outResp));
+	outResp.message[sizeof(outResp.message) - 1] = '\0';
+
+	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
+		if (errorOut != nullptr) {
+			*errorOut = outResp.message[0] != '\0'
+			    ? std::string(outResp.message)
+			    : std::string(realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode)));
+		}
+		return false;
+	}
+	return true;
+}
+
 bool RealmClient::SendAndReceive(
     realm::RealmOpcode opcode,
     const void *reqPayload,
@@ -1704,16 +2032,34 @@ bool RealmClient::SendKeepalivePing()
 	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))
 		return false;
 
-	realm::PingPongPayload req {};
-	req.clientTimestampMs = static_cast<uint64_t>(SDL_GetTicks());
-	req.serverTimestampMs = 0;
-
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	std::string err;
-	const auto t0 = std::chrono::steady_clock::now();
-	const bool ok = SendAndReceive(realm::RealmOpcode::OP_PING, &req, sizeof(req), hdr, payload, err);
-	const auto t1 = std::chrono::steady_clock::now();
+	bool ok = false;
+	auto t0 = std::chrono::steady_clock::now();
+	auto t1 = t0;
+
+	if (!useLegacyPingPayload_) {
+		// Server S-28 (0.7w+): 4-byte little-endian uint32_t reportedPingMs (0xFFFF before first RTT sample)
+		const uint32_t reportedPingMs = hasPingSample_ ? std::min<uint32_t>(smoothedPingMs_, 9999U) : 0xFFFFU;
+		t0 = std::chrono::steady_clock::now();
+		ok = SendAndReceive(realm::RealmOpcode::OP_PING, &reportedPingMs, sizeof(reportedPingMs), hdr, payload, err);
+		t1 = std::chrono::steady_clock::now();
+		if (!ok && connected_ && authenticated_) {
+			// Fallback cleanly if talking to an older pre-0.7w server expecting 16-byte PingPongPayload
+			useLegacyPingPayload_ = true;
+		}
+	}
+
+	if (!ok && useLegacyPingPayload_ && connected_ && authenticated_) {
+		realm::PingPongPayload req {};
+		req.clientTimestampMs = static_cast<uint64_t>(SDL_GetTicks());
+		req.serverTimestampMs = 0;
+		t0 = std::chrono::steady_clock::now();
+		ok = SendAndReceive(realm::RealmOpcode::OP_PING, &req, sizeof(req), hdr, payload, err);
+		t1 = std::chrono::steady_clock::now();
+	}
+
 	lastPacketSentTick_ = SDL_GetTicks();
 	lastPingPollTime_ = t1;
 	hasPingPollTime_ = true;
@@ -1760,6 +2106,239 @@ std::optional<uint32_t> RealmClient::GetPingMs() const
 	if (!connected_ || !authenticated_ || !hasPingSample_)
 		return std::nullopt;
 	return smoothedPingMs_;
+}
+
+namespace {
+
+std::string_view TrimAsciiView(std::string_view s)
+{
+	while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
+		s.remove_prefix(1);
+	while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+		s.remove_suffix(1);
+	return s;
+}
+
+std::string ToLowerAsciiStr(std::string_view s)
+{
+	std::string out(s);
+	for (char &c : out) {
+		if (c >= 'A' && c <= 'Z')
+			c = static_cast<char>(c - 'A' + 'a');
+	}
+	return out;
+}
+
+std::string StripWhisperRolePrefix(std::string_view raw)
+{
+	std::string_view cur = TrimAsciiView(raw);
+	while (!cur.empty() && cur.front() == '[') {
+		const size_t closePos = cur.find(']');
+		if (closePos == std::string_view::npos)
+			break;
+		const std::string tag = ToLowerAsciiStr(cur.substr(1, closePos - 1));
+		if (tag == "admin" || tag == "gm" || tag == "mod") {
+			cur = TrimAsciiView(cur.substr(closePos + 1));
+			continue;
+		}
+		break;
+	}
+	return std::string(cur);
+}
+
+std::string ExtractIncomingWhisperSender(const realm::ChatMessageEntry &entry)
+{
+	std::string sender = StripWhisperRolePrefix(entry.senderName);
+	if (!sender.empty())
+		return sender;
+
+	std::string_view text = entry.text;
+	if (text.size() > 5 && text.substr(0, 5) == "From ") {
+		const size_t colonPos = text.find(':', 5);
+		if (colonPos != std::string_view::npos && colonPos > 5) {
+			return StripWhisperRolePrefix(text.substr(5, colonPos - 5));
+		}
+	}
+	return {};
+}
+
+} // namespace
+
+uint64_t RealmClient::GetSharedChatWatermark() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return sharedChatWatermark_;
+}
+
+void RealmClient::AdvanceSharedChatWatermark(uint64_t messageId)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (messageId > sharedChatWatermark_)
+		sharedChatWatermark_ = messageId;
+}
+
+std::string RealmClient::GetLastWhisperSender() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return lastWhisperSender_;
+}
+
+void RealmClient::SetLastWhisperSender(std::string_view sender)
+{
+	std::string clean = StripWhisperRolePrefix(sender);
+	if (clean.empty())
+		return;
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	lastWhisperSender_ = std::move(clean);
+}
+
+bool RealmClient::PollInGamePrivateInboxNow()
+{
+	if (!gbIsClosedRealm)
+		return false;
+
+	realm::ChatChannelFeedResponsePayload feed {};
+	std::string err;
+	uint64_t afterId = 0;
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))
+			return false;
+		afterId = sharedChatWatermark_;
+		lastInGameInboxPollTime_ = std::chrono::steady_clock::now();
+		hasInGameInboxPollTime_ = true;
+	}
+
+	if (!PollChatMessages(realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY, afterId, feed, err)) {
+		return false;
+	}
+
+	const size_t msgCount = std::min<size_t>(feed.messageCount, realm::MaxChatHistoryBatch);
+	bool playedWhisperCue = false;
+	bool playedAnnouncementCue = false;
+
+	for (size_t i = 0; i < msgCount; ++i) {
+		const realm::ChatMessageEntry &entry = feed.messages[i];
+		if (entry.messageId != 0) {
+			std::lock_guard<std::recursive_mutex> lock(mutex_);
+			if (entry.messageId <= sharedChatWatermark_)
+				continue;
+			sharedChatWatermark_ = entry.messageId;
+		}
+
+		std::string text(entry.text);
+		if (text.empty())
+			continue;
+
+		if ((entry.flags & realm::CHAT_FLAG_WHISPER) != 0) {
+			const bool isIncoming = (text.rfind("From ", 0) == 0);
+			if (isIncoming) {
+				const std::string sender = ExtractIncomingWhisperSender(entry);
+				if (!sender.empty()) {
+					SetLastWhisperSender(sender);
+				}
+				if (!playedWhisperCue) {
+					PlaySFX(IS_TITLEMOV);
+					playedWhisperCue = true;
+				}
+			}
+			EventPlrMsg(text, UiFlags::ColorPurple);
+		} else if ((entry.flags & realm::CHAT_FLAG_ANNOUNCEMENT) != 0) {
+			const std::string display = (text[0] == '[') ? text : ("[System] " + text);
+			EventPlrMsg(display, UiFlags::ColorOrange);
+			if (!playedAnnouncementCue) {
+				PlaySFX(IS_TITLSLCT);
+				playedAnnouncementCue = true;
+			}
+		} else if ((entry.flags & realm::CHAT_FLAG_SYSTEM) != 0 || (entry.flags & realm::CHAT_FLAG_WELCOME) != 0) {
+			EventPlrMsg(text, UiFlags::ColorGold);
+		}
+	}
+
+	if (feed.latestMessageId != 0) {
+		AdvanceSharedChatWatermark(feed.latestMessageId);
+	}
+	return true;
+}
+
+void RealmClient::TickInGamePrivateInbox()
+{
+	if (!gbIsClosedRealm || !connected_ || !authenticated_)
+		return;
+
+	const auto now = std::chrono::steady_clock::now();
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		if (hasInGameInboxPollTime_) {
+			const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastInGameInboxPollTime_).count();
+			if (elapsedMs < 2000)
+				return;
+		}
+	}
+
+	PollInGamePrivateInboxNow();
+}
+
+bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
+{
+	if (!gbIsClosedRealm)
+		return false;
+
+	const std::string_view trimmed = TrimAsciiView(rawInput);
+	if (trimmed.empty() || trimmed.front() != '/')
+		return false;
+
+	const size_t firstSpace = trimmed.find(' ');
+	const std::string cmd = ToLowerAsciiStr(
+	    firstSpace == std::string_view::npos ? trimmed : trimmed.substr(0, firstSpace));
+	const std::string_view rest = (firstSpace == std::string_view::npos)
+	    ? std::string_view {}
+	    : TrimAsciiView(trimmed.substr(firstSpace + 1));
+
+	std::string wireCmd;
+	if (cmd == "/w" || cmd == "/whisper" || cmd == "/msg") {
+		const size_t targetEnd = rest.find(' ');
+		const std::string_view msgPart = (targetEnd == std::string_view::npos)
+		    ? std::string_view {}
+		    : TrimAsciiView(rest.substr(targetEnd + 1));
+		if (rest.empty() || targetEnd == std::string_view::npos || msgPart.empty()) {
+			EventPlrMsg("Usage: /w <player> <message>", UiFlags::ColorGold);
+			return true;
+		}
+		wireCmd = std::string(trimmed);
+	} else if (cmd == "/r") {
+		if (rest.empty()) {
+			EventPlrMsg("Usage: /r <message>", UiFlags::ColorGold);
+			return true;
+		}
+		const std::string replyTarget = GetLastWhisperSender();
+		if (replyTarget.empty()) {
+			EventPlrMsg("No one has whispered you yet.", UiFlags::ColorGold);
+			return true;
+		}
+		wireCmd = "/w " + replyTarget + " " + std::string(rest);
+	} else if (cmd == "/who") {
+		wireCmd = std::string(trimmed);
+	} else {
+		return false;
+	}
+
+	if (wireCmd.size() >= realm::MaxChatMessageLength)
+		wireCmd.resize(realm::MaxChatMessageLength - 1U);
+
+	realm::ChatSendResponsePayload resp {};
+	std::string err;
+	if (!SendChatMessage(realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY, wireCmd, resp, err)) {
+		if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_CHAT_RATE_LIMITED)) {
+			EventPlrMsg("You are sending messages too quickly. Please wait a moment.", UiFlags::ColorRed);
+		} else {
+			EventPlrMsg(err.empty() ? "Failed to send Realm message." : err, UiFlags::ColorRed);
+		}
+		return true;
+	}
+
+	PollInGamePrivateInboxNow();
+	return true;
 }
 
 bool RealmClient::RegisterAccount(const std::string &username, const std::string &password, std::string &outError)

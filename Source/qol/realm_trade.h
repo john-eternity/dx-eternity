@@ -84,4 +84,24 @@ void HandleRealmTradeTextInput(string_view text);
  */
 void CommitRealmTradeGoldInputIfActive();
 
+/**
+ * @brief Returns true if an unsolicited incoming Closed Realm trade invite banner is currently pending.
+ */
+bool HasPendingRealmTradeInvite();
+
+/**
+ * @brief Renders the floating top-center Gothic Accept/Decline banner for an incoming trade invite.
+ */
+void DrawRealmTradeInvitePopup(const Surface &out);
+
+/**
+ * @brief Handles mouse clicks on the incoming trade invite Accept/Decline banner (consumes box clicks).
+ */
+bool CheckRealmTradeInviteClick(Point mousePosition);
+
+/**
+ * @brief Handles Y/Enter (Accept) and N/Esc (Decline) shortcuts for an incoming trade invite.
+ */
+bool HandleRealmTradeInviteKeyPress(SDL_Keycode vkey);
+
 } // namespace devilution

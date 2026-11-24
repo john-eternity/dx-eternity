@@ -118,6 +118,8 @@ enum class RealmOpcode : uint16_t {
 	OP_GAME_RELAY_SEND_REQ = 0x0328,
 	OP_GAME_RELAY_PACKET_NOTIFY = 0x0329,
 	OP_GAME_RELAY_PEERS_NOTIFY = 0x032A,
+	OP_TRADE_INCOMING_NOTIFY = 0x032B, // Server->Client push: 60B TradeIncomingNotifyPayload
+	OP_TRADE_CANCEL_NOTIFY = 0x032C,   // Server->Client push: 52B TradeCancelNotifyPayload
 
 	// Lobby Static Chat Channels (General / Trade / LFG / Torment) & Whispers (0x04xx)
 	OP_CHAT_JOIN_CHANNEL_REQ = 0x0401,
@@ -129,6 +131,18 @@ enum class RealmOpcode : uint16_t {
 	OP_CHAT_CHANNEL_ROSTER_NOTIFY = 0x0407,
 	OP_REALM_STATS_REQ = 0x0408,
 	OP_REALM_STATS_RESP = 0x0409,
+	OP_POLL_GET_ACTIVE_REQ = 0x040C,   // Client->Server: 0B (authenticated)
+	OP_POLL_GET_ACTIVE_RESP = 0x040D,  // Server->Client: 448B PollActiveResponsePayload
+	OP_POLL_VOTE_REQ = 0x040E,         // Client->Server: 8B PollVoteRequestPayload
+	OP_POLL_VOTE_RESP = 0x040F,        // Server->Client: 448B PollActiveResponsePayload
+	OP_FRIEND_LIST_REQ = 0x0410,       // Client->Server: 0B (authenticated)
+	OP_FRIEND_LIST_RESP = 0x0411,      // Server->Client: 2312B FriendListResponsePayload
+	OP_FRIEND_ACTION_REQ = 0x0412,     // Client->Server: 36B FriendActionRequestPayload
+	OP_FRIEND_ACTION_RESP = 0x0413,    // Server->Client: 68B FriendActionResponsePayload
+	OP_CHAT_ROSTER_PINGS_REQ = 0x0414,
+	OP_CHAT_ROSTER_PINGS_RESP = 0x0415,
+	OP_SERVER_TIME_REQ = 0x0416,       // Client->Server: 0B
+	OP_SERVER_TIME_RESP = 0x0417,      // Server->Client: 16B fixed ServerTimeResponsePayload
 
 	// Phase 6.5: Eternity Warden Runtime Memory, Module & Speedhack Attestation (0x05xx)
 	OP_WARDEN_CHALLENGE_REQ = 0x0501,
@@ -177,6 +191,12 @@ enum class RealmStatus : uint16_t {
 	ERR_TRADE_COOLDOWN_ACTIVE = 39,
 	ERR_RELAY_INVALID_SESSION = 40,
 	ERR_RELAY_PAYLOAD_TOO_LARGE = 41,
+	ERR_POLL_ALREADY_VOTED = 43,
+	ERR_POLL_NOT_ACTIVE = 44,
+	ERR_POLL_INVALID_OPTION = 45,
+	ERR_FRIEND_NOT_FOUND = 46,
+	ERR_FRIEND_INVALID_TARGET = 47,
+	ERR_FRIEND_LIMIT_REACHED = 48,
 };
 
 enum class WardenMemoryTableId : uint8_t {
@@ -203,6 +223,8 @@ enum class RealmChatChannel : uint8_t {
 	Torment = 3,
 	COUNT = 4,
 };
+
+constexpr uint8_t CHAT_CHANNEL_PRIVATE_INBOX_ONLY = 0xFFU;
 
 #pragma pack(push, 1)
 
@@ -894,6 +916,137 @@ static_assert(offsetof(RealmStatsResponsePayload, playersOnline) == 4, "playersO
 static_assert(offsetof(RealmStatsResponsePayload, playersInGame) == 8, "playersInGame offset");
 static_assert(offsetof(RealmStatsResponsePayload, activeGames) == 12, "activeGames offset");
 
+struct ChatRosterPingEntry {
+	char heroName[32]; // [0..31]  NUL-terminated character name
+	uint16_t pingMs;   // [32..33] Smoothed RTT in ms (0xFFFF = unknown / not yet reported)
+	uint16_t reserved; // [34..35] 0
+};
+static_assert(sizeof(ChatRosterPingEntry) == 36, "ChatRosterPingEntry must be 36 bytes");
+static_assert(offsetof(ChatRosterPingEntry, heroName) == 0, "ChatRosterPingEntry::heroName offset");
+static_assert(offsetof(ChatRosterPingEntry, pingMs) == 32, "ChatRosterPingEntry::pingMs offset");
+static_assert(offsetof(ChatRosterPingEntry, reserved) == 34, "ChatRosterPingEntry::reserved offset");
+
+struct ChatRosterPingsResponsePayload {
+	uint16_t statusCode;               // [0..1]   0 = OK
+	uint8_t channelId;                 // [2]      Channel ID
+	uint8_t entryCount;                // [3]      0..32
+	uint32_t reserved;                 // [4..7]   0
+	ChatRosterPingEntry entries[32];   // [8..1159]
+};
+static_assert(sizeof(ChatRosterPingsResponsePayload) == 1160, "ChatRosterPingsResponsePayload must be 1160 bytes");
+static_assert(offsetof(ChatRosterPingsResponsePayload, statusCode) == 0, "ChatRosterPingsResponsePayload::statusCode offset");
+static_assert(offsetof(ChatRosterPingsResponsePayload, channelId) == 2, "ChatRosterPingsResponsePayload::channelId offset");
+static_assert(offsetof(ChatRosterPingsResponsePayload, entryCount) == 3, "ChatRosterPingsResponsePayload::entryCount offset");
+static_assert(offsetof(ChatRosterPingsResponsePayload, reserved) == 4, "ChatRosterPingsResponsePayload::reserved offset");
+static_assert(offsetof(ChatRosterPingsResponsePayload, entries) == 8, "ChatRosterPingsResponsePayload::entries offset");
+
+// Task A39: Unsolicited Escrow Trade Partner Notifications (0x032B..0x032C)
+enum TradeCancelReason : uint8_t {
+	TRADE_CANCEL_REASON_CANCELLED = 0,
+	TRADE_CANCEL_REASON_DECLINED = 1,
+	TRADE_CANCEL_REASON_DISCONNECTED = 2,
+};
+
+struct TradeIncomingNotifyPayload {
+	uint64_t gameId;            // [0..7]
+	uint64_t tradeId;           // [8..15]
+	uint64_t initiatorCharId;   // [16..23] pass back in OP_TRADE_REQUEST_REQ to accept
+	uint32_t reserved;          // [24..27]
+	char initiatorName[32];     // [28..59]
+};
+static_assert(sizeof(TradeIncomingNotifyPayload) == 60, "TradeIncomingNotifyPayload must be 60 bytes");
+
+struct TradeCancelNotifyPayload {
+	uint64_t gameId;        // [0..7]
+	uint64_t tradeId;       // [8..15]
+	uint8_t reason;         // [16] TradeCancelReason
+	uint8_t reserved[3];    // [17..19]
+	char actorName[32];     // [20..51]
+};
+static_assert(sizeof(TradeCancelNotifyPayload) == 52, "TradeCancelNotifyPayload must be 52 bytes");
+
+// Task A41: Anonymous Server Polls (0x040C..0x040F)
+struct PollVoteRequestPayload {
+	uint32_t pollId;        // [0..3]
+	uint8_t optionIndex;    // [4] 0..3
+	uint8_t reserved[3];    // [5..7]
+};
+static_assert(sizeof(PollVoteRequestPayload) == 8, "PollVoteRequestPayload must be 8 bytes");
+
+struct PollActiveResponsePayload {
+	uint16_t statusCode;        // [0..1]
+	uint8_t hasActivePoll;      // [2] 0 = none, 1 = active
+	uint8_t optionCount;        // [3] 2..4
+	uint8_t hasVoted;           // [4] 0 = not voted yet, 1 = already voted
+	uint8_t votedOption;        // [5] 0..3 if hasVoted==1, else 0xFF
+	uint16_t reserved;          // [6..7]
+	uint32_t pollId;            // [8..11]
+	uint32_t totalVotes;        // [12..15]
+	uint32_t optionVotes[4];    // [16..31]
+	char question[160];         // [32..191]
+	char options[4][64];        // [192..447]
+};
+static_assert(sizeof(PollActiveResponsePayload) == 448, "PollActiveResponsePayload must be 448 bytes");
+
+// Task A42: Live Friends List & Online / In-Game Status (0x0410..0x0413)
+enum FriendOnlineStatus : uint8_t {
+	FRIEND_STATUS_OFFLINE = 0,
+	FRIEND_STATUS_IN_LOBBY = 1,
+	FRIEND_STATUS_IN_GAME = 2,
+};
+
+enum FriendActionKind : uint8_t {
+	FRIEND_ACTION_ADD = 1,
+	FRIEND_ACTION_REMOVE = 2,
+};
+
+enum FriendEntryFlags : uint8_t {
+	FRIEND_FLAG_NONE = 0,
+	FRIEND_FLAG_PRIVATE_GAME = 1U << 0,
+	FRIEND_FLAG_TORMENT_CROWN = 1U << 1,
+};
+
+struct FriendStatusEntry {
+	char displayName[32];       // [0..31]
+	char currentGameName[32];   // [32..63]
+	uint8_t status;             // [64] FriendOnlineStatus
+	uint8_t heroClass;          // [65] 0..5 if online, 0xFF if offline
+	uint8_t heroLevel;          // [66] 1..50 if online, 0 if offline
+	uint8_t flags;              // [67] FriendEntryFlags
+	uint32_t reserved;          // [68..71]
+};
+static_assert(sizeof(FriendStatusEntry) == 72, "FriendStatusEntry must be 72 bytes");
+
+struct FriendListResponsePayload {
+	uint16_t statusCode;            // [0..1]
+	uint16_t friendCount;           // [2..3] 0..32
+	uint32_t reserved;              // [4..7]
+	FriendStatusEntry entries[32];  // [8..2311]
+};
+static_assert(sizeof(FriendListResponsePayload) == 2312, "FriendListResponsePayload must be 2312 bytes");
+
+struct FriendActionRequestPayload {
+	uint8_t action;         // [0] FriendActionKind (1=Add, 2=Remove)
+	uint8_t reserved[3];    // [1..3]
+	char targetName[32];    // [4..35]
+};
+static_assert(sizeof(FriendActionRequestPayload) == 36, "FriendActionRequestPayload must be 36 bytes");
+
+struct FriendActionResponsePayload {
+	uint16_t statusCode;    // [0..1]
+	uint16_t friendCount;   // [2..3]
+	char message[64];       // [4..67]
+};
+static_assert(sizeof(FriendActionResponsePayload) == 68, "FriendActionResponsePayload must be 68 bytes");
+
+struct ServerTimeResponsePayload {
+	uint16_t statusCode;           // [0..1]   0 = OK
+	int16_t utcOffsetMinutes;      // [2..3]   Server timezone offset in minutes from UTC
+	uint32_t reserved;             // [4..7]   0
+	uint64_t serverUnixUtcSeconds; // [8..15]  Authoritative server Unix epoch UTC seconds
+};
+static_assert(sizeof(ServerTimeResponsePayload) == 16, "ServerTimeResponsePayload must be 16 bytes");
+
 #pragma pack(pop)
 
 inline const char *StatusToString(RealmStatus status) noexcept
@@ -979,6 +1132,18 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Trade offer changed — please review before confirming";
 	case RealmStatus::ERR_TRADE_COOLDOWN_ACTIVE:
 		return "Offer recently changed — please wait before confirming";
+	case RealmStatus::ERR_POLL_ALREADY_VOTED:
+		return "You have already voted in this poll";
+	case RealmStatus::ERR_POLL_NOT_ACTIVE:
+		return "No active server poll";
+	case RealmStatus::ERR_POLL_INVALID_OPTION:
+		return "Invalid poll option selected";
+	case RealmStatus::ERR_FRIEND_NOT_FOUND:
+		return "Player or friend not found";
+	case RealmStatus::ERR_FRIEND_INVALID_TARGET:
+		return "Invalid friend target";
+	case RealmStatus::ERR_FRIEND_LIMIT_REACHED:
+		return "Friends list is full (32 max)";
 	default:
 		return "Unknown realm error";
 	}
