@@ -29,6 +29,7 @@
 #include "levels/trigs.h"
 #include "minitext.h"
 #include "missiles.h"
+#include "net/realm_client.h"
 #include "panels/spell_icons.hpp"
 #include "panels/spell_list.hpp"
 #include "panels/ui_panels.hpp"
@@ -2044,6 +2045,10 @@ bool TryDropItem()
 	if (!itemTile) {
 		myPlayer.Say(HeroSpeech::WhereWouldIPutThis);
 		return false;
+	}
+
+	if (gbIsClosedRealm && IsHoldItemFromStash()) {
+		return CommitClosedRealmStashGroundDrop(myPlayer, *itemTile);
 	}
 
 	NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, myPlayer.HoldItem);

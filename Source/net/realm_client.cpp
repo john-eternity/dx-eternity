@@ -4190,10 +4190,16 @@ bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 	    && payload.size() >= sizeof(realm::ItemDropResponsePayload)) {
 		realm::ItemDropResponsePayload resp {};
 		std::memcpy(&resp, payload.data(), sizeof(resp));
-		if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK)
+		if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK) {
 			RecordGroundItemUid(resp.dropped.packed, resp.dropped.itemUid);
+			return true;
+		}
+		RealmTraceLog("[DROP] OP_ITEM_DROP_RESP rejected status=%u", static_cast<unsigned>(resp.statusCode));
+		return false;
 	}
-	return true;
+	RealmTraceLog("[DROP] OP_ITEM_DROP_REQ unexpected opcode=%u len=%zu",
+	    static_cast<unsigned>(hdr.opcode), payload.size());
+	return false;
 }
 
 bool RealmClient::RequestShopBuy(

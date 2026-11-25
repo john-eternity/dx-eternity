@@ -120,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.8u";
+char gszProductName[64] = "DX-Eternity Beta v0.8v";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.8u";
+char gszVersionNumber[64] = "Beta v0.8v";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -424,10 +424,14 @@ void LeftMouseDown(uint16_t modState)
 					Point currentPosition = MyPlayer->position.tile;
 					std::optional<Point> itemTile = FindAdjacentPositionForItem(currentPosition, GetDirection(currentPosition, cursPosition));
 					if (itemTile) {
-						NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, MyPlayer->HoldItem);
-						MyPlayer->HoldItem.clear();
-						SetHoldItemFromStash(false);
-						NewCursor(CURSOR_HAND);
+						if (gbIsClosedRealm && IsHoldItemFromStash()) {
+							CommitClosedRealmStashGroundDrop(*MyPlayer, *itemTile);
+						} else {
+							NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, MyPlayer->HoldItem);
+							MyPlayer->HoldItem.clear();
+							SetHoldItemFromStash(false);
+							NewCursor(CURSOR_HAND);
+						}
 					}
 				}
 			} else {
@@ -1253,8 +1257,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.8u") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.8u") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.8v") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.8v") = '\0';
 }
 
 void CheckArchivesUpToDate()

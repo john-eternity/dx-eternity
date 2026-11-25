@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
+#include <tuple>
 #include <utility>
 
 #include <fmt/format.h>
@@ -19,7 +21,9 @@
 #include "engine/render/text_render.hpp"
 #include "engine/size.hpp"
 #include "hwcursor.hpp"
+#include "levels/gendung.h"
 #include "minitext.h"
+#include "msg.h"
 #include "multi.h"
 #include "net/realm_client.h"
 #include "pfile.h"
@@ -49,6 +53,8 @@ constexpr int kMaxClosedRealmStashGold = 300000;
 
 int InitialWithdrawGoldValue;
 bool gHoldItemFromStash = false;
+std::optional<StashStruct> gCommittedStashSnapshot;
+std::optional<std::tuple<uint32_t, _item_indexes, uint16_t>> gPreCommittedGroundDrop;
 
 struct PlayerInventorySnapshot {
 	std::array<Item, NUM_INVLOC> invBody {};
@@ -223,19 +229,175 @@ void CheckStashPaste(Point cursorPosition)
 		const PlayerInventorySnapshot heroBefore = PlayerInventorySnapshot::Capture(player);
 		const bool wasHeldFromStash = IsHoldItemFromStash();
 
+		// =========================================================================
+		// Case A: Stash-originated HoldItem -> Stash (BUG-CR-21 Zero-Cursor-Limbo)
+		// Server Stash still holds gCommittedStashSnapshot. Never commit a partial
+		// state that omits an item floating on cursor; commit ONE OP_STASH_SAVE_REQ
+		// only when cursor becomes empty, and allow local Stash<->Stash swaps with
+		// zero RPCs while preserving gCommittedStashSnapshot untouched.
+		// =========================================================================
+		if (wasHeldFromStash) {
+			if (player.HoldItem._itype == ItemType::Gold) {
+				const int currentStashGold = GetPhysicalStashGoldTotal();
+				const int totalRoom = std::max(0, kMaxClosedRealmStashGold - currentStashGold);
+
+				if (stashIndex != StashStruct::EmptyCell && Stash.stashList[stashIndex]._itype == ItemType::Gold) {
+					Item &existingGold = Stash.stashList[stashIndex];
+					const int slotRoom = std::max(0, kMaxClosedRealmGoldPile - existingGold._ivalue);
+					const int deposit = std::min({ player.HoldItem._ivalue, slotRoom, totalRoom });
+					if (deposit <= 0)
+						return;
+
+					existingGold._ivalue += deposit;
+					SetPlrHandGoldCurs(existingGold);
+					player.HoldItem._ivalue -= deposit;
+
+					if (player.HoldItem._ivalue <= 0) {
+						player.HoldItem.clear();
+						Stash.dirty = true;
+						if (!sfile_write_stash_sync(true)) {
+							RestoreCommittedStashSnapshot(player);
+							EventPlrMsg("Stash gold merge failed: could not save stash. Stash restored.", UiFlags::ColorRed);
+							PlaySFX(IS_TITLEMOV);
+							return;
+						}
+						PlaySFX(IS_GOLD);
+						SetHoldItemFromStash(false);
+						NewCursor(CURSOR_HAND);
+						return;
+					}
+
+					// Partial merge leaves gold remainder on cursor: keep local-only until remainder is placed.
+					SetPlrHandGoldCurs(player.HoldItem);
+					Stash.dirty = false;
+					PlaySFX(IS_GOLD);
+					NewCursor(player.HoldItem);
+					return;
+				}
+
+				if (stashIndex == StashStruct::EmptyCell) {
+					if (Stash.stashList.size() >= kMaxClosedRealmStashItems)
+						return;
+					const int deposit = std::min({ player.HoldItem._ivalue, kMaxClosedRealmGoldPile, totalRoom });
+					if (deposit <= 0)
+						return;
+
+					if (deposit < player.HoldItem._ivalue) {
+						Item splitGold = player.HoldItem;
+						splitGold._ivalue = deposit;
+						SetPlrHandGoldCurs(splitGold);
+						splitGold.position = firstSlot + Displacement { 0, itemSize.height - 1 };
+						Stash.stashList.emplace_back(splitGold);
+						const auto newIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
+						AddItemToStashGrid(0, firstSlot, newIndex, itemSize);
+
+						player.HoldItem._ivalue -= deposit;
+						SetPlrHandGoldCurs(player.HoldItem);
+						Stash.dirty = false;
+						PlaySFX(IS_GOLD);
+						NewCursor(player.HoldItem);
+						return;
+					}
+
+					Item goldToDeposit = player.HoldItem;
+					SetPlrHandGoldCurs(goldToDeposit);
+					goldToDeposit.position = firstSlot + Displacement { 0, itemSize.height - 1 };
+					Stash.stashList.emplace_back(goldToDeposit);
+					const auto newIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
+					AddItemToStashGrid(0, firstSlot, newIndex, itemSize);
+					player.HoldItem.clear();
+					Stash.dirty = true;
+
+					if (!sfile_write_stash_sync(true)) {
+						RestoreCommittedStashSnapshot(player);
+						EventPlrMsg("Stash gold move failed: could not save stash. Stash restored.", UiFlags::ColorRed);
+						PlaySFX(IS_TITLEMOV);
+						return;
+					}
+
+					PlaySFX(IS_GOLD);
+					SetHoldItemFromStash(false);
+					NewCursor(CURSOR_HAND);
+					return;
+				}
+
+				// Same-container Stash <-> Stash swap (held stash gold onto occupied non-gold stash item).
+				if (player.HoldItem._ivalue > kMaxClosedRealmGoldPile || player.HoldItem._ivalue > totalRoom)
+					return;
+				SetPlrHandGoldCurs(player.HoldItem);
+			} else if (stashIndex == StashStruct::EmptyCell && Stash.stashList.size() >= kMaxClosedRealmStashItems) {
+				return;
+			}
+
+			const bool isSwap = (stashIndex != StashStruct::EmptyCell);
+			const _sfx_id sfxId = (player.HoldItem._itype == ItemType::Gold)
+			    ? IS_GOLD
+			    : ItemInvSnds[ItemCAnimTbl[player.HoldItem._iCurs]];
+			player.HoldItem.position = firstSlot + Displacement { 0, itemSize.height - 1 };
+
+			if (!isSwap) {
+				Stash.stashList.emplace_back(player.HoldItem.pop());
+				stashIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
+				AddItemToStashGrid(Stash.GetPage(), firstSlot, stashIndex, itemSize);
+				Stash.dirty = true;
+
+				if (!sfile_write_stash_sync(true)) {
+					RestoreCommittedStashSnapshot(player);
+					EventPlrMsg("Stash move failed: could not save stash. Stash restored.", UiFlags::ColorRed);
+					PlaySFX(IS_TITLEMOV);
+					return;
+				}
+
+				PlaySFX(sfxId);
+				SetHoldItemFromStash(false);
+				NewCursor(CURSOR_HAND);
+				return;
+			}
+
+			// Same-container Stash <-> Stash swap: apply locally with 0 RPCs and keep
+			// gCommittedStashSnapshot intact until the final held item is placed or canceled.
+			std::swap(Stash.stashList[stashIndex], player.HoldItem);
+			for (auto &row : Stash.GetCurrentGrid()) {
+				for (auto &itemId : row) {
+					if (itemId - 1 == stashIndex)
+						itemId = 0;
+				}
+			}
+			AddItemToStashGrid(Stash.GetPage(), firstSlot, stashIndex, itemSize);
+			Stash.dirty = false;
+			PlaySFX(sfxId);
+			gHoldItemFromStash = true;
+			NewCursor(player.HoldItem);
+			return;
+		}
+
+		// =========================================================================
+		// Case B: Hero-originated HoldItem -> Stash (BUG-CR-21 Zero-Cursor-Limbo)
+		// Reject cross-container occupied-slot swaps and partial gold splits so no
+		// item or gold remainder can ever exist solely in Client cursor RAM.
+		// =========================================================================
 		if (player.HoldItem._itype == ItemType::Gold) {
 			const int currentStashGold = GetPhysicalStashGoldTotal();
 			const int totalRoom = std::max(0, kMaxClosedRealmStashGold - currentStashGold);
 
-			if (stashIndex != StashStruct::EmptyCell && Stash.stashList[stashIndex]._itype == ItemType::Gold) {
+			if (stashIndex != StashStruct::EmptyCell) {
+				if (Stash.stashList[stashIndex]._itype != ItemType::Gold) {
+					EventPlrMsg("Place item into an empty stash slot.", UiFlags::ColorRed);
+					PlaySFX(IS_TITLEMOV);
+					return;
+				}
+
 				Item &existingGold = Stash.stashList[stashIndex];
 				const int slotRoom = std::max(0, kMaxClosedRealmGoldPile - existingGold._ivalue);
 				const int deposit = std::min({ player.HoldItem._ivalue, slotRoom, totalRoom });
-				if (deposit <= 0)
+				if (deposit < player.HoldItem._ivalue || deposit <= 0) {
+					EventPlrMsg("Place gold into an empty stash slot or a pile with enough room.", UiFlags::ColorRed);
+					PlaySFX(IS_TITLEMOV);
 					return;
+				}
 
-				// Step 1 (Hero-originated gold only): Persist Hero without the held gold first.
-				if (!wasHeldFromStash && !pfile_write_hero_sync(false)) {
+				// Step 1: Persist Hero without the held gold first.
+				if (!pfile_write_hero_sync(false)) {
 					EventPlrMsg("Stash gold deposit failed: could not save hero.", UiFlags::ColorRed);
 					PlaySFX(IS_TITLEMOV);
 					return;
@@ -243,85 +405,12 @@ void CheckStashPaste(Point cursorPosition)
 
 				existingGold._ivalue += deposit;
 				SetPlrHandGoldCurs(existingGold);
-				player.HoldItem._ivalue -= deposit;
-				Stash.dirty = true;
-				if (player.HoldItem._ivalue <= 0) {
-					player.HoldItem.clear();
-				} else {
-					SetPlrHandGoldCurs(player.HoldItem);
-				}
-
-				// Step 2: Persist Stash with the merged gold; rollback and re-flush Hero on failure.
-				if (!sfile_write_stash_sync(true)) {
-					RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, wasHeldFromStash,
-					    "Stash gold deposit failed: could not save stash. Gold restored.");
-					return;
-				}
-
-				PlaySFX(IS_GOLD);
-				if (player.HoldItem.isEmpty()) {
-					SetHoldItemFromStash(false);
-					NewCursor(CURSOR_HAND);
-				} else {
-					// Remainder is absent from both persisted Hero and Stash until placed.
-					SetHoldItemFromStash(true);
-					NewCursor(player.HoldItem);
-				}
-				return;
-			}
-
-			if (stashIndex == StashStruct::EmptyCell) {
-				if (Stash.stashList.size() >= kMaxClosedRealmStashItems)
-					return;
-				const int deposit = std::min({ player.HoldItem._ivalue, kMaxClosedRealmGoldPile, totalRoom });
-				if (deposit <= 0)
-					return;
-
-				// Step 1 (Hero-originated gold only): Persist Hero without the held gold first.
-				if (!wasHeldFromStash && !pfile_write_hero_sync(false)) {
-					EventPlrMsg("Stash gold deposit failed: could not save hero.", UiFlags::ColorRed);
-					PlaySFX(IS_TITLEMOV);
-					return;
-				}
-
-				if (deposit < player.HoldItem._ivalue) {
-					Item splitGold = player.HoldItem;
-					splitGold._ivalue = deposit;
-					SetPlrHandGoldCurs(splitGold);
-					splitGold.position = firstSlot + Displacement { 0, itemSize.height - 1 };
-					Stash.stashList.emplace_back(splitGold);
-					const auto newIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
-					AddItemToStashGrid(0, firstSlot, newIndex, itemSize);
-
-					player.HoldItem._ivalue -= deposit;
-					SetPlrHandGoldCurs(player.HoldItem);
-					Stash.dirty = true;
-
-					// Step 2: Persist Stash with split gold pile; rollback on failure.
-					if (!sfile_write_stash_sync(true)) {
-						RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, wasHeldFromStash,
-						    "Stash gold deposit failed: could not save stash. Gold restored.");
-						return;
-					}
-
-					PlaySFX(IS_GOLD);
-					SetHoldItemFromStash(true);
-					NewCursor(player.HoldItem);
-					return;
-				}
-
-				Item goldToDeposit = player.HoldItem;
-				SetPlrHandGoldCurs(goldToDeposit);
-				goldToDeposit.position = firstSlot + Displacement { 0, itemSize.height - 1 };
-				Stash.stashList.emplace_back(goldToDeposit);
-				const auto newIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
-				AddItemToStashGrid(0, firstSlot, newIndex, itemSize);
 				player.HoldItem.clear();
 				Stash.dirty = true;
 
-				// Step 2: Persist Stash with full gold pile; rollback on failure.
+				// Step 2: Persist Stash with the merged gold; rollback and re-flush Hero on failure.
 				if (!sfile_write_stash_sync(true)) {
-					RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, wasHeldFromStash,
+					RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, false,
 					    "Stash gold deposit failed: could not save stash. Gold restored.");
 					return;
 				}
@@ -332,59 +421,79 @@ void CheckStashPaste(Point cursorPosition)
 				return;
 			}
 
-			// Swapping held gold (Item A) with a non-gold stash item (Item B)
-			if (player.HoldItem._ivalue > kMaxClosedRealmGoldPile || player.HoldItem._ivalue > totalRoom)
+			if (Stash.stashList.size() >= kMaxClosedRealmStashItems)
 				return;
-			SetPlrHandGoldCurs(player.HoldItem);
-		} else {
-			if (stashIndex == StashStruct::EmptyCell && Stash.stashList.size() >= kMaxClosedRealmStashItems)
+			if (player.HoldItem._ivalue <= 0
+			    || player.HoldItem._ivalue > kMaxClosedRealmGoldPile
+			    || player.HoldItem._ivalue > totalRoom) {
+				EventPlrMsg("Cannot deposit more than 5,000 gold per slot or exceed stash limit.", UiFlags::ColorRed);
+				PlaySFX(IS_TITLEMOV);
 				return;
+			}
+
+			// Step 1: Persist Hero without the held gold first.
+			if (!pfile_write_hero_sync(false)) {
+				EventPlrMsg("Stash gold deposit failed: could not save hero.", UiFlags::ColorRed);
+				PlaySFX(IS_TITLEMOV);
+				return;
+			}
+
+			Item goldToDeposit = player.HoldItem;
+			SetPlrHandGoldCurs(goldToDeposit);
+			goldToDeposit.position = firstSlot + Displacement { 0, itemSize.height - 1 };
+			Stash.stashList.emplace_back(goldToDeposit);
+			const auto newIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
+			AddItemToStashGrid(0, firstSlot, newIndex, itemSize);
+			player.HoldItem.clear();
+			Stash.dirty = true;
+
+			// Step 2: Persist Stash with full gold pile; rollback on failure.
+			if (!sfile_write_stash_sync(true)) {
+				RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, false,
+				    "Stash gold deposit failed: could not save stash. Gold restored.");
+				return;
+			}
+
+			PlaySFX(IS_GOLD);
+			SetHoldItemFromStash(false);
+			NewCursor(CURSOR_HAND);
+			return;
 		}
 
-		// Step 1 (Hero-originated Deposit or Swap only): Save Hero FIRST (neither Item A nor Item B in Hero pack).
-		// If HoldItem originated from Stash, it is already absent from server Stash & Hero; commit Stash directly.
-		if (!wasHeldFromStash && !pfile_write_hero_sync(false)) {
-			EventPlrMsg(stashIndex == StashStruct::EmptyCell
-			        ? "Stash deposit failed: could not save hero."
-			        : "Stash swap failed: could not save hero.",
-			    UiFlags::ColorRed);
+		// Non-gold Hero item -> Stash: reject occupied target slot (no cross-container swap).
+		if (stashIndex != StashStruct::EmptyCell) {
+			EventPlrMsg("Place item into an empty stash slot.", UiFlags::ColorRed);
 			PlaySFX(IS_TITLEMOV);
 			return;
 		}
 
-		const bool isSwap = (stashIndex != StashStruct::EmptyCell);
-		const _sfx_id sfxId = ItemInvSnds[ItemCAnimTbl[player.HoldItem._iCurs]];
-		player.HoldItem.position = firstSlot + Displacement { 0, itemSize.height - 1 };
+		if (Stash.stashList.size() >= kMaxClosedRealmStashItems)
+			return;
 
-		if (!isSwap) {
-			Stash.stashList.emplace_back(player.HoldItem.pop());
-			stashIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
-		} else {
-			std::swap(Stash.stashList[stashIndex], player.HoldItem);
-			for (auto &row : Stash.GetCurrentGrid()) {
-				for (auto &itemId : row) {
-					if (itemId - 1 == stashIndex)
-						itemId = 0;
-				}
-			}
+		// Step 1: Persist Hero without the item first.
+		if (!pfile_write_hero_sync(false)) {
+			EventPlrMsg("Stash deposit failed: could not save hero.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return;
 		}
 
+		const _sfx_id sfxId = ItemInvSnds[ItemCAnimTbl[player.HoldItem._iCurs]];
+		player.HoldItem.position = firstSlot + Displacement { 0, itemSize.height - 1 };
+		Stash.stashList.emplace_back(player.HoldItem.pop());
+		stashIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
 		AddItemToStashGrid(Stash.GetPage(), firstSlot, stashIndex, itemSize);
 		Stash.dirty = true;
 
-		// Step 2: Save Stash (with Item A, without Item B). Rollback both Stash & Hero on failure.
+		// Step 2: Persist Stash with the deposited item; rollback Stash & Hero on failure.
 		if (!sfile_write_stash_sync(true)) {
-			RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, wasHeldFromStash,
-			    isSwap
-			        ? "Stash swap failed: could not save stash. Items restored."
-			        : "Stash deposit failed: could not save stash. Item restored.");
+			RollbackClosedRealmStashDeposit(player, stashBefore, heroBefore, false,
+			    "Stash deposit failed: could not save stash. Item restored.");
 			return;
 		}
 
 		PlaySFX(sfxId);
-		// On swap, Item B is now on cursor and Step 3 (Hero Save with B) commits when placed into Hero.
-		SetHoldItemFromStash(isSwap && !player.HoldItem.isEmpty());
-		NewCursor(player.HoldItem);
+		SetHoldItemFromStash(false);
+		NewCursor(CURSOR_HAND);
 		return;
 	}
 
@@ -509,20 +618,19 @@ void CheckStashCut(Point cursorPosition, bool automaticMove)
 			return;
 		}
 
-		// Left-click pickup to cursor: Step 1 commits Stash removal first; Step 2 commits Hero when placed.
-		Stash.RemoveStashItem(iv);
-		Stash.dirty = true;
-		if (!sfile_write_stash_sync(true)) {
-			Stash = stashBefore;
-			EventPlrMsg("Stash withdrawal failed: could not save stash.", UiFlags::ColorRed);
-			PlaySFX(IS_TITLEMOV);
-			return;
+		// Left-click pickup to cursor (BUG-CR-21 Zero-Cursor-Limbo):
+		// Snapshot the last server-committed Stash and remove locally only; DO NOT send
+		// OP_STASH_SAVE_REQ yet. Server Stash DB retains the item until committed at placement.
+		if (!gCommittedStashSnapshot) {
+			gCommittedStashSnapshot = Stash;
 		}
+		Stash.RemoveStashItem(iv);
+		Stash.dirty = false;
 
 		player.HoldItem = itemToCut;
 		player.HoldItem._iStatFlag = player.CanUseItem(player.HoldItem);
 		CalcPlrInv(player, true);
-		SetHoldItemFromStash(true);
+		gHoldItemFromStash = true;
 		PlaySFX(IS_IGRAB);
 		NewCursor(player.HoldItem);
 		return;
@@ -594,6 +702,113 @@ bool IsHoldItemFromStash()
 void SetHoldItemFromStash(bool fromStash)
 {
 	gHoldItemFromStash = fromStash;
+	if (!fromStash) {
+		gCommittedStashSnapshot.reset();
+	}
+}
+
+bool HasCommittedStashSnapshot()
+{
+	return gCommittedStashSnapshot.has_value();
+}
+
+void RestoreCommittedStashSnapshot(Player &player)
+{
+	if (gCommittedStashSnapshot) {
+		Stash = *gCommittedStashSnapshot;
+		gCommittedStashSnapshot.reset();
+	}
+	Stash.dirty = false;
+	player.HoldItem.clear();
+	gHoldItemFromStash = false;
+	CalcPlrInv(player, true);
+	if (&player == MyPlayer) {
+		NewCursor(CURSOR_HAND);
+		RedrawComponent(PanelDrawComponent::Belt);
+	}
+}
+
+bool CommitStashSnapshotRemovalForDestination(StashStruct &outCommittedBackup)
+{
+	outCommittedBackup = gCommittedStashSnapshot ? *gCommittedStashSnapshot : Stash;
+	Stash.dirty = true;
+	if (!sfile_write_stash_sync(true)) {
+		return false;
+	}
+	gCommittedStashSnapshot.reset();
+	return true;
+}
+
+void RollbackStashAfterDestinationFailure(Player &player, const StashStruct &committedBackup)
+{
+	Stash = committedBackup;
+	Stash.dirty = true;
+	sfile_write_stash_sync(true);
+	Stash.dirty = false;
+	gCommittedStashSnapshot.reset();
+	player.HoldItem.clear();
+	gHoldItemFromStash = false;
+	CalcPlrInv(player, true);
+	if (&player == MyPlayer) {
+		NewCursor(CURSOR_HAND);
+		RedrawComponent(PanelDrawComponent::Belt);
+	}
+}
+
+bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile)
+{
+	if (!gbIsClosedRealm || !IsHoldItemFromStash() || player.HoldItem.isEmpty())
+		return false;
+
+	RealmClient &realm = GetRealmClient();
+	std::string floorErr;
+	if (currlevel != 0 || leveltype != DTYPE_TOWN || !realm.EnsureServerFloorSynced(0, &floorErr)) {
+		EventPlrMsg("Stash items can only be dropped in Town.", UiFlags::ColorRed);
+		PlaySFX(IS_TITLEMOV);
+		return false;
+	}
+
+	ScopedStashTransferGuard transferGuard;
+	const Item itemToDrop = player.HoldItem;
+	StashStruct committedBackup {};
+
+	// Step 1: Commit Stash removal first (item leaves Server Stash).
+	if (!CommitStashSnapshotRemovalForDestination(committedBackup)) {
+		RestoreCommittedStashSnapshot(player);
+		EventPlrMsg("Drop failed: could not save stash. Item restored to stash.", UiFlags::ColorRed);
+		PlaySFX(IS_TITLEMOV);
+		return false;
+	}
+
+	// Step 2: Register the authoritative ground drop on the server.
+	if (!realm.NotifyItemDrop(itemToDrop, itemTile)) {
+		RollbackStashAfterDestinationFailure(player, committedBackup);
+		EventPlrMsg("Drop failed: realm rejected ground drop. Item restored to stash.", UiFlags::ColorRed);
+		PlaySFX(IS_TITLEMOV);
+		return false;
+	}
+
+	// Both Step 1 and Step 2 succeeded; record provenance so OnPutItem skips duplicate OP_ITEM_DROP_REQ.
+	gPreCommittedGroundDrop = std::make_tuple(itemToDrop._iSeed, itemToDrop.IDidx, itemToDrop._iCreateInfo);
+	NetSendCmdPItem(true, CMD_PUTITEM, itemTile, itemToDrop);
+	player.HoldItem.clear();
+	SetHoldItemFromStash(false);
+	if (&player == MyPlayer) {
+		NewCursor(CURSOR_HAND);
+	}
+	return true;
+}
+
+bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item)
+{
+	if (!gPreCommittedGroundDrop)
+		return false;
+	const auto &[seed, idx, createInfo] = *gPreCommittedGroundDrop;
+	if (item._iSeed == seed && item.IDidx == idx && item._iCreateInfo == createInfo) {
+		gPreCommittedGroundDrop.reset();
+		return true;
+	}
+	return false;
 }
 
 bool TryRestoreHoldItemToHero(Player &player)
@@ -630,31 +845,26 @@ bool TryRestoreHoldItemToHero(Player &player)
 
 void SettleClosedRealmHoldItemForExit(Player &player)
 {
-	if (!gbIsClosedRealm || player.HoldItem.isEmpty())
+	if (!gbIsClosedRealm || (player.HoldItem.isEmpty() && !gCommittedStashSnapshot))
 		return;
 
 	ScopedStashTransferGuard transferGuard;
-	const bool wasFromStash = IsHoldItemFromStash();
 
-	// If the Realm connection already dropped (unexpected disconnect), we cannot issue live
-	// OP_STASH_SAVE_REQ / OP_HERO_SAVE_REQ here. Move the held cursor item into Hero inventory/belt/body
-	// locally so the upcoming one-shot Lobby OP_HERO_SAVE_REQ preserves it cleanly; if Hero is full
-	// (e.g., Stash-originated cursor item while backpack is full), restore it back into local Stash
-	// and stage a one-shot Lobby Stash flush so the item is never lost on cursor teardown.
+	// BUG-CR-21 Zero-Cursor-Limbo: Stash-originated cursor items were never removed from
+	// the server Stash DB. Restore local Stash from gCommittedStashSnapshot with ZERO RPCs
+	// and never call TryRestoreHoldItemToHero or StagePostDisconnectStashSave (safe even
+	// with 100% full Hero inventory and a hard-killed VPS server).
+	if (IsHoldItemFromStash() || gCommittedStashSnapshot) {
+		RestoreCommittedStashSnapshot(player);
+		return;
+	}
+
+	// Hero-originated cursor item: restore back into Hero locally (if disconnected) or
+	// restore + save Hero (if connected).
 	RealmClient &realm = GetRealmClient();
 	if (!realm.IsConnected() || !realm.IsAuthenticated() || realm.HasInGameDisconnectPending()) {
-		if (TryRestoreHoldItemToHero(player)) {
-			SetHoldItemFromStash(false);
-			return;
-		}
-		const Item holdCopy = player.HoldItem;
-		if (AutoPlaceItemInStash(player, holdCopy, true)) {
-			player.HoldItem.clear();
-			SetHoldItemFromStash(false);
-			if (&player == MyPlayer)
-				NewCursor(CURSOR_HAND);
-			realm.StagePostDisconnectStashSave();
-		}
+		TryRestoreHoldItemToHero(player);
+		SetHoldItemFromStash(false);
 		return;
 	}
 
@@ -662,30 +872,6 @@ void SettleClosedRealmHoldItemForExit(Player &player)
 	const PlayerInventorySnapshot heroBefore = PlayerInventorySnapshot::Capture(player);
 	const Item holdCopy = player.HoldItem;
 
-	if (wasFromStash) {
-		// Item is absent from both server Stash and server Hero: restore to Stash first, else Hero.
-		if (AutoPlaceItemInStash(player, holdCopy, true)) {
-			if (sfile_write_stash_sync(true)) {
-				player.HoldItem.clear();
-				SetHoldItemFromStash(false);
-				if (&player == MyPlayer)
-					NewCursor(CURSOR_HAND);
-				return;
-			}
-			Stash = stashBefore;
-		}
-
-		if (TryRestoreHoldItemToHero(player)) {
-			if (pfile_write_hero_sync(false)) {
-				SetHoldItemFromStash(false);
-				return;
-			}
-			heroBefore.Restore(player);
-		}
-		return;
-	}
-
-	// Hero-originated cursor item: restore back into Hero first, else strict P1P3 Hero -> Stash deposit.
 	if (TryRestoreHoldItemToHero(player)) {
 		if (pfile_write_hero_sync(false)) {
 			SetHoldItemFromStash(false);
@@ -726,6 +912,8 @@ void InitStash()
 {
 	InitialWithdrawGoldValue = 0;
 	gHoldItemFromStash = false;
+	gCommittedStashSnapshot.reset();
+	gPreCommittedGroundDrop.reset();
 
 	if (!HeadlessMode) {
 		StashPanelArt = LoadClx("data\\stash.clx");
@@ -1116,8 +1304,10 @@ void StashStruct::RemoveStashItem(StashStruct::StashCell iv)
 void StashStruct::SetPage(unsigned newPage)
 {
 	if (gbIsClosedRealm) {
-		page = 0;
-		dirty = true;
+		if (page != 0) {
+			page = 0;
+			dirty = true;
+		}
 		return;
 	}
 	page = std::min(newPage, LastStashPage);

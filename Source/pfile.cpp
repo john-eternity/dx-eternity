@@ -680,6 +680,8 @@ bool sfile_write_stash_sync(bool forceWrite)
 		return true;
 
 	if (gbIsClosedRealm) {
+		if (!forceWrite && (IsHoldItemFromStash() || HasCommittedStashSnapshot()))
+			return true;
 		if (GetRealmClient().SaveStashToRealm()) {
 			Stash.dirty = false;
 			return true;
@@ -999,8 +1001,16 @@ void pfile_update(bool forceSave)
 	if (!gbIsMultiplayer)
 		return;
 
-	if (gbIsClosedRealm && !forceSave && IsClosedRealmStashTransferInProgress())
-		return;
+	if (gbIsClosedRealm) {
+		// BUG-CR-21 Zero-Cursor-Limbo: Never persist Hero or Stash while any item is floating
+		// on HoldItem or a deferred Stash snapshot is active, or during an in-flight transfer.
+		if ((MyPlayer != nullptr && !MyPlayer->HoldItem.isEmpty())
+		    || IsHoldItemFromStash()
+		    || HasCommittedStashSnapshot()
+		    || (!forceSave && IsClosedRealmStashTransferInProgress())) {
+			return;
+		}
+	}
 
 	Uint32 tick = SDL_GetTicks();
 	if (!forceSave && tick - prevTick <= 60000)

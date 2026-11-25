@@ -23,6 +23,7 @@
 #include "inv.h"
 #include "levels/trigs.h"
 #include "missiles.h"
+#include "net/realm_client.h"
 #include "options.h"
 #include "qol/itemlabels.h"
 #include "qol/realm_trade.h"
@@ -317,8 +318,12 @@ void NewCursor(int cursId)
 	}
 
 	if (cursId < CURSOR_HOURGLASS && MyPlayer != nullptr) {
-		MyPlayer->HoldItem.clear();
-		SetHoldItemFromStash(false);
+		if (gbIsClosedRealm && (IsHoldItemFromStash() || HasCommittedStashSnapshot())) {
+			RestoreCommittedStashSnapshot(*MyPlayer);
+		} else {
+			MyPlayer->HoldItem.clear();
+			SetHoldItemFromStash(false);
+		}
 	}
 	pcurs = cursId;
 

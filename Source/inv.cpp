@@ -429,8 +429,68 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 	};
 	const bool trackStashPaste = gbIsClosedRealm && &player == MyPlayer && IsHoldItemFromStash();
 	InvPasteSnapshot heroBefore {};
-	Item pastedFromStash {};
+	StashStruct committedStashBackup {};
+	std::optional<ScopedStashTransferGuard> stashTransferGuard;
 	if (trackStashPaste) {
+		// BUG-CR-21: Reject cross-container occupied-slot swaps and partial gold overflows
+		// before mutating Hero or issuing any RPC so no item ever enters cursor limbo.
+		bool targetOccupied = false;
+		switch (il) {
+		case ILOC_HELM:
+			targetOccupied = !player.InvBody[INVLOC_HEAD].isEmpty();
+			break;
+		case ILOC_RING:
+			targetOccupied = !player.InvBody[slot == SLOTXY_RING_LEFT ? INVLOC_RING_LEFT : INVLOC_RING_RIGHT].isEmpty();
+			break;
+		case ILOC_AMULET:
+			targetOccupied = !player.InvBody[INVLOC_AMULET].isEmpty();
+			break;
+		case ILOC_ARMOR:
+			targetOccupied = !player.InvBody[INVLOC_CHEST].isEmpty();
+			break;
+		case ILOC_ONEHAND: {
+			inv_body_loc selectedHand = slot == SLOTXY_HAND_LEFT ? INVLOC_HAND_LEFT : INVLOC_HAND_RIGHT;
+			inv_body_loc otherHand = slot == SLOTXY_HAND_LEFT ? INVLOC_HAND_RIGHT : INVLOC_HAND_LEFT;
+			bool pasteIntoSelectedHand = (player.InvBody[otherHand].isEmpty() || player.InvBody[otherHand]._iClass != player.HoldItem._iClass)
+			    || (player._pClass == HeroClass::Bard && player.InvBody[otherHand]._iClass == ICLASS_WEAPON && player.HoldItem._iClass == ICLASS_WEAPON);
+			bool dequipTwoHandedWeapon = (!player.InvBody[otherHand].isEmpty() && player.GetItemLocation(player.InvBody[otherHand]) == ILOC_TWOHAND);
+			inv_body_loc pasteHand = pasteIntoSelectedHand ? selectedHand : otherHand;
+			targetOccupied = dequipTwoHandedWeapon || !player.InvBody[pasteHand].isEmpty();
+			break;
+		}
+		case ILOC_TWOHAND:
+			targetOccupied = !player.InvBody[INVLOC_HAND_LEFT].isEmpty() || !player.InvBody[INVLOC_HAND_RIGHT].isEmpty();
+			break;
+		case ILOC_UNEQUIPABLE:
+			if (it != 0) {
+				targetOccupied = true;
+			} else if (player.HoldItem._itype == ItemType::Gold) {
+				int ii = slot - SLOTXY_INV_FIRST;
+				if (player.InvGrid[ii] > 0) {
+					int invIndex = player.InvGrid[ii] - 1;
+					int gt = player.InvList[invIndex]._ivalue;
+					if (player.HoldItem._ivalue + gt > MaxGold) {
+						targetOccupied = true;
+					}
+				}
+			}
+			break;
+		case ILOC_BELT: {
+			int ii = slot - SLOTXY_BELT_FIRST;
+			targetOccupied = !player.SpdList[ii].isEmpty();
+			break;
+		}
+		case ILOC_NONE:
+		case ILOC_INVALID:
+			return;
+		}
+
+		if (targetOccupied) {
+			EventPlrMsg("Place stash item into an empty slot.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return;
+		}
+
 		std::copy_n(player.InvBody, NUM_INVLOC, heroBefore.invBody.begin());
 		std::copy_n(player.InvList, InventoryGridCells, heroBefore.invList.begin());
 		std::copy_n(player.SpdList, MaxBeltItems, heroBefore.spdList.begin());
@@ -438,7 +498,15 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 		heroBefore.holdItem = player.HoldItem;
 		heroBefore.numInv = player._pNumInv;
 		heroBefore.gold = player._pGold;
-		pastedFromStash = player.HoldItem;
+
+		stashTransferGuard.emplace();
+		// Step 1: Commit Stash removal FIRST; on failure restore committed snapshot locally.
+		if (!CommitStashSnapshotRemovalForDestination(committedStashBackup)) {
+			RestoreCommittedStashSnapshot(player);
+			EventPlrMsg("Stash withdrawal failed: could not save stash. Item restored to stash.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return;
+		}
 	}
 
 	if (&player == MyPlayer)
@@ -595,9 +663,9 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 	}
 	CalcPlrInv(player, true);
 	if (trackStashPaste) {
-		ScopedStashTransferGuard transferGuard;
 		player._pGold = CalculateGold(player);
-		// Step 2 / Step 3 of cursor withdrawal or swap: persist Hero with the Stash item now in Hero pack.
+		// Step 2: Persist Hero with the Stash item now in Hero pack.
+		// On failure, restore Hero snapshot and re-flush the pre-withdrawal Stash snapshot.
 		if (!pfile_write_hero_sync(false)) {
 			std::copy_n(heroBefore.invBody.begin(), NUM_INVLOC, player.InvBody);
 			std::copy_n(heroBefore.invList.begin(), InventoryGridCells, player.InvList);
@@ -609,27 +677,13 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 			CalcPlrInv(player, true);
 			RedrawComponent(PanelDrawComponent::Belt);
 
-			const StashStruct stashBefore = Stash;
-			if (AutoPlaceItemInStash(player, pastedFromStash, true) && sfile_write_stash_sync(true)) {
-				player.HoldItem.clear();
-				SetHoldItemFromStash(false);
-				NewCursor(CURSOR_HAND);
-				EventPlrMsg("Stash withdrawal failed: could not save hero. Item restored to stash.", UiFlags::ColorRed);
-			} else {
-				Stash = stashBefore;
-				SetHoldItemFromStash(true);
-				NewCursor(player.HoldItem);
-				EventPlrMsg("Stash withdrawal failed: could not save hero.", UiFlags::ColorRed);
-			}
+			RollbackStashAfterDestinationFailure(player, committedStashBackup);
+			EventPlrMsg("Stash withdrawal failed: could not save hero. Item restored to stash.", UiFlags::ColorRed);
 			PlaySFX(IS_TITLEMOV);
 			return;
 		}
 
-		const bool keptPartialStashGold = !player.HoldItem.isEmpty()
-		    && pastedFromStash._itype == ItemType::Gold
-		    && player.HoldItem._itype == ItemType::Gold
-		    && player.HoldItem._ivalue < pastedFromStash._ivalue;
-		SetHoldItemFromStash(keptPartialStashGold);
+		SetHoldItemFromStash(false);
 	}
 	if (&player == MyPlayer) {
 		NewCursor(player.HoldItem);
@@ -2300,6 +2354,18 @@ void CloseStash()
 
 	Player &myPlayer = *MyPlayer;
 	if (gbIsClosedRealm) {
+		// BUG-CR-21 Zero-Cursor-Limbo: If holding a Stash-originated cursor item, restore the
+		// server-committed Stash snapshot locally with ZERO RPCs (works even with 100% full Hero).
+		if (IsHoldItemFromStash() || HasCommittedStashSnapshot()) {
+			const Item holdBefore = myPlayer.HoldItem;
+			RestoreCommittedStashSnapshot(myPlayer);
+			if (!holdBefore.isEmpty()) {
+				PlaySFX(holdBefore._itype == ItemType::Gold ? IS_GOLD : ItemInvSnds[ItemCAnimTbl[holdBefore._iCurs]]);
+			}
+			IsStashOpen = false;
+			return;
+		}
+
 		if (!myPlayer.HoldItem.isEmpty()) {
 			ScopedStashTransferGuard transferGuard;
 			const StashStruct stashBefore = Stash;
@@ -2328,7 +2394,6 @@ void CloseStash()
 				RedrawComponent(PanelDrawComponent::Belt);
 			};
 
-			const bool wasHeldFromStash = IsHoldItemFromStash();
 			bool settled = false;
 			if (TryRestoreHoldItemToHero(myPlayer)) {
 				if (pfile_write_hero_sync(false)) {
@@ -2341,9 +2406,7 @@ void CloseStash()
 			}
 
 			if (!settled && AutoPlaceItemInStash(myPlayer, holdBefore, false)) {
-				// If HoldItem originated from Stash, restore directly to Stash without a Hero Step 1 save.
-				const bool step1Ok = wasHeldFromStash || pfile_write_hero_sync(false);
-				if (step1Ok) {
+				if (pfile_write_hero_sync(false)) {
 					if (AutoPlaceItemInStash(myPlayer, holdBefore, true) && sfile_write_stash_sync(true)) {
 						myPlayer.HoldItem.clear();
 						SetHoldItemFromStash(false);
@@ -2353,13 +2416,11 @@ void CloseStash()
 					} else {
 						Stash = stashBefore;
 						restoreHero();
-						SetHoldItemFromStash(wasHeldFromStash && !myPlayer.HoldItem.isEmpty());
 					}
 				}
 			}
 
 			if (!settled) {
-				SetHoldItemFromStash(wasHeldFromStash && !myPlayer.HoldItem.isEmpty());
 				EventPlrMsg("Could not store held item while closing stash.", UiFlags::ColorRed);
 				PlaySFX(IS_TITLEMOV);
 			}

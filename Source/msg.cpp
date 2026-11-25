@@ -1330,10 +1330,16 @@ size_t OnPutItem(const TCmd *pCmd, size_t pnum)
 				DeltaPutItem(message, Items[ii].position, player);
 				if (isSelf) {
 					if (gbIsClosedRealm) {
-						GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position);
-						SetHoldItemFromStash(false);
+						if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii])) {
+							SetHoldItemFromStash(false);
+						} else {
+							GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position);
+							SetHoldItemFromStash(false);
+							pfile_update(true);
+						}
+					} else {
+						pfile_update(true);
 					}
-					pfile_update(true);
 				}
 			}
 			return sizeof(message);
@@ -1367,10 +1373,16 @@ size_t OnSyncPutItem(const TCmd *pCmd, size_t pnum)
 				DeltaPutItem(message, Items[ii].position, player);
 				if (&player == MyPlayer) {
 					if (gbIsClosedRealm) {
-						GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position);
-						SetHoldItemFromStash(false);
+						if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii])) {
+							SetHoldItemFromStash(false);
+						} else {
+							GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position);
+							SetHoldItemFromStash(false);
+							pfile_update(true);
+						}
+					} else {
+						pfile_update(true);
 					}
-					pfile_update(true);
 				}
 			}
 			return sizeof(message);
