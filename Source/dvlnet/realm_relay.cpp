@@ -176,7 +176,11 @@ int realm_relay::join(std::string /*addrstr*/)
 	bool sentEarlyProbe = false;
 	const uint32_t waitStart = SDL_GetTicks();
 	while (!hasPeers && (SDL_GetTicks() - waitStart) < 800U) {
+		if (client.HasInGameDisconnectPending())
+			break;
 		client.PollAsyncPackets();
+		if (client.HasInGameDisconnectPending())
+			break;
 		if (client.GetLatestPeersState(peers) && peers.gameId == activeGameId) {
 			hasPeers = true;
 			break;
@@ -270,7 +274,7 @@ void realm_relay::send(packet &pkt)
 		return;
 
 	RealmClient &client = GetRealmClient();
-	if (client.GetActiveGameId() == 0)
+	if (client.GetActiveGameId() == 0 || client.HasInGameDisconnectPending())
 		return;
 	if (!client.IsConnected() || !client.IsAuthenticated()) {
 		client.MarkInGameDisconnected("Lost connection to the Realm relay server.", true);
@@ -328,7 +332,7 @@ void realm_relay::poll()
 		return;
 
 	RealmClient &client = GetRealmClient();
-	if (client.GetActiveGameId() == 0)
+	if (client.GetActiveGameId() == 0 || client.HasInGameDisconnectPending())
 		return;
 	if (!client.IsConnected() || !client.IsAuthenticated()) {
 		client.MarkInGameDisconnected("Lost connection to the Realm relay server.", true);
@@ -413,7 +417,7 @@ void realm_relay::poll()
 
 bool realm_relay::SNetLeaveGame(int type)
 {
-	if (plr_self < MAX_PLRS) {
+	if (plr_self < MAX_PLRS && !GetRealmClient().HasInGameDisconnectPending()) {
 		base::SNetLeaveGame(type);
 	}
 	knownActiveSlotMask_ = 0;

@@ -21,6 +21,7 @@
 #include <windows.h>
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -122,9 +123,14 @@ SocketPollStatus PollSocketReadable(uintptr_t sock, int *outErrCode = nullptr)
 	if (sel == 0)
 		return SocketPollStatus::NoData;
 	if (FD_ISSET(rawSock, &efds)) {
-		if (outErrCode != nullptr)
-			*outErrCode = ::WSAGetLastError();
-		return SocketPollStatus::Error;
+		int soErr = 0;
+		int optLen = sizeof(soErr);
+		::getsockopt(rawSock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&soErr), &optLen);
+		if (soErr != 0 || !FD_ISSET(rawSock, &rfds)) {
+			if (outErrCode != nullptr)
+				*outErrCode = soErr != 0 ? soErr : ::WSAGetLastError();
+			return SocketPollStatus::Error;
+		}
 	}
 	return FD_ISSET(rawSock, &rfds) ? SocketPollStatus::Readable : SocketPollStatus::NoData;
 #else
@@ -143,9 +149,14 @@ SocketPollStatus PollSocketReadable(uintptr_t sock, int *outErrCode = nullptr)
 	if (sel == 0)
 		return SocketPollStatus::NoData;
 	if (FD_ISSET(rawSock, &efds)) {
-		if (outErrCode != nullptr)
-			*outErrCode = errno;
-		return SocketPollStatus::Error;
+		int soErr = 0;
+		socklen_t optLen = sizeof(soErr);
+		::getsockopt(rawSock, SOL_SOCKET, SO_ERROR, &soErr, &optLen);
+		if (soErr != 0 || !FD_ISSET(rawSock, &rfds)) {
+			if (outErrCode != nullptr)
+				*outErrCode = soErr != 0 ? soErr : errno;
+			return SocketPollStatus::Error;
+		}
 	}
 	return FD_ISSET(rawSock, &rfds) ? SocketPollStatus::Readable : SocketPollStatus::NoData;
 #endif
@@ -231,8 +242,10 @@ void ComputePacketMac(
 	crypto_generichash_final(&st, outMac, realm::PacketMacSize);
 }
 
-bool SendAllBytes(uintptr_t sock, const uint8_t *buf, std::size_t len)
+bool SendAllBytes(uintptr_t sock, const uint8_t *buf, std::size_t len, int *outErrCode = nullptr)
 {
+	if (outErrCode != nullptr)
+		*outErrCode = 0;
 	std::size_t sentTotal = 0;
 	while (sentTotal < len) {
 #ifdef _WIN32
@@ -241,6 +254,8 @@ bool SendAllBytes(uintptr_t sock, const uint8_t *buf, std::size_t len)
 			const int wsaErr = ::WSAGetLastError();
 			if (wsaErr == WSAEINTR)
 				continue;
+			if (outErrCode != nullptr)
+				*outErrCode = wsaErr;
 			return false;
 		}
 		if (n == 0)
@@ -250,6 +265,8 @@ bool SendAllBytes(uintptr_t sock, const uint8_t *buf, std::size_t len)
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
+			if (outErrCode != nullptr)
+				*outErrCode = errno;
 			return false;
 		}
 		if (n == 0)
@@ -259,6 +276,51 @@ bool SendAllBytes(uintptr_t sock, const uint8_t *buf, std::size_t len)
 	}
 	return true;
 }
+
+class ScopedNonBlockingSocket {
+public:
+	explicit ScopedNonBlockingSocket(uintptr_t sock, bool enable) noexcept
+	    : sock_(sock)
+	    , enabled_(enable && sock != ~uintptr_t(0))
+	{
+		if (!enabled_)
+			return;
+#ifdef _WIN32
+		u_long mode = 1;
+		if (::ioctlsocket(static_cast<SOCKET>(sock_), FIONBIO, &mode) != 0)
+			enabled_ = false;
+#else
+		oldFlags_ = ::fcntl(static_cast<int>(sock_), F_GETFL, 0);
+		if (oldFlags_ < 0 || ::fcntl(static_cast<int>(sock_), F_SETFL, oldFlags_ | O_NONBLOCK) < 0)
+			enabled_ = false;
+#endif
+	}
+
+	~ScopedNonBlockingSocket()
+	{
+		Restore();
+	}
+
+	void Restore() noexcept
+	{
+		if (!enabled_)
+			return;
+#ifdef _WIN32
+		u_long mode = 0;
+		::ioctlsocket(static_cast<SOCKET>(sock_), FIONBIO, &mode);
+#else
+		::fcntl(static_cast<int>(sock_), F_SETFL, oldFlags_);
+#endif
+		enabled_ = false;
+	}
+
+private:
+	uintptr_t sock_;
+	bool enabled_;
+#ifndef _WIN32
+	int oldFlags_ = 0;
+#endif
+};
 
 enum class RecvBytesStatus {
 	Ok,
@@ -273,15 +335,20 @@ RecvBytesStatus RecvAllBytes(
     uint8_t *buf,
     std::size_t len,
     int *outErrCode = nullptr,
-    std::size_t *outBytesRead = nullptr)
+    std::size_t *outBytesRead = nullptr,
+    bool nonBlockingFirstByte = false)
 {
 	if (outErrCode != nullptr)
 		*outErrCode = 0;
 	std::size_t recvdTotal = 0;
 	while (recvdTotal < len) {
+		const bool useNonBlocking = nonBlockingFirstByte && recvdTotal == 0;
+		ScopedNonBlockingSocket nbGuard(sock, useNonBlocking);
 #ifdef _WIN32
 		SOCKET rawSock = static_cast<SOCKET>(sock);
 		int n = ::recv(rawSock, reinterpret_cast<char *>(buf + recvdTotal), static_cast<int>(len - recvdTotal), 0);
+		const int wsaErr = (n < 0) ? ::WSAGetLastError() : 0;
+		nbGuard.Restore();
 		if (n > 0) {
 			recvdTotal += static_cast<std::size_t>(n);
 			continue;
@@ -291,11 +358,12 @@ RecvBytesStatus RecvAllBytes(
 				*outBytesRead = recvdTotal;
 			return RecvBytesStatus::PeerClosed;
 		}
-		const int wsaErr = ::WSAGetLastError();
 		if (wsaErr == WSAEINTR)
 			continue;
 		if (wsaErr == WSAEWOULDBLOCK) {
 			if (recvdTotal == 0) {
+				if (outErrCode != nullptr)
+					*outErrCode = wsaErr;
 				if (outBytesRead != nullptr)
 					*outBytesRead = 0;
 				return RecvBytesStatus::WouldBlock;
@@ -322,6 +390,8 @@ RecvBytesStatus RecvAllBytes(
 #else
 		int rawSock = static_cast<int>(sock);
 		ssize_t n = ::recv(rawSock, buf + recvdTotal, len - recvdTotal, 0);
+		const int err = (n < 0) ? errno : 0;
+		nbGuard.Restore();
 		if (n > 0) {
 			recvdTotal += static_cast<std::size_t>(n);
 			continue;
@@ -331,11 +401,12 @@ RecvBytesStatus RecvAllBytes(
 				*outBytesRead = recvdTotal;
 			return RecvBytesStatus::PeerClosed;
 		}
-		const int err = errno;
 		if (err == EINTR)
 			continue;
 		if (err == EAGAIN || err == EWOULDBLOCK) {
 			if (recvdTotal == 0) {
+				if (outErrCode != nullptr)
+					*outErrCode = err;
 				if (outBytesRead != nullptr)
 					*outBytesRead = 0;
 				return RecvBytesStatus::WouldBlock;
@@ -1025,8 +1096,8 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 		return true;
 
 	// Server P2.1: GAME_SESSION_REBIND was permanently removed. OP_AUTH_RESUME_REQ is Lobby-only
-	// (activeGameId == 0) and must never attempt to rebind an active game session.
-	if (activeGameId_ != 0) {
+	// (activeGameId == 0 && !inGameDisconnectPending_) and must never silently resume in-game.
+	if (activeGameId_ != 0 || inGameDisconnectPending_) {
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
@@ -1120,20 +1191,27 @@ bool RealmClient::ReceivePacket(
 
 	int sockErr = 0;
 	std::size_t bytesRead = 0;
-	const RecvBytesStatus hdrSt = RecvAllBytes(sock_, reinterpret_cast<uint8_t *>(&outHdr), sizeof(outHdr), &sockErr, &bytesRead);
-	if (hdrSt == RecvBytesStatus::WouldBlock) {
-		// Non-blocking EWOULDBLOCK before any frame bytes arrived — NOT an EOF or socket drop.
+	const bool pollMode = (outWouldBlock != nullptr);
+	const RecvBytesStatus hdrSt = RecvAllBytes(
+	    sock_,
+	    reinterpret_cast<uint8_t *>(&outHdr),
+	    sizeof(outHdr),
+	    &sockErr,
+	    &bytesRead,
+	    /*nonBlockingFirstByte=*/pollMode);
+	if (hdrSt == RecvBytesStatus::WouldBlock || (pollMode && hdrSt == RecvBytesStatus::Timeout && bytesRead == 0)) {
+		// Transient non-blocking EWOULDBLOCK / 0-byte poll timeout before any header byte was read — NOT TCP EOF.
 		if (outWouldBlock != nullptr)
 			*outWouldBlock = true;
 		return false;
 	}
 	if (hdrSt != RecvBytesStatus::Ok) {
 		if (hdrSt == RecvBytesStatus::PeerClosed) {
-			outError = fmt::format("Connection closed by Realm server (EOF, hdrBytes={}).", bytesRead);
+			outError = fmt::format("Connection closed by Realm server (TCP EOF, hdrBytes={}).", bytesRead);
 		} else if (hdrSt == RecvBytesStatus::Timeout) {
-			outError = fmt::format("Realm server read timed out (hdrBytes={}, err={}).", bytesRead, sockErr);
+			outError = fmt::format("Realm server read timed out (hdrBytes={}, wsaErr={}).", bytesRead, sockErr);
 		} else {
-			outError = fmt::format("Realm socket receive error (hdrBytes={}, err={}).", bytesRead, sockErr);
+			outError = fmt::format("Realm socket receive error (hdrBytes={}, wsaErr={}).", bytesRead, sockErr);
 		}
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
@@ -1445,12 +1523,15 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 	std::memset(hdr.mac, 0, sizeof(hdr.mac));
 	ComputePacketMac(hdr, wirePayload.data(), wirePayload.size(), trafficKey_, hdr.mac);
 
-	if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr))
-	    || !SendAllBytes(sock_, wirePayload.data(), wirePayload.size())) {
+	int sendErr = 0;
+	if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr), &sendErr)
+	    || !SendAllBytes(sock_, wirePayload.data(), wirePayload.size(), &sendErr)) {
+		const std::string errMsg = fmt::format("Lost connection to the Realm relay server (send wsaErr={}).", sendErr);
+		RealmTraceLog("[RELAY_SEND] %s; closing socket", errMsg.c_str());
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
-		MarkInGameDisconnected("Lost connection to the Realm relay server.", hasResumeToken_);
+		MarkInGameDisconnected(errMsg, hasResumeToken_);
 		return false;
 	}
 
@@ -2417,9 +2498,10 @@ bool RealmClient::SendAndReceive(
 	const auto *payloadBytes = static_cast<const uint8_t *>(reqPayload);
 	ComputePacketMac(hdr, payloadBytes, reqLen, trafficKey_, hdr.mac);
 
-	if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr))
-	    || (reqLen > 0 && !SendAllBytes(sock_, payloadBytes, reqLen))) {
-		outError = "Connection lost while sending packet to Realm server.";
+	int sendErr = 0;
+	if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr), &sendErr)
+	    || (reqLen > 0 && !SendAllBytes(sock_, payloadBytes, reqLen, &sendErr))) {
+		outError = fmt::format("Connection lost while sending packet to Realm server (wsaErr={}).", sendErr);
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
@@ -2616,6 +2698,10 @@ void RealmClient::MarkInGameDisconnected(const std::string &reason, bool allowOn
 	CloseRawSocketHandle(sock_);
 	connected_ = false;
 	authenticated_ = false;
+	relayIncomingQueue_.clear();
+	relayPeersQueue_.clear();
+	latestPeersState_ = {};
+	hasLatestPeersState_ = false;
 	if (!inGameDisconnectPending_) {
 		inGameDisconnectPending_ = true;
 		allowOneShotExitSave_ = allowOneShotExitSave && hasResumeToken_;
@@ -2920,7 +3006,7 @@ bool RealmClient::PollInGamePrivateInboxNow()
 
 void RealmClient::TickInGamePrivateInbox()
 {
-	if (!gbIsClosedRealm || !connected_ || !authenticated_)
+	if (!gbIsClosedRealm || !connected_ || !authenticated_ || inGameDisconnectPending_)
 		return;
 
 	const auto now = std::chrono::steady_clock::now();
@@ -3849,27 +3935,22 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 	if (!sendmsg)
 		return false;
 
-	// Lockstep co-op gate: only the authoritative killer sends OP_MONSTER_DROP_REQ.
-	// If killer is non-player/ambiguous, elect a single deterministic host on currlevel
-	// (game host if on currlevel, otherwise lowest active player slot on currlevel).
-	if (MyPlayer == nullptr)
+	// Lockstep co-op gate: only ONE client on currlevel sends OP_MONSTER_DROP_REQ per monster death.
+	// - Primary authority: the authoritative killer (when active and on currlevel) matching MyPlayer.
+	// - Deterministic fallback (trap/barrel/non-player/off-floor/offline killer): lowest active player
+	//   slot currently on currlevel (pure lockstep Players[] scan — never depends on async peer state).
+	if (MyPlayer == nullptr || !MyPlayer->plractive || MyPlayer->plrlevel != currlevel)
 		return false;
-	if (killer != nullptr) {
+	const bool hasValidKillerOnFloor = (killer != nullptr && killer->plractive && killer->plrlevel == currlevel);
+	if (hasValidKillerOnFloor) {
 		if (killer != MyPlayer)
 			return false;
 	} else {
 		bool elected = false;
-		if (hasLatestPeersState_
-		    && latestPeersState_.hostSlot < Players.size()
-		    && Players[latestPeersState_.hostSlot].plractive
-		    && Players[latestPeersState_.hostSlot].plrlevel == currlevel) {
-			elected = (MyPlayerId == latestPeersState_.hostSlot);
-		} else {
-			for (size_t i = 0; i < Players.size(); ++i) {
-				if (Players[i].plractive && Players[i].plrlevel == currlevel) {
-					elected = (i == MyPlayerId);
-					break;
-				}
+		for (size_t i = 0; i < Players.size(); ++i) {
+			if (Players[i].plractive && Players[i].plrlevel == currlevel) {
+				elected = (i == MyPlayerId);
+				break;
 			}
 		}
 		if (!elected)

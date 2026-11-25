@@ -303,7 +303,11 @@ void ApplyTradeUpdate(const realm::TradeUpdateNotifyPayload &notify, bool localM
 
 	const bool hashChanged = (gTrade.offerHash != 0 && notify.offerHash != gTrade.offerHash);
 	gTrade.offerHash = notify.offerHash;
-	gTrade.selfConfirmed = (notify.selfConfirmed != 0);
+	// Never let a stale in-flight OP_TRADE_UPDATE_NOTIFY (same offerHash, selfConfirmed=0)
+	// unlock a submitted local confirmation and re-enable OP_TRADE_SET_OFFER_REQ chatter.
+	if (!gTrade.selfConfirmed || hashChanged) {
+		gTrade.selfConfirmed = (notify.selfConfirmed != 0);
+	}
 	gTrade.partnerConfirmed = (notify.partnerConfirmed != 0);
 	gTrade.partnerGold = notify.partnerGold;
 	gTrade.offeredGold = notify.selfGold;
@@ -933,7 +937,7 @@ void TickRealmTrade()
 	}
 
 	RealmClient &client = GetRealmClient();
-	if (!client.IsConnected()) {
+	if (!client.IsConnected() || client.HasInGameDisconnectPending()) {
 		if (IsRealmTradeOpen) {
 			EventPlrMsg("Disconnected — trade canceled.", UiFlags::ColorRed);
 			ClearActiveTradeState();
@@ -971,6 +975,12 @@ void TickRealmTrade()
 
 	// Non-blocking poll for any server-pushed trade notifications
 	client.PollAsyncPackets();
+	if (client.HasInGameDisconnectPending()) {
+		if (IsRealmTradeOpen)
+			ClearActiveTradeState();
+		ClearPendingTradeInvite();
+		return;
+	}
 
 	// Task A39: Unsolicited incoming trade invite (0x032B)
 	realm::TradeIncomingNotifyPayload incoming {};
@@ -1218,6 +1228,10 @@ void HandleRealmTradeKeyPress(SDL_Keycode vkey)
 {
 	if (!IsRealmTradeGoldInputActive())
 		return;
+	if (gTrade.selfConfirmed) {
+		StopGoldInputFocus();
+		return;
+	}
 
 	if (vkey == SDLK_RETURN || vkey == SDLK_KP_ENTER) {
 		CommitGoldInputInternal(/*sendToServer=*/true);
@@ -1240,6 +1254,10 @@ void HandleRealmTradeTextInput(string_view text)
 {
 	if (!IsRealmTradeGoldInputActive() || MyPlayer == nullptr)
 		return;
+	if (gTrade.selfConfirmed) {
+		StopGoldInputFocus();
+		return;
+	}
 
 	const uint32_t maxInvGold = static_cast<uint32_t>(std::max(0, CalculateGold(*MyPlayer)));
 	for (char c : text) {
