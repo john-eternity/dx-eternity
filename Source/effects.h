@@ -1100,6 +1100,7 @@ void PlayLoopingSFX(_sfx_id psfx, int lVolume = 0);
 void StopSFX(_sfx_id psfx);
 void sound_stop();
 void sound_update();
+void sound_update_spatial();
 void effects_cleanup_sfx();
 void sound_init();
 void ui_sound_init();

@@ -75,6 +75,37 @@ constexpr std::array<uint8_t, 32> DefaultAttestationKey = {
 	0x0D, 0xC6, 0x4F, 0x91, 0xA8, 0x33, 0xE2, 0x5B
 };
 
+bool EnsureWinsockInitialized() noexcept
+{
+#ifdef _WIN32
+	static std::once_flag wsaOnce;
+	static bool wsaOk = false;
+	std::call_once(wsaOnce, []() {
+		WSADATA wsa {};
+		wsaOk = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+	});
+	return wsaOk;
+#else
+	return true;
+#endif
+}
+
+bool SetSocketNonBlocking(uintptr_t sock, bool nonBlocking) noexcept
+{
+	if (sock == ~uintptr_t(0))
+		return false;
+#ifdef _WIN32
+	u_long mode = nonBlocking ? 1UL : 0UL;
+	return ::ioctlsocket(static_cast<SOCKET>(sock), FIONBIO, &mode) == 0;
+#else
+	const int flags = ::fcntl(static_cast<int>(sock), F_GETFL, 0);
+	if (flags < 0)
+		return false;
+	const int newFlags = nonBlocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+	return ::fcntl(static_cast<int>(sock), F_SETFL, newFlags) == 0;
+#endif
+}
+
 void CloseRawSocketHandle(uintptr_t &sock)
 {
 	if (sock == ~uintptr_t(0))
@@ -89,78 +120,6 @@ void CloseRawSocketHandle(uintptr_t &sock)
 	::close(s);
 #endif
 	sock = ~uintptr_t(0);
-}
-
-enum class SocketPollStatus {
-	NoData,
-	Readable,
-	Error
-};
-
-SocketPollStatus PollSocketReadable(uintptr_t sock, int *outErrCode = nullptr)
-{
-	if (outErrCode != nullptr)
-		*outErrCode = 0;
-	if (sock == ~uintptr_t(0))
-		return SocketPollStatus::Error;
-	fd_set rfds;
-	fd_set efds;
-	FD_ZERO(&rfds);
-	FD_ZERO(&efds);
-#ifdef _WIN32
-	SOCKET rawSock = static_cast<SOCKET>(sock);
-	FD_SET(rawSock, &rfds);
-	FD_SET(rawSock, &efds);
-	timeval tv { 0, 0 };
-	const int sel = ::select(0, &rfds, nullptr, &efds, &tv);
-	if (sel < 0) {
-		const int wsaErr = ::WSAGetLastError();
-		if (wsaErr == WSAEINTR)
-			return SocketPollStatus::NoData;
-		if (outErrCode != nullptr)
-			*outErrCode = wsaErr;
-		return SocketPollStatus::Error;
-	}
-	if (sel == 0)
-		return SocketPollStatus::NoData;
-	if (FD_ISSET(rawSock, &efds)) {
-		int soErr = 0;
-		int optLen = sizeof(soErr);
-		::getsockopt(rawSock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&soErr), &optLen);
-		if (soErr != 0 || !FD_ISSET(rawSock, &rfds)) {
-			if (outErrCode != nullptr)
-				*outErrCode = soErr != 0 ? soErr : ::WSAGetLastError();
-			return SocketPollStatus::Error;
-		}
-	}
-	return FD_ISSET(rawSock, &rfds) ? SocketPollStatus::Readable : SocketPollStatus::NoData;
-#else
-	int rawSock = static_cast<int>(sock);
-	FD_SET(rawSock, &rfds);
-	FD_SET(rawSock, &efds);
-	timeval tv { 0, 0 };
-	const int sel = ::select(rawSock + 1, &rfds, nullptr, &efds, &tv);
-	if (sel < 0) {
-		if (errno == EINTR)
-			return SocketPollStatus::NoData;
-		if (outErrCode != nullptr)
-			*outErrCode = errno;
-		return SocketPollStatus::Error;
-	}
-	if (sel == 0)
-		return SocketPollStatus::NoData;
-	if (FD_ISSET(rawSock, &efds)) {
-		int soErr = 0;
-		socklen_t optLen = sizeof(soErr);
-		::getsockopt(rawSock, SOL_SOCKET, SO_ERROR, &soErr, &optLen);
-		if (soErr != 0 || !FD_ISSET(rawSock, &rfds)) {
-			if (outErrCode != nullptr)
-				*outErrCode = soErr != 0 ? soErr : errno;
-			return SocketPollStatus::Error;
-		}
-	}
-	return FD_ISSET(rawSock, &rfds) ? SocketPollStatus::Readable : SocketPollStatus::NoData;
-#endif
 }
 
 bool IsAllZeroBytes(const uint8_t *buf, std::size_t len) noexcept
@@ -411,199 +370,7 @@ void ComputePacketMac(
 	crypto_generichash_final(&st, outMac, realm::PacketMacSize);
 }
 
-bool SendAllBytes(uintptr_t sock, const uint8_t *buf, std::size_t len, int *outErrCode = nullptr)
-{
-	if (outErrCode != nullptr)
-		*outErrCode = 0;
-	std::size_t sentTotal = 0;
-	while (sentTotal < len) {
-#ifdef _WIN32
-		int n = ::send(static_cast<SOCKET>(sock), reinterpret_cast<const char *>(buf + sentTotal), static_cast<int>(len - sentTotal), 0);
-		if (n < 0) {
-			const int wsaErr = ::WSAGetLastError();
-			if (wsaErr == WSAEINTR)
-				continue;
-			if (outErrCode != nullptr)
-				*outErrCode = wsaErr;
-			return false;
-		}
-		if (n == 0)
-			return false;
-#else
-		ssize_t n = ::send(static_cast<int>(sock), buf + sentTotal, len - sentTotal, 0);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			if (outErrCode != nullptr)
-				*outErrCode = errno;
-			return false;
-		}
-		if (n == 0)
-			return false;
-#endif
-		sentTotal += static_cast<std::size_t>(n);
-	}
-	return true;
-}
-
-class ScopedNonBlockingSocket {
-public:
-	explicit ScopedNonBlockingSocket(uintptr_t sock, bool enable) noexcept
-	    : sock_(sock)
-	    , enabled_(enable && sock != ~uintptr_t(0))
-	{
-		if (!enabled_)
-			return;
-#ifdef _WIN32
-		u_long mode = 1;
-		if (::ioctlsocket(static_cast<SOCKET>(sock_), FIONBIO, &mode) != 0)
-			enabled_ = false;
-#else
-		oldFlags_ = ::fcntl(static_cast<int>(sock_), F_GETFL, 0);
-		if (oldFlags_ < 0 || ::fcntl(static_cast<int>(sock_), F_SETFL, oldFlags_ | O_NONBLOCK) < 0)
-			enabled_ = false;
-#endif
-	}
-
-	~ScopedNonBlockingSocket()
-	{
-		Restore();
-	}
-
-	void Restore() noexcept
-	{
-		if (!enabled_)
-			return;
-#ifdef _WIN32
-		u_long mode = 0;
-		::ioctlsocket(static_cast<SOCKET>(sock_), FIONBIO, &mode);
-#else
-		::fcntl(static_cast<int>(sock_), F_SETFL, oldFlags_);
-#endif
-		enabled_ = false;
-	}
-
-private:
-	uintptr_t sock_;
-	bool enabled_;
-#ifndef _WIN32
-	int oldFlags_ = 0;
-#endif
-};
-
-enum class RecvBytesStatus {
-	Ok,
-	WouldBlock,
-	Timeout,
-	PeerClosed,
-	SocketError
-};
-
-RecvBytesStatus RecvAllBytes(
-    uintptr_t sock,
-    uint8_t *buf,
-    std::size_t len,
-    int *outErrCode = nullptr,
-    std::size_t *outBytesRead = nullptr,
-    bool nonBlockingFirstByte = false)
-{
-	if (outErrCode != nullptr)
-		*outErrCode = 0;
-	std::size_t recvdTotal = 0;
-	while (recvdTotal < len) {
-		const bool useNonBlocking = nonBlockingFirstByte && recvdTotal == 0;
-		ScopedNonBlockingSocket nbGuard(sock, useNonBlocking);
-#ifdef _WIN32
-		SOCKET rawSock = static_cast<SOCKET>(sock);
-		int n = ::recv(rawSock, reinterpret_cast<char *>(buf + recvdTotal), static_cast<int>(len - recvdTotal), 0);
-		const int wsaErr = (n < 0) ? ::WSAGetLastError() : 0;
-		nbGuard.Restore();
-		if (n > 0) {
-			recvdTotal += static_cast<std::size_t>(n);
-			continue;
-		}
-		if (n == 0) {
-			if (outBytesRead != nullptr)
-				*outBytesRead = recvdTotal;
-			return RecvBytesStatus::PeerClosed;
-		}
-		if (wsaErr == WSAEINTR)
-			continue;
-		if (wsaErr == WSAEWOULDBLOCK) {
-			if (recvdTotal == 0) {
-				if (outErrCode != nullptr)
-					*outErrCode = wsaErr;
-				if (outBytesRead != nullptr)
-					*outBytesRead = 0;
-				return RecvBytesStatus::WouldBlock;
-			}
-			// Mid-frame would-block: wait up to 8s for remaining frame bytes to arrive.
-			fd_set rfds;
-			FD_ZERO(&rfds);
-			FD_SET(rawSock, &rfds);
-			timeval tv { 8, 0 };
-			const int sel = ::select(0, &rfds, nullptr, nullptr, &tv);
-			if (sel > 0 && FD_ISSET(rawSock, &rfds))
-				continue;
-			if (outErrCode != nullptr)
-				*outErrCode = (sel == 0) ? WSAETIMEDOUT : ::WSAGetLastError();
-			if (outBytesRead != nullptr)
-				*outBytesRead = recvdTotal;
-			return (sel == 0) ? RecvBytesStatus::Timeout : RecvBytesStatus::SocketError;
-		}
-		if (outErrCode != nullptr)
-			*outErrCode = wsaErr;
-		if (outBytesRead != nullptr)
-			*outBytesRead = recvdTotal;
-		return (wsaErr == WSAETIMEDOUT) ? RecvBytesStatus::Timeout : RecvBytesStatus::SocketError;
-#else
-		int rawSock = static_cast<int>(sock);
-		ssize_t n = ::recv(rawSock, buf + recvdTotal, len - recvdTotal, 0);
-		const int err = (n < 0) ? errno : 0;
-		nbGuard.Restore();
-		if (n > 0) {
-			recvdTotal += static_cast<std::size_t>(n);
-			continue;
-		}
-		if (n == 0) {
-			if (outBytesRead != nullptr)
-				*outBytesRead = recvdTotal;
-			return RecvBytesStatus::PeerClosed;
-		}
-		if (err == EINTR)
-			continue;
-		if (err == EAGAIN || err == EWOULDBLOCK) {
-			if (recvdTotal == 0) {
-				if (outErrCode != nullptr)
-					*outErrCode = err;
-				if (outBytesRead != nullptr)
-					*outBytesRead = 0;
-				return RecvBytesStatus::WouldBlock;
-			}
-			fd_set rfds;
-			FD_ZERO(&rfds);
-			FD_SET(rawSock, &rfds);
-			timeval tv { 8, 0 };
-			const int sel = ::select(rawSock + 1, &rfds, nullptr, nullptr, &tv);
-			if (sel > 0 && FD_ISSET(rawSock, &rfds))
-				continue;
-			if (outErrCode != nullptr)
-				*outErrCode = (sel == 0) ? ETIMEDOUT : errno;
-			if (outBytesRead != nullptr)
-				*outBytesRead = recvdTotal;
-			return (sel == 0) ? RecvBytesStatus::Timeout : RecvBytesStatus::SocketError;
-		}
-		if (outErrCode != nullptr)
-			*outErrCode = err;
-		if (outBytesRead != nullptr)
-			*outBytesRead = recvdTotal;
-		return (err == ETIMEDOUT) ? RecvBytesStatus::Timeout : RecvBytesStatus::SocketError;
-#endif
-	}
-	if (outBytesRead != nullptr)
-		*outBytesRead = recvdTotal;
-	return RecvBytesStatus::Ok;
-}
+// (Blocking socket SendAllBytes/RecvAllBytes removed in PERF-01: all TCP I/O runs non-blocking on workerThread_)
 
 void CopyItemPackToRealm(const ItemPack &src, realm::PkItemStruct &dst)
 {
@@ -1024,7 +791,7 @@ RealmClient::RealmClient()
 {
 	slotCharIds_.fill(0);
 	slotHasCachedPack_.fill(false);
-	ResetConnectionCryptoState();
+	WorkerResetCryptoState();
 	WipeResumeToken();
 }
 
@@ -1033,7 +800,175 @@ RealmClient::~RealmClient()
 	Disconnect();
 }
 
-void RealmClient::ResetConnectionCryptoState() noexcept
+bool RealmClient::InitWakeSockets() noexcept
+{
+	if (wakeRecvSock_ != ~uintptr_t(0) && wakeSendSock_ != ~uintptr_t(0))
+		return true;
+	CloseWakeSockets();
+	if (!EnsureWinsockInitialized())
+		return false;
+
+#ifdef _WIN32
+	SOCKET rx = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (rx == INVALID_SOCKET)
+		return false;
+	sockaddr_in bindAddr {};
+	bindAddr.sin_family = AF_INET;
+	bindAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	bindAddr.sin_port = 0;
+	if (::bind(rx, reinterpret_cast<const sockaddr *>(&bindAddr), sizeof(bindAddr)) != 0) {
+		::closesocket(rx);
+		return false;
+	}
+	sockaddr_in boundAddr {};
+	int addrLen = sizeof(boundAddr);
+	if (::getsockname(rx, reinterpret_cast<sockaddr *>(&boundAddr), &addrLen) != 0) {
+		::closesocket(rx);
+		return false;
+	}
+	SOCKET tx = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (tx == INVALID_SOCKET) {
+		::closesocket(rx);
+		return false;
+	}
+	if (::connect(tx, reinterpret_cast<const sockaddr *>(&boundAddr), sizeof(boundAddr)) != 0) {
+		::closesocket(tx);
+		::closesocket(rx);
+		return false;
+	}
+	wakeRecvSock_ = static_cast<uintptr_t>(rx);
+	wakeSendSock_ = static_cast<uintptr_t>(tx);
+#else
+	int rx = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (rx < 0)
+		return false;
+	sockaddr_in bindAddr {};
+	bindAddr.sin_family = AF_INET;
+	bindAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	bindAddr.sin_port = 0;
+	if (::bind(rx, reinterpret_cast<const sockaddr *>(&bindAddr), sizeof(bindAddr)) != 0) {
+		::close(rx);
+		return false;
+	}
+	sockaddr_in boundAddr {};
+	socklen_t addrLen = sizeof(boundAddr);
+	if (::getsockname(rx, reinterpret_cast<sockaddr *>(&boundAddr), &addrLen) != 0) {
+		::close(rx);
+		return false;
+	}
+	int tx = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (tx < 0) {
+		::close(rx);
+		return false;
+	}
+	if (::connect(tx, reinterpret_cast<const sockaddr *>(&boundAddr), sizeof(boundAddr)) != 0) {
+		::close(tx);
+		::close(rx);
+		return false;
+	}
+	wakeRecvSock_ = static_cast<uintptr_t>(rx);
+	wakeSendSock_ = static_cast<uintptr_t>(tx);
+#endif
+	SetSocketNonBlocking(wakeRecvSock_, true);
+	SetSocketNonBlocking(wakeSendSock_, true);
+	return true;
+}
+
+void RealmClient::CloseWakeSockets() noexcept
+{
+	CloseRawSocketHandle(wakeSendSock_);
+	CloseRawSocketHandle(wakeRecvSock_);
+}
+
+void RealmClient::WakeWorker() noexcept
+{
+	const uintptr_t tx = wakeSendSock_;
+	if (tx == ~uintptr_t(0))
+		return;
+	const char pingByte = 1;
+#ifdef _WIN32
+	::send(static_cast<SOCKET>(tx), &pingByte, 1, 0);
+#else
+	::send(static_cast<int>(tx), &pingByte, 1, 0);
+#endif
+}
+
+void RealmClient::DrainWakeSocket() noexcept
+{
+	const uintptr_t rx = wakeRecvSock_;
+	if (rx == ~uintptr_t(0))
+		return;
+	char buf[64];
+	for (;;) {
+#ifdef _WIN32
+		const int n = ::recv(static_cast<SOCKET>(rx), buf, sizeof(buf), 0);
+#else
+		const ssize_t n = ::recv(static_cast<int>(rx), buf, sizeof(buf), 0);
+#endif
+		if (n <= 0)
+			break;
+	}
+}
+
+void RealmClient::EnsureNetworkThreadStarted()
+{
+	std::lock_guard<std::mutex> netLock(netMutex_);
+	if (workerRunning_)
+		return;
+	if (workerThread_.joinable()) {
+		// Previous thread finished; join before starting a new one.
+		std::thread oldThread = std::move(workerThread_);
+		netMutex_.unlock();
+		oldThread.join();
+		netMutex_.lock();
+		if (workerRunning_)
+			return;
+	}
+	workerStopRequested_ = false;
+	InitWakeSockets();
+	workerRunning_ = true;
+	workerThread_ = std::thread(&RealmClient::NetworkThreadMain, this);
+}
+
+void RealmClient::StopNetworkThread() noexcept
+{
+	std::thread toJoin;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		workerStopRequested_ = true;
+		WakeWorker();
+		netCv_.notify_all();
+		if (workerThread_.joinable() && workerThread_.get_id() != std::this_thread::get_id()) {
+			toJoin = std::move(workerThread_);
+		}
+	}
+	if (toJoin.joinable()) {
+		toJoin.join();
+	}
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		workerRunning_ = false;
+		workerStopRequested_ = false;
+		outboundQueue_.clear();
+		completedAsyncQueue_.clear();
+		CloseWakeSockets();
+		// Defensive cleanup after worker thread has completely stopped:
+		CloseRawSocketHandle(sock_);
+		WorkerResetCryptoState();
+		workerTxBuf_.clear();
+		workerTxOffset_ = 0;
+		workerRxBuf_.clear();
+		workerInFlightRpcs_.clear();
+		connected_.store(false, std::memory_order_release);
+		authenticated_.store(false, std::memory_order_release);
+		asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+		pingInFlight_.store(false, std::memory_order_release);
+		inboxPollInFlight_.store(false, std::memory_order_release);
+		netCv_.notify_all();
+	}
+}
+
+void RealmClient::WorkerResetCryptoState() noexcept
 {
 	sodium_memzero(serverNonce_, sizeof(serverNonce_));
 	sodium_memzero(clientNonce_, sizeof(clientNonce_));
@@ -1048,14 +983,1410 @@ void RealmClient::WipeResumeToken() noexcept
 {
 	sodium_memzero(sessionToken_, sizeof(sessionToken_));
 	hasResumeToken_ = false;
+	hasResumeTokenAtomic_.store(false, std::memory_order_release);
+}
+
+void RealmClient::WorkerResolveRpcFailure(
+    WorkerPendingRpc &rpc,
+    const realm::RealmPacketHeader &hdr,
+    const std::vector<uint8_t> &payload,
+    const std::string &error,
+    bool connectionLost,
+    bool wipeResumeToken)
+{
+	if (rpc.isSync) {
+		if (rpc.syncResult) {
+			rpc.syncResult->hdr = hdr;
+			rpc.syncResult->payload = payload;
+			rpc.syncResult->ok = false;
+			rpc.syncResult->wipeResumeToken = wipeResumeToken;
+			rpc.syncResult->error = error;
+			rpc.syncResult->done = true;
+		}
+		return;
+	}
+
+	if (rpc.asyncMeta.kind == AsyncReplyKind::HeroSave) {
+		asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+	} else if (rpc.asyncMeta.kind == AsyncReplyKind::Ping) {
+		pingInFlight_.store(false, std::memory_order_release);
+	} else if (rpc.asyncMeta.kind == AsyncReplyKind::PrivateInboxPoll) {
+		inboxPollInFlight_.store(false, std::memory_order_release);
+	}
+
+	CompletedAsyncReply reply {};
+	reply.meta = rpc.asyncMeta;
+	reply.ok = false;
+	reply.connectionLost = connectionLost;
+	reply.hdr = hdr;
+	reply.payload = payload;
+	reply.error = error;
+	reply.recvAt = std::chrono::steady_clock::now();
+	completedAsyncQueue_.push_back(std::move(reply));
+}
+
+void RealmClient::WorkerCloseAndResetSocket(const std::string &reason, bool signalDisconnect, bool wipeResumeToken)
+{
+	CloseRawSocketHandle(sock_);
+	WorkerResetCryptoState();
+	workerTxBuf_.clear();
+	workerTxOffset_ = 0;
+	workerRxBuf_.clear();
+	connected_.store(false, std::memory_order_release);
+	authenticated_.store(false, std::memory_order_release);
+
+	std::deque<WorkerPendingRpc> failedInFlight;
+	failedInFlight.swap(workerInFlightRpcs_);
+
+	std::lock_guard<std::mutex> netLock(netMutex_);
+	const std::string effReason = reason.empty() ? "Connection to the Realm server was lost." : reason;
+	const realm::RealmPacketHeader emptyHdr {};
+	const std::vector<uint8_t> emptyPayload {};
+
+	for (auto &rpc : failedInFlight) {
+		WorkerResolveRpcFailure(rpc, emptyHdr, emptyPayload, effReason, /*connectionLost=*/true, wipeResumeToken);
+	}
+
+	// Fail any queued outbound SendRpc/SendFireAndForget commands that belonged to the dead connection;
+	// preserve any fresh ConnectAndAttest or CloseSocket commands queued after it.
+	std::deque<OutboundCmd> keptCmds;
+	while (!outboundQueue_.empty()) {
+		OutboundCmd cmd = std::move(outboundQueue_.front());
+		outboundQueue_.pop_front();
+		if (cmd.kind == OutboundCmd::Kind::SendRpc) {
+			WorkerPendingRpc pending {};
+			pending.reqOpcode = cmd.opcode;
+			pending.expectedRespOpcode = cmd.expectedRespOpcode;
+			pending.isSync = cmd.isSync;
+			pending.asyncMeta = cmd.asyncMeta;
+			pending.syncResult = std::move(cmd.syncResult);
+			WorkerResolveRpcFailure(pending, emptyHdr, emptyPayload, effReason, /*connectionLost=*/true, wipeResumeToken);
+		} else if (cmd.kind == OutboundCmd::Kind::SendFireAndForget) {
+			// Discard unsent relay frames for dead socket.
+		} else {
+			keptCmds.push_back(std::move(cmd));
+		}
+	}
+	outboundQueue_ = std::move(keptCmds);
+
+	asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+	pingInFlight_.store(false, std::memory_order_release);
+	inboxPollInFlight_.store(false, std::memory_order_release);
+
+	if (signalDisconnect) {
+		relayIncomingQueue_.clear();
+		relayPeersQueue_.clear();
+		latestPeersState_ = {};
+		hasLatestPeersState_ = false;
+		if (wipeResumeToken) {
+			workerDisconnectWipeResume_ = true;
+		}
+		if (activeGameIdAtomic_.load(std::memory_order_acquire) != 0) {
+			if (!workerDisconnectSignaled_) {
+				workerDisconnectSignaled_ = true;
+				workerDisconnectReason_ = effReason;
+				workerDisconnectAllowOneShot_ = !wipeResumeToken && hasResumeTokenAtomic_.load(std::memory_order_acquire);
+			} else if (wipeResumeToken) {
+				workerDisconnectAllowOneShot_ = false;
+			}
+			inGameDisconnectPendingAtomic_.store(true, std::memory_order_release);
+		}
+	}
+	netCv_.notify_all();
+}
+
+bool RealmClient::WorkerEncodeAndQueueFrame(
+    realm::RealmOpcode opcode,
+    const void *plaintextPayload,
+    uint32_t plaintextLen,
+    std::string &outError)
+{
+	if (sock_ == ~uintptr_t(0)) {
+		outError = "Not connected to Realm server.";
+		return false;
+	}
+	if (plaintextLen > realm::MaxPayloadSize || (plaintextLen > 0 && plaintextPayload == nullptr)) {
+		outError = "Invalid outbound packet payload size.";
+		return false;
+	}
+	if (clientSeq_ == std::numeric_limits<uint32_t>::max()) {
+		outError = "Client sequence counter exhausted; reconnect required.";
+		return false;
+	}
+
+	const uint32_t seq = ++clientSeq_;
+	const auto *plainBytes = static_cast<const uint8_t *>(plaintextPayload);
+
+	realm::RealmPacketHeader hdr {};
+	hdr.magic = realm::ProtocolMagic;
+	hdr.version = realm::ProtocolVersion;
+	hdr.opcode = static_cast<uint16_t>(opcode);
+	hdr.reserved = 0;
+	hdr.sequenceNumber = seq;
+	std::memset(hdr.mac, 0, sizeof(hdr.mac));
+
+	if (!aeadActive_) {
+		if (opcode != realm::RealmOpcode::OP_AUTH_CHALLENGE_REQ
+		    && opcode != realm::RealmOpcode::OP_ATTEST_HANDSHAKE_REQ) {
+			outError = "Refused to send non-handshake packet before AEAD activation.";
+			return false;
+		}
+		hdr.flags = realm::PACKET_FLAG_NONE;
+		hdr.payloadLength = plaintextLen;
+		ComputePacketMac(hdr, plainBytes, plaintextLen, DefaultHandshakeKey.data(), hdr.mac);
+
+		const size_t oldSize = workerTxBuf_.size();
+		workerTxBuf_.resize(oldSize + sizeof(hdr) + plaintextLen);
+		std::memcpy(workerTxBuf_.data() + oldSize, &hdr, sizeof(hdr));
+		if (plaintextLen > 0)
+			std::memcpy(workerTxBuf_.data() + oldSize + sizeof(hdr), plainBytes, plaintextLen);
+	} else {
+		hdr.flags = realm::PACKET_FLAG_AEAD_ENCRYPTED;
+		hdr.payloadLength = plaintextLen + static_cast<uint32_t>(realm::PacketAeadTagSize);
+		// hdr.mac MUST remain all-zero on AEAD frames.
+
+		uint8_t nonce[realm::PacketAeadNonceSize] {};
+		ScopedSodiumZero nonceGuard(nonce, sizeof(nonce));
+		BuildAeadPacketNonce(/*clientToServer=*/true, seq, serverNonce_, clientNonce_, nonce);
+
+		const size_t oldSize = workerTxBuf_.size();
+		workerTxBuf_.resize(oldSize + sizeof(hdr) + hdr.payloadLength);
+		std::memcpy(workerTxBuf_.data() + oldSize, &hdr, sizeof(hdr));
+
+		static constexpr uint8_t kEmptyPlainByte = 0;
+		const uint8_t *mPtr = (plaintextLen > 0) ? plainBytes : &kEmptyPlainByte;
+		unsigned long long cipherLen = 0;
+		if (crypto_aead_xchacha20poly1305_ietf_encrypt(
+		        workerTxBuf_.data() + oldSize + sizeof(hdr),
+		        &cipherLen,
+		        mPtr,
+		        plaintextLen,
+		        reinterpret_cast<const unsigned char *>(&hdr),
+		        sizeof(hdr),
+		        nullptr,
+		        nonce,
+		        clientTxKey_)
+		        != 0
+		    || cipherLen != hdr.payloadLength) {
+			workerTxBuf_.resize(oldSize);
+			outError = "Failed to encrypt outbound Realm packet.";
+			return false;
+		}
+	}
+
+	constexpr size_t kMaxPendingTxBytes = 4U * 1024U * 1024U;
+	if (workerTxBuf_.size() - workerTxOffset_ > kMaxPendingTxBytes) {
+		outError = "Outbound Realm send buffer overflow (stalled TCP connection).";
+		return false;
+	}
+
+	lastPacketSentTick_.store(SDL_GetTicks(), std::memory_order_release);
+	return true;
+}
+
+bool RealmClient::WorkerFlushTxNonBlocking(std::string &outError)
+{
+	if (sock_ == ~uintptr_t(0))
+		return false;
+	while (workerTxOffset_ < workerTxBuf_.size()) {
+		const size_t remaining = workerTxBuf_.size() - workerTxOffset_;
+		const uint8_t *ptr = workerTxBuf_.data() + workerTxOffset_;
+#ifdef _WIN32
+		const int chunk = static_cast<int>(std::min<size_t>(remaining, 65536U));
+		const int n = ::send(static_cast<SOCKET>(sock_), reinterpret_cast<const char *>(ptr), chunk, 0);
+		if (n > 0) {
+			workerTxOffset_ += static_cast<size_t>(n);
+			continue;
+		}
+		if (n == 0) {
+			outError = "Connection closed by Realm server while sending.";
+			return false;
+		}
+		const int wsaErr = ::WSAGetLastError();
+		if (wsaErr == WSAEINTR)
+			continue;
+		if (wsaErr == WSAEWOULDBLOCK)
+			break;
+		outError = fmt::format("Connection lost while sending encrypted packet to Realm server (wsaErr={}).", wsaErr);
+		return false;
+#else
+		const ssize_t n = ::send(static_cast<int>(sock_), ptr, std::min<size_t>(remaining, 65536U), 0);
+		if (n > 0) {
+			workerTxOffset_ += static_cast<size_t>(n);
+			continue;
+		}
+		if (n == 0) {
+			outError = "Connection closed by Realm server while sending.";
+			return false;
+		}
+		if (errno == EINTR)
+			continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK)
+			break;
+		outError = fmt::format("Connection lost while sending encrypted packet to Realm server (errno={}).", errno);
+		return false;
+#endif
+	}
+
+	if (workerTxOffset_ == workerTxBuf_.size()) {
+		workerTxBuf_.clear();
+		workerTxOffset_ = 0;
+	} else if (workerTxOffset_ >= 65536U) {
+		workerTxBuf_.erase(workerTxBuf_.begin(), workerTxBuf_.begin() + static_cast<std::ptrdiff_t>(workerTxOffset_));
+		workerTxOffset_ = 0;
+	}
+	return true;
+}
+
+bool RealmClient::WorkerFlushTxBlockingDeadline(std::chrono::steady_clock::time_point deadline, std::string &outError)
+{
+	while (workerTxOffset_ < workerTxBuf_.size()) {
+		if (!WorkerFlushTxNonBlocking(outError))
+			return false;
+		if (workerTxOffset_ >= workerTxBuf_.size())
+			return true;
+
+		const auto now = std::chrono::steady_clock::now();
+		if (now >= deadline) {
+			outError = "Timed out sending handshake packet to Realm server.";
+			return false;
+		}
+		const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
+		const auto waitUs = std::min<int64_t>(remUs, 50000);
+
+		fd_set rfds;
+		fd_set wfds;
+		fd_set efds;
+		FD_ZERO(&rfds);
+		FD_ZERO(&wfds);
+		FD_ZERO(&efds);
+		timeval tv {};
+		tv.tv_sec = static_cast<long>(waitUs / 1000000);
+		tv.tv_usec = static_cast<long>(waitUs % 1000000);
+
+#ifdef _WIN32
+		const SOCKET rawSock = static_cast<SOCKET>(sock_);
+		FD_SET(rawSock, &wfds);
+		FD_SET(rawSock, &efds);
+		if (wakeRecvSock_ != ~uintptr_t(0))
+			FD_SET(static_cast<SOCKET>(wakeRecvSock_), &rfds);
+		const int sel = ::select(0, &rfds, &wfds, &efds, &tv);
+#else
+		const int rawSock = static_cast<int>(sock_);
+		int maxFd = rawSock;
+		FD_SET(rawSock, &wfds);
+		FD_SET(rawSock, &efds);
+		if (wakeRecvSock_ != ~uintptr_t(0)) {
+			const int wakeFd = static_cast<int>(wakeRecvSock_);
+			FD_SET(wakeFd, &rfds);
+			if (wakeFd > maxFd)
+				maxFd = wakeFd;
+		}
+		const int sel = ::select(maxFd + 1, &rfds, &wfds, &efds, &tv);
+#endif
+		if (sel < 0) {
+#ifdef _WIN32
+			if (::WSAGetLastError() == WSAEINTR)
+				continue;
+#else
+			if (errno == EINTR)
+				continue;
+#endif
+			outError = "Socket error while sending handshake packet to Realm server.";
+			return false;
+		}
+		if (wakeRecvSock_ != ~uintptr_t(0)) {
+			DrainWakeSocket();
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			if (workerStopRequested_) {
+				outError = "Realm client shutting down.";
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool RealmClient::WorkerRecvHandshakeFrame(
+    std::chrono::steady_clock::time_point deadline,
+    realm::RealmPacketHeader &outHdr,
+    std::vector<uint8_t> &outPayload,
+    std::string &outError,
+    bool &outWipeResume)
+{
+	outWipeResume = false;
+	for (;;) {
+		if (workerRxBuf_.size() >= sizeof(realm::RealmPacketHeader)) {
+			realm::RealmPacketHeader hdr {};
+			std::memcpy(&hdr, workerRxBuf_.data(), sizeof(hdr));
+			if (hdr.magic != realm::ProtocolMagic) {
+				outError = "Malformed packet header received from Realm server.";
+				return false;
+			}
+			if (hdr.version != realm::ProtocolVersion) {
+				outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
+				outWipeResume = true;
+				return false;
+			}
+			if (hdr.reserved != 0) {
+				outError = "Malformed packet header received from Realm server.";
+				return false;
+			}
+			if (hdr.sequenceNumber == 0
+			    || hdr.sequenceNumber <= lastServerSeq_
+			    || hdr.sequenceNumber == std::numeric_limits<uint32_t>::max()) {
+				outError = realm::StatusToString(realm::RealmStatus::ERR_REPLAY_DETECTED);
+				return false;
+			}
+			if (hdr.flags != realm::PACKET_FLAG_NONE || hdr.payloadLength > realm::MaxPayloadSize) {
+				outError = "Malformed handshake packet header received from Realm server.";
+				return false;
+			}
+
+			const size_t totalFrameBytes = sizeof(hdr) + hdr.payloadLength;
+			if (workerRxBuf_.size() >= totalFrameBytes) {
+				std::vector<uint8_t> payload(hdr.payloadLength);
+				if (hdr.payloadLength > 0) {
+					std::memcpy(payload.data(), workerRxBuf_.data() + sizeof(hdr), hdr.payloadLength);
+				}
+				workerRxBuf_.erase(workerRxBuf_.begin(), workerRxBuf_.begin() + static_cast<std::ptrdiff_t>(totalFrameBytes));
+
+				uint8_t expectedMac[realm::PacketMacSize] {};
+				ComputePacketMac(hdr, payload.data(), payload.size(), DefaultHandshakeKey.data(), expectedMac);
+				if (sodium_memcmp(expectedMac, hdr.mac, realm::PacketMacSize) != 0) {
+					outError = "Realm handshake packet MAC verification failed.";
+					return false;
+				}
+				lastServerSeq_ = hdr.sequenceNumber;
+				outHdr = hdr;
+				outPayload = std::move(payload);
+				return true;
+			}
+		}
+
+		const auto now = std::chrono::steady_clock::now();
+		if (now >= deadline) {
+			outError = "Realm server handshake timed out.";
+			return false;
+		}
+		const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
+		const auto waitUs = std::min<int64_t>(remUs, 50000);
+
+		fd_set rfds;
+		fd_set efds;
+		FD_ZERO(&rfds);
+		FD_ZERO(&efds);
+		timeval tv {};
+		tv.tv_sec = static_cast<long>(waitUs / 1000000);
+		tv.tv_usec = static_cast<long>(waitUs % 1000000);
+#ifdef _WIN32
+		const SOCKET rawSock = static_cast<SOCKET>(sock_);
+		FD_SET(rawSock, &rfds);
+		FD_SET(rawSock, &efds);
+		if (wakeRecvSock_ != ~uintptr_t(0))
+			FD_SET(static_cast<SOCKET>(wakeRecvSock_), &rfds);
+		const int sel = ::select(0, &rfds, nullptr, &efds, &tv);
+#else
+		const int rawSock = static_cast<int>(sock_);
+		int maxFd = rawSock;
+		FD_SET(rawSock, &rfds);
+		FD_SET(rawSock, &efds);
+		if (wakeRecvSock_ != ~uintptr_t(0)) {
+			const int wakeFd = static_cast<int>(wakeRecvSock_);
+			FD_SET(wakeFd, &rfds);
+			if (wakeFd > maxFd)
+				maxFd = wakeFd;
+		}
+		const int sel = ::select(maxFd + 1, &rfds, nullptr, &efds, &tv);
+#endif
+		if (sel < 0) {
+#ifdef _WIN32
+			if (::WSAGetLastError() == WSAEINTR)
+				continue;
+#else
+			if (errno == EINTR)
+				continue;
+#endif
+			outError = "Socket error during Realm handshake.";
+			return false;
+		}
+		if (wakeRecvSock_ != ~uintptr_t(0)) {
+			DrainWakeSocket();
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			if (workerStopRequested_) {
+				outError = "Realm client shutting down.";
+				return false;
+			}
+		}
+		if (sel == 0)
+			continue;
+
+		uint8_t tmp[4096];
+#ifdef _WIN32
+		const int n = ::recv(rawSock, reinterpret_cast<char *>(tmp), sizeof(tmp), 0);
+		if (n > 0) {
+			workerRxBuf_.insert(workerRxBuf_.end(), tmp, tmp + n);
+			continue;
+		}
+		if (n == 0) {
+			outError = "Connection closed by Realm server during handshake (TCP EOF).";
+			return false;
+		}
+		const int wsaErr = ::WSAGetLastError();
+		if (wsaErr == WSAEINTR || wsaErr == WSAEWOULDBLOCK)
+			continue;
+		outError = fmt::format("Realm handshake socket receive error (wsaErr={}).", wsaErr);
+		return false;
+#else
+		const ssize_t n = ::recv(rawSock, tmp, sizeof(tmp), 0);
+		if (n > 0) {
+			workerRxBuf_.insert(workerRxBuf_.end(), tmp, tmp + n);
+			continue;
+		}
+		if (n == 0) {
+			outError = "Connection closed by Realm server during handshake (TCP EOF).";
+			return false;
+		}
+		if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+			continue;
+		outError = fmt::format("Realm handshake socket receive error (errno={}).", errno);
+		return false;
+#endif
+	}
+}
+
+bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port, std::string &outError, bool &outWipeResume)
+{
+	outWipeResume = false;
+	WorkerCloseAndResetSocket("Reconnecting to Realm server.", /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+
+	if (sodium_init() < 0) {
+		outError = "Failed to initialize libsodium.";
+		return false;
+	}
+	if (!EnsureWinsockInitialized()) {
+		outError = "WSAStartup failed.";
+		return false;
+	}
+
+	addrinfo hints {};
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_protocol = IPPROTO_TCP;
+
+	const std::string portStr = std::to_string(port);
+	addrinfo *res = nullptr;
+	if (::getaddrinfo(host.c_str(), portStr.c_str(), &hints, &res) != 0 || res == nullptr) {
+		outError = fmt::format("Cannot resolve Realm host {}:{}", host, port);
+		return false;
+	}
+
+#ifdef _WIN32
+	SOCKET s = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+	if (s == INVALID_SOCKET) {
+		::freeaddrinfo(res);
+		outError = "Failed to create TCP socket.";
+		return false;
+	}
+	BOOL noDelay = TRUE;
+	::setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&noDelay), sizeof(noDelay));
+	BOOL keepAlive = TRUE;
+	::setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char *>(&keepAlive), sizeof(keepAlive));
+	const uintptr_t rawHandle = static_cast<uintptr_t>(s);
+	SetSocketNonBlocking(rawHandle, true);
+
+	int connRc = ::connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen));
+	const int connErr = (connRc != 0) ? ::WSAGetLastError() : 0;
+	::freeaddrinfo(res);
+	if (connRc != 0 && connErr != WSAEWOULDBLOCK && connErr != WSAEINPROGRESS) {
+		::closesocket(s);
+		outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+		return false;
+	}
+	if (connRc != 0) {
+		const auto connectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		bool established = false;
+		while (!established) {
+			const auto now = std::chrono::steady_clock::now();
+			if (now >= connectDeadline) {
+				::closesocket(s);
+				outError = fmt::format("Timed out connecting to Realm server at {}:{}", host, port);
+				return false;
+			}
+			const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(connectDeadline - now).count();
+			const auto waitUs = std::min<int64_t>(remUs, 50000);
+			fd_set rfds;
+			fd_set wfds;
+			fd_set efds;
+			FD_ZERO(&rfds);
+			FD_ZERO(&wfds);
+			FD_ZERO(&efds);
+			FD_SET(s, &wfds);
+			FD_SET(s, &efds);
+			if (wakeRecvSock_ != ~uintptr_t(0))
+				FD_SET(static_cast<SOCKET>(wakeRecvSock_), &rfds);
+			timeval tv {};
+			tv.tv_sec = static_cast<long>(waitUs / 1000000);
+			tv.tv_usec = static_cast<long>(waitUs % 1000000);
+			const int sel = ::select(0, &rfds, &wfds, &efds, &tv);
+			if (wakeRecvSock_ != ~uintptr_t(0)) {
+				DrainWakeSocket();
+				std::lock_guard<std::mutex> netLock(netMutex_);
+				if (workerStopRequested_) {
+					::closesocket(s);
+					outError = "Realm client shutting down.";
+					return false;
+				}
+			}
+			if (sel < 0) {
+				if (::WSAGetLastError() == WSAEINTR)
+					continue;
+				::closesocket(s);
+				outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+				return false;
+			}
+			if (sel == 0)
+				continue;
+			if (FD_ISSET(s, &wfds) || FD_ISSET(s, &efds)) {
+				int soErr = 0;
+				int optLen = sizeof(soErr);
+				if (::getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&soErr), &optLen) != 0 || soErr != 0) {
+					::closesocket(s);
+					outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+					return false;
+				}
+				established = true;
+			}
+		}
+	}
+	sock_ = rawHandle;
+#else
+	int s = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+	if (s < 0) {
+		::freeaddrinfo(res);
+		outError = "Failed to create TCP socket.";
+		return false;
+	}
+	int keepAlive = 1;
+	::setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &keepAlive, sizeof(keepAlive));
+	const uintptr_t rawHandle = static_cast<uintptr_t>(s);
+	SetSocketNonBlocking(rawHandle, true);
+	int connRc = ::connect(s, res->ai_addr, res->ai_addrlen);
+	const int connErr = (connRc != 0) ? errno : 0;
+	::freeaddrinfo(res);
+	if (connRc != 0 && connErr != EINPROGRESS) {
+		::close(s);
+		outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+		return false;
+	}
+	if (connRc != 0) {
+		const auto connectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		bool established = false;
+		while (!established) {
+			const auto now = std::chrono::steady_clock::now();
+			if (now >= connectDeadline) {
+				::close(s);
+				outError = fmt::format("Timed out connecting to Realm server at {}:{}", host, port);
+				return false;
+			}
+			const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(connectDeadline - now).count();
+			const auto waitUs = std::min<int64_t>(remUs, 50000);
+			fd_set rfds;
+			fd_set wfds;
+			fd_set efds;
+			FD_ZERO(&rfds);
+			FD_ZERO(&wfds);
+			FD_ZERO(&efds);
+			FD_SET(s, &wfds);
+			FD_SET(s, &efds);
+			int maxFd = s;
+			if (wakeRecvSock_ != ~uintptr_t(0)) {
+				const int wakeFd = static_cast<int>(wakeRecvSock_);
+				FD_SET(wakeFd, &rfds);
+				if (wakeFd > maxFd)
+					maxFd = wakeFd;
+			}
+			timeval tv {};
+			tv.tv_sec = static_cast<long>(waitUs / 1000000);
+			tv.tv_usec = static_cast<long>(waitUs % 1000000);
+			const int sel = ::select(maxFd + 1, &rfds, &wfds, &efds, &tv);
+			if (wakeRecvSock_ != ~uintptr_t(0)) {
+				DrainWakeSocket();
+				std::lock_guard<std::mutex> netLock(netMutex_);
+				if (workerStopRequested_) {
+					::close(s);
+					outError = "Realm client shutting down.";
+					return false;
+				}
+			}
+			if (sel < 0) {
+				if (errno == EINTR)
+					continue;
+				::close(s);
+				outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+				return false;
+			}
+			if (sel == 0)
+				continue;
+			if (FD_ISSET(s, &wfds) || FD_ISSET(s, &efds)) {
+				int soErr = 0;
+				socklen_t optLen = sizeof(soErr);
+				if (::getsockopt(s, SOL_SOCKET, SO_ERROR, &soErr, &optLen) != 0 || soErr != 0) {
+					::close(s);
+					outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+					return false;
+				}
+				established = true;
+			}
+		}
+	}
+	sock_ = rawHandle;
+#endif
+
+	const auto handshakeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+
+	// Step 1 (seq = 1): Request server challenge nonce + ephemeral X25519 public key (0-byte payload)
+	if (!WorkerEncodeAndQueueFrame(realm::RealmOpcode::OP_AUTH_CHALLENGE_REQ, nullptr, 0, outError)
+	    || !WorkerFlushTxBlockingDeadline(handshakeDeadline, outError)) {
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+		return false;
+	}
+
+	realm::RealmPacketHeader respHdr {};
+	std::vector<uint8_t> respPayload;
+	if (!WorkerRecvHandshakeFrame(handshakeDeadline, respHdr, respPayload, outError, outWipeResume)) {
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, outWipeResume);
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(respHdr.opcode) == realm::RealmOpcode::OP_ERROR_RESPONSE
+	    && respPayload.size() >= sizeof(realm::ErrorResponsePayload)) {
+		realm::ErrorResponsePayload errP {};
+		std::memcpy(&errP, respPayload.data(), sizeof(errP));
+		errP.message[sizeof(errP.message) - 1] = '\0';
+		const auto st = static_cast<realm::RealmStatus>(errP.statusCode);
+		outError = errP.message[0] != '\0' ? errP.message : realm::StatusToString(st);
+		if (st == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
+		    || st == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
+		    || st == realm::RealmStatus::ERR_ATTESTATION_FAILED) {
+			outWipeResume = true;
+		}
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, outWipeResume);
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(respHdr.opcode) != realm::RealmOpcode::OP_AUTH_CHALLENGE_RESP
+	    || respPayload.size() != sizeof(realm::AuthChallengeResponsePayload)) {
+		outError = "Invalid challenge response from Realm server.";
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+		return false;
+	}
+
+	realm::AuthChallengeResponsePayload chResp {};
+	std::memcpy(&chResp, respPayload.data(), sizeof(chResp));
+	if (chResp.serverProtocolVersion != realm::ProtocolVersion) {
+		outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
+		outWipeResume = true;
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/true);
+		return false;
+	}
+	if (IsAllZeroBytes(chResp.serverNonce, sizeof(chResp.serverNonce))
+	    || IsAllZeroBytes(chResp.serverEphemeralPk, sizeof(chResp.serverEphemeralPk))) {
+		outError = "Invalid challenge cryptographic parameters from Realm server.";
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+		return false;
+	}
+	std::memcpy(serverNonce_, chResp.serverNonce, sizeof(serverNonce_));
+
+	// Step 2 (seq = 2): Official Binary Attestation + Ephemeral X25519 Key Exchange
+	randombytes_buf(clientNonce_, sizeof(clientNonce_));
+	if (IsAllZeroBytes(clientNonce_, sizeof(clientNonce_))) {
+		randombytes_buf(clientNonce_, sizeof(clientNonce_));
+		if (IsAllZeroBytes(clientNonce_, sizeof(clientNonce_))) {
+			outError = "Client CSPRNG failed to generate nonce.";
+			WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+			return false;
+		}
+	}
+
+	uint8_t clientPk[realm::PacketKxPublicKeySize] {};
+	uint8_t clientSk[realm::PacketKxSecretKeySize] {};
+	ScopedSodiumZero clientSkGuard(clientSk, sizeof(clientSk));
+	if (crypto_kx_keypair(clientPk, clientSk) != 0 || IsAllZeroBytes(clientPk, sizeof(clientPk))) {
+		outError = "Failed to generate ephemeral X25519 keypair.";
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+		return false;
+	}
+
+	realm::AttestHandshakeRequestPayload attReq {};
+	std::memcpy(attReq.clientNonce, clientNonce_, sizeof(attReq.clientNonce));
+	if (!ComputeRunningExecutableTextSectionHash(attReq.clientTextSectionHash)) {
+		outError = "Official client verification failed: unable to verify client executable.";
+		outWipeResume = true;
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/true);
+		return false;
+	}
+	attReq.clientBuildVersion = realm::kClientBuildVersion;
+	std::memcpy(attReq.clientEphemeralPk, clientPk, sizeof(attReq.clientEphemeralPk));
+	ComputeClientAttestationProof(
+	    serverNonce_,
+	    attReq.clientNonce,
+	    attReq.clientTextSectionHash,
+	    attReq.clientBuildVersion,
+	    chResp.serverEphemeralPk,
+	    attReq.clientEphemeralPk,
+	    attReq.attestationHmac);
+
+	if (!WorkerEncodeAndQueueFrame(realm::RealmOpcode::OP_ATTEST_HANDSHAKE_REQ, &attReq, sizeof(attReq), outError)
+	    || !WorkerFlushTxBlockingDeadline(handshakeDeadline, outError)) {
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+		return false;
+	}
+
+	if (!WorkerRecvHandshakeFrame(handshakeDeadline, respHdr, respPayload, outError, outWipeResume)) {
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, outWipeResume);
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(respHdr.opcode) == realm::RealmOpcode::OP_ERROR_RESPONSE
+	    && respPayload.size() >= sizeof(realm::ErrorResponsePayload)) {
+		realm::ErrorResponsePayload errP {};
+		std::memcpy(&errP, respPayload.data(), sizeof(errP));
+		errP.message[sizeof(errP.message) - 1] = '\0';
+		const auto st = static_cast<realm::RealmStatus>(errP.statusCode);
+		outError = errP.message[0] != '\0' ? errP.message : realm::StatusToString(st);
+		if (st == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
+		    || st == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
+		    || st == realm::RealmStatus::ERR_ATTESTATION_FAILED) {
+			outWipeResume = true;
+		}
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, outWipeResume);
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(respHdr.opcode) != realm::RealmOpcode::OP_ATTEST_HANDSHAKE_RESP
+	    || respPayload.size() != sizeof(realm::AttestHandshakeResponsePayload)) {
+		outError = "Binary attestation handshake failed.";
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+		return false;
+	}
+
+	realm::AttestHandshakeResponsePayload attResp {};
+	std::memcpy(&attResp, respPayload.data(), sizeof(attResp));
+	const auto attStatus = static_cast<realm::RealmStatus>(attResp.statusCode);
+	if (attStatus != realm::RealmStatus::OK) {
+		if (attStatus == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
+		    || attStatus == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
+		    || attStatus == realm::RealmStatus::ERR_ATTESTATION_FAILED) {
+			outError = realm::StatusToString(attStatus);
+			outWipeResume = true;
+		} else {
+			outError = fmt::format("Attestation rejected: {}", realm::StatusToString(attStatus));
+		}
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, outWipeResume);
+		return false;
+	}
+
+	// Derive directional XChaCha20-Poly1305 session keys strictly before any auth/login/resume packet.
+	if (crypto_kx_client_session_keys(clientRxKey_, clientTxKey_, clientPk, clientSk, chResp.serverEphemeralPk) != 0) {
+		outError = "Secure session key exchange failed.";
+		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+		return false;
+	}
+	sodium_memzero(clientSk, sizeof(clientSk));
+	aeadActive_ = true;
+	connected_.store(true, std::memory_order_release);
+	RealmTraceLog("[CRYPTO] Protocol v2 handshake complete on async net thread; X25519 + XChaCha20-Poly1305 AEAD active (next clientSeq=%u)",
+	    static_cast<unsigned>(clientSeq_ + 1U));
+	return true;
+}
+
+bool RealmClient::WorkerDrainRxNonBlocking(std::string &outError, bool &outWipeResume)
+{
+	outWipeResume = false;
+	if (sock_ == ~uintptr_t(0))
+		return false;
+
+	uint8_t tmp[16384];
+	size_t totalReadThisPass = 0;
+	constexpr size_t kMaxReadBytesPerPass = 262144U;
+	while (totalReadThisPass < kMaxReadBytesPerPass) {
+#ifdef _WIN32
+		const int n = ::recv(static_cast<SOCKET>(sock_), reinterpret_cast<char *>(tmp), sizeof(tmp), 0);
+		if (n > 0) {
+			workerRxBuf_.insert(workerRxBuf_.end(), tmp, tmp + n);
+			totalReadThisPass += static_cast<size_t>(n);
+			continue;
+		}
+		if (n == 0) {
+			outError = "Connection closed by Realm server (TCP EOF).";
+			return false;
+		}
+		const int wsaErr = ::WSAGetLastError();
+		if (wsaErr == WSAEINTR)
+			continue;
+		if (wsaErr == WSAEWOULDBLOCK)
+			break;
+		outError = fmt::format("Realm socket receive error (wsaErr={}).", wsaErr);
+		return false;
+#else
+		const ssize_t n = ::recv(static_cast<int>(sock_), tmp, sizeof(tmp), 0);
+		if (n > 0) {
+			workerRxBuf_.insert(workerRxBuf_.end(), tmp, tmp + n);
+			totalReadThisPass += static_cast<size_t>(n);
+			continue;
+		}
+		if (n == 0) {
+			outError = "Connection closed by Realm server (TCP EOF).";
+			return false;
+		}
+		if (errno == EINTR)
+			continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK)
+			break;
+		outError = fmt::format("Realm socket receive error (errno={}).", errno);
+		return false;
+#endif
+	}
+
+	return WorkerProcessRxFrames(outError, outWipeResume);
+}
+
+bool RealmClient::WorkerProcessRxFrames(std::string &outError, bool &outWipeResume)
+{
+	outWipeResume = false;
+	size_t consumed = 0;
+	while (workerRxBuf_.size() - consumed >= sizeof(realm::RealmPacketHeader)) {
+		realm::RealmPacketHeader hdr {};
+		std::memcpy(&hdr, workerRxBuf_.data() + consumed, sizeof(hdr));
+
+		if (hdr.magic != realm::ProtocolMagic) {
+			outError = "Malformed packet header received from Realm server.";
+			return false;
+		}
+		if (hdr.version != realm::ProtocolVersion) {
+			outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
+			outWipeResume = true;
+			return false;
+		}
+		if (hdr.reserved != 0) {
+			outError = "Malformed packet header received from Realm server.";
+			return false;
+		}
+		if (hdr.sequenceNumber == 0
+		    || hdr.sequenceNumber <= lastServerSeq_
+		    || hdr.sequenceNumber == std::numeric_limits<uint32_t>::max()) {
+			outError = realm::StatusToString(realm::RealmStatus::ERR_REPLAY_DETECTED);
+			return false;
+		}
+
+		// Post-handshake: ZERO plaintext fallback. Must carry PACKET_FLAG_AEAD_ENCRYPTED,
+		// all-zero mac[16], and wire payload length in [16..65552].
+		if (!aeadActive_
+		    || hdr.flags != realm::PACKET_FLAG_AEAD_ENCRYPTED
+		    || !IsAllZeroBytes(hdr.mac, sizeof(hdr.mac))
+		    || hdr.payloadLength < realm::PacketAeadTagSize
+		    || hdr.payloadLength > realm::MaxWirePayloadSize) {
+			outError = "Realm encrypted packet header validation failed.";
+			return false;
+		}
+
+		const size_t totalFrameBytes = sizeof(hdr) + hdr.payloadLength;
+		if (workerRxBuf_.size() - consumed < totalFrameBytes) {
+			// Wait for remaining TCP stream bytes of this frame.
+			break;
+		}
+
+		const uint8_t *cipherPtr = workerRxBuf_.data() + consumed + sizeof(hdr);
+		const uint32_t wirePayloadLen = hdr.payloadLength;
+		const uint32_t plaintextLen = wirePayloadLen - static_cast<uint32_t>(realm::PacketAeadTagSize);
+
+		uint8_t nonce[realm::PacketAeadNonceSize] {};
+		ScopedSodiumZero nonceGuard(nonce, sizeof(nonce));
+		BuildAeadPacketNonce(/*clientToServer=*/false, hdr.sequenceNumber, serverNonce_, clientNonce_, nonce);
+
+		std::vector<uint8_t> plainPayload(plaintextLen);
+		uint8_t dummyPlainByte = 0;
+		unsigned char *plainPtr = (plaintextLen > 0) ? plainPayload.data() : &dummyPlainByte;
+		unsigned long long decryptedLen = 0;
+		const int decRc = crypto_aead_xchacha20poly1305_ietf_decrypt(
+		    plainPtr,
+		    &decryptedLen,
+		    nullptr,
+		    cipherPtr,
+		    wirePayloadLen,
+		    reinterpret_cast<const unsigned char *>(&hdr),
+		    sizeof(hdr),
+		    nonce,
+		    clientRxKey_);
+		if (decRc != 0 || decryptedLen != plaintextLen) {
+			outError = "Realm packet AEAD decryption or authentication failed.";
+			return false;
+		}
+
+		// Advance server sequence high-water mark ONLY after AEAD verification succeeds.
+		lastServerSeq_ = hdr.sequenceNumber;
+		hdr.payloadLength = plaintextLen;
+		consumed += totalFrameBytes;
+
+		if (!WorkerDispatchInboundFrame(hdr, plainPayload, outError, outWipeResume)) {
+			if (consumed > 0) {
+				workerRxBuf_.erase(workerRxBuf_.begin(), workerRxBuf_.begin() + static_cast<std::ptrdiff_t>(consumed));
+			}
+			return false;
+		}
+	}
+
+	if (consumed > 0) {
+		workerRxBuf_.erase(workerRxBuf_.begin(), workerRxBuf_.begin() + static_cast<std::ptrdiff_t>(consumed));
+	}
+	return true;
+}
+
+bool RealmClient::WorkerDispatchInboundFrame(
+    const realm::RealmPacketHeader &hdr,
+    const std::vector<uint8_t> &payload,
+    std::string &outError,
+    bool &outWipeResume)
+{
+	outWipeResume = false;
+	const auto rxOpcode = static_cast<realm::RealmOpcode>(hdr.opcode);
+	const auto now = std::chrono::steady_clock::now();
+
+	if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE) {
+		if (payload.size() < sizeof(realm::ErrorResponsePayload)) {
+			outError = "Malformed error packet received from Realm server.";
+			return false;
+		}
+		realm::ErrorResponsePayload errPayload {};
+		std::memcpy(&errPayload, payload.data(), sizeof(errPayload));
+		errPayload.message[sizeof(errPayload.message) - 1] = '\0';
+		const auto errStatus = static_cast<realm::RealmStatus>(errPayload.statusCode);
+		const std::string errMsg = errPayload.message[0] != '\0'
+		    ? std::string(errPayload.message)
+		    : std::string(realm::StatusToString(errStatus));
+
+		bool supersededOrBanned = false;
+		if (IsFatalSessionErrorPayload(errPayload, supersededOrBanned)) {
+			outError = errMsg;
+			outWipeResume = supersededOrBanned;
+			return false;
+		}
+
+		// Match oldest in-flight RPC whose requestOpcode matches (or front if requestOpcode == 0).
+		auto matchIt = workerInFlightRpcs_.end();
+		for (auto it = workerInFlightRpcs_.begin(); it != workerInFlightRpcs_.end(); ++it) {
+			if (errPayload.requestOpcode == 0 || static_cast<uint16_t>(it->reqOpcode) == errPayload.requestOpcode) {
+				matchIt = it;
+				break;
+			}
+		}
+
+		if (matchIt != workerInFlightRpcs_.end()) {
+			WorkerPendingRpc matched = std::move(*matchIt);
+			workerInFlightRpcs_.erase(matchIt);
+			const bool rateLimited = (errStatus == realm::RealmStatus::ERR_AUTH_RATE_LIMITED);
+			const bool wipeToken = rateLimited && (matched.reqOpcode == realm::RealmOpcode::OP_AUTH_RESUME_REQ);
+			{
+				std::lock_guard<std::mutex> netLock(netMutex_);
+				WorkerResolveRpcFailure(matched, hdr, payload, errMsg, /*connectionLost=*/false, wipeToken);
+				netCv_.notify_all();
+			}
+			if (rateLimited) {
+				outError = errMsg;
+				outWipeResume = wipeToken;
+				return false;
+			}
+			return true;
+		}
+
+		RealmTraceLog("[ASYNC_ERR] Unmatched OP_ERROR_RESPONSE req=0x%04X status=%u msg='%s'",
+		    static_cast<unsigned>(errPayload.requestOpcode),
+		    static_cast<unsigned>(errPayload.statusCode),
+		    errPayload.message);
+		return true;
+	}
+
+	// Strict FIFO match against in-flight RPCs awaiting rxOpcode.
+	for (auto it = workerInFlightRpcs_.begin(); it != workerInFlightRpcs_.end(); ++it) {
+		if (it->expectedRespOpcode == rxOpcode) {
+			WorkerPendingRpc matched = std::move(*it);
+			workerInFlightRpcs_.erase(it);
+			lastPacketSentTick_.store(SDL_GetTicks(), std::memory_order_release);
+
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			if (matched.isSync) {
+				if (matched.syncResult) {
+					matched.syncResult->hdr = hdr;
+					matched.syncResult->payload = payload;
+					matched.syncResult->ok = true;
+					matched.syncResult->done = true;
+				}
+			} else {
+				if (matched.asyncMeta.kind == AsyncReplyKind::HeroSave) {
+					asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+				} else if (matched.asyncMeta.kind == AsyncReplyKind::Ping) {
+					pingInFlight_.store(false, std::memory_order_release);
+				} else if (matched.asyncMeta.kind == AsyncReplyKind::PrivateInboxPoll) {
+					inboxPollInFlight_.store(false, std::memory_order_release);
+				}
+				CompletedAsyncReply reply {};
+				reply.meta = matched.asyncMeta;
+				reply.meta.sentAt = matched.sentAt;
+				reply.ok = true;
+				reply.connectionLost = false;
+				reply.hdr = hdr;
+				reply.payload = payload;
+				reply.recvAt = now;
+				completedAsyncQueue_.push_back(std::move(reply));
+			}
+			netCv_.notify_all();
+			return true;
+		}
+	}
+
+	if (IsKnownAsyncServerPushOpcode(rxOpcode)) {
+		WorkerHandleAsyncNotification(rxOpcode, payload);
+		return true;
+	}
+
+	RealmTraceLog("[PROTO_ERR] Unexpected inbound opcode=0x%04X len=%zu; closing socket",
+	    static_cast<unsigned>(rxOpcode), payload.size());
+	outError = "Unexpected protocol packet received from Realm server.";
+	return false;
+}
+
+void RealmClient::NetworkThreadMain()
+{
+	for (;;) {
+		// 1. Drain outbound command queue under netMutex_ (brief lock, zero socket I/O while locked).
+		std::deque<OutboundCmd> batch;
+		bool stopNow = false;
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			stopNow = workerStopRequested_;
+			batch.swap(outboundQueue_);
+		}
+		if (stopNow) {
+			WorkerCloseAndResetSocket("Realm client shutting down.", /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+			break;
+		}
+
+		bool socketJustFailed = false;
+		std::string failReason;
+		bool failWipeResume = false;
+
+		while (!batch.empty()) {
+			OutboundCmd cmd = std::move(batch.front());
+			batch.pop_front();
+
+			if (cmd.kind == OutboundCmd::Kind::CloseSocket) {
+				WorkerCloseAndResetSocket("Connection closed.", /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
+				if (cmd.closeBarrier) {
+					std::lock_guard<std::mutex> netLock(netMutex_);
+					cmd.closeBarrier->done = true;
+					netCv_.notify_all();
+				}
+				continue;
+			}
+
+			if (cmd.kind == OutboundCmd::Kind::ConnectAndAttest) {
+				std::string connErr;
+				bool wipeResume = false;
+				const bool ok = WorkerConnectAndAttest(cmd.host, cmd.port, connErr, wipeResume);
+				if (cmd.connectResult) {
+					std::lock_guard<std::mutex> netLock(netMutex_);
+					cmd.connectResult->ok = ok;
+					cmd.connectResult->wipeResumeToken = wipeResume;
+					cmd.connectResult->error = std::move(connErr);
+					cmd.connectResult->done = true;
+					netCv_.notify_all();
+				}
+				continue;
+			}
+
+			if (cmd.kind == OutboundCmd::Kind::SendFireAndForget) {
+				if (sock_ == ~uintptr_t(0) || !aeadActive_) {
+					continue;
+				}
+				std::string encErr;
+				if (!WorkerEncodeAndQueueFrame(cmd.opcode, cmd.payload.empty() ? nullptr : cmd.payload.data(),
+				        static_cast<uint32_t>(cmd.payload.size()), encErr)) {
+					socketJustFailed = true;
+					failReason = std::move(encErr);
+					break;
+				}
+				continue;
+			}
+
+			if (cmd.kind == OutboundCmd::Kind::SendRpc) {
+				WorkerPendingRpc pending {};
+				pending.reqOpcode = cmd.opcode;
+				pending.expectedRespOpcode = cmd.expectedRespOpcode;
+				pending.isSync = cmd.isSync;
+				pending.asyncMeta = cmd.asyncMeta;
+				pending.syncResult = std::move(cmd.syncResult);
+				pending.sentAt = std::chrono::steady_clock::now();
+				pending.deadline = pending.sentAt + std::chrono::seconds(8);
+
+				if (sock_ == ~uintptr_t(0) || !aeadActive_) {
+					std::lock_guard<std::mutex> netLock(netMutex_);
+					WorkerResolveRpcFailure(pending, realm::RealmPacketHeader {}, {}, "Not connected to Realm server.",
+					    /*connectionLost=*/true, /*wipeResumeToken=*/false);
+					netCv_.notify_all();
+					continue;
+				}
+
+				std::string encErr;
+				if (!WorkerEncodeAndQueueFrame(cmd.opcode, cmd.payload.empty() ? nullptr : cmd.payload.data(),
+				        static_cast<uint32_t>(cmd.payload.size()), encErr)) {
+					workerInFlightRpcs_.push_back(std::move(pending));
+					socketJustFailed = true;
+					failReason = std::move(encErr);
+					break;
+				}
+				workerInFlightRpcs_.push_back(std::move(pending));
+			}
+		}
+
+		// Re-queue any unprocessed batch items if we broke out early on failure, then fail the connection.
+		if (socketJustFailed) {
+			if (!batch.empty()) {
+				std::lock_guard<std::mutex> netLock(netMutex_);
+				while (!batch.empty()) {
+					outboundQueue_.push_front(std::move(batch.back()));
+					batch.pop_back();
+				}
+			}
+			WorkerCloseAndResetSocket(failReason, /*signalDisconnect=*/true, failWipeResume);
+			continue;
+		}
+
+		// 2. Immediately attempt non-blocking flush of any newly queued TX bytes.
+		if (sock_ != ~uintptr_t(0) && workerTxOffset_ < workerTxBuf_.size()) {
+			std::string txErr;
+			if (!WorkerFlushTxNonBlocking(txErr)) {
+				WorkerCloseAndResetSocket(txErr, /*signalDisconnect=*/true, /*wipeResumeToken=*/false);
+				continue;
+			}
+		}
+
+		// 3. Enforce bounded 8s per-RPC timeout on oldest in-flight RPC.
+		if (sock_ != ~uintptr_t(0) && !workerInFlightRpcs_.empty()) {
+			const auto now = std::chrono::steady_clock::now();
+			if (now >= workerInFlightRpcs_.front().deadline) {
+				WorkerCloseAndResetSocket("Realm server request timed out.", /*signalDisconnect=*/true, /*wipeResumeToken=*/false);
+				continue;
+			}
+		}
+
+		// 4. Wait in select() on wakeRecvSock_ + TCP sock_ (sub-millisecond wakeup on outboundQueue push).
+		fd_set rfds;
+		fd_set wfds;
+		fd_set efds;
+		FD_ZERO(&rfds);
+		FD_ZERO(&wfds);
+		FD_ZERO(&efds);
+
+		const bool hasTcpSock = (sock_ != ~uintptr_t(0));
+		const bool hasWakeSock = (wakeRecvSock_ != ~uintptr_t(0));
+		const bool wantWrite = hasTcpSock && (workerTxOffset_ < workerTxBuf_.size());
+
+		if (!hasTcpSock && !hasWakeSock) {
+			// Fallback if loopback wake sockets unavailable while disconnected: wait on condition variable.
+			std::unique_lock<std::mutex> netLock(netMutex_);
+			netCv_.wait_for(netLock, std::chrono::milliseconds(5), [&]() {
+				return workerStopRequested_ || !outboundQueue_.empty();
+			});
+			continue;
+		}
+
+		timeval tv {};
+		if (!hasWakeSock) {
+			tv.tv_sec = 0;
+			tv.tv_usec = 2000; // 2ms fallback poll if wake socket pair failed to create
+		} else if (!workerInFlightRpcs_.empty()) {
+			tv.tv_sec = 0;
+			tv.tv_usec = 10000; // 10ms timeout check granularity while RPCs are in flight
+		} else {
+			tv.tv_sec = 0;
+			tv.tv_usec = 25000; // 25ms idle heartbeat wakeup
+		}
+
+#ifdef _WIN32
+		if (hasWakeSock)
+			FD_SET(static_cast<SOCKET>(wakeRecvSock_), &rfds);
+		if (hasTcpSock) {
+			const SOCKET rawSock = static_cast<SOCKET>(sock_);
+			FD_SET(rawSock, &rfds);
+			FD_SET(rawSock, &efds);
+			if (wantWrite)
+				FD_SET(rawSock, &wfds);
+		}
+		const int sel = ::select(0, &rfds, wantWrite ? &wfds : nullptr, hasTcpSock ? &efds : nullptr, &tv);
+		if (sel < 0) {
+			const int wsaErr = ::WSAGetLastError();
+			if (wsaErr == WSAEINTR)
+				continue;
+			if (hasTcpSock) {
+				WorkerCloseAndResetSocket(fmt::format("Realm socket select error (wsaErr={}).", wsaErr),
+				    /*signalDisconnect=*/true, /*wipeResumeToken=*/false);
+			}
+			continue;
+		}
+		if (hasWakeSock && FD_ISSET(static_cast<SOCKET>(wakeRecvSock_), &rfds)) {
+			DrainWakeSocket();
+		}
+		if (hasTcpSock) {
+			const SOCKET rawSock = static_cast<SOCKET>(sock_);
+			if (FD_ISSET(rawSock, &efds)) {
+				int soErr = 0;
+				int optLen = sizeof(soErr);
+				::getsockopt(rawSock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&soErr), &optLen);
+				if (soErr != 0 || !FD_ISSET(rawSock, &rfds)) {
+					WorkerCloseAndResetSocket(fmt::format("Realm socket error event (wsaErr={}).", soErr),
+					    /*signalDisconnect=*/true, /*wipeResumeToken=*/false);
+					continue;
+				}
+			}
+			if (wantWrite && FD_ISSET(rawSock, &wfds)) {
+				std::string txErr;
+				if (!WorkerFlushTxNonBlocking(txErr)) {
+					WorkerCloseAndResetSocket(txErr, /*signalDisconnect=*/true, /*wipeResumeToken=*/false);
+					continue;
+				}
+			}
+			if (FD_ISSET(rawSock, &rfds)) {
+				std::string rxErr;
+				bool wipeResume = false;
+				if (!WorkerDrainRxNonBlocking(rxErr, wipeResume)) {
+					WorkerCloseAndResetSocket(rxErr, /*signalDisconnect=*/true, wipeResume);
+					continue;
+				}
+			}
+		}
+#else
+		int maxFd = -1;
+		if (hasWakeSock) {
+			const int wakeFd = static_cast<int>(wakeRecvSock_);
+			FD_SET(wakeFd, &rfds);
+			if (wakeFd > maxFd)
+				maxFd = wakeFd;
+		}
+		if (hasTcpSock) {
+			const int rawSock = static_cast<int>(sock_);
+			FD_SET(rawSock, &rfds);
+			FD_SET(rawSock, &efds);
+			if (wantWrite)
+				FD_SET(rawSock, &wfds);
+			if (rawSock > maxFd)
+				maxFd = rawSock;
+		}
+		const int sel = ::select(maxFd + 1, &rfds, wantWrite ? &wfds : nullptr, hasTcpSock ? &efds : nullptr, &tv);
+		if (sel < 0) {
+			if (errno == EINTR)
+				continue;
+			if (hasTcpSock) {
+				WorkerCloseAndResetSocket(fmt::format("Realm socket select error (errno={}).", errno),
+				    /*signalDisconnect=*/true, /*wipeResumeToken=*/false);
+			}
+			continue;
+		}
+		if (hasWakeSock && FD_ISSET(static_cast<int>(wakeRecvSock_), &rfds)) {
+			DrainWakeSocket();
+		}
+		if (hasTcpSock) {
+			const int rawSock = static_cast<int>(sock_);
+			if (FD_ISSET(rawSock, &efds)) {
+				int soErr = 0;
+				socklen_t optLen = sizeof(soErr);
+				::getsockopt(rawSock, SOL_SOCKET, SO_ERROR, &soErr, &optLen);
+				if (soErr != 0 || !FD_ISSET(rawSock, &rfds)) {
+					WorkerCloseAndResetSocket(fmt::format("Realm socket error event (errno={}).", soErr),
+					    /*signalDisconnect=*/true, /*wipeResumeToken=*/false);
+					continue;
+				}
+			}
+			if (wantWrite && FD_ISSET(rawSock, &wfds)) {
+				std::string txErr;
+				if (!WorkerFlushTxNonBlocking(txErr)) {
+					WorkerCloseAndResetSocket(txErr, /*signalDisconnect=*/true, /*wipeResumeToken=*/false);
+					continue;
+				}
+			}
+			if (FD_ISSET(rawSock, &rfds)) {
+				std::string rxErr;
+				bool wipeResume = false;
+				if (!WorkerDrainRxNonBlocking(rxErr, wipeResume)) {
+					WorkerCloseAndResetSocket(rxErr, /*signalDisconnect=*/true, wipeResume);
+					continue;
+				}
+			}
+		}
+#endif
+	}
+}
+
+void RealmClient::SyncWorkerDisconnectStateLocked()
+{
+	bool signaled = false;
+	bool allowOneShot = false;
+	bool wipeResume = false;
+	std::string reason;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		if (workerDisconnectWipeResume_) {
+			wipeResume = true;
+			workerDisconnectWipeResume_ = false;
+		}
+		if (workerDisconnectSignaled_) {
+			signaled = true;
+			allowOneShot = workerDisconnectAllowOneShot_;
+			reason = std::move(workerDisconnectReason_);
+			workerDisconnectSignaled_ = false;
+			workerDisconnectAllowOneShot_ = false;
+			workerDisconnectReason_.clear();
+		}
+	}
+	if (wipeResume) {
+		WipeResumeToken();
+	}
+	if (signaled && activeGameId_ != 0) {
+		if (!inGameDisconnectPending_) {
+			inGameDisconnectPending_ = true;
+			allowOneShotExitSave_ = allowOneShot && hasResumeToken_;
+			inGameDisconnectReason_ = reason.empty() ? "Connection to the Realm server was lost." : reason;
+			oneShotExitSaveAttempted_ = false;
+			RealmTraceLog("[DISCONNECT] Forced in-game disconnect synced from net thread activeGameId=%llu allowOneShotSave=%d reason='%s'",
+			    static_cast<unsigned long long>(activeGameId_),
+			    allowOneShotExitSave_ ? 1 : 0,
+			    inGameDisconnectReason_.c_str());
+		} else if (!allowOneShot) {
+			allowOneShotExitSave_ = false;
+		}
+		inGameDisconnectPendingAtomic_.store(true, std::memory_order_release);
+	}
 }
 
 void RealmClient::CloseAndResetConnection() noexcept
 {
-	CloseRawSocketHandle(sock_);
-	connected_ = false;
-	authenticated_ = false;
-	ResetConnectionCryptoState();
+	connected_.store(false, std::memory_order_release);
+	authenticated_.store(false, std::memory_order_release);
+
+	std::shared_ptr<SyncBarrier> barrier;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		if (workerRunning_ && !workerStopRequested_) {
+			barrier = std::make_shared<SyncBarrier>();
+			OutboundCmd cmd {};
+			cmd.kind = OutboundCmd::Kind::CloseSocket;
+			cmd.closeBarrier = barrier;
+			outboundQueue_.push_back(std::move(cmd));
+			WakeWorker();
+		}
+	}
+	if (barrier) {
+		std::unique_lock<std::mutex> netLock(netMutex_);
+		netCv_.wait_for(netLock, std::chrono::seconds(2), [&]() {
+			return barrier->done || !workerRunning_ || workerStopRequested_;
+		});
+	}
 }
 
 void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
@@ -1073,7 +2404,7 @@ void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 	if (serverHost_ != host || serverPort_ != newPort) {
 		serverHost_ = std::move(host);
 		serverPort_ = newPort;
-		if (connected_ || hasResumeToken_) {
+		if (IsConnected() || hasResumeToken_) {
 			CloseAndResetConnection();
 			WipeResumeToken();
 		}
@@ -1083,10 +2414,11 @@ void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 void RealmClient::Disconnect()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	CloseAndResetConnection();
+	StopNetworkThread();
 	WipeResumeToken();
 	activeCharId_ = 0;
 	activeGameId_ = 0;
+	activeGameIdAtomic_.store(0, std::memory_order_release);
 	activeGameSeed_ = 0;
 	activePlayerSlot_ = 0;
 	activeGameDifficulty_ = 0;
@@ -1096,16 +2428,24 @@ void RealmClient::Disconnect()
 	currentServerFloor_ = 0;
 	serverFloorSynced_ = false;
 	floorItemUids_.clear();
-	relayIncomingQueue_.clear();
-	relayPeersQueue_.clear();
-	tradeEventQueue_.clear();
-	pendingTradeIncomingQueue_.clear();
-	pendingTradeCancelQueue_.clear();
-	latestPeersState_ = {};
-	hasLatestPeersState_ = false;
-	latestChatRoster_ = {};
-	hasChatRosterUpdate_ = false;
-	hasLatestChatRoster_ = false;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		relayIncomingQueue_.clear();
+		relayPeersQueue_.clear();
+		tradeEventQueue_.clear();
+		pendingTradeIncomingQueue_.clear();
+		pendingTradeCancelQueue_.clear();
+		latestPeersState_ = {};
+		hasLatestPeersState_ = false;
+		latestChatRoster_ = {};
+		hasChatRosterUpdate_ = false;
+		hasLatestChatRoster_ = false;
+		completedAsyncQueue_.clear();
+		workerDisconnectSignaled_ = false;
+		workerDisconnectAllowOneShot_ = false;
+		workerDisconnectWipeResume_ = false;
+		workerDisconnectReason_.clear();
+	}
 	pingSamplesMs_.fill(0);
 	pingSampleCount_ = 0;
 	pingSampleWriteIdx_ = 0;
@@ -1119,6 +2459,7 @@ void RealmClient::Disconnect()
 	hasInGameInboxPollTime_ = false;
 	authInFlight_ = false;
 	inGameDisconnectPending_ = false;
+	inGameDisconnectPendingAtomic_.store(false, std::memory_order_release);
 	allowOneShotExitSave_ = false;
 	inGameDisconnectReason_.clear();
 	hasStagedExitSave_ = false;
@@ -1132,122 +2473,9 @@ void RealmClient::Disconnect()
 	ResetLobbyClearedChatState();
 }
 
-bool RealmClient::SendPacket(
-    realm::RealmOpcode opcode,
-    const void *plaintextPayload,
-    uint32_t plaintextLen,
-    std::string &outError)
-{
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || sock_ == ~uintptr_t(0)) {
-		outError = "Not connected to Realm server.";
-		CloseAndResetConnection();
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
-	}
-	if (plaintextLen > realm::MaxPayloadSize || (plaintextLen > 0 && plaintextPayload == nullptr)) {
-		outError = "Invalid outbound packet payload size.";
-		CloseAndResetConnection();
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
-	}
-	if (clientSeq_ == std::numeric_limits<uint32_t>::max()) {
-		outError = "Client sequence counter exhausted; reconnect required.";
-		CloseAndResetConnection();
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
-	}
-
-	const uint32_t seq = ++clientSeq_;
-	const auto *plainBytes = static_cast<const uint8_t *>(plaintextPayload);
-
-	realm::RealmPacketHeader hdr {};
-	hdr.magic = realm::ProtocolMagic;
-	hdr.version = realm::ProtocolVersion;
-	hdr.opcode = static_cast<uint16_t>(opcode);
-	hdr.reserved = 0;
-	hdr.sequenceNumber = seq;
-	std::memset(hdr.mac, 0, sizeof(hdr.mac));
-
-	int sendErr = 0;
-	if (!aeadActive_) {
-		if (opcode != realm::RealmOpcode::OP_AUTH_CHALLENGE_REQ
-		    && opcode != realm::RealmOpcode::OP_ATTEST_HANDSHAKE_REQ) {
-			outError = "Refused to send non-handshake packet before AEAD activation.";
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-		hdr.flags = realm::PACKET_FLAG_NONE;
-		hdr.payloadLength = plaintextLen;
-		ComputePacketMac(hdr, plainBytes, plaintextLen, DefaultHandshakeKey.data(), hdr.mac);
-		if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr), &sendErr)
-		    || (plaintextLen > 0 && !SendAllBytes(sock_, plainBytes, plaintextLen, &sendErr))) {
-			outError = fmt::format("Connection lost while sending handshake packet to Realm server (wsaErr={}).", sendErr);
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-	} else {
-		hdr.flags = realm::PACKET_FLAG_AEAD_ENCRYPTED;
-		hdr.payloadLength = plaintextLen + static_cast<uint32_t>(realm::PacketAeadTagSize);
-		// hdr.mac MUST be all-zero on AEAD frames.
-
-		uint8_t nonce[realm::PacketAeadNonceSize] {};
-		ScopedSodiumZero nonceGuard(nonce, sizeof(nonce));
-		BuildAeadPacketNonce(/*clientToServer=*/true, seq, serverNonce_, clientNonce_, nonce);
-
-		std::vector<uint8_t> ciphertext(hdr.payloadLength);
-		static constexpr uint8_t kEmptyPlainByte = 0;
-		const uint8_t *mPtr = (plaintextLen > 0) ? plainBytes : &kEmptyPlainByte;
-		unsigned long long cipherLen = 0;
-		if (crypto_aead_xchacha20poly1305_ietf_encrypt(
-		        ciphertext.data(),
-		        &cipherLen,
-		        mPtr,
-		        plaintextLen,
-		        reinterpret_cast<const unsigned char *>(&hdr),
-		        sizeof(hdr),
-		        nullptr,
-		        nonce,
-		        clientTxKey_)
-		        != 0
-		    || cipherLen != hdr.payloadLength) {
-			outError = "Failed to encrypt outbound Realm packet.";
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-
-		if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr), &sendErr)
-		    || !SendAllBytes(sock_, ciphertext.data(), ciphertext.size(), &sendErr)) {
-			outError = fmt::format("Connection lost while sending encrypted packet to Realm server (wsaErr={}).", sendErr);
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-	}
-
-	lastPacketSentTick_ = SDL_GetTicks();
-	return true;
-}
-
 bool RealmClient::OpenAndAttestSocket(std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	CloseAndResetConnection();
-
-	if (sodium_init() < 0) {
-		outError = "Failed to initialize libsodium.";
-		return false;
-	}
 
 	if (sgOptions.Network.szRealmHost[0] != '\0') {
 		std::string optHost = sgOptions.Network.szRealmHost;
@@ -1263,190 +2491,55 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 		serverPort_ = optPort;
 	}
 
-#ifdef _WIN32
-	static bool wsaStarted = false;
-	if (!wsaStarted) {
-		WSADATA wsa {};
-		if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-			outError = "WSAStartup failed.";
-			return false;
-		}
-		wsaStarted = true;
-	}
-#endif
+	EnsureNetworkThreadStarted();
 
-	addrinfo hints {};
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_protocol = IPPROTO_TCP;
-
-	const std::string portStr = std::to_string(serverPort_);
-	addrinfo *res = nullptr;
-	if (::getaddrinfo(serverHost_.c_str(), portStr.c_str(), &hints, &res) != 0 || res == nullptr) {
-		outError = fmt::format("Cannot resolve Realm host {}:{}", serverHost_, serverPort_);
-		return false;
+	auto connRes = std::make_shared<SyncConnectResult>();
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		OutboundCmd cmd {};
+		cmd.kind = OutboundCmd::Kind::ConnectAndAttest;
+		cmd.host = serverHost_;
+		cmd.port = serverPort_;
+		cmd.connectResult = connRes;
+		outboundQueue_.push_back(std::move(cmd));
+		WakeWorker();
 	}
 
-#ifdef _WIN32
-	SOCKET s = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-	if (s == INVALID_SOCKET) {
-		::freeaddrinfo(res);
-		outError = "Failed to create TCP socket.";
-		return false;
-	}
-	DWORD timeoutMs = 8000;
-	::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeoutMs), sizeof(timeoutMs));
-	::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&timeoutMs), sizeof(timeoutMs));
-	BOOL noDelay = TRUE;
-	::setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&noDelay), sizeof(noDelay));
-	BOOL keepAlive = TRUE;
-	::setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char *>(&keepAlive), sizeof(keepAlive));
-	if (::connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) != 0) {
-		::closesocket(s);
-		::freeaddrinfo(res);
-		outError = fmt::format("Could not connect to Realm server at {}:{}", serverHost_, serverPort_);
-		return false;
-	}
-	sock_ = static_cast<uintptr_t>(s);
-#else
-	int s = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-	if (s < 0) {
-		::freeaddrinfo(res);
-		outError = "Failed to create TCP socket.";
-		return false;
-	}
-	int keepAlive = 1;
-	::setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &keepAlive, sizeof(keepAlive));
-	if (::connect(s, res->ai_addr, res->ai_addrlen) != 0) {
-		::close(s);
-		::freeaddrinfo(res);
-		outError = fmt::format("Could not connect to Realm server at {}:{}", serverHost_, serverPort_);
-		return false;
-	}
-	sock_ = static_cast<uintptr_t>(s);
-#endif
-	::freeaddrinfo(res);
-	connected_ = true;
-	lastPacketSentTick_ = SDL_GetTicks();
-
-	// Step 1 (seq = 1): Request server challenge nonce + ephemeral X25519 public key (0-byte payload)
-	realm::RealmPacketHeader respHdr {};
-	std::vector<uint8_t> respPayload;
-	if (!SendAndReceive(realm::RealmOpcode::OP_AUTH_CHALLENGE_REQ, nullptr, 0, respHdr, respPayload, outError)) {
-		CloseAndResetConnection();
-		return false;
-	}
-	if (static_cast<realm::RealmOpcode>(respHdr.opcode) != realm::RealmOpcode::OP_AUTH_CHALLENGE_RESP
-	    || respPayload.size() != sizeof(realm::AuthChallengeResponsePayload)) {
-		outError = "Invalid challenge response from Realm server.";
-		CloseAndResetConnection();
-		return false;
-	}
-	realm::AuthChallengeResponsePayload chResp {};
-	std::memcpy(&chResp, respPayload.data(), sizeof(chResp));
-	if (chResp.serverProtocolVersion != realm::ProtocolVersion) {
-		outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
-		WipeResumeToken();
-		CloseAndResetConnection();
-		return false;
-	}
-	if (IsAllZeroBytes(chResp.serverNonce, sizeof(chResp.serverNonce))
-	    || IsAllZeroBytes(chResp.serverEphemeralPk, sizeof(chResp.serverEphemeralPk))) {
-		outError = "Invalid challenge cryptographic parameters from Realm server.";
-		CloseAndResetConnection();
-		return false;
-	}
-	std::memcpy(serverNonce_, chResp.serverNonce, sizeof(serverNonce_));
-
-	// Step 2 (seq = 2): Official Binary Attestation + Ephemeral X25519 Key Exchange
-	randombytes_buf(clientNonce_, sizeof(clientNonce_));
-	if (IsAllZeroBytes(clientNonce_, sizeof(clientNonce_))) {
-		randombytes_buf(clientNonce_, sizeof(clientNonce_));
-		if (IsAllZeroBytes(clientNonce_, sizeof(clientNonce_))) {
-			outError = "Client CSPRNG failed to generate nonce.";
-			CloseAndResetConnection();
+	{
+		std::unique_lock<std::mutex> netLock(netMutex_);
+		const bool finished = netCv_.wait_for(netLock, std::chrono::seconds(18), [&]() {
+			return connRes->done || workerStopRequested_;
+		});
+		if (!finished) {
+			outError = "Timed out waiting for Realm network thread handshake.";
 			return false;
 		}
 	}
 
-	uint8_t clientPk[realm::PacketKxPublicKeySize] {};
-	uint8_t clientSk[realm::PacketKxSecretKeySize] {};
-	ScopedSodiumZero clientSkGuard(clientSk, sizeof(clientSk));
-	if (crypto_kx_keypair(clientPk, clientSk) != 0 || IsAllZeroBytes(clientPk, sizeof(clientPk))) {
-		outError = "Failed to generate ephemeral X25519 keypair.";
-		CloseAndResetConnection();
-		return false;
-	}
-
-	realm::AttestHandshakeRequestPayload attReq {};
-	std::memcpy(attReq.clientNonce, clientNonce_, sizeof(attReq.clientNonce));
-	if (!ComputeRunningExecutableTextSectionHash(attReq.clientTextSectionHash)) {
-		outError = "Official client verification failed: unable to verify client executable.";
+	if (connRes->wipeResumeToken) {
 		WipeResumeToken();
-		CloseAndResetConnection();
+	}
+	if (!connRes->ok) {
+		outError = connRes->error.empty() ? "Failed to connect to Realm server." : connRes->error;
 		return false;
 	}
-	attReq.clientBuildVersion = realm::kClientBuildVersion;
-	std::memcpy(attReq.clientEphemeralPk, clientPk, sizeof(attReq.clientEphemeralPk));
-	ComputeClientAttestationProof(
-	    serverNonce_,
-	    attReq.clientNonce,
-	    attReq.clientTextSectionHash,
-	    attReq.clientBuildVersion,
-	    chResp.serverEphemeralPk,
-	    attReq.clientEphemeralPk,
-	    attReq.attestationHmac);
-
-	if (!SendAndReceive(realm::RealmOpcode::OP_ATTEST_HANDSHAKE_REQ, &attReq, sizeof(attReq), respHdr, respPayload, outError)) {
-		CloseAndResetConnection();
-		return false;
-	}
-	if (static_cast<realm::RealmOpcode>(respHdr.opcode) != realm::RealmOpcode::OP_ATTEST_HANDSHAKE_RESP
-	    || respPayload.size() != sizeof(realm::AttestHandshakeResponsePayload)) {
-		outError = "Binary attestation handshake failed.";
-		CloseAndResetConnection();
-		return false;
-	}
-	realm::AttestHandshakeResponsePayload attResp {};
-	std::memcpy(&attResp, respPayload.data(), sizeof(attResp));
-	const auto attStatus = static_cast<realm::RealmStatus>(attResp.statusCode);
-	if (attStatus != realm::RealmStatus::OK) {
-		if (attStatus == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
-		    || attStatus == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
-		    || attStatus == realm::RealmStatus::ERR_ATTESTATION_FAILED) {
-			outError = realm::StatusToString(attStatus);
-			WipeResumeToken();
-		} else {
-			outError = fmt::format("Attestation rejected: {}", realm::StatusToString(attStatus));
-		}
-		CloseAndResetConnection();
-		return false;
-	}
-
-	// Derive directional XChaCha20-Poly1305 session keys strictly before any auth/login/resume packet.
-	if (crypto_kx_client_session_keys(clientRxKey_, clientTxKey_, clientPk, clientSk, chResp.serverEphemeralPk) != 0) {
-		outError = "Secure session key exchange failed.";
-		CloseAndResetConnection();
-		return false;
-	}
-	sodium_memzero(clientSk, sizeof(clientSk));
-	aeadActive_ = true;
-	RealmTraceLog("[CRYPTO] Protocol v2 handshake complete; X25519 + XChaCha20-Poly1305 AEAD active (next clientSeq=%u)",
-	    static_cast<unsigned>(clientSeq_ + 1U));
 	return true;
 }
 
 bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (connected_ && authenticated_ && sock_ != ~uintptr_t(0))
+	SyncWorkerDisconnectStateLocked();
+	if (IsConnected() && IsAuthenticated() && !inGameDisconnectPending_)
 		return true;
 
 	// Server P2.1: GAME_SESSION_REBIND was permanently removed. OP_AUTH_RESUME_REQ is Lobby-only
 	// (activeGameId == 0 && !inGameDisconnectPending_) and must never silently resume in-game.
 	if (activeGameId_ != 0 || inGameDisconnectPending_) {
 		CloseAndResetConnection();
-		outError = "Connection to the Realm server was lost during gameplay.";
+		outError = inGameDisconnectReason_.empty()
+		    ? "Connection to the Realm server was lost during gameplay."
+		    : inGameDisconnectReason_;
 		MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
 	}
@@ -1529,178 +2622,14 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	sodium_memzero(sessionToken_, sizeof(sessionToken_));
 	std::memcpy(sessionToken_, res.sessionToken, sizeof(sessionToken_));
 	hasResumeToken_ = true;
+	hasResumeTokenAtomic_.store(true, std::memory_order_release);
 	resumeFailures_ = 0;
 	lastDisconnectError_.clear();
-	authenticated_ = true;
+	authenticated_.store(true, std::memory_order_release);
 	return true;
 }
 
-bool RealmClient::ReceivePacket(
-    realm::RealmPacketHeader &outHdr,
-    std::vector<uint8_t> &outPayload,
-    std::string &outError,
-    bool *outWouldBlock)
-{
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (outWouldBlock != nullptr)
-		*outWouldBlock = false;
-
-	int sockErr = 0;
-	std::size_t bytesRead = 0;
-	const bool pollMode = (outWouldBlock != nullptr);
-	const RecvBytesStatus hdrSt = RecvAllBytes(
-	    sock_,
-	    reinterpret_cast<uint8_t *>(&outHdr),
-	    sizeof(outHdr),
-	    &sockErr,
-	    &bytesRead,
-	    /*nonBlockingFirstByte=*/pollMode);
-	if (hdrSt == RecvBytesStatus::WouldBlock || (pollMode && hdrSt == RecvBytesStatus::Timeout && bytesRead == 0)) {
-		// Transient non-blocking EWOULDBLOCK / 0-byte poll timeout before any header byte was read — NOT TCP EOF.
-		if (outWouldBlock != nullptr)
-			*outWouldBlock = true;
-		return false;
-	}
-	if (hdrSt != RecvBytesStatus::Ok) {
-		if (hdrSt == RecvBytesStatus::PeerClosed) {
-			outError = fmt::format("Connection closed by Realm server (TCP EOF, hdrBytes={}).", bytesRead);
-		} else if (hdrSt == RecvBytesStatus::Timeout) {
-			outError = fmt::format("Realm server read timed out (hdrBytes={}, wsaErr={}).", bytesRead, sockErr);
-		} else {
-			outError = fmt::format("Realm socket receive error (hdrBytes={}, wsaErr={}).", bytesRead, sockErr);
-		}
-		CloseAndResetConnection();
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
-	}
-
-	if (outHdr.magic != realm::ProtocolMagic) {
-		outError = "Malformed packet header received from Realm server.";
-		CloseAndResetConnection();
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
-	}
-	if (outHdr.version != realm::ProtocolVersion) {
-		outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
-		WipeResumeToken();
-		CloseAndResetConnection();
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, false);
-		return false;
-	}
-	if (outHdr.reserved != 0) {
-		outError = "Malformed packet header received from Realm server.";
-		CloseAndResetConnection();
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
-	}
-
-	// Enforce strictly monotonic server sequenceNumber on BOTH pre-handshake and post-handshake frames.
-	if (outHdr.sequenceNumber == 0
-	    || outHdr.sequenceNumber <= lastServerSeq_
-	    || outHdr.sequenceNumber == std::numeric_limits<uint32_t>::max()) {
-		outError = realm::StatusToString(realm::RealmStatus::ERR_REPLAY_DETECTED);
-		CloseAndResetConnection();
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
-	}
-
-	if (!aeadActive_) {
-		if (outHdr.flags != realm::PACKET_FLAG_NONE || outHdr.payloadLength > realm::MaxPayloadSize) {
-			outError = "Malformed handshake packet header received from Realm server.";
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-	} else {
-		// Post-handshake: ZERO plaintext fallback. Must carry PACKET_FLAG_AEAD_ENCRYPTED,
-		// all-zero mac[16], and wire payload length in [16..65552].
-		if (outHdr.flags != realm::PACKET_FLAG_AEAD_ENCRYPTED
-		    || !IsAllZeroBytes(outHdr.mac, sizeof(outHdr.mac))
-		    || outHdr.payloadLength < realm::PacketAeadTagSize
-		    || outHdr.payloadLength > realm::MaxWirePayloadSize) {
-			outError = "Realm encrypted packet header validation failed.";
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-	}
-
-	std::vector<uint8_t> wirePayload(outHdr.payloadLength);
-	if (outHdr.payloadLength > 0) {
-		int payloadErr = 0;
-		std::size_t payloadRead = 0;
-		const RecvBytesStatus paySt = RecvAllBytes(sock_, wirePayload.data(), outHdr.payloadLength, &payloadErr, &payloadRead);
-		if (paySt != RecvBytesStatus::Ok) {
-			if (paySt == RecvBytesStatus::PeerClosed) {
-				outError = fmt::format("Connection closed while reading Realm payload ({}/{} bytes).", payloadRead, outHdr.payloadLength);
-			} else if (paySt == RecvBytesStatus::Timeout) {
-				outError = fmt::format("Realm payload read timed out ({}/{} bytes, err={}).", payloadRead, outHdr.payloadLength, payloadErr);
-			} else {
-				outError = fmt::format("Realm payload socket error ({}/{} bytes, err={}).", payloadRead, outHdr.payloadLength, payloadErr);
-			}
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-	}
-
-	if (!aeadActive_) {
-		uint8_t expectedMac[realm::PacketMacSize] {};
-		ComputePacketMac(outHdr, wirePayload.data(), wirePayload.size(), DefaultHandshakeKey.data(), expectedMac);
-		if (sodium_memcmp(expectedMac, outHdr.mac, realm::PacketMacSize) != 0) {
-			outError = "Realm handshake packet MAC verification failed.";
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-		outPayload = std::move(wirePayload);
-	} else {
-		const uint32_t plaintextLen = outHdr.payloadLength - static_cast<uint32_t>(realm::PacketAeadTagSize);
-		uint8_t nonce[realm::PacketAeadNonceSize] {};
-		ScopedSodiumZero nonceGuard(nonce, sizeof(nonce));
-		BuildAeadPacketNonce(/*clientToServer=*/false, outHdr.sequenceNumber, serverNonce_, clientNonce_, nonce);
-
-		outPayload.clear();
-		outPayload.resize(plaintextLen);
-		uint8_t dummyPlainByte = 0;
-		unsigned char *plainPtr = (plaintextLen > 0) ? outPayload.data() : &dummyPlainByte;
-		unsigned long long decryptedLen = 0;
-		const int decRc = crypto_aead_xchacha20poly1305_ietf_decrypt(
-		    plainPtr,
-		    &decryptedLen,
-		    nullptr,
-		    wirePayload.data(),
-		    wirePayload.size(),
-		    reinterpret_cast<const unsigned char *>(&outHdr),
-		    sizeof(outHdr),
-		    nonce,
-		    clientRxKey_);
-		if (decRc != 0 || decryptedLen != plaintextLen) {
-			outPayload.clear();
-			outError = "Realm packet AEAD decryption or authentication failed.";
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-		outHdr.payloadLength = plaintextLen;
-	}
-
-	// Advance server sequence high-water mark ONLY after MAC/AEAD verification succeeds.
-	lastServerSeq_ = outHdr.sequenceNumber;
-	return true;
-}
-
-void RealmClient::HandleAsyncNotification(
+void RealmClient::WorkerHandleAsyncNotification(
     realm::RealmOpcode rxOpcode,
     const std::vector<uint8_t> &payload)
 {
@@ -1725,10 +2654,6 @@ void RealmClient::HandleAsyncNotification(
 			return;
 		}
 
-		constexpr size_t MaxQueuedRelayPackets = 512U;
-		if (relayIncomingQueue_.size() >= MaxQueuedRelayPackets) {
-			relayIncomingQueue_.pop_front();
-		}
 		RelayIncomingPacket pkt {};
 		pkt.gameId = hdr.gameId;
 		pkt.senderSlot = hdr.senderSlot;
@@ -1736,6 +2661,12 @@ void RealmClient::HandleAsyncNotification(
 		pkt.payload.assign(
 		    payload.begin() + sizeof(realm::GameRelayPacketNotifyHeader),
 		    payload.begin() + sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength);
+
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		constexpr size_t MaxQueuedRelayPackets = 512U;
+		if (relayIncomingQueue_.size() >= MaxQueuedRelayPackets) {
+			relayIncomingQueue_.pop_front();
+		}
 		relayIncomingQueue_.push_back(std::move(pkt));
 		return;
 	}
@@ -1748,13 +2679,16 @@ void RealmClient::HandleAsyncNotification(
 		}
 		realm::GameRelayPeersNotifyPayload peers {};
 		std::memcpy(&peers, payload.data(), sizeof(peers));
-		latestPeersState_ = peers;
-		hasLatestPeersState_ = true;
-		constexpr size_t MaxQueuedPeersUpdates = 64U;
-		if (relayPeersQueue_.size() >= MaxQueuedPeersUpdates) {
-			relayPeersQueue_.pop_front();
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			latestPeersState_ = peers;
+			hasLatestPeersState_ = true;
+			constexpr size_t MaxQueuedPeersUpdates = 64U;
+			if (relayPeersQueue_.size() >= MaxQueuedPeersUpdates) {
+				relayPeersQueue_.pop_front();
+			}
+			relayPeersQueue_.push_back(peers);
 		}
-		relayPeersQueue_.push_back(peers);
 		RealmTraceLog("[ASYNC_PEERS] gameId=%llu selfSlot=%u activeMask=0x%02x host=%u maxSlots=%u",
 		    static_cast<unsigned long long>(peers.gameId),
 		    static_cast<unsigned>(peers.selfSlot),
@@ -1774,10 +2708,13 @@ void RealmClient::HandleAsyncNotification(
 		ev.opcode = rxOpcode;
 		std::memcpy(&ev.requestResp, payload.data(), sizeof(ev.requestResp));
 		ev.requestResp.partnerName[sizeof(ev.requestResp.partnerName) - 1] = '\0';
-		constexpr size_t MaxQueuedTradeEvents = 64U;
-		if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
-			tradeEventQueue_.pop_front();
-		tradeEventQueue_.push_back(ev);
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			constexpr size_t MaxQueuedTradeEvents = 64U;
+			if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
+				tradeEventQueue_.pop_front();
+			tradeEventQueue_.push_back(ev);
+		}
 		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_REQUEST_RESP status=%u tradeId=%llu partner='%s' (%llu)",
 		    static_cast<unsigned>(ev.requestResp.statusCode),
 		    static_cast<unsigned long long>(ev.requestResp.tradeId),
@@ -1795,10 +2732,13 @@ void RealmClient::HandleAsyncNotification(
 		TradeAsyncEvent ev {};
 		ev.opcode = rxOpcode;
 		std::memcpy(&ev.updateNotify, payload.data(), sizeof(ev.updateNotify));
-		constexpr size_t MaxQueuedTradeEvents = 64U;
-		if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
-			tradeEventQueue_.pop_front();
-		tradeEventQueue_.push_back(ev);
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			constexpr size_t MaxQueuedTradeEvents = 64U;
+			if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
+				tradeEventQueue_.pop_front();
+			tradeEventQueue_.push_back(ev);
+		}
 		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_UPDATE_NOTIFY tradeId=%llu hash=0x%016llX selfGold=%u partnerGold=%u items=%u/%u confirm=%u/%u",
 		    static_cast<unsigned long long>(ev.updateNotify.tradeId),
 		    static_cast<unsigned long long>(ev.updateNotify.offerHash),
@@ -1820,10 +2760,13 @@ void RealmClient::HandleAsyncNotification(
 		TradeAsyncEvent ev {};
 		ev.opcode = rxOpcode;
 		std::memcpy(&ev.finalizeResp, payload.data(), sizeof(ev.finalizeResp));
-		constexpr size_t MaxQueuedTradeEvents = 64U;
-		if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
-			tradeEventQueue_.pop_front();
-		tradeEventQueue_.push_back(ev);
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			constexpr size_t MaxQueuedTradeEvents = 64U;
+			if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
+				tradeEventQueue_.pop_front();
+			tradeEventQueue_.push_back(ev);
+		}
 		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_FINALIZE_RESP status=%u wait=%u tradeId=%llu recvGold=%u sentGold=%u recvItems=%u",
 		    static_cast<unsigned>(ev.finalizeResp.statusCode),
 		    static_cast<unsigned>(ev.finalizeResp.waitingForPartner),
@@ -1843,10 +2786,13 @@ void RealmClient::HandleAsyncNotification(
 		TradeAsyncEvent ev {};
 		ev.opcode = rxOpcode;
 		std::memcpy(&ev.cancelResp, payload.data(), sizeof(ev.cancelResp));
-		constexpr size_t MaxQueuedTradeEvents = 64U;
-		if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
-			tradeEventQueue_.pop_front();
-		tradeEventQueue_.push_back(ev);
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			constexpr size_t MaxQueuedTradeEvents = 64U;
+			if (tradeEventQueue_.size() >= MaxQueuedTradeEvents)
+				tradeEventQueue_.pop_front();
+			tradeEventQueue_.push_back(ev);
+		}
 		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_CANCEL_RESP status=%u tradeId=%llu",
 		    static_cast<unsigned>(ev.cancelResp.statusCode),
 		    static_cast<unsigned long long>(ev.cancelResp.tradeId));
@@ -1862,10 +2808,13 @@ void RealmClient::HandleAsyncNotification(
 		realm::TradeIncomingNotifyPayload notify {};
 		std::memcpy(&notify, payload.data(), sizeof(notify));
 		notify.initiatorName[sizeof(notify.initiatorName) - 1] = '\0';
-		constexpr size_t MaxQueuedTradeNotifies = 16U;
-		if (pendingTradeIncomingQueue_.size() >= MaxQueuedTradeNotifies)
-			pendingTradeIncomingQueue_.pop_front();
-		pendingTradeIncomingQueue_.push_back(notify);
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			constexpr size_t MaxQueuedTradeNotifies = 16U;
+			if (pendingTradeIncomingQueue_.size() >= MaxQueuedTradeNotifies)
+				pendingTradeIncomingQueue_.pop_front();
+			pendingTradeIncomingQueue_.push_back(notify);
+		}
 		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_INCOMING_NOTIFY gameId=%llu tradeId=%llu initiator='%s' (%llu)",
 		    static_cast<unsigned long long>(notify.gameId),
 		    static_cast<unsigned long long>(notify.tradeId),
@@ -1883,10 +2832,13 @@ void RealmClient::HandleAsyncNotification(
 		realm::TradeCancelNotifyPayload notify {};
 		std::memcpy(&notify, payload.data(), sizeof(notify));
 		notify.actorName[sizeof(notify.actorName) - 1] = '\0';
-		constexpr size_t MaxQueuedTradeNotifies = 16U;
-		if (pendingTradeCancelQueue_.size() >= MaxQueuedTradeNotifies)
-			pendingTradeCancelQueue_.pop_front();
-		pendingTradeCancelQueue_.push_back(notify);
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			constexpr size_t MaxQueuedTradeNotifies = 16U;
+			if (pendingTradeCancelQueue_.size() >= MaxQueuedTradeNotifies)
+				pendingTradeCancelQueue_.pop_front();
+			pendingTradeCancelQueue_.push_back(notify);
+		}
 		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_CANCEL_NOTIFY gameId=%llu tradeId=%llu reason=%u actor='%s'",
 		    static_cast<unsigned long long>(notify.gameId),
 		    static_cast<unsigned long long>(notify.tradeId),
@@ -1909,6 +2861,7 @@ void RealmClient::HandleAsyncNotification(
 		for (size_t i = 0; i < cnt; ++i) {
 			roster.entries[i].heroName[sizeof(roster.entries[i].heroName) - 1] = '\0';
 		}
+		std::lock_guard<std::mutex> netLock(netMutex_);
 		latestChatRoster_ = roster;
 		hasChatRosterUpdate_ = true;
 		hasLatestChatRoster_ = true;
@@ -1922,9 +2875,10 @@ void RealmClient::HandleAsyncNotification(
 bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const uint8_t *data, uint16_t len)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	SyncWorkerDisconnectStateLocked();
 	if (activeGameId_ == 0 || inGameDisconnectPending_)
 		return false;
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		CloseAndResetConnection();
 		MarkInGameDisconnected("Lost connection to the Realm relay server.", hasResumeToken_);
 		return false;
@@ -1939,106 +2893,49 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 	relayHdr.payloadLength = len;
 
 	const uint32_t totalPayloadLen = static_cast<uint32_t>(sizeof(relayHdr)) + static_cast<uint32_t>(len);
-	std::vector<uint8_t> wirePayload(totalPayloadLen);
-	std::memcpy(wirePayload.data(), &relayHdr, sizeof(relayHdr));
-	std::memcpy(wirePayload.data() + sizeof(relayHdr), data, len);
+	OutboundCmd cmd {};
+	cmd.kind = OutboundCmd::Kind::SendFireAndForget;
+	cmd.opcode = realm::RealmOpcode::OP_GAME_RELAY_SEND_REQ;
+	cmd.payload.resize(totalPayloadLen);
+	std::memcpy(cmd.payload.data(), &relayHdr, sizeof(relayHdr));
+	std::memcpy(cmd.payload.data() + sizeof(relayHdr), data, len);
 
-	std::string sendErr;
-	if (!SendPacket(realm::RealmOpcode::OP_GAME_RELAY_SEND_REQ, wirePayload.data(), totalPayloadLen, sendErr)) {
-		RealmTraceLog("[RELAY_SEND] %s; socket closed", sendErr.c_str());
-		return false;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		if (!workerRunning_ || workerStopRequested_)
+			return false;
+		outboundQueue_.push_back(std::move(cmd));
+		WakeWorker();
 	}
 	return true;
 }
 
 bool RealmClient::PollAsyncPackets()
 {
+	// PERF-01: Strictly non-blocking. The dedicated network worker thread continuously drains
+	// TCP frames into mutex-protected queues without stalling the 25 Hz main game loop.
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	SyncWorkerDisconnectStateLocked();
 	if (inGameDisconnectPending_)
 		return false;
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
-		CloseAndResetConnection();
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (activeGameId_ != 0)
 			MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
 	}
 
-	bool receivedAny = false;
-	constexpr int MaxFramesPerPoll = 1024;
-	for (int i = 0; i < MaxFramesPerPoll; ++i) {
-		int pollErr = 0;
-		const SocketPollStatus pollSt = PollSocketReadable(sock_, &pollErr);
-		if (pollSt == SocketPollStatus::NoData)
-			break;
-		if (pollSt == SocketPollStatus::Error) {
-			const std::string pollErrMsg = fmt::format("Realm socket poll error (err={}).", pollErr);
-			RealmTraceLog("[RELAY_POLL] %s; closing socket", pollErrMsg.c_str());
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(pollErrMsg, hasResumeToken_);
-			break;
-		}
-
-		realm::RealmPacketHeader hdr {};
-		std::vector<uint8_t> payload;
-		std::string err;
-		bool wouldBlock = false;
-		if (!ReceivePacket(hdr, payload, err, &wouldBlock)) {
-			if (wouldBlock)
-				break;
-			RealmTraceLog("[RELAY_POLL] ReceivePacket failed: %s", err.c_str());
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(err.empty() ? "Connection to the Realm server was lost." : err, hasResumeToken_);
-			break;
-		}
-		receivedAny = true;
-		const auto rxOpcode = static_cast<realm::RealmOpcode>(hdr.opcode);
-		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE) {
-			if (payload.size() < sizeof(realm::ErrorResponsePayload)) {
-				RealmTraceLog("[RELAY_POLL] Malformed OP_ERROR_RESPONSE size=%zu", payload.size());
-				CloseAndResetConnection();
-				if (activeGameId_ != 0)
-					MarkInGameDisconnected("Malformed error packet received from Realm server.", hasResumeToken_);
-				break;
-			}
-			realm::ErrorResponsePayload errPayload {};
-			std::memcpy(&errPayload, payload.data(), sizeof(errPayload));
-			errPayload.message[sizeof(errPayload.message) - 1] = '\0';
-			RealmTraceLog("[RELAY_POLL] Async OP_ERROR_RESPONSE req=0x%04X status=%u msg='%s'",
-			    static_cast<unsigned>(errPayload.requestOpcode),
-			    static_cast<unsigned>(errPayload.statusCode),
-			    errPayload.message);
-			bool supersededOrBanned = false;
-			if (IsFatalSessionErrorPayload(errPayload, supersededOrBanned)) {
-				const std::string reason = errPayload.message[0] != '\0'
-				    ? std::string(errPayload.message)
-				    : std::string(realm::StatusToString(static_cast<realm::RealmStatus>(errPayload.statusCode)));
-				CloseAndResetConnection();
-				if (supersededOrBanned)
-					WipeResumeToken();
-				if (activeGameId_ != 0)
-					MarkInGameDisconnected(reason, !supersededOrBanned && hasResumeToken_);
-				break;
-			}
-			continue;
-		}
-		if (!IsKnownAsyncServerPushOpcode(rxOpcode)) {
-			RealmTraceLog("[RELAY_POLL] Unexpected non-async opcode=0x%04X len=%zu; closing socket",
-			    static_cast<unsigned>(rxOpcode), payload.size());
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected("Unexpected protocol packet received from Realm server.", hasResumeToken_);
-			break;
-		}
-		HandleAsyncNotification(rxOpcode, payload);
-	}
-	return receivedAny;
+	std::lock_guard<std::mutex> netLock(netMutex_);
+	return !relayIncomingQueue_.empty()
+	    || !relayPeersQueue_.empty()
+	    || !tradeEventQueue_.empty()
+	    || !pendingTradeIncomingQueue_.empty()
+	    || !pendingTradeCancelQueue_.empty()
+	    || hasChatRosterUpdate_;
 }
 
 bool RealmClient::PopRelayPacket(RelayIncomingPacket &outPacket)
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (relayIncomingQueue_.empty())
 		return false;
 	outPacket = std::move(relayIncomingQueue_.front());
@@ -2048,7 +2945,7 @@ bool RealmClient::PopRelayPacket(RelayIncomingPacket &outPacket)
 
 bool RealmClient::ConsumePeersUpdate(realm::GameRelayPeersNotifyPayload &outPeers)
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (relayPeersQueue_.empty())
 		return false;
 	outPeers = relayPeersQueue_.front();
@@ -2058,7 +2955,7 @@ bool RealmClient::ConsumePeersUpdate(realm::GameRelayPeersNotifyPayload &outPeer
 
 bool RealmClient::GetLatestPeersState(realm::GameRelayPeersNotifyPayload &outPeers) const
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (!hasLatestPeersState_)
 		return false;
 	outPeers = latestPeersState_;
@@ -2068,14 +2965,28 @@ bool RealmClient::GetLatestPeersState(realm::GameRelayPeersNotifyPayload &outPee
 void RealmClient::ClearActiveGameRelayState()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	relayIncomingQueue_.clear();
-	relayPeersQueue_.clear();
-	tradeEventQueue_.clear();
-	pendingTradeIncomingQueue_.clear();
-	pendingTradeCancelQueue_.clear();
-	latestPeersState_ = {};
-	hasLatestPeersState_ = false;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		relayIncomingQueue_.clear();
+		relayPeersQueue_.clear();
+		tradeEventQueue_.clear();
+		pendingTradeIncomingQueue_.clear();
+		pendingTradeCancelQueue_.clear();
+		latestPeersState_ = {};
+		hasLatestPeersState_ = false;
+		// Drop any stale completed monster/chest drops from the exited game.
+		std::deque<CompletedAsyncReply> kept;
+		while (!completedAsyncQueue_.empty()) {
+			CompletedAsyncReply r = std::move(completedAsyncQueue_.front());
+			completedAsyncQueue_.pop_front();
+			if (r.meta.kind != AsyncReplyKind::MonsterDrop && r.meta.kind != AsyncReplyKind::ChestDrop) {
+				kept.push_back(std::move(r));
+			}
+		}
+		completedAsyncQueue_ = std::move(kept);
+	}
 	activeGameId_ = 0;
+	activeGameIdAtomic_.store(0, std::memory_order_release);
 	activeGameSeed_ = 0;
 	activePlayerSlot_ = 0;
 	currentServerFloor_ = 0;
@@ -2084,7 +2995,7 @@ void RealmClient::ClearActiveGameRelayState()
 
 uint64_t RealmClient::GetPeerCharIdBySlot(uint8_t slot) const
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (!hasLatestPeersState_ || slot >= realm::MaxPlayersPerGame)
 		return 0;
 	if ((latestPeersState_.activeSlotMask & static_cast<uint8_t>(1U << slot)) == 0)
@@ -2094,7 +3005,7 @@ uint64_t RealmClient::GetPeerCharIdBySlot(uint8_t slot) const
 
 int RealmClient::GetPeerSlotByCharId(uint64_t charId) const
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (!hasLatestPeersState_ || charId == 0)
 		return -1;
 	for (size_t slot = 0; slot < realm::MaxPlayersPerGame; ++slot) {
@@ -2109,8 +3020,13 @@ int RealmClient::GetPeerSlotByCharId(uint64_t charId) const
 uint64_t RealmClient::GetPeerCharIdByName(const std::string &name, std::string *outExactName) const
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!hasLatestPeersState_ || name.empty())
-		return 0;
+	realm::GameRelayPeersNotifyPayload peers {};
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		if (!hasLatestPeersState_ || name.empty())
+			return 0;
+		peers = latestPeersState_;
+	}
 
 	auto toLowerAscii = [](const std::string &s) {
 		std::string out = s;
@@ -2126,13 +3042,13 @@ uint64_t RealmClient::GetPeerCharIdByName(const std::string &name, std::string *
 	std::string substringMatchName;
 
 	for (size_t slot = 0; slot < realm::MaxPlayersPerGame; ++slot) {
-		if ((latestPeersState_.activeSlotMask & static_cast<uint8_t>(1U << slot)) == 0)
+		if ((peers.activeSlotMask & static_cast<uint8_t>(1U << slot)) == 0)
 			continue;
-		const uint64_t charId = latestPeersState_.slotCharIds[slot];
+		const uint64_t charId = peers.slotCharIds[slot];
 		if (charId == 0 || charId == activeCharId_)
 			continue;
 		char slotNameBuf[33] {};
-		std::memcpy(slotNameBuf, latestPeersState_.slotNames[slot], 32);
+		std::memcpy(slotNameBuf, peers.slotNames[slot], 32);
 		slotNameBuf[32] = '\0';
 		const std::string slotName(slotNameBuf);
 		if (slotName.empty())
@@ -2156,7 +3072,7 @@ uint64_t RealmClient::GetPeerCharIdByName(const std::string &name, std::string *
 
 std::string RealmClient::GetPeerNameByCharId(uint64_t charId) const
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (!hasLatestPeersState_ || charId == 0)
 		return {};
 	for (size_t slot = 0; slot < realm::MaxPlayersPerGame; ++slot) {
@@ -2186,7 +3102,7 @@ uint64_t RealmClient::LookupOwnedItemUid(const Item &item) const
 
 bool RealmClient::PopTradeEvent(TradeAsyncEvent &outEvent)
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (tradeEventQueue_.empty())
 		return false;
 	outEvent = tradeEventQueue_.front();
@@ -2207,6 +3123,7 @@ bool RealmClient::RequestTrade(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 	if (activeGameId_ == 0 || targetCharId == 0 || targetCharId == activeCharId_) {
@@ -2269,6 +3186,7 @@ bool RealmClient::SetTradeOffer(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 	if (activeGameId_ == 0 || tradeId == 0) {
@@ -2342,6 +3260,7 @@ bool RealmClient::ConfirmTrade(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 	if (activeGameId_ == 0 || tradeId == 0) {
@@ -2406,7 +3325,7 @@ bool RealmClient::CancelTrade(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || !authenticated_ || activeGameId_ == 0)
+	if (!IsConnected() || !IsAuthenticated() || activeGameId_ == 0)
 		return false;
 
 	realm::TradeCancelRequestPayload req {};
@@ -2526,7 +3445,7 @@ bool RealmClient::PollChatMessages(
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::memset(&outFeed, 0, sizeof(outFeed));
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		outError = "Not connected to Realm server.";
 		return false;
 	}
@@ -2566,7 +3485,7 @@ bool RealmClient::PollChatMessages(
 
 bool RealmClient::ConsumeChatRosterUpdate(realm::ChatChannelRosterNotifyPayload &outRoster)
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (!hasChatRosterUpdate_)
 		return false;
 	outRoster = latestChatRoster_;
@@ -2576,7 +3495,7 @@ bool RealmClient::ConsumeChatRosterUpdate(realm::ChatChannelRosterNotifyPayload 
 
 bool RealmClient::GetLatestChatRoster(realm::ChatChannelRosterNotifyPayload &outRoster) const
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (!hasLatestChatRoster_)
 		return false;
 	outRoster = latestChatRoster_;
@@ -2587,7 +3506,7 @@ bool RealmClient::GetRealmStats(realm::RealmStatsResponsePayload &outStats, std:
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::memset(&outStats, 0, sizeof(outStats));
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (errorOut != nullptr)
 			*errorOut = "Not connected to Realm server.";
 		return false;
@@ -2621,7 +3540,7 @@ bool RealmClient::GetChatRosterPings(uint8_t channelId, realm::ChatRosterPingsRe
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::memset(&outResp, 0, sizeof(outResp));
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (errorOut != nullptr)
 			*errorOut = "Not connected to Realm server.";
 		return false;
@@ -2655,7 +3574,7 @@ bool RealmClient::GetServerTime(realm::ServerTimeResponsePayload &outResp, std::
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::memset(&outResp, 0, sizeof(outResp));
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (errorOut != nullptr)
 			*errorOut = "Not connected to Realm server.";
 		return false;
@@ -2687,7 +3606,7 @@ bool RealmClient::GetServerTime(realm::ServerTimeResponsePayload &outResp, std::
 
 bool RealmClient::ConsumePendingTradeIncoming(realm::TradeIncomingNotifyPayload &outNotify)
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (pendingTradeIncomingQueue_.empty())
 		return false;
 	outNotify = pendingTradeIncomingQueue_.front();
@@ -2697,7 +3616,7 @@ bool RealmClient::ConsumePendingTradeIncoming(realm::TradeIncomingNotifyPayload 
 
 bool RealmClient::ConsumePendingTradeCancel(realm::TradeCancelNotifyPayload &outNotify)
 {
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::lock_guard<std::mutex> netLock(netMutex_);
 	if (pendingTradeCancelQueue_.empty())
 		return false;
 	outNotify = pendingTradeCancelQueue_.front();
@@ -2709,7 +3628,7 @@ bool RealmClient::GetActivePoll(realm::PollActiveResponsePayload &outPoll, std::
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::memset(&outPoll, 0, sizeof(outPoll));
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (errorOut != nullptr)
 			*errorOut = "Not connected to Realm server.";
 		return false;
@@ -2750,7 +3669,7 @@ bool RealmClient::VoteActivePoll(uint32_t pollId, uint8_t optionIndex, realm::Po
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::memset(&outPoll, 0, sizeof(outPoll));
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (errorOut != nullptr)
 			*errorOut = "Not connected to Realm server.";
 		return false;
@@ -2795,7 +3714,7 @@ bool RealmClient::GetFriendsList(realm::FriendListResponsePayload &outList, std:
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::memset(&outList, 0, sizeof(outList));
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (errorOut != nullptr)
 			*errorOut = "Not connected to Realm server.";
 		return false;
@@ -2836,7 +3755,7 @@ bool RealmClient::FriendAction(realm::FriendActionKind action, std::string_view 
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	std::memset(&outResp, 0, sizeof(outResp));
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (errorOut != nullptr)
 			*errorOut = "Not connected to Realm server.";
 		return false;
@@ -2878,6 +3797,49 @@ bool RealmClient::FriendAction(realm::FriendActionKind action, std::string_view 
 	return true;
 }
 
+bool RealmClient::EnqueueAsyncRpc(
+    realm::RealmOpcode opcode,
+    const void *reqPayload,
+    uint32_t reqLen,
+    const AsyncRpcMeta &meta,
+    std::string &outError)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	SyncWorkerDisconnectStateLocked();
+	if (inGameDisconnectPending_) {
+		outError = inGameDisconnectReason_.empty() ? "Connection to the Realm server was lost." : inGameDisconnectReason_;
+		return false;
+	}
+	if (!IsConnected() || !IsAuthenticated()) {
+		outError = "Not connected to Realm server.";
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
+		return false;
+	}
+
+	OutboundCmd cmd {};
+	cmd.kind = OutboundCmd::Kind::SendRpc;
+	cmd.opcode = opcode;
+	cmd.expectedRespOpcode = GetExpectedResponseOpcode(opcode);
+	cmd.isSync = false;
+	cmd.asyncMeta = meta;
+	if (reqPayload != nullptr && reqLen > 0) {
+		cmd.payload.resize(reqLen);
+		std::memcpy(cmd.payload.data(), reqPayload, reqLen);
+	}
+
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		if (!workerRunning_ || workerStopRequested_) {
+			outError = "Realm network thread is not running.";
+			return false;
+		}
+		outboundQueue_.push_back(std::move(cmd));
+		WakeWorker();
+	}
+	return true;
+}
+
 bool RealmClient::SendAndReceive(
     realm::RealmOpcode opcode,
     const void *reqPayload,
@@ -2887,152 +3849,276 @@ bool RealmClient::SendAndReceive(
     std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!SendPacket(opcode, reqPayload, reqLen, outError))
+	outHdr = {};
+	outPayload.clear();
+	SyncWorkerDisconnectStateLocked();
+	if (!IsConnected()) {
+		outError = "Not connected to Realm server.";
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
-
-	const realm::RealmOpcode expectedRespOpcode = GetExpectedResponseOpcode(opcode);
-	for (int recvAttempt = 0; recvAttempt < 1024; ++recvAttempt) {
-		if (!ReceivePacket(outHdr, outPayload, outError))
-			return false;
-
-		const auto rxOpcode = static_cast<realm::RealmOpcode>(outHdr.opcode);
-		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE) {
-			if (outPayload.size() < sizeof(realm::ErrorResponsePayload)) {
-				outError = "Malformed error packet received from Realm server.";
-				CloseAndResetConnection();
-				if (activeGameId_ != 0)
-					MarkInGameDisconnected(outError, hasResumeToken_);
-				return false;
-			}
-			realm::ErrorResponsePayload errPayload {};
-			std::memcpy(&errPayload, outPayload.data(), sizeof(errPayload));
-			errPayload.message[sizeof(errPayload.message) - 1] = '\0';
-			const auto errStatus = static_cast<realm::RealmStatus>(errPayload.statusCode);
-			bool supersededOrBanned = false;
-			if (IsFatalSessionErrorPayload(errPayload, supersededOrBanned)) {
-				outError = errPayload.message[0] != '\0'
-				    ? errPayload.message
-				    : realm::StatusToString(errStatus);
-				CloseAndResetConnection();
-				if (supersededOrBanned)
-					WipeResumeToken();
-				if (activeGameId_ != 0)
-					MarkInGameDisconnected(outError, !supersededOrBanned && hasResumeToken_);
-				return false;
-			}
-			if (errPayload.requestOpcode != 0 && errPayload.requestOpcode != static_cast<uint16_t>(opcode)) {
-				RealmTraceLog("[ASYNC_ERR] Ignoring async OP_ERROR_RESPONSE req=0x%04X status=%u while waiting for req=0x%04X",
-				    static_cast<unsigned>(errPayload.requestOpcode),
-				    static_cast<unsigned>(errPayload.statusCode),
-				    static_cast<unsigned>(opcode));
-				continue;
-			}
-			outError = errPayload.message[0] != '\0'
-			    ? errPayload.message
-			    : realm::StatusToString(errStatus);
-			if (errStatus == realm::RealmStatus::ERR_AUTH_RATE_LIMITED) {
-				CloseAndResetConnection();
-				if (opcode == realm::RealmOpcode::OP_AUTH_RESUME_REQ)
-					WipeResumeToken();
-			}
-			return false;
-		}
-
-		// Absorb known asynchronous server push notifications (relay frames, peer updates,
-		// trade pushes, roster notifications) without overflowing or desyncing.
-		if (rxOpcode != expectedRespOpcode) {
-			if (IsKnownAsyncServerPushOpcode(rxOpcode)) {
-				HandleAsyncNotification(rxOpcode, outPayload);
-				continue;
-			}
-			RealmTraceLog("[PROTO_ERR] Unexpected reply opcode=0x%04X expected=0x%04X for req=0x%04X; closing socket",
-			    static_cast<unsigned>(rxOpcode),
-			    static_cast<unsigned>(expectedRespOpcode),
-			    static_cast<unsigned>(opcode));
-			outError = "Unexpected protocol response received from Realm server.";
-			CloseAndResetConnection();
-			if (activeGameId_ != 0)
-				MarkInGameDisconnected(outError, hasResumeToken_);
-			return false;
-		}
-
-		lastPacketSentTick_ = SDL_GetTicks();
-		return true;
 	}
 
-	outError = "Timed out draining async packets from Realm server.";
-	CloseAndResetConnection();
-	if (activeGameId_ != 0)
-		MarkInGameDisconnected(outError, hasResumeToken_);
-	return false;
+	auto res = std::make_shared<SyncRpcResult>();
+	OutboundCmd cmd {};
+	cmd.kind = OutboundCmd::Kind::SendRpc;
+	cmd.opcode = opcode;
+	cmd.expectedRespOpcode = GetExpectedResponseOpcode(opcode);
+	cmd.isSync = true;
+	cmd.syncResult = res;
+	if (reqPayload != nullptr && reqLen > 0) {
+		cmd.payload.resize(reqLen);
+		std::memcpy(cmd.payload.data(), reqPayload, reqLen);
+	}
+
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		if (!workerRunning_ || workerStopRequested_) {
+			outError = "Realm network thread is not running.";
+			return false;
+		}
+		outboundQueue_.push_back(std::move(cmd));
+		WakeWorker();
+	}
+
+	bool finished = false;
+	{
+		std::unique_lock<std::mutex> netLock(netMutex_);
+		finished = netCv_.wait_for(netLock, std::chrono::seconds(10), [&]() {
+			return res->done || !workerRunning_ || workerStopRequested_;
+		});
+	}
+
+	if (!finished || !res->done) {
+		outError = "Timed out waiting for Realm server response.";
+		CloseAndResetConnection();
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
+		return false;
+	}
+
+	if (res->wipeResumeToken) {
+		WipeResumeToken();
+	}
+	SyncWorkerDisconnectStateLocked();
+
+	outHdr = res->hdr;
+	outPayload = std::move(res->payload);
+	if (!res->ok) {
+		outError = res->error.empty() ? "Realm request failed." : res->error;
+		return false;
+	}
+	return true;
+}
+
+void RealmClient::PumpAsyncRealmReplies()
+{
+	if (!gbIsClosedRealm)
+		return;
+
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	SyncWorkerDisconnectStateLocked();
+
+	std::deque<CompletedAsyncReply> replies;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		replies.swap(completedAsyncQueue_);
+	}
+
+	while (!replies.empty()) {
+		CompletedAsyncReply reply = std::move(replies.front());
+		replies.pop_front();
+
+		switch (reply.meta.kind) {
+		case AsyncReplyKind::Ping: {
+			if (reply.ok) {
+				const auto rttMsRaw = std::chrono::duration_cast<std::chrono::milliseconds>(reply.recvAt - reply.meta.sentAt).count();
+				const uint32_t rttMs = static_cast<uint32_t>(std::min<int64_t>(std::max<int64_t>(0, rttMsRaw), 9999));
+				lastPingMs_ = rttMs;
+				pingSamplesMs_[pingSampleWriteIdx_] = rttMs;
+				pingSampleWriteIdx_ = static_cast<uint8_t>((pingSampleWriteIdx_ + 1U) % pingSamplesMs_.size());
+				if (pingSampleCount_ < pingSamplesMs_.size())
+					++pingSampleCount_;
+
+				uint64_t sum = 0;
+				for (uint8_t i = 0; i < pingSampleCount_; ++i)
+					sum += pingSamplesMs_[i];
+				smoothedPingMs_ = static_cast<uint32_t>((sum + (pingSampleCount_ / 2U)) / pingSampleCount_);
+				hasPingSample_ = true;
+			} else {
+				if (!reply.connectionLost && !reply.meta.useLegacyPing && IsConnected() && IsAuthenticated()) {
+					// Fallback cleanly if talking to an older pre-0.7w server expecting 16-byte PingPongPayload
+					useLegacyPingPayload_ = true;
+					RealmTraceLog("[KEEPALIVE] Switching to legacy OP_PING payload after non-fatal reply err='%s'",
+					    reply.error.c_str());
+				} else {
+					RealmTraceLog("[KEEPALIVE] Async OP_PING failed activeGameId=%llu err='%s'",
+					    static_cast<unsigned long long>(activeGameId_), reply.error.c_str());
+					if (activeGameId_ != 0) {
+						MarkInGameDisconnected(
+						    reply.error.empty() ? "Connection to the Realm server timed out (keepalive failed)." : reply.error,
+						    hasResumeToken_);
+					}
+				}
+			}
+			break;
+		}
+
+		case AsyncReplyKind::MonsterDrop:
+		case AsyncReplyKind::ChestDrop: {
+			const bool isMonster = (reply.meta.kind == AsyncReplyKind::MonsterDrop);
+			const char *tag = isMonster ? "OP_MONSTER_DROP_RESP" : "OP_CHEST_DROP_RESP";
+			const realm::RealmOpcode expectedOp = isMonster
+			    ? realm::RealmOpcode::OP_MONSTER_DROP_RESP
+			    : realm::RealmOpcode::OP_CHEST_DROP_RESP;
+
+			// Discard stale replies if the player changed floor, exited game, or disconnected.
+			if (inGameDisconnectPending_ || activeGameId_ == 0
+			    || activeGameId_ != reply.meta.gameId || currlevel != reply.meta.level) {
+				RealmTraceLog("[DROP_ASYNC] Discarded stale %s (metaGame=%llu curGame=%llu metaLvl=%u curLvl=%u)",
+				    tag,
+				    static_cast<unsigned long long>(reply.meta.gameId),
+				    static_cast<unsigned long long>(activeGameId_),
+				    static_cast<unsigned>(reply.meta.level),
+				    static_cast<unsigned>(currlevel));
+				break;
+			}
+
+			// Zero vanilla local loot fallback: if the server RPC failed or returned non-OK, spawn NOTHING.
+			if (!reply.ok
+			    || static_cast<realm::RealmOpcode>(reply.hdr.opcode) != expectedOp
+			    || reply.payload.size() < sizeof(realm::MonsterOrChestDropResponsePayload)) {
+				RealmTraceLog("[DROP_ASYNC] %s failed ok=%d rxOp=0x%04X len=%zu err='%s'",
+				    tag, reply.ok ? 1 : 0, static_cast<unsigned>(reply.hdr.opcode),
+				    reply.payload.size(), reply.error.c_str());
+				break;
+			}
+
+			realm::MonsterOrChestDropResponsePayload resp {};
+			std::memcpy(&resp, reply.payload.data(), sizeof(resp));
+			if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
+				RealmTraceLog("[DROP_ASYNC] %s rejected status=%u (%s)",
+				    tag,
+				    static_cast<unsigned>(resp.statusCode),
+				    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
+				break;
+			}
+
+			const uint8_t count = std::min<uint8_t>(resp.dropCount, realm::MaxDropsPerKill);
+			for (uint8_t i = 0; i < count; ++i) {
+				RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid);
+				UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, reply.meta.fallbackPos);
+			}
+			break;
+		}
+
+		case AsyncReplyKind::HeroSave: {
+			if (!reply.ok
+			    || static_cast<realm::RealmOpcode>(reply.hdr.opcode) != realm::RealmOpcode::OP_HERO_SAVE_RESP
+			    || reply.payload.size() < sizeof(realm::HeroSaveResponsePayload)) {
+				RealmTraceLog("[SAVE_ASYNC] failed charId=%llu rxOp=0x%04X len=%zu err='%s'",
+				    static_cast<unsigned long long>(reply.meta.charId),
+				    static_cast<unsigned>(reply.hdr.opcode),
+				    reply.payload.size(),
+				    reply.error.c_str());
+				break;
+			}
+			realm::HeroSaveResponsePayload resp {};
+			std::memcpy(&resp, reply.payload.data(), sizeof(resp));
+			RealmTraceLog("[SAVE_ASYNC] charId=%llu xp=%u gold=%d activeGameId=%llu status=%u",
+			    static_cast<unsigned long long>(reply.meta.charId),
+			    static_cast<unsigned>(reply.meta.savePack.pExperience),
+			    reply.meta.savePack.pGold,
+			    static_cast<unsigned long long>(activeGameId_),
+			    static_cast<unsigned>(resp.statusCode));
+			if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK) {
+				if (reply.meta.hasSavePack) {
+					WriteLocalCharacterBackup(reply.meta.savePack);
+				}
+			} else {
+				const char *stStr = realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
+				RealmTraceLog("[SAVE_ASYNC] REJECTED charId=%llu status=%u (%s)",
+				    static_cast<unsigned long long>(reply.meta.charId),
+				    static_cast<unsigned>(resp.statusCode),
+				    stStr);
+				Log("Closed Realm async SaveHero status={}: {}", resp.statusCode, stStr);
+			}
+			break;
+		}
+
+		case AsyncReplyKind::PrivateInboxPoll: {
+			if (!reply.ok
+			    || static_cast<realm::RealmOpcode>(reply.hdr.opcode) != realm::RealmOpcode::OP_CHAT_POLL_RESP
+			    || reply.payload.size() != sizeof(realm::ChatChannelFeedResponsePayload)) {
+				break;
+			}
+			realm::ChatChannelFeedResponsePayload feed {};
+			std::memcpy(&feed, reply.payload.data(), sizeof(feed));
+			const size_t msgCount = std::min<size_t>(feed.messageCount, realm::MaxChatHistoryBatch);
+			feed.messageCount = static_cast<uint8_t>(msgCount);
+			for (size_t i = 0; i < msgCount; ++i) {
+				feed.messages[i].senderName[sizeof(feed.messages[i].senderName) - 1] = '\0';
+				feed.messages[i].text[sizeof(feed.messages[i].text) - 1] = '\0';
+			}
+			if (static_cast<realm::RealmStatus>(feed.statusCode) == realm::RealmStatus::OK) {
+				ApplyPrivateInboxFeed(feed);
+			}
+			break;
+		}
+
+		default:
+			break;
+		}
+	}
 }
 
 bool RealmClient::SendKeepalivePing()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+	SyncWorkerDisconnectStateLocked();
+	if (!IsConnected() || !IsAuthenticated()) {
 		if (activeGameId_ != 0)
 			MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
 	}
+	if (pingInFlight_.load(std::memory_order_acquire)) {
+		return true;
+	}
 
-	realm::RealmPacketHeader hdr {};
-	std::vector<uint8_t> payload;
+	const auto now = std::chrono::steady_clock::now();
+	lastPingPollTime_ = now;
+	hasPingPollTime_ = true;
+
+	AsyncRpcMeta meta {};
+	meta.kind = AsyncReplyKind::Ping;
+	meta.useLegacyPing = useLegacyPingPayload_;
+
 	std::string err;
-	bool ok = false;
-	auto t0 = std::chrono::steady_clock::now();
-	auto t1 = t0;
-
+	pingInFlight_.store(true, std::memory_order_release);
+	bool queued = false;
 	if (!useLegacyPingPayload_) {
 		// Server S-28 (0.7w+): 4-byte little-endian uint32_t reportedPingMs (0xFFFF before first RTT sample)
 		const uint32_t reportedPingMs = hasPingSample_ ? std::min<uint32_t>(smoothedPingMs_, 9999U) : 0xFFFFU;
-		t0 = std::chrono::steady_clock::now();
-		ok = SendAndReceive(realm::RealmOpcode::OP_PING, &reportedPingMs, sizeof(reportedPingMs), hdr, payload, err);
-		t1 = std::chrono::steady_clock::now();
-		if (!ok && connected_ && authenticated_) {
-			// Fallback cleanly if talking to an older pre-0.7w server expecting 16-byte PingPongPayload
-			useLegacyPingPayload_ = true;
-		}
-	}
-
-	if (!ok && useLegacyPingPayload_ && connected_ && authenticated_) {
+		queued = EnqueueAsyncRpc(realm::RealmOpcode::OP_PING, &reportedPingMs, sizeof(reportedPingMs), meta, err);
+	} else {
 		realm::PingPongPayload req {};
 		req.clientTimestampMs = static_cast<uint64_t>(SDL_GetTicks());
 		req.serverTimestampMs = 0;
-		t0 = std::chrono::steady_clock::now();
-		ok = SendAndReceive(realm::RealmOpcode::OP_PING, &req, sizeof(req), hdr, payload, err);
-		t1 = std::chrono::steady_clock::now();
+		queued = EnqueueAsyncRpc(realm::RealmOpcode::OP_PING, &req, sizeof(req), meta, err);
 	}
 
-	lastPacketSentTick_ = SDL_GetTicks();
-	lastPingPollTime_ = t1;
-	hasPingPollTime_ = true;
-
-	if (ok) {
-		const auto rttMsRaw = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-		const uint32_t rttMs = static_cast<uint32_t>(std::min<int64_t>(std::max<int64_t>(0, rttMsRaw), 9999));
-		lastPingMs_ = rttMs;
-		pingSamplesMs_[pingSampleWriteIdx_] = rttMs;
-		pingSampleWriteIdx_ = static_cast<uint8_t>((pingSampleWriteIdx_ + 1U) % pingSamplesMs_.size());
-		if (pingSampleCount_ < pingSamplesMs_.size())
-			++pingSampleCount_;
-
-		uint64_t sum = 0;
-		for (uint8_t i = 0; i < pingSampleCount_; ++i)
-			sum += pingSamplesMs_[i];
-		smoothedPingMs_ = static_cast<uint32_t>((sum + (pingSampleCount_ / 2U)) / pingSampleCount_);
-		hasPingSample_ = true;
-	} else {
-		RealmTraceLog("[KEEPALIVE] OP_PING failed activeGameId=%llu err='%s'",
+	if (!queued) {
+		pingInFlight_.store(false, std::memory_order_release);
+		RealmTraceLog("[KEEPALIVE] Failed to enqueue OP_PING activeGameId=%llu err='%s'",
 		    static_cast<unsigned long long>(activeGameId_), err.c_str());
 		if (activeGameId_ != 0) {
-			CloseAndResetConnection();
 			MarkInGameDisconnected(
-			    err.empty() ? "Connection to the Realm server timed out (keepalive failed)." : err,
+			    err.empty() ? "Connection to the Realm server was lost (keepalive failed)." : err,
 			    hasResumeToken_);
 		}
+		return false;
 	}
-	return ok;
+	return true;
 }
 
 void RealmClient::TickKeepalive()
@@ -3040,13 +4126,21 @@ void RealmClient::TickKeepalive()
 	if (!gbIsClosedRealm)
 		return;
 
+	// Always drain completed async replies (including Lobby & In-Game OP_PONG samples).
+	PumpAsyncRealmReplies();
+
 	{
 		std::lock_guard<std::recursive_mutex> lock(mutex_);
-		if (activeGameId_ != 0 && (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))) {
+		SyncWorkerDisconnectStateLocked();
+		if (inGameDisconnectPending_)
+			return;
+		if (activeGameId_ != 0 && (!IsConnected() || !IsAuthenticated())) {
 			MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 			return;
 		}
-		if (!connected_ || !authenticated_)
+		if (!IsConnected() || !IsAuthenticated())
+			return;
+		if (pingInFlight_.load(std::memory_order_acquire))
 			return;
 
 		const auto now = std::chrono::steady_clock::now();
@@ -3063,7 +4157,7 @@ void RealmClient::TickKeepalive()
 std::optional<uint32_t> RealmClient::GetPingMs() const
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || !authenticated_ || !hasPingSample_)
+	if (!IsConnected() || !IsAuthenticated() || !hasPingSample_)
 		return std::nullopt;
 	return smoothedPingMs_;
 }
@@ -3072,10 +4166,17 @@ void RealmClient::MarkInGameDisconnected(const std::string &reason, bool allowOn
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	CloseAndResetConnection();
-	relayIncomingQueue_.clear();
-	relayPeersQueue_.clear();
-	latestPeersState_ = {};
-	hasLatestPeersState_ = false;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		relayIncomingQueue_.clear();
+		relayPeersQueue_.clear();
+		latestPeersState_ = {};
+		hasLatestPeersState_ = false;
+		workerDisconnectSignaled_ = false;
+		workerDisconnectAllowOneShot_ = false;
+		workerDisconnectWipeResume_ = false;
+		workerDisconnectReason_.clear();
+	}
 	if (!inGameDisconnectPending_) {
 		inGameDisconnectPending_ = true;
 		allowOneShotExitSave_ = allowOneShotExitSave && hasResumeToken_;
@@ -3088,10 +4189,13 @@ void RealmClient::MarkInGameDisconnected(const std::string &reason, bool allowOn
 	} else if (!allowOneShotExitSave) {
 		allowOneShotExitSave_ = false;
 	}
+	inGameDisconnectPendingAtomic_.store(true, std::memory_order_release);
 }
 
 bool RealmClient::HasInGameDisconnectPending() const
 {
+	if (inGameDisconnectPendingAtomic_.load(std::memory_order_acquire))
+		return true;
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	return inGameDisconnectPending_;
 }
@@ -3099,9 +4203,11 @@ bool RealmClient::HasInGameDisconnectPending() const
 void RealmClient::ConsumeInGameDisconnect(std::string &outReason, bool &outAllowOneShotExitSave)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	SyncWorkerDisconnectStateLocked();
 	outReason = inGameDisconnectReason_;
 	outAllowOneShotExitSave = allowOneShotExitSave_;
 	inGameDisconnectPending_ = false;
+	inGameDisconnectPendingAtomic_.store(false, std::memory_order_release);
 	allowOneShotExitSave_ = false;
 	inGameDisconnectReason_.clear();
 }
@@ -3309,27 +4415,8 @@ void RealmClient::SetLastWhisperSender(std::string_view sender)
 	lastWhisperSender_ = std::move(clean);
 }
 
-bool RealmClient::PollInGamePrivateInboxNow()
+void RealmClient::ApplyPrivateInboxFeed(const realm::ChatChannelFeedResponsePayload &feed)
 {
-	if (!gbIsClosedRealm)
-		return false;
-
-	realm::ChatChannelFeedResponsePayload feed {};
-	std::string err;
-	uint64_t afterId = 0;
-	{
-		std::lock_guard<std::recursive_mutex> lock(mutex_);
-		if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0))
-			return false;
-		afterId = sharedChatWatermark_;
-		lastInGameInboxPollTime_ = std::chrono::steady_clock::now();
-		hasInGameInboxPollTime_ = true;
-	}
-
-	if (!PollChatMessages(realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY, afterId, feed, err)) {
-		return false;
-	}
-
 	const size_t msgCount = std::min<size_t>(feed.messageCount, realm::MaxChatHistoryBatch);
 	bool playedWhisperCue = false;
 	bool playedAnnouncementCue = false;
@@ -3375,25 +4462,68 @@ bool RealmClient::PollInGamePrivateInboxNow()
 	if (feed.latestMessageId != 0) {
 		AdvanceSharedChatWatermark(feed.latestMessageId);
 	}
+}
+
+bool RealmClient::PollInGamePrivateInboxNow()
+{
+	if (!gbIsClosedRealm)
+		return false;
+
+	realm::ChatChannelFeedResponsePayload feed {};
+	std::string err;
+	uint64_t afterId = 0;
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		if (!IsConnected() || !IsAuthenticated())
+			return false;
+		afterId = sharedChatWatermark_;
+		lastInGameInboxPollTime_ = std::chrono::steady_clock::now();
+		hasInGameInboxPollTime_ = true;
+	}
+
+	if (!PollChatMessages(realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY, afterId, feed, err)) {
+		return false;
+	}
+
+	ApplyPrivateInboxFeed(feed);
 	return true;
 }
 
 void RealmClient::TickInGamePrivateInbox()
 {
-	if (!gbIsClosedRealm || !connected_ || !authenticated_ || inGameDisconnectPending_)
+	if (!gbIsClosedRealm || !IsConnected() || !IsAuthenticated() || HasInGameDisconnectPending())
+		return;
+	if (inboxPollInFlight_.load(std::memory_order_acquire))
 		return;
 
-	const auto now = std::chrono::steady_clock::now();
+	uint64_t afterId = 0;
 	{
 		std::lock_guard<std::recursive_mutex> lock(mutex_);
+		SyncWorkerDisconnectStateLocked();
+		if (inGameDisconnectPending_ || !IsConnected() || !IsAuthenticated())
+			return;
+		const auto now = std::chrono::steady_clock::now();
 		if (hasInGameInboxPollTime_) {
 			const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastInGameInboxPollTime_).count();
 			if (elapsedMs < 2000)
 				return;
 		}
+		afterId = sharedChatWatermark_;
+		lastInGameInboxPollTime_ = now;
+		hasInGameInboxPollTime_ = true;
 	}
 
-	PollInGamePrivateInboxNow();
+	realm::ChatPollRequestPayload req {};
+	req.afterMessageId = afterId;
+	req.channelId = realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY;
+
+	AsyncRpcMeta meta {};
+	meta.kind = AsyncReplyKind::PrivateInboxPoll;
+	std::string err;
+	inboxPollInFlight_.store(true, std::memory_order_release);
+	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_CHAT_POLL_REQ, &req, sizeof(req), meta, err)) {
+		inboxPollInFlight_.store(false, std::memory_order_release);
+	}
 }
 
 bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
@@ -3513,9 +4643,10 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 	std::memcpy(sessionToken_, resp.sessionToken, sizeof(sessionToken_));
 	username_ = username;
 	hasResumeToken_ = true;
+	hasResumeTokenAtomic_.store(true, std::memory_order_release);
 	resumeFailures_ = 0;
 	lastDisconnectError_.clear();
-	authenticated_ = true;
+	authenticated_.store(true, std::memory_order_release);
 	return true;
 }
 
@@ -3574,9 +4705,10 @@ bool RealmClient::LoginAccount(const std::string &username, const std::string &p
 	std::memcpy(sessionToken_, resp.sessionToken, sizeof(sessionToken_));
 	username_ = username;
 	hasResumeToken_ = true;
+	hasResumeTokenAtomic_.store(true, std::memory_order_release);
 	resumeFailures_ = 0;
 	lastDisconnectError_.clear();
-	authenticated_ = true;
+	authenticated_.store(true, std::memory_order_release);
 	return true;
 }
 
@@ -3735,9 +4867,71 @@ bool RealmClient::LoadHero(uint64_t charId, PlayerPack &outPack, std::string &ou
 	return true;
 }
 
+bool RealmClient::IsAsyncHeroSaveInFlight() const
+{
+	return asyncHeroSaveInFlight_.load(std::memory_order_acquire);
+}
+
+void RealmClient::WaitForPendingAsyncHeroSave()
+{
+	if (!asyncHeroSaveInFlight_.load(std::memory_order_acquire))
+		return;
+
+	{
+		std::unique_lock<std::mutex> netLock(netMutex_);
+		netCv_.wait_for(netLock, std::chrono::seconds(8), [&]() {
+			return !asyncHeroSaveInFlight_.load(std::memory_order_acquire)
+			    || !connected_.load(std::memory_order_acquire)
+			    || workerStopRequested_;
+		});
+	}
+	PumpAsyncRealmReplies();
+}
+
+bool RealmClient::SaveHeroAsync(uint64_t charId, const PlayerPack &pack)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	SyncWorkerDisconnectStateLocked();
+	for (std::size_t i = 0; i < slotCharIds_.size(); ++i) {
+		if (slotCharIds_[i] == charId) {
+			slotHeroPacks_[i] = pack;
+			slotHasCachedPack_[i] = true;
+		}
+	}
+	if (charId == 0 || activeGameId_ == 0 || inGameDisconnectPending_)
+		return false;
+	if (!IsConnected() || !IsAuthenticated()) {
+		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
+		return false;
+	}
+	if (asyncHeroSaveInFlight_.load(std::memory_order_acquire))
+		return true;
+
+	realm::HeroSaveRequestPayload req {};
+	req.charId = charId;
+	ConvertClientPackToRealmPack(pack, req.pack);
+
+	AsyncRpcMeta meta {};
+	meta.kind = AsyncReplyKind::HeroSave;
+	meta.charId = charId;
+	meta.savePack = pack;
+	meta.hasSavePack = true;
+
+	std::string err;
+	asyncHeroSaveInFlight_.store(true, std::memory_order_release);
+	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_HERO_SAVE_REQ, &req, sizeof(req), meta, err)) {
+		asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+		RealmTraceLog("[SAVE_ASYNC] Enqueue failed charId=%llu err='%s'",
+		    static_cast<unsigned long long>(charId), err.c_str());
+		return false;
+	}
+	return true;
+}
+
 bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	for (std::size_t i = 0; i < slotCharIds_.size(); ++i) {
 		if (slotCharIds_[i] == charId) {
 			slotHeroPacks_[i] = pack;
@@ -3893,6 +5087,7 @@ bool RealmClient::LoadStashFromRealm()
 bool RealmClient::SaveStashToRealm()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	std::string err;
 	if (!EnsureAuthenticatedSession(err))
 		return false;
@@ -4035,10 +5230,17 @@ bool RealmClient::CreateGame(
 	    ? tickRate
 	    : realm::DefaultClosedRealmTickRate;
 
-	relayIncomingQueue_.clear();
-	relayPeersQueue_.clear();
-	latestPeersState_ = {};
-	hasLatestPeersState_ = false;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		relayIncomingQueue_.clear();
+		relayPeersQueue_.clear();
+		latestPeersState_ = {};
+		hasLatestPeersState_ = false;
+		workerDisconnectSignaled_ = false;
+		workerDisconnectAllowOneShot_ = false;
+		workerDisconnectWipeResume_ = false;
+		workerDisconnectReason_.clear();
+	}
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
@@ -4070,6 +5272,7 @@ bool RealmClient::CreateGame(
 	}
 
 	activeGameId_ = outResp.gameId;
+	activeGameIdAtomic_.store(activeGameId_, std::memory_order_release);
 	activeGameSeed_ = outResp.terrainInitSeed;
 	activePlayerSlot_ = outResp.playerSlot < realm::MaxPlayersPerGame ? outResp.playerSlot : 0;
 	activeGameDifficulty_ = outResp.difficulty;
@@ -4082,6 +5285,7 @@ bool RealmClient::CreateGame(
 	serverFloorSynced_ = true;
 	floorItemUids_.clear();
 	inGameDisconnectPending_ = false;
+	inGameDisconnectPendingAtomic_.store(false, std::memory_order_release);
 	allowOneShotExitSave_ = false;
 	inGameDisconnectReason_.clear();
 	hasStagedExitSave_ = false;
@@ -4133,10 +5337,17 @@ bool RealmClient::JoinGame(
 	std::snprintf(req.gameName, sizeof(req.gameName), "%s", cleanName.c_str());
 	std::snprintf(req.password, sizeof(req.password), "%s", gamePassword.c_str());
 
-	relayIncomingQueue_.clear();
-	relayPeersQueue_.clear();
-	latestPeersState_ = {};
-	hasLatestPeersState_ = false;
+	{
+		std::lock_guard<std::mutex> netLock(netMutex_);
+		relayIncomingQueue_.clear();
+		relayPeersQueue_.clear();
+		latestPeersState_ = {};
+		hasLatestPeersState_ = false;
+		workerDisconnectSignaled_ = false;
+		workerDisconnectAllowOneShot_ = false;
+		workerDisconnectWipeResume_ = false;
+		workerDisconnectReason_.clear();
+	}
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
@@ -4165,6 +5376,7 @@ bool RealmClient::JoinGame(
 	}
 
 	activeGameId_ = outResp.gameId;
+	activeGameIdAtomic_.store(activeGameId_, std::memory_order_release);
 	activeGameSeed_ = outResp.terrainInitSeed;
 	activePlayerSlot_ = outResp.playerSlot < realm::MaxPlayersPerGame ? outResp.playerSlot : 0;
 	activeGameDifficulty_ = outResp.difficulty;
@@ -4177,6 +5389,7 @@ bool RealmClient::JoinGame(
 	serverFloorSynced_ = true;
 	floorItemUids_.clear();
 	inGameDisconnectPending_ = false;
+	inGameDisconnectPendingAtomic_.store(false, std::memory_order_release);
 	allowOneShotExitSave_ = false;
 	inGameDisconnectReason_.clear();
 	hasStagedExitSave_ = false;
@@ -4217,7 +5430,8 @@ bool RealmClient::IsServerFloorSynced() const
 bool RealmClient::NotifyFloorTransition(uint8_t targetFloor, Point pos)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0) {
+	WaitForPendingAsyncHeroSave();
+	if (!IsConnected() || activeGameId_ == 0 || activeCharId_ == 0) {
 		serverFloorSynced_ = false;
 		return false;
 	}
@@ -4271,7 +5485,7 @@ bool RealmClient::NotifyFloorTransition(uint8_t targetFloor, Point pos)
 bool RealmClient::EnsureServerFloorSynced(uint8_t expectedFloor, std::string *outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!connected_ || activeGameId_ == 0 || activeCharId_ == 0) {
+	if (!IsConnected() || activeGameId_ == 0 || activeCharId_ == 0) {
 		if (outError != nullptr)
 			*outError = "Not connected to an active Closed Realm game.";
 		return false;
@@ -4333,7 +5547,7 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 			return false;
 	}
 
-	if (!connected_ || !authenticated_) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
 	}
@@ -4360,28 +5574,18 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 	req.maxSingleHitDealt = std::clamp<int32_t>(MyPlayer != nullptr ? MyPlayer->_pIMaxDam : 10, 1, 25);
 	req.combatDurationMs = static_cast<uint32_t>(std::max<int32_t>(monsterHp, 10) * 200);
 
-	realm::RealmPacketHeader hdr {};
-	std::vector<uint8_t> payload;
+	// PERF-01: Dispatch asynchronously on dedicated network worker thread so monster kills never stall
+	// the 25 Hz main loop. Reply is drained on the main thread via PumpAsyncRealmReplies().
+	AsyncRpcMeta meta {};
+	meta.kind = AsyncReplyKind::MonsterDrop;
+	meta.gameId = activeGameId_;
+	meta.level = currlevel;
+	meta.fallbackPos = monster.position.tile;
+
 	std::string err;
-	if (!SendAndReceive(realm::RealmOpcode::OP_MONSTER_DROP_REQ, &req, sizeof(req), hdr, payload, err))
+	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_MONSTER_DROP_REQ, &req, sizeof(req), meta, err)) {
+		RealmTraceLog("[DROP_ASYNC] OP_MONSTER_DROP_REQ enqueue failed err='%s'", err.c_str());
 		return false;
-
-	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_MONSTER_DROP_RESP
-	    || payload.size() < sizeof(realm::MonsterOrChestDropResponsePayload))
-		return false;
-
-	realm::MonsterOrChestDropResponsePayload resp {};
-	std::memcpy(&resp, payload.data(), sizeof(resp));
-	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
-		RealmTraceLog("[DROP] OP_MONSTER_DROP_RESP rejected status=%u (%s)",
-		    static_cast<unsigned>(resp.statusCode),
-		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
-		return false;
-	}
-	const uint8_t count = std::min<uint8_t>(resp.dropCount, realm::MaxDropsPerKill);
-	for (uint8_t i = 0; i < count; ++i) {
-		RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid);
-		UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, monster.position.tile);
 	}
 	return true;
 }
@@ -4391,7 +5595,7 @@ bool RealmClient::RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (activeGameId_ == 0 || activeCharId_ == 0)
 		return false;
-	if (!connected_ || !authenticated_) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
 	}
@@ -4416,29 +5620,18 @@ bool RealmClient::RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, 
 	req.containerType = static_cast<uint8_t>(containerType);
 	req.reserved = 0;
 
-	realm::RealmPacketHeader hdr {};
-	std::vector<uint8_t> payload;
+	// PERF-01: Dispatch asynchronously on dedicated network worker thread so chests/barrels/shrines
+	// never stall the 25 Hz main loop. Reply is drained via PumpAsyncRealmReplies().
+	AsyncRpcMeta meta {};
+	meta.kind = AsyncReplyKind::ChestDrop;
+	meta.gameId = activeGameId_;
+	meta.level = level;
+	meta.fallbackPos = Point { static_cast<int>(clampedX), static_cast<int>(clampedY) };
+
 	std::string err;
-	if (!SendAndReceive(realm::RealmOpcode::OP_CHEST_DROP_REQ, &req, sizeof(req), hdr, payload, err))
+	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_CHEST_DROP_REQ, &req, sizeof(req), meta, err)) {
+		RealmTraceLog("[DROP_ASYNC] OP_CHEST_DROP_REQ enqueue failed err='%s'", err.c_str());
 		return false;
-
-	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_CHEST_DROP_RESP
-	    || payload.size() < sizeof(realm::MonsterOrChestDropResponsePayload))
-		return false;
-
-	realm::MonsterOrChestDropResponsePayload resp {};
-	std::memcpy(&resp, payload.data(), sizeof(resp));
-	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
-		RealmTraceLog("[DROP] OP_CHEST_DROP_RESP rejected status=%u (%s)",
-		    static_cast<unsigned>(resp.statusCode),
-		    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
-		return false;
-	}
-	const Point dropPos { static_cast<int>(clampedX), static_cast<int>(clampedY) };
-	const uint8_t count = std::min<uint8_t>(resp.dropCount, realm::MaxDropsPerKill);
-	for (uint8_t i = 0; i < count; ++i) {
-		RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid);
-		UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, dropPos);
 	}
 	return true;
 }
@@ -4457,9 +5650,10 @@ bool RealmClient::HandleChestOpen(const Object &chest, bool sendLootMsg, realm::
 bool RealmClient::NotifyItemPickup(const Item &item)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (activeGameId_ == 0 || activeCharId_ == 0)
 		return false;
-	if (!connected_ || !authenticated_) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
 	}
@@ -4532,9 +5726,10 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (activeGameId_ == 0 || activeCharId_ == 0)
 		return false;
-	if (!connected_ || !authenticated_) {
+	if (!IsConnected() || !IsAuthenticated()) {
 		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
 	}
@@ -4600,6 +5795,7 @@ bool RealmClient::RequestShopBuy(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (activeGameId_ == 0) {
 		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
 		outError = "No active realm game session";
@@ -4785,6 +5981,7 @@ bool RealmClient::RequestItemRepair(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (activeGameId_ == 0) {
 		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
 		outError = "No active realm game session";
@@ -4940,6 +6137,7 @@ bool RealmClient::RequestShopSell(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (activeGameId_ == 0) {
 		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
 		outError = "No active realm game session";
@@ -5095,6 +6293,7 @@ void FlushClosedRealmExitSave(const char *reason)
 	}
 
 	sgbClosedRealmExitSaved = true;
+	GetRealmClient().WaitForPendingAsyncHeroSave();
 	SettleClosedRealmHoldItemForExit(*MyPlayer);
 	RealmTraceLog("[SAVE_EXIT] reason=%s currlevel=%d xp=%u gold=%d activeGameId=%llu",
 	    reason != nullptr ? reason : "unknown",

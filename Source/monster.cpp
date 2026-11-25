@@ -4420,11 +4420,11 @@ void PlayEffect(Monster &monster, MonsterSound mode)
 	    && !LineClear([playerPos, monsterPos](Point pt) {
 		       if (pt == playerPos || pt == monsterPos || !InDungeonBounds(pt))
 			       return true;
-		       return !TileHasAny(dPiece[pt.x][pt.y], TileProperties::Trap);
+		       return !TileHasAny(dPiece[pt.x][pt.y], TileProperties::BlockLight);
 	       },
 	        playerPos, monsterPos);
 
-	snd_play_snd_ex(snd, lVolume, lPan, delta.deltaX, delta.deltaY, true, applyReverb, isOccluded);
+	snd_play_snd_ex(snd, lVolume, lPan, delta.deltaX, delta.deltaY, true, applyReverb, isOccluded, monsterPos.x, monsterPos.y);
 }
 
 void MissToMonst(Missile &missile, Point position)

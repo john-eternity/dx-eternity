@@ -985,7 +985,7 @@ TSFX sgSFX[] = {
 	// clang-format on
 };
 
-void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 0, bool isPositional = false, bool applyReverb = false, bool isOccluded = false)
+void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 0, bool isPositional = false, bool applyReverb = false, bool isOccluded = false, int worldX = 0, int worldY = 0)
 {
 	assert(pSFX);
 	assert(pSFX->bFlags & sfx_STREAM);
@@ -997,9 +997,19 @@ void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 
 		if (pSFX->pSnd == nullptr)
 			pSFX->pSnd = sound_file_load(pSFX->pszName, AllowStreaming);
 		if (pSFX->pSnd->DSB.IsLoaded())
-			pSFX->pSnd->DSB.PlayWith3D(lVolume, sound_get_or_set_sound_volume(1), lPan, deltaX, deltaY, isPositional, applyReverb, isOccluded);
+			pSFX->pSnd->DSB.PlayWith3D(lVolume, sound_get_or_set_sound_volume(1), lPan, deltaX, deltaY, isPositional, applyReverb, isOccluded, /*loop=*/false, worldX, worldY);
 		sgpStreamSFX = pSFX;
 	}
+}
+
+bool IsAudioLineOccluded(Point listenerTile, Point sourceTile)
+{
+	return !LineClear([listenerTile, sourceTile](Point pt) {
+		if (pt == listenerTile || pt == sourceTile || !InDungeonBounds(pt))
+			return true;
+		return !TileHasAny(dPiece[pt.x][pt.y], TileProperties::BlockLight);
+	},
+	    listenerTile, sourceTile);
 }
 
 void StreamUpdate()
@@ -1011,7 +1021,7 @@ void StreamUpdate()
 
 void PlaySfxPriv(TSFX *pSFX, bool loc, Point position)
 {
-	if (MyPlayer->pLvlLoad != 0 && gbIsMultiplayer) {
+	if (MyPlayer != nullptr && MyPlayer->pLvlLoad != 0 && gbIsMultiplayer) {
 		return;
 	}
 	if (!gbSndInited || !gbSoundOn || gbBufferMsgs != 0) {
@@ -1039,15 +1049,13 @@ void PlaySfxPriv(TSFX *pSFX, bool loc, Point position)
 	const int tileDist = std::max(std::abs(delta.deltaX), std::abs(delta.deltaY));
 	const bool isOccluded = loc && gbRunGame && currlevel != 0 && leveltype != DTYPE_TOWN && MyPlayer != nullptr
 	    && tileDist > 4
-	    && !LineClear([playerPos, position](Point pt) {
-		       if (pt == playerPos || pt == position || !InDungeonBounds(pt))
-			       return true;
-		       return !TileHasAny(dPiece[pt.x][pt.y], TileProperties::Trap);
-	       },
-	        playerPos, position);
+	    && IsAudioLineOccluded(playerPos, position);
+
+	const int worldX = loc ? position.x : 0;
+	const int worldY = loc ? position.y : 0;
 
 	if ((pSFX->bFlags & sfx_STREAM) != 0) {
-		StreamPlay(pSFX, lVolume, lPan, delta.deltaX, delta.deltaY, loc, applyReverb && currlevel != 0, isOccluded);
+		StreamPlay(pSFX, lVolume, lPan, delta.deltaX, delta.deltaY, loc, applyReverb && currlevel != 0, isOccluded, worldX, worldY);
 		return;
 	}
 
@@ -1055,7 +1063,7 @@ void PlaySfxPriv(TSFX *pSFX, bool loc, Point position)
 		pSFX->pSnd = sound_file_load(pSFX->pszName);
 
 	if (pSFX->pSnd != nullptr && pSFX->pSnd->DSB.IsLoaded())
-		snd_play_snd_ex(pSFX->pSnd.get(), lVolume, lPan, delta.deltaX, delta.deltaY, loc, applyReverb, isOccluded);
+		snd_play_snd_ex(pSFX->pSnd.get(), lVolume, lPan, delta.deltaX, delta.deltaY, loc, applyReverb, isOccluded, worldX, worldY);
 }
 
 _sfx_id RndSFX(_sfx_id psfx)
@@ -1228,6 +1236,38 @@ void sound_stop()
 	}
 }
 
+void sound_update_spatial()
+{
+	if (!gbSndInited || !gbRunGame || MyPlayer == nullptr) {
+		return;
+	}
+
+	float listenerTileX = static_cast<float>(MyPlayer->position.tile.x);
+	float listenerTileY = static_cast<float>(MyPlayer->position.tile.y);
+	if (MyPlayer->isWalking() && MyPlayer->AnimInfo.numberOfFrames > 0) {
+		const int stepX = MyPlayer->position.future.x - MyPlayer->position.old.x;
+		const int stepY = MyPlayer->position.future.y - MyPlayer->position.old.y;
+		if (std::abs(stepX) <= 1 && std::abs(stepY) <= 1) {
+			const float progress = clamp(
+			    static_cast<float>(MyPlayer->AnimInfo.getAnimationProgress()) / static_cast<float>(AnimationInfo::baseValueFraction),
+			    0.0F, 1.0F);
+			listenerTileX = static_cast<float>(MyPlayer->position.old.x) + static_cast<float>(stepX) * progress;
+			listenerTileY = static_cast<float>(MyPlayer->position.old.y) + static_cast<float>(stepY) * progress;
+		}
+	}
+
+	const bool allowOcclusion = (currlevel != 0 && leveltype != DTYPE_TOWN);
+	auto isOccludedAt = [](int sourceTileX, int sourceTileY) -> bool {
+		if (MyPlayer == nullptr)
+			return false;
+		const Point listenerTile { MyPlayer->position.tile };
+		const Point sourceTile { sourceTileX, sourceTileY };
+		return IsAudioLineOccluded(listenerTile, sourceTile);
+	};
+
+	UpdateOpenAlSpatialSources(listenerTileX, listenerTileY, allowOcclusion, isOccludedAt);
+}
+
 void sound_update()
 {
 	if (!gbSndInited) {
@@ -1249,6 +1289,7 @@ void sound_update()
 		StopSFX(LS_LAVABUBBLES);
 	}
 
+	sound_update_spatial();
 	StreamUpdate();
 }
 

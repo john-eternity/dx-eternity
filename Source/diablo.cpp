@@ -120,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.8w";
+char gszProductName[64] = "DX-Eternity Beta v0.8x1";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.8w";
+char gszVersionNumber[64] = "Beta v0.8x1";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -986,6 +986,7 @@ void RunGameLoop(interface_mode uMsg)
 			break;
 
 		if (gbIsClosedRealm) {
+			GetRealmClient().PumpAsyncRealmReplies();
 			GetRealmClient().TickKeepalive();
 			if (GetRealmClient().HasInGameDisconnectPending()) {
 				UnwindClosedRealmUiOnDisconnect();
@@ -1257,8 +1258,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.8w") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.8w") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.8x1") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.8x1") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1583,6 +1584,7 @@ void GameLogic()
 	RedrawViewport();
 	pfile_update(false);
 	if (gbIsClosedRealm) {
+		GetRealmClient().PumpAsyncRealmReplies();
 		GetRealmClient().TickKeepalive();
 		if (!GetRealmClient().HasInGameDisconnectPending()) {
 			TickRealmTrade();

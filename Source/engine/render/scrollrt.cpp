@@ -13,6 +13,7 @@
 #include "cursor.h"
 #include "dead.h"
 #include "doom.h"
+#include "effects.h"
 #include "engine/backbuffer_state.hpp"
 #include "engine/dx.h"
 #include "engine/render/clx_render.hpp"
@@ -1661,6 +1662,8 @@ void scrollrt_draw_game_screen()
 {
 	if (HeadlessMode)
 		return;
+
+	sound_update_spatial();
 
 	int hgt = 0;
 

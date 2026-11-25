@@ -63,67 +63,186 @@ float GetOpenAlReverbGain()
 {
 	switch (*sgOptions.Audio.efxReverb) {
 	case ReverbLevel::High:
-		return 1.0F;
+		return 1.00F;
 	case ReverbLevel::Normal:
-		return 0.45F;
+		return 0.78F;
 	case ReverbLevel::Off:
 	default:
 		return 0.0F;
 	}
 }
 
-void LoadEaxReverbPreset(ALuint effect, const EFXEAXREVERBPROPERTIES &preset, float effectGain, float lateReverbScale)
+void LoadEaxReverbPreset(ALuint effect, const EFXEAXREVERBPROPERTIES &preset, float highGainTrim)
 {
 	const bool isHigh = (*sgOptions.Audio.efxReverb == ReverbLevel::High);
-	const float gainScale = isHigh ? 1.00F : 0.68F;
-	const float reflScale = isHigh ? 1.50F : 0.75F;
-	const float lateScale = lateReverbScale * (isHigh ? 1.25F : 0.50F);
-	const float decayScale = isHigh ? 1.20F : 0.75F;
+	const float gainScale = isHigh ? (1.18F * highGainTrim) : 1.00F;
+	const float reflScale = isHigh ? 1.25F : 1.00F;
+	const float lateScale = isHigh ? 1.32F : 1.00F;
+	const float decayScale = isHigh ? 1.15F : 0.95F;
+	const float scaledGain = clamp(preset.flGain * gainScale, 0.0F, 1.0F);
 	const float scaledDecayTime = clamp(preset.flDecayTime * decayScale, 0.1F, 20.0F);
 
 	alGetError();
 	alEffecti(effect, AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
 	if (alGetError() == AL_NO_ERROR) {
-		alEffectf(effect, AL_EAXREVERB_DENSITY, preset.flDensity);
-		alEffectf(effect, AL_EAXREVERB_DIFFUSION, preset.flDiffusion);
-		alEffectf(effect, AL_EAXREVERB_GAIN, clamp(effectGain * gainScale, 0.0F, 1.0F));
-		alEffectf(effect, AL_EAXREVERB_GAINHF, preset.flGainHF);
-		alEffectf(effect, AL_EAXREVERB_GAINLF, preset.flGainLF);
+		alEffectf(effect, AL_EAXREVERB_DENSITY, clamp(preset.flDensity, 0.0F, 1.0F));
+		alEffectf(effect, AL_EAXREVERB_DIFFUSION, clamp(preset.flDiffusion, 0.0F, 1.0F));
+		alEffectf(effect, AL_EAXREVERB_GAIN, scaledGain);
+		alEffectf(effect, AL_EAXREVERB_GAINHF, clamp(preset.flGainHF, 0.0F, 1.0F));
+		alEffectf(effect, AL_EAXREVERB_GAINLF, clamp(preset.flGainLF, 0.0F, 1.0F));
 		alEffectf(effect, AL_EAXREVERB_DECAY_TIME, scaledDecayTime);
-		alEffectf(effect, AL_EAXREVERB_DECAY_HFRATIO, preset.flDecayHFRatio);
-		alEffectf(effect, AL_EAXREVERB_DECAY_LFRATIO, preset.flDecayLFRatio);
+		alEffectf(effect, AL_EAXREVERB_DECAY_HFRATIO, clamp(preset.flDecayHFRatio, 0.1F, 2.0F));
+		alEffectf(effect, AL_EAXREVERB_DECAY_LFRATIO, clamp(preset.flDecayLFRatio, 0.1F, 2.0F));
 		alEffectf(effect, AL_EAXREVERB_REFLECTIONS_GAIN, clamp(preset.flReflectionsGain * reflScale, 0.0F, 3.16F));
-		alEffectf(effect, AL_EAXREVERB_REFLECTIONS_DELAY, preset.flReflectionsDelay);
+		alEffectf(effect, AL_EAXREVERB_REFLECTIONS_DELAY, clamp(preset.flReflectionsDelay, 0.0F, 0.3F));
 		alEffectfv(effect, AL_EAXREVERB_REFLECTIONS_PAN, preset.flReflectionsPan);
 		alEffectf(effect, AL_EAXREVERB_LATE_REVERB_GAIN, clamp(preset.flLateReverbGain * lateScale, 0.0F, 10.0F));
-		alEffectf(effect, AL_EAXREVERB_LATE_REVERB_DELAY, preset.flLateReverbDelay);
+		alEffectf(effect, AL_EAXREVERB_LATE_REVERB_DELAY, clamp(preset.flLateReverbDelay, 0.0F, 0.1F));
 		alEffectfv(effect, AL_EAXREVERB_LATE_REVERB_PAN, preset.flLateReverbPan);
-		alEffectf(effect, AL_EAXREVERB_ECHO_TIME, preset.flEchoTime);
-		alEffectf(effect, AL_EAXREVERB_ECHO_DEPTH, preset.flEchoDepth);
-		alEffectf(effect, AL_EAXREVERB_MODULATION_TIME, preset.flModulationTime);
-		alEffectf(effect, AL_EAXREVERB_MODULATION_DEPTH, preset.flModulationDepth);
-		alEffectf(effect, AL_EAXREVERB_AIR_ABSORPTION_GAINHF, preset.flAirAbsorptionGainHF);
-		alEffectf(effect, AL_EAXREVERB_HFREFERENCE, preset.flHFReference);
-		alEffectf(effect, AL_EAXREVERB_LFREFERENCE, preset.flLFReference);
-		alEffectf(effect, AL_EAXREVERB_ROOM_ROLLOFF_FACTOR, preset.flRoomRolloffFactor);
+		alEffectf(effect, AL_EAXREVERB_ECHO_TIME, clamp(preset.flEchoTime, 0.075F, 0.25F));
+		alEffectf(effect, AL_EAXREVERB_ECHO_DEPTH, clamp(preset.flEchoDepth, 0.0F, 1.0F));
+		alEffectf(effect, AL_EAXREVERB_MODULATION_TIME, clamp(preset.flModulationTime, 0.04F, 4.0F));
+		alEffectf(effect, AL_EAXREVERB_MODULATION_DEPTH, clamp(preset.flModulationDepth, 0.0F, 1.0F));
+		alEffectf(effect, AL_EAXREVERB_AIR_ABSORPTION_GAINHF, clamp(preset.flAirAbsorptionGainHF, 0.892F, 1.0F));
+		alEffectf(effect, AL_EAXREVERB_HFREFERENCE, clamp(preset.flHFReference, 1000.0F, 20000.0F));
+		alEffectf(effect, AL_EAXREVERB_LFREFERENCE, clamp(preset.flLFReference, 20.0F, 1000.0F));
+		alEffectf(effect, AL_EAXREVERB_ROOM_ROLLOFF_FACTOR, clamp(preset.flRoomRolloffFactor, 0.0F, 10.0F));
 		alEffecti(effect, AL_EAXREVERB_DECAY_HFLIMIT, preset.iDecayHFLimit);
 		return;
 	}
 
 	alEffecti(effect, AL_EFFECT_TYPE, AL_EFFECT_REVERB);
-	alEffectf(effect, AL_REVERB_DENSITY, preset.flDensity);
-	alEffectf(effect, AL_REVERB_DIFFUSION, preset.flDiffusion);
-	alEffectf(effect, AL_REVERB_GAIN, clamp(effectGain * gainScale, 0.0F, 1.0F));
-	alEffectf(effect, AL_REVERB_GAINHF, preset.flGainHF);
+	alEffectf(effect, AL_REVERB_DENSITY, clamp(preset.flDensity, 0.0F, 1.0F));
+	alEffectf(effect, AL_REVERB_DIFFUSION, clamp(preset.flDiffusion, 0.0F, 1.0F));
+	alEffectf(effect, AL_REVERB_GAIN, scaledGain);
+	alEffectf(effect, AL_REVERB_GAINHF, clamp(preset.flGainHF, 0.0F, 1.0F));
 	alEffectf(effect, AL_REVERB_DECAY_TIME, scaledDecayTime);
-	alEffectf(effect, AL_REVERB_DECAY_HFRATIO, preset.flDecayHFRatio);
+	alEffectf(effect, AL_REVERB_DECAY_HFRATIO, clamp(preset.flDecayHFRatio, 0.1F, 2.0F));
 	alEffectf(effect, AL_REVERB_REFLECTIONS_GAIN, clamp(preset.flReflectionsGain * reflScale, 0.0F, 3.16F));
-	alEffectf(effect, AL_REVERB_REFLECTIONS_DELAY, preset.flReflectionsDelay);
+	alEffectf(effect, AL_REVERB_REFLECTIONS_DELAY, clamp(preset.flReflectionsDelay, 0.0F, 0.3F));
 	alEffectf(effect, AL_REVERB_LATE_REVERB_GAIN, clamp(preset.flLateReverbGain * lateScale, 0.0F, 10.0F));
-	alEffectf(effect, AL_REVERB_LATE_REVERB_DELAY, preset.flLateReverbDelay);
-	alEffectf(effect, AL_REVERB_AIR_ABSORPTION_GAINHF, preset.flAirAbsorptionGainHF);
-	alEffectf(effect, AL_REVERB_ROOM_ROLLOFF_FACTOR, preset.flRoomRolloffFactor);
+	alEffectf(effect, AL_REVERB_LATE_REVERB_DELAY, clamp(preset.flLateReverbDelay, 0.0F, 0.1F));
+	alEffectf(effect, AL_REVERB_AIR_ABSORPTION_GAINHF, clamp(preset.flAirAbsorptionGainHF, 0.892F, 1.0F));
+	alEffectf(effect, AL_REVERB_ROOM_ROLLOFF_FACTOR, clamp(preset.flRoomRolloffFactor, 0.0F, 10.0F));
 	alEffecti(effect, AL_REVERB_DECAY_HFLIMIT, preset.iDecayHFLimit);
+}
+
+// Bespoke architectural EAX Reverb presets designed per Diablo / Hellfire biome.
+// Baseline values are calibrated for Reverb: Normal (~50% / -6 dB below High) so Normal is
+// unmistakably atmospheric while preserving crisp 3D HRTF localization.
+constexpr EFXEAXREVERBPROPERTIES kBiomePresetTown = {
+	/* flDensity */ 0.65F, /* flDiffusion */ 0.62F, /* flGain */ 0.36F,
+	/* flGainHF */ 0.52F, /* flGainLF */ 0.68F, /* flDecayTime */ 0.85F,
+	/* flDecayHFRatio */ 0.48F, /* flDecayLFRatio */ 0.70F,
+	/* flReflectionsGain */ 0.40F, /* flReflectionsDelay */ 0.018F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.44F, /* flLateReverbDelay */ 0.028F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.190F, /* flEchoDepth */ 0.10F,
+	/* flModulationTime */ 0.25F, /* flModulationDepth */ 0.00F,
+	/* flAirAbsorptionGainHF */ 0.992F, /* flHFReference */ 5000.0F, /* flLFReference */ 250.0F,
+	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
+};
+
+constexpr EFXEAXREVERBPROPERTIES kBiomePresetCathedral = {
+	/* flDensity */ 1.00F, /* flDiffusion */ 0.94F, /* flGain */ 0.66F,
+	/* flGainHF */ 0.76F, /* flGainLF */ 0.88F, /* flDecayTime */ 2.45F,
+	/* flDecayHFRatio */ 0.74F, /* flDecayLFRatio */ 1.04F,
+	/* flReflectionsGain */ 0.68F, /* flReflectionsDelay */ 0.022F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 1.18F, /* flLateReverbDelay */ 0.032F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.250F, /* flEchoDepth */ 0.00F,
+	/* flModulationTime */ 0.25F, /* flModulationDepth */ 0.00F,
+	/* flAirAbsorptionGainHF */ 0.994F, /* flHFReference */ 5000.0F, /* flLFReference */ 250.0F,
+	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
+};
+
+constexpr EFXEAXREVERBPROPERTIES kBiomePresetCatacombs = {
+	/* flDensity */ 0.86F, /* flDiffusion */ 0.76F, /* flGain */ 0.68F,
+	/* flGainHF */ 0.64F, /* flGainLF */ 0.95F, /* flDecayTime */ 1.65F,
+	/* flDecayHFRatio */ 0.60F, /* flDecayLFRatio */ 1.10F,
+	/* flReflectionsGain */ 0.92F, /* flReflectionsDelay */ 0.010F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 1.02F, /* flLateReverbDelay */ 0.018F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.140F, /* flEchoDepth */ 0.08F,
+	/* flModulationTime */ 0.25F, /* flModulationDepth */ 0.00F,
+	/* flAirAbsorptionGainHF */ 0.990F, /* flHFReference */ 5000.0F, /* flLFReference */ 220.0F,
+	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
+};
+
+constexpr EFXEAXREVERBPROPERTIES kBiomePresetCaves = {
+	/* flDensity */ 0.92F, /* flDiffusion */ 0.68F, /* flGain */ 0.62F,
+	/* flGainHF */ 0.68F, /* flGainLF */ 0.96F, /* flDecayTime */ 2.65F,
+	/* flDecayHFRatio */ 0.66F, /* flDecayLFRatio */ 1.24F,
+	/* flReflectionsGain */ 0.74F, /* flReflectionsDelay */ 0.028F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 1.08F, /* flLateReverbDelay */ 0.036F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.210F, /* flEchoDepth */ 0.24F,
+	/* flModulationTime */ 0.35F, /* flModulationDepth */ 0.04F,
+	/* flAirAbsorptionGainHF */ 0.986F, /* flHFReference */ 4800.0F, /* flLFReference */ 200.0F,
+	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
+};
+
+constexpr EFXEAXREVERBPROPERTIES kBiomePresetHell = {
+	/* flDensity */ 1.00F, /* flDiffusion */ 0.84F, /* flGain */ 0.64F,
+	/* flGainHF */ 0.52F, /* flGainLF */ 1.00F, /* flDecayTime */ 3.25F,
+	/* flDecayHFRatio */ 0.56F, /* flDecayLFRatio */ 1.32F,
+	/* flReflectionsGain */ 0.58F, /* flReflectionsDelay */ 0.036F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 1.15F, /* flLateReverbDelay */ 0.046F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.240F, /* flEchoDepth */ 0.20F,
+	/* flModulationTime */ 1.40F, /* flModulationDepth */ 0.12F,
+	/* flAirAbsorptionGainHF */ 0.978F, /* flHFReference */ 4200.0F, /* flLFReference */ 180.0F,
+	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
+};
+
+constexpr EFXEAXREVERBPROPERTIES kBiomePresetNest = {
+	/* flDensity */ 0.74F, /* flDiffusion */ 0.72F, /* flGain */ 0.62F,
+	/* flGainHF */ 0.36F, /* flGainLF */ 0.94F, /* flDecayTime */ 1.35F,
+	/* flDecayHFRatio */ 0.34F, /* flDecayLFRatio */ 1.16F,
+	/* flReflectionsGain */ 0.78F, /* flReflectionsDelay */ 0.009F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.92F, /* flLateReverbDelay */ 0.017F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.120F, /* flEchoDepth */ 0.05F,
+	/* flModulationTime */ 0.95F, /* flModulationDepth */ 0.14F,
+	/* flAirAbsorptionGainHF */ 0.972F, /* flHFReference */ 3600.0F, /* flLFReference */ 240.0F,
+	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
+};
+
+constexpr EFXEAXREVERBPROPERTIES kBiomePresetCrypt = {
+	/* flDensity */ 1.00F, /* flDiffusion */ 0.92F, /* flGain */ 0.66F,
+	/* flGainHF */ 0.88F, /* flGainLF */ 0.82F, /* flDecayTime */ 2.95F,
+	/* flDecayHFRatio */ 0.92F, /* flDecayLFRatio */ 0.92F,
+	/* flReflectionsGain */ 0.72F, /* flReflectionsDelay */ 0.024F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 1.16F, /* flLateReverbDelay */ 0.034F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.220F, /* flEchoDepth */ 0.10F,
+	/* flModulationTime */ 0.25F, /* flModulationDepth */ 0.00F,
+	/* flAirAbsorptionGainHF */ 0.996F, /* flHFReference */ 5500.0F, /* flLFReference */ 250.0F,
+	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
+};
+
+void BuildOpenAlContextAttrs(ALCdevice *device, ALCint (&attrs)[10])
+{
+	const ALCint sampleRate = static_cast<ALCint>(std::max<std::uint32_t>(*sgOptions.Audio.sampleRate, 48000U));
+	const bool enableHrtf = *sgOptions.Audio.hrtf;
+	size_t idx = 0;
+	attrs[idx++] = ALC_FREQUENCY;
+	attrs[idx++] = sampleRate;
+	attrs[idx++] = ALC_MAX_AUXILIARY_SENDS;
+	attrs[idx++] = 2;
+	if (alcIsExtensionPresent(device, "ALC_SOFT_HRTF") == ALC_TRUE) {
+		attrs[idx++] = ALC_HRTF_SOFT;
+		attrs[idx++] = enableHrtf ? ALC_TRUE : ALC_FALSE;
+	}
+	if (alcIsExtensionPresent(device, "ALC_SOFT_output_mode") == ALC_TRUE) {
+		attrs[idx++] = ALC_OUTPUT_MODE_SOFT;
+		attrs[idx++] = enableHrtf ? ALC_STEREO_HRTF_SOFT : ALC_ANY_SOFT;
+	}
+	attrs[idx++] = 0;
+	attrs[idx] = 0;
+}
+
+void LogOpenAlHrtfStatus(ALCdevice *device)
+{
+	if (device == nullptr || alcIsExtensionPresent(device, "ALC_SOFT_HRTF") != ALC_TRUE)
+		return;
+	ALCint hrtfStatus = ALC_HRTF_DISABLED_SOFT;
+	alcGetIntegerv(device, ALC_HRTF_STATUS_SOFT, 1, &hrtfStatus);
+	const ALCchar *specifier = alcGetString(device, ALC_HRTF_SPECIFIER_SOFT);
+	LogVerbose(LogCategory::Audio, "OpenAL HRTF status={} specifier={}", hrtfStatus, specifier != nullptr ? specifier : "(none)");
 }
 
 void InitOpenAl()
@@ -138,13 +257,8 @@ void InitOpenAl()
 		return;
 	}
 
-	const ALCint sampleRate = static_cast<ALCint>(std::max<std::uint32_t>(*sgOptions.Audio.sampleRate, 48000U));
-	const ALCint attrs[] = {
-		ALC_FREQUENCY, sampleRate,
-		ALC_MAX_AUXILIARY_SENDS, 2,
-		ALC_HRTF_SOFT, *sgOptions.Audio.hrtf ? ALC_TRUE : ALC_FALSE,
-		0, 0
-	};
+	ALCint attrs[10] {};
+	BuildOpenAlContextAttrs(gAlDevice, attrs);
 
 	gAlContext = alcCreateContext(gAlDevice, attrs);
 	if (gAlContext == nullptr || alcMakeContextCurrent(gAlContext) == ALC_FALSE) {
@@ -158,6 +272,8 @@ void InitOpenAl()
 		return;
 	}
 
+	LogOpenAlHrtfStatus(gAlDevice);
+
 	alDopplerFactor(0.0F);
 	const ALfloat listenerOri[] = { 0.0F, 0.0F, -1.0F, 0.0F, 1.0F, 0.0F };
 	alListener3f(AL_POSITION, 0.0F, 0.0F, 0.0F);
@@ -168,42 +284,76 @@ void InitOpenAl()
 	if (alcIsExtensionPresent(gAlDevice, "ALC_EXT_EFX") == ALC_TRUE) {
 		alGetError();
 		alGenAuxiliaryEffectSlots(1, &gEfxSlot);
+		if (alGetError() != AL_NO_ERROR) {
+			if (gEfxSlot != 0) {
+				alDeleteAuxiliaryEffectSlots(1, &gEfxSlot);
+				gEfxSlot = 0;
+			}
+		}
+
+		alGetError();
 		alGenEffects(1, &gEfxEffect);
 		if (alGetError() != AL_NO_ERROR) {
-			gEfxSlot = 0;
-			gEfxEffect = 0;
+			if (gEfxEffect != 0) {
+				alDeleteEffects(1, &gEfxEffect);
+				gEfxEffect = 0;
+			}
+		}
+
+		if (gEfxSlot == 0 || gEfxEffect == 0) {
+			if (gEfxSlot != 0) {
+				alDeleteAuxiliaryEffectSlots(1, &gEfxSlot);
+				gEfxSlot = 0;
+			}
+			if (gEfxEffect != 0) {
+				alDeleteEffects(1, &gEfxEffect);
+				gEfxEffect = 0;
+			}
 		} else {
 			alAuxiliaryEffectSlotf(gEfxSlot, AL_EFFECTSLOT_GAIN, GetOpenAlReverbGain());
 			alAuxiliaryEffectSloti(gEfxSlot, AL_EFFECTSLOT_AUXILIARY_SEND_AUTO, AL_TRUE);
 		}
 
+		alGetError();
 		alGenFilters(1, &gFilterOccludedDirect);
 		if (alGetError() == AL_NO_ERROR && gFilterOccludedDirect != 0) {
 			alFilteri(gFilterOccludedDirect, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
 			alFilterf(gFilterOccludedDirect, AL_LOWPASS_GAIN, 0.72F);
 			alFilterf(gFilterOccludedDirect, AL_LOWPASS_GAINHF, 0.48F);
 		} else {
-			gFilterOccludedDirect = 0;
+			if (gFilterOccludedDirect != 0) {
+				alDeleteFilters(1, &gFilterOccludedDirect);
+				gFilterOccludedDirect = 0;
+			}
 		}
 
+		alGetError();
 		alGenFilters(1, &gFilterOccludedSend);
 		if (alGetError() == AL_NO_ERROR && gFilterOccludedSend != 0) {
 			alFilteri(gFilterOccludedSend, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
 			alFilterf(gFilterOccludedSend, AL_LOWPASS_GAIN, 0.85F);
 			alFilterf(gFilterOccludedSend, AL_LOWPASS_GAINHF, 0.55F);
 		} else {
-			gFilterOccludedSend = 0;
+			if (gFilterOccludedSend != 0) {
+				alDeleteFilters(1, &gFilterOccludedSend);
+				gFilterOccludedSend = 0;
+			}
 		}
 
+		alGetError();
 		alGenFilters(1, &gFilterStereoSend);
 		if (alGetError() == AL_NO_ERROR && gFilterStereoSend != 0) {
 			alFilteri(gFilterStereoSend, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
 			alFilterf(gFilterStereoSend, AL_LOWPASS_GAIN, 0.50F);
 			alFilterf(gFilterStereoSend, AL_LOWPASS_GAINHF, 1.00F);
 		} else {
-			gFilterStereoSend = 0;
+			if (gFilterStereoSend != 0) {
+				alDeleteFilters(1, &gFilterStereoSend);
+				gFilterStereoSend = 0;
+			}
 		}
 
+		alGetError();
 		gActiveReverbDungeon = DTYPE_NONE;
 		UpdateSoundEnvironment(DTYPE_TOWN);
 	}
@@ -451,14 +601,15 @@ void ApplyOpenAlHrtfOption()
 {
 	if (!IsOpenAlActive() || gAlDevice == nullptr)
 		return;
-	const ALCint sampleRate = static_cast<ALCint>(std::max<std::uint32_t>(*sgOptions.Audio.sampleRate, 48000U));
-	const ALCint attrs[] = {
-		ALC_FREQUENCY, sampleRate,
-		ALC_MAX_AUXILIARY_SENDS, 2,
-		ALC_HRTF_SOFT, *sgOptions.Audio.hrtf ? ALC_TRUE : ALC_FALSE,
-		0, 0
-	};
-	alcResetDeviceSOFT(gAlDevice, attrs);
+	if (alcIsExtensionPresent(gAlDevice, "ALC_SOFT_HRTF") != ALC_TRUE)
+		return;
+	ALCint attrs[10] {};
+	BuildOpenAlContextAttrs(gAlDevice, attrs);
+	if (alcResetDeviceSOFT(gAlDevice, attrs) == ALC_FALSE) {
+		LogError(LogCategory::Audio, "OpenAL alcResetDeviceSOFT failed when toggling HRTF");
+		return;
+	}
+	LogOpenAlHrtfStatus(gAlDevice);
 }
 
 void UpdateSoundEnvironment(dungeon_type dungeonType)
@@ -470,61 +621,39 @@ void UpdateSoundEnvironment(dungeon_type dungeonType)
 
 	gActiveReverbDungeon = dungeonType;
 
-	EFXEAXREVERBPROPERTIES preset = EFX_REVERB_PRESET_GENERIC;
-	float effectGain = 0.85F;
-	float lateReverbScale = 1.50F;
+	const EFXEAXREVERBPROPERTIES *preset = &kBiomePresetTown;
+	float highGainTrim = 1.00F;
 
 	switch (dungeonType) {
 	case DTYPE_TOWN:
-		preset = EFX_REVERB_PRESET_OUTDOORS_BACKYARD;
-		effectGain = 0.55F;
-		lateReverbScale = 1.60F;
+		preset = &kBiomePresetTown;
 		break;
 	case DTYPE_CATHEDRAL:
-		preset = EFX_REVERB_PRESET_CHAPEL;
-		effectGain = 0.92F;
-		lateReverbScale = 1.55F;
+		preset = &kBiomePresetCathedral;
 		break;
 	case DTYPE_CATACOMBS:
-		preset = EFX_REVERB_PRESET_STONEROOM;
-		effectGain = 0.95F;
-		lateReverbScale = 1.65F;
+		preset = &kBiomePresetCatacombs;
 		break;
 	case DTYPE_CAVES:
-		preset = EFX_REVERB_PRESET_CAVE;
-		effectGain = 0.95F;
-		lateReverbScale = 1.55F;
+		preset = &kBiomePresetCaves;
+		highGainTrim = 0.90F;
 		break;
 	case DTYPE_HELL:
-		preset = EFX_REVERB_PRESET_CASTLE_LARGEROOM;
-		preset.flDecayTime = 3.6F;
-		preset.flDecayLFRatio = 1.30F;
-		effectGain = 1.00F;
-		lateReverbScale = 1.65F;
+		preset = &kBiomePresetHell;
+		highGainTrim = 0.90F;
 		break;
 	case DTYPE_NEST:
-		preset = EFX_REVERB_PRESET_CAVE;
-		preset.flDecayTime = 1.60F;
-		preset.flDecayHFRatio = 0.38F;
-		preset.flDiffusion = 0.78F;
-		effectGain = 0.90F;
-		lateReverbScale = 1.55F;
+		preset = &kBiomePresetNest;
 		break;
 	case DTYPE_CRYPT:
-		preset = EFX_REVERB_PRESET_AUDITORIUM;
-		preset.flDecayTime = 3.20F;
-		preset.flDecayHFRatio = 0.95F;
-		effectGain = 0.95F;
-		lateReverbScale = 1.65F;
+		preset = &kBiomePresetCrypt;
 		break;
 	default:
-		preset = EFX_REVERB_PRESET_OUTDOORS_BACKYARD;
-		effectGain = 0.50F;
-		lateReverbScale = 1.40F;
+		preset = &kBiomePresetTown;
 		break;
 	}
 
-	LoadEaxReverbPreset(gEfxEffect, preset, effectGain, lateReverbScale);
+	LoadEaxReverbPreset(gEfxEffect, *preset, highGainTrim);
 	alAuxiliaryEffectSloti(gEfxSlot, AL_EFFECTSLOT_EFFECT, static_cast<ALint>(gEfxEffect));
 	alAuxiliaryEffectSlotf(gEfxSlot, AL_EFFECTSLOT_GAIN, GetOpenAlReverbGain());
 }
@@ -537,7 +666,7 @@ void ClearDuplicateSounds()
 	duplicateSounds.clear();
 }
 
-void snd_play_snd_ex(TSnd *pSnd, int lVolume, int lPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded)
+void snd_play_snd_ex(TSnd *pSnd, int lVolume, int lPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, int worldX, int worldY)
 {
 	if (pSnd == nullptr || !gbSoundOn || !gSoundWindowFocused) {
 		return;
@@ -555,13 +684,13 @@ void snd_play_snd_ex(TSnd *pSnd, int lVolume, int lPan, int deltaX, int deltaY, 
 			return;
 	}
 
-	sound->PlayWith3D(lVolume, *sgOptions.Audio.soundVolume, lPan, deltaX, deltaY, isPositional, applyReverb, isOccluded);
+	sound->PlayWith3D(lVolume, *sgOptions.Audio.soundVolume, lPan, deltaX, deltaY, isPositional, applyReverb, isOccluded, /*loop=*/false, worldX, worldY);
 	pSnd->start_tc = tc;
 }
 
 void snd_play_snd(TSnd *pSnd, int lVolume, int lPan)
 {
-	snd_play_snd_ex(pSnd, lVolume, lPan, 0, 0, false, false, false);
+	snd_play_snd_ex(pSnd, lVolume, lPan, 0, 0, false, false, false, 0, 0);
 }
 
 std::unique_ptr<TSnd> sound_file_load(const char *path, bool stream)

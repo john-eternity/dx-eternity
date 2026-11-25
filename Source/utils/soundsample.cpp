@@ -7,6 +7,7 @@
 
 #include "utils/soundsample.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -214,6 +215,61 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 	return buffer;
 }
 
+std::vector<SoundSample *> gTrackedSpatialSamples;
+
+void RegisterTrackedSpatialSample(SoundSample *sample)
+{
+	if (std::find(gTrackedSpatialSamples.begin(), gTrackedSpatialSamples.end(), sample) == gTrackedSpatialSamples.end()) {
+		gTrackedSpatialSamples.push_back(sample);
+	}
+}
+
+void UnregisterTrackedSpatialSample(SoundSample *sample)
+{
+	auto it = std::find(gTrackedSpatialSamples.begin(), gTrackedSpatialSamples.end(), sample);
+	if (it != gTrackedSpatialSamples.end()) {
+		*it = gTrackedSpatialSamples.back();
+		gTrackedSpatialSamples.pop_back();
+	}
+}
+
+void ComputeOpenAlSpatialPosition(float deltaX, float deltaY, float &outX, float &outY, float &outZ)
+{
+	// Diablo 1 isometric projection maps world tile offsets onto screen space as:
+	//   screenX ∝ (deltaX - deltaY)  [+X = Right / East, -X = Left / West]
+	//   screenY ∝ (deltaX + deltaY)  [-Z = Up / North / Front, +Z = Down / South / Behind]
+	// Using a 0.55 vertical-to-horizontal depth ratio matches Diablo's 2:1 isometric screen angle
+	// across all 360 degrees (pure E/W at +-90 deg, NE/SE corridors at +-61 / +-119 deg, N/S at 0 / 180 deg).
+	// A gentle floor-plane elevation offset near the player prevents abrupt azimuth snaps when
+	// walking directly across a sound source while fading to the horizontal ear plane at distance.
+	const float horiz = deltaX - deltaY;
+	const float vert = deltaX + deltaY;
+	outX = horiz * 0.90F;
+	outZ = vert * 0.50F;
+	const float horizontalDist = std::hypot(outX, outZ);
+	outY = -0.45F / (1.0F + 0.50F * horizontalDist);
+}
+
+void ApplyOpenAlSourceEfx(ALuint source, bool use3DSpatial, bool applyReverb, bool isOccluded)
+{
+	const ALuint efxSlot = GetOpenAlEfxSlot();
+	const ALuint occludedDirect = GetOpenAlOccludedDirectFilter();
+	if (efxSlot == 0 && occludedDirect == 0)
+		return;
+
+	const ALuint directFilter = (use3DSpatial && isOccluded && occludedDirect != 0) ? occludedDirect : AL_FILTER_NULL;
+	alSourcei(source, AL_DIRECT_FILTER, static_cast<ALint>(directFilter));
+
+	if (efxSlot != 0 && applyReverb && *sgOptions.Audio.efxReverb != ReverbLevel::Off) {
+		const ALuint sendFilter = use3DSpatial
+		    ? (isOccluded ? GetOpenAlOccludedSendFilter() : AL_FILTER_NULL)
+		    : GetOpenAlStereoSendFilter();
+		alSource3i(source, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(efxSlot), 0, static_cast<ALint>(sendFilter));
+	} else if (efxSlot != 0) {
+		alSource3i(source, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+	}
+}
+
 ALuint CreateOpenAlSource(ALuint bufferId)
 {
 	alGetError();
@@ -226,8 +282,13 @@ ALuint CreateOpenAlSource(ALuint bufferId)
 	alSourcef(source, AL_PITCH, 1.0F);
 	alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
 	alSourcef(source, AL_ROLLOFF_FACTOR, 0.0F);
+	alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
 	alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
 	alSource3f(source, AL_VELOCITY, 0.0F, 0.0F, 0.0F);
+	// Default every newly created stereo/2D source (including background music) to direct uncolored
+	// channel routing so enabling HRTF never collapses stereo music into narrow +-30 deg virtual speakers.
+	alSourcei(source, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
+	alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
 
 	// Use OpenAL Soft's highest-quality 24-point band-limited sinc resampler (BSinc24)
 	const ALint numResamplers = alGetInteger(AL_NUM_RESAMPLERS_SOFT);
@@ -240,13 +301,78 @@ ALuint CreateOpenAlSource(ALuint bufferId)
 
 } // namespace
 
+SoundSample::SoundSample(SoundSample &&other) noexcept
+    : al_buffer_(std::move(other.al_buffer_))
+    , al_source_(std::exchange(other.al_source_, 0))
+    , saved_gain_(other.saved_gain_)
+    , fade_scale_(other.fade_scale_)
+    , muted_(other.muted_)
+    , spatial_tracked_(std::exchange(other.spatial_tracked_, false))
+    , spatial_world_x_(other.spatial_world_x_)
+    , spatial_world_y_(other.spatial_world_y_)
+    , spatial_user_volume_(other.spatial_user_volume_)
+    , spatial_apply_reverb_(other.spatial_apply_reverb_)
+    , spatial_last_occluded_(other.spatial_last_occluded_)
+    , spatial_last_reverb_attached_(other.spatial_last_reverb_attached_)
+    , file_data_(std::move(other.file_data_))
+    , file_data_size_(std::exchange(other.file_data_size_, 0))
+    , file_path_(std::move(other.file_path_))
+    , isMp3_(other.isMp3_)
+    , stream_(std::move(other.stream_))
+{
+	if (spatial_tracked_) {
+		UnregisterTrackedSpatialSample(&other);
+		RegisterTrackedSpatialSample(this);
+	}
+}
+
+SoundSample &SoundSample::operator=(SoundSample &&other) noexcept
+{
+	if (this == &other)
+		return *this;
+
+	Release();
+	al_buffer_ = std::move(other.al_buffer_);
+	al_source_ = std::exchange(other.al_source_, 0);
+	saved_gain_ = other.saved_gain_;
+	fade_scale_ = other.fade_scale_;
+	muted_ = other.muted_;
+	spatial_tracked_ = std::exchange(other.spatial_tracked_, false);
+	spatial_world_x_ = other.spatial_world_x_;
+	spatial_world_y_ = other.spatial_world_y_;
+	spatial_user_volume_ = other.spatial_user_volume_;
+	spatial_apply_reverb_ = other.spatial_apply_reverb_;
+	spatial_last_occluded_ = other.spatial_last_occluded_;
+	spatial_last_reverb_attached_ = other.spatial_last_reverb_attached_;
+	file_data_ = std::move(other.file_data_);
+	file_data_size_ = std::exchange(other.file_data_size_, 0);
+	file_path_ = std::move(other.file_path_);
+	isMp3_ = other.isMp3_;
+	stream_ = std::move(other.stream_);
+
+	if (spatial_tracked_) {
+		UnregisterTrackedSpatialSample(&other);
+		RegisterTrackedSpatialSample(this);
+	}
+	return *this;
+}
+
 SoundSample::~SoundSample()
 {
 	Release();
 }
 
+void SoundSample::UnregisterSpatialTracking()
+{
+	if (spatial_tracked_) {
+		UnregisterTrackedSpatialSample(this);
+		spatial_tracked_ = false;
+	}
+}
+
 void SoundSample::Release()
 {
+	UnregisterSpatialTracking();
 	if (al_source_ != 0) {
 		if (IsOpenAlActive()) {
 			alSourceStop(al_source_);
@@ -273,9 +399,10 @@ bool SoundSample::IsPlaying()
 	return stream_ && stream_->isPlaying();
 }
 
-bool SoundSample::Play(int numIterations)
+bool SoundSample::PlayInternal(int numIterations)
 {
 	if (al_source_ != 0 && IsOpenAlActive()) {
+		alGetError();
 		alSourcef(al_source_, AL_PITCH, 1.0F);
 		alSourcef(al_source_, AL_GAIN, (muted_ || !sound_is_window_focused()) ? 0.0F : (saved_gain_ * fade_scale_));
 		alSourcei(al_source_, AL_LOOPING, numIterations == 0 ? AL_TRUE : AL_FALSE);
@@ -296,7 +423,26 @@ bool SoundSample::Play(int numIterations)
 	return true;
 }
 
-bool SoundSample::PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, bool loop)
+bool SoundSample::Play(int numIterations)
+{
+	UnregisterSpatialTracking();
+	if (al_source_ != 0 && al_buffer_ != nullptr && IsOpenAlActive()) {
+		ALint currentBuffer = 0;
+		alGetSourcei(al_source_, AL_BUFFER, &currentBuffer);
+		if (static_cast<ALuint>(currentBuffer) != al_buffer_->stereoId) {
+			alSourceStop(al_source_);
+			alSourcei(al_source_, AL_BUFFER, static_cast<ALint>(al_buffer_->stereoId));
+		}
+		alSourcei(al_source_, AL_SOURCE_RELATIVE, AL_TRUE);
+		alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
+		alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+		alSource3f(al_source_, AL_POSITION, 0.0F, 0.0F, 0.0F);
+		ApplyOpenAlSourceEfx(al_source_, /*use3DSpatial=*/false, /*applyReverb=*/false, /*isOccluded=*/false);
+	}
+	return PlayInternal(numIterations);
+}
+
+bool SoundSample::PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, bool loop, int worldX, int worldY)
 {
 	const int combinedLogVol = logSoundVolume + logUserVolume * (ATTENUATION_MIN / VOLUME_MIN);
 	SetVolume(combinedLogVol, ATTENUATION_MIN, 0);
@@ -313,54 +459,115 @@ bool SoundSample::PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, 
 		}
 
 		if (use3DSpatial) {
-			// Map isometric tile offsets (deltaX, deltaY) onto the horizontal listener plane (posY = 0)
-			// with a small front depth offset (posZ = -0.28F) whenever the sound is to the left or right
-			// of the player (horiz != 0). This places melee monsters (|horiz| = 1..2) at +-82 to +-85 degrees
-			// azimuth and distant monsters/barrels at +-85 to +-88 degrees azimuth regardless of vertical screen offset.
-			const float horiz = static_cast<float>(deltaX - deltaY);
-			const float vert = static_cast<float>(deltaX + deltaY);
 			float posX = 0.0F;
 			float posY = 0.0F;
-			float posZ = -0.28F;
-			if (horiz != 0.0F) {
-				posX = std::copysign(1.20F + std::abs(horiz) * 0.90F, horiz);
-			} else {
-				posZ = (vert > 0.0F) ? 0.80F : -1.00F;
-			}
+			float posZ = 0.0F;
+			ComputeOpenAlSpatialPosition(static_cast<float>(deltaX), static_cast<float>(deltaY), posX, posY, posZ);
 
+			alSourcei(al_source_, AL_SOURCE_RELATIVE, AL_TRUE);
 			alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_FALSE);
 			alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
+			alSourcef(al_source_, AL_SOURCE_RADIUS, 0.0F);
 			alSource3f(al_source_, AL_POSITION, posX, posY, posZ);
 		} else {
 			// 2D UI, inventory, town speech, and player-centered sounds (delta == 0,0) use the stereo buffer
 			// with AL_REMIX_UNMATCHED_SOFT and AL_SOURCE_SPATIALIZE_SOFT=AL_FALSE to bypass HRTF coloration completely.
+			alSourcei(al_source_, AL_SOURCE_RELATIVE, AL_TRUE);
 			alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
 			alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
 			alSource3f(al_source_, AL_POSITION, 0.0F, 0.0F, 0.0F);
 		}
 
-		const ALuint efxSlot = (applyReverb && *sgOptions.Audio.efxReverb != ReverbLevel::Off) ? GetOpenAlEfxSlot() : 0;
-		if (efxSlot != 0) {
-			const ALuint directFilter = (use3DSpatial && isOccluded) ? GetOpenAlOccludedDirectFilter() : AL_FILTER_NULL;
-			const ALuint sendFilter = use3DSpatial
-			    ? (isOccluded ? GetOpenAlOccludedSendFilter() : AL_FILTER_NULL)
-			    : GetOpenAlStereoSendFilter();
-			alSourcei(al_source_, AL_DIRECT_FILTER, static_cast<ALint>(directFilter));
-			alSource3i(al_source_, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(efxSlot), 0, static_cast<ALint>(sendFilter));
-		} else {
-			alSourcei(al_source_, AL_DIRECT_FILTER, AL_FILTER_NULL);
-			alSource3i(al_source_, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
-		}
+		ApplyOpenAlSourceEfx(al_source_, use3DSpatial, applyReverb, isOccluded);
 
-		return Play(loop ? 0 : 1);
+		const bool played = PlayInternal(loop ? 0 : 1);
+		if (played && use3DSpatial && (worldX != 0 || worldY != 0)) {
+			spatial_world_x_ = worldX;
+			spatial_world_y_ = worldY;
+			spatial_user_volume_ = logUserVolume;
+			spatial_apply_reverb_ = applyReverb;
+			spatial_last_occluded_ = isOccluded;
+			spatial_last_reverb_attached_ = applyReverb && (*sgOptions.Audio.efxReverb != ReverbLevel::Off);
+			spatial_tracked_ = true;
+			RegisterTrackedSpatialSample(this);
+		} else {
+			UnregisterSpatialTracking();
+		}
+		return played;
 	}
 
+	UnregisterSpatialTracking();
 	SetStereoPosition(logPan);
-	return Play(loop ? 0 : 1);
+	return PlayInternal(loop ? 0 : 1);
+}
+
+bool SoundSample::UpdateSpatialState(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY))
+{
+	if (!spatial_tracked_ || al_source_ == 0 || !IsOpenAlActive()) {
+		spatial_tracked_ = false;
+		return false;
+	}
+
+	ALint state = AL_STOPPED;
+	alGetSourcei(al_source_, AL_SOURCE_STATE, &state);
+	if (state != AL_PLAYING) {
+		spatial_tracked_ = false;
+		return false;
+	}
+
+	const float deltaX = static_cast<float>(spatial_world_x_) - listenerTileX;
+	const float deltaY = static_cast<float>(spatial_world_y_) - listenerTileY;
+
+	float posX = 0.0F;
+	float posY = 0.0F;
+	float posZ = 0.0F;
+	ComputeOpenAlSpatialPosition(deltaX, deltaY, posX, posY, posZ);
+	alSource3f(al_source_, AL_POSITION, posX, posY, posZ);
+
+	const float tileDist = std::hypot(deltaX, deltaY);
+	const int liveSoundVol = static_cast<int>(std::lround(tileDist * -64.0F));
+	if (liveSoundVol <= ATTENUATION_MIN) {
+		saved_gain_ = 0.0F;
+		alSourcef(al_source_, AL_GAIN, 0.0F);
+	} else {
+		const int combinedLogVol = liveSoundVol + spatial_user_volume_ * (ATTENUATION_MIN / VOLUME_MIN);
+		SetVolume(combinedLogVol, ATTENUATION_MIN, 0);
+	}
+
+	const bool wantReverbAttached = spatial_apply_reverb_ && (*sgOptions.Audio.efxReverb != ReverbLevel::Off);
+	const bool liveOccluded = allowOcclusion && (isOccludedAt != nullptr) && (tileDist > 4.0F)
+	    && isOccludedAt(spatial_world_x_, spatial_world_y_);
+	if (liveOccluded != spatial_last_occluded_ || wantReverbAttached != spatial_last_reverb_attached_) {
+		ApplyOpenAlSourceEfx(al_source_, /*use3DSpatial=*/true, spatial_apply_reverb_, liveOccluded);
+		spatial_last_occluded_ = liveOccluded;
+		spatial_last_reverb_attached_ = wantReverbAttached;
+	}
+
+	return true;
+}
+
+void UpdateOpenAlSpatialSources(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY))
+{
+	if (!IsOpenAlActive() || gTrackedSpatialSamples.empty())
+		return;
+
+	alDeferUpdatesSOFT();
+	size_t i = 0;
+	while (i < gTrackedSpatialSamples.size()) {
+		SoundSample *sample = gTrackedSpatialSamples[i];
+		if (sample == nullptr || !sample->UpdateSpatialState(listenerTileX, listenerTileY, allowOcclusion, isOccludedAt)) {
+			gTrackedSpatialSamples[i] = gTrackedSpatialSamples.back();
+			gTrackedSpatialSamples.pop_back();
+		} else {
+			++i;
+		}
+	}
+	alProcessUpdatesSOFT();
 }
 
 void SoundSample::Stop()
 {
+	UnregisterSpatialTracking();
 	if (al_source_ != 0 && IsOpenAlActive()) {
 		alSourceStop(al_source_);
 		alSourcei(al_source_, AL_LOOPING, AL_FALSE);
@@ -529,8 +736,28 @@ void SoundSample::SetFadeScale(float fadeScale)
 void SoundSample::SetStereoPosition(int logPan)
 {
 	const float panLinear = PanLogToLinear(logPan);
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		alSource3f(al_source_, AL_POSITION, panLinear * 2.5F, 0.0F, -2.0F);
+	if (al_source_ != 0 && al_buffer_ != nullptr && IsOpenAlActive()) {
+		if (logPan == 0) {
+			ALint currentBuffer = 0;
+			alGetSourcei(al_source_, AL_BUFFER, &currentBuffer);
+			if (static_cast<ALuint>(currentBuffer) != al_buffer_->stereoId) {
+				alSourceStop(al_source_);
+				alSourcei(al_source_, AL_BUFFER, static_cast<ALint>(al_buffer_->stereoId));
+			}
+			alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
+			alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+			alSource3f(al_source_, AL_POSITION, 0.0F, 0.0F, 0.0F);
+		} else {
+			ALint currentBuffer = 0;
+			alGetSourcei(al_source_, AL_BUFFER, &currentBuffer);
+			if (static_cast<ALuint>(currentBuffer) != al_buffer_->monoId) {
+				alSourceStop(al_source_);
+				alSourcei(al_source_, AL_BUFFER, static_cast<ALint>(al_buffer_->monoId));
+			}
+			alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_FALSE);
+			alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
+			alSource3f(al_source_, AL_POSITION, panLinear * 2.5F, 0.0F, -1.5F);
+		}
 		return;
 	}
 	if (stream_)

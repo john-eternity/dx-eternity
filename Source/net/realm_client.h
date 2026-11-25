@@ -7,13 +7,17 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -42,8 +46,8 @@ public:
 	const std::string &GetHost() const { return serverHost_; }
 	uint16_t GetPort() const { return serverPort_; }
 
-	bool IsConnected() const { return connected_; }
-	bool IsAuthenticated() const { return authenticated_; }
+	bool IsConnected() const { return connected_.load(std::memory_order_acquire); }
+	bool IsAuthenticated() const { return authenticated_.load(std::memory_order_acquire); }
 	uint64_t GetAccountId() const { return accountId_; }
 	const std::string &GetUsername() const { return username_; }
 
@@ -58,6 +62,9 @@ public:
 	bool DeleteHero(uint64_t charId, std::string &outError);
 	bool LoadHero(uint64_t charId, PlayerPack &outPack, std::string &outError);
 	bool SaveHero(uint64_t charId, const PlayerPack &pack, std::string &outError);
+	bool SaveHeroAsync(uint64_t charId, const PlayerPack &pack);
+	bool IsAsyncHeroSaveInFlight() const;
+	void WaitForPendingAsyncHeroSave();
 
 	bool LoadStashFromRealm();
 	bool SaveStashToRealm();
@@ -224,6 +231,7 @@ public:
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
+	void PumpAsyncRealmReplies();
 	std::optional<uint32_t> GetPingMs() const;
 
 	// Batch 2 (Server P2.1): Immediate In-Game Disconnect Enforcement & One-Shot Post-Disconnect Lobby Exit Save
@@ -240,24 +248,143 @@ public:
 	bool ConsumePendingLobbyNotice(std::string &outNotice);
 
 private:
-	void ResetConnectionCryptoState() noexcept;
-	void WipeResumeToken() noexcept;
-	void CloseAndResetConnection() noexcept;
-	bool SendPacket(
+	enum class AsyncReplyKind : uint8_t {
+		None = 0,
+		Ping,
+		MonsterDrop,
+		ChestDrop,
+		HeroSave,
+		PrivateInboxPoll,
+	};
+
+	struct SyncConnectResult {
+		bool done = false;
+		bool ok = false;
+		bool wipeResumeToken = false;
+		std::string error;
+	};
+
+	struct SyncRpcResult {
+		bool done = false;
+		bool ok = false;
+		bool wipeResumeToken = false;
+		realm::RealmPacketHeader hdr {};
+		std::vector<uint8_t> payload;
+		std::string error;
+	};
+
+	struct SyncBarrier {
+		bool done = false;
+	};
+
+	struct AsyncRpcMeta {
+		AsyncReplyKind kind = AsyncReplyKind::None;
+		uint64_t gameId = 0;
+		uint8_t level = 0;
+		Point fallbackPos { 0, 0 };
+		uint64_t charId = 0;
+		PlayerPack savePack {};
+		bool hasSavePack = false;
+		bool useLegacyPing = false;
+		std::chrono::steady_clock::time_point sentAt {};
+	};
+
+	struct OutboundCmd {
+		enum class Kind : uint8_t {
+			ConnectAndAttest,
+			SendRpc,
+			SendFireAndForget,
+			CloseSocket,
+		};
+
+		Kind kind = Kind::SendRpc;
+		std::string host;
+		uint16_t port = realm::DefaultRealmPort;
+		realm::RealmOpcode opcode = realm::RealmOpcode::OP_PING;
+		realm::RealmOpcode expectedRespOpcode = realm::RealmOpcode::OP_PONG;
+		std::vector<uint8_t> payload;
+		bool isSync = false;
+		AsyncRpcMeta asyncMeta {};
+		std::shared_ptr<SyncConnectResult> connectResult;
+		std::shared_ptr<SyncRpcResult> syncResult;
+		std::shared_ptr<SyncBarrier> closeBarrier;
+	};
+
+	struct WorkerPendingRpc {
+		realm::RealmOpcode reqOpcode = realm::RealmOpcode::OP_PING;
+		realm::RealmOpcode expectedRespOpcode = realm::RealmOpcode::OP_PONG;
+		bool isSync = false;
+		AsyncRpcMeta asyncMeta {};
+		std::shared_ptr<SyncRpcResult> syncResult;
+		std::chrono::steady_clock::time_point sentAt {};
+		std::chrono::steady_clock::time_point deadline {};
+	};
+
+	struct CompletedAsyncReply {
+		AsyncRpcMeta meta {};
+		bool ok = false;
+		bool connectionLost = false;
+		realm::RealmPacketHeader hdr {};
+		std::vector<uint8_t> payload;
+		std::string error;
+		std::chrono::steady_clock::time_point recvAt {};
+	};
+
+	void EnsureNetworkThreadStarted();
+	void StopNetworkThread() noexcept;
+	void WakeWorker() noexcept;
+	void DrainWakeSocket() noexcept;
+	bool InitWakeSockets() noexcept;
+	void CloseWakeSockets() noexcept;
+
+	// Worker-thread-only methods (ONLY called on workerThread_; NEVER acquire mutex_)
+	void NetworkThreadMain();
+	void WorkerResetCryptoState() noexcept;
+	void WorkerCloseAndResetSocket(const std::string &reason, bool signalDisconnect, bool wipeResumeToken);
+	bool WorkerConnectAndAttest(const std::string &host, uint16_t port, std::string &outError, bool &outWipeResume);
+	bool WorkerEncodeAndQueueFrame(
 	    realm::RealmOpcode opcode,
 	    const void *plaintextPayload,
 	    uint32_t plaintextLen,
 	    std::string &outError);
-	bool OpenAndAttestSocket(std::string &outError);
-	bool EnsureAuthenticatedSession(std::string &outError);
-	bool ReceivePacket(
+	bool WorkerFlushTxNonBlocking(std::string &outError);
+	bool WorkerFlushTxBlockingDeadline(std::chrono::steady_clock::time_point deadline, std::string &outError);
+	bool WorkerRecvHandshakeFrame(
+	    std::chrono::steady_clock::time_point deadline,
 	    realm::RealmPacketHeader &outHdr,
 	    std::vector<uint8_t> &outPayload,
 	    std::string &outError,
-	    bool *outWouldBlock = nullptr);
-	void HandleAsyncNotification(
+	    bool &outWipeResume);
+	bool WorkerDrainRxNonBlocking(std::string &outError, bool &outWipeResume);
+	bool WorkerProcessRxFrames(std::string &outError, bool &outWipeResume);
+	bool WorkerDispatchInboundFrame(
+	    const realm::RealmPacketHeader &hdr,
+	    const std::vector<uint8_t> &payload,
+	    std::string &outError,
+	    bool &outWipeResume);
+	void WorkerHandleAsyncNotification(
 	    realm::RealmOpcode rxOpcode,
 	    const std::vector<uint8_t> &payload);
+	void WorkerResolveRpcFailure(
+	    WorkerPendingRpc &rpc,
+	    const realm::RealmPacketHeader &hdr,
+	    const std::vector<uint8_t> &payload,
+	    const std::string &error,
+	    bool connectionLost,
+	    bool wipeResumeToken);
+
+	// Main-thread helpers
+	void SyncWorkerDisconnectStateLocked();
+	void WipeResumeToken() noexcept;
+	void CloseAndResetConnection() noexcept;
+	bool OpenAndAttestSocket(std::string &outError);
+	bool EnsureAuthenticatedSession(std::string &outError);
+	bool EnqueueAsyncRpc(
+	    realm::RealmOpcode opcode,
+	    const void *reqPayload,
+	    uint32_t reqLen,
+	    const AsyncRpcMeta &meta,
+	    std::string &outError);
 	bool SendAndReceive(
 	    realm::RealmOpcode opcode,
 	    const void *reqPayload,
@@ -265,20 +392,29 @@ private:
 	    realm::RealmPacketHeader &outHdr,
 	    std::vector<uint8_t> &outPayload,
 	    std::string &outError);
+	void ApplyPrivateInboxFeed(const realm::ChatChannelFeedResponsePayload &feed);
 
 	void RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid);
 	uint64_t LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo) const;
 
+	// Main-thread API lock (NEVER acquired by workerThread_)
 	mutable std::recursive_mutex mutex_;
 	std::string serverHost_ = "127.0.0.1";
 	uint16_t serverPort_ = realm::DefaultRealmPort;
-	uintptr_t sock_ = ~uintptr_t(0);
 
-	bool connected_ = false;
-	bool authenticated_ = false;
-	bool hasResumeToken_ = false;
-	uint64_t accountId_ = 0;
-	uint8_t sessionToken_[32] {};
+	// Cross-thread network queue lock (acquired briefly by both threads; lock order: mutex_ -> netMutex_)
+	mutable std::mutex netMutex_;
+	std::condition_variable netCv_;
+	std::thread workerThread_;
+	bool workerRunning_ = false;
+	bool workerStopRequested_ = false;
+	uintptr_t wakeRecvSock_ = ~uintptr_t(0);
+	uintptr_t wakeSendSock_ = ~uintptr_t(0);
+	std::deque<OutboundCmd> outboundQueue_;
+	std::deque<CompletedAsyncReply> completedAsyncQueue_;
+
+	// Worker-thread-ONLY socket, framing buffers & Protocol v2 crypto state
+	uintptr_t sock_ = ~uintptr_t(0);
 	uint8_t serverNonce_[32] {};
 	uint8_t clientNonce_[32] {};
 	uint8_t clientRxKey_[32] {};
@@ -286,6 +422,31 @@ private:
 	bool aeadActive_ = false;
 	uint32_t clientSeq_ = 0;
 	uint32_t lastServerSeq_ = 0;
+	std::vector<uint8_t> workerTxBuf_;
+	size_t workerTxOffset_ = 0;
+	std::vector<uint8_t> workerRxBuf_;
+	std::deque<WorkerPendingRpc> workerInFlightRpcs_;
+
+	// Cross-thread atomic status flags
+	std::atomic<bool> connected_ { false };
+	std::atomic<bool> authenticated_ { false };
+	std::atomic<bool> hasResumeTokenAtomic_ { false };
+	std::atomic<uint64_t> activeGameIdAtomic_ { 0 };
+	std::atomic<bool> inGameDisconnectPendingAtomic_ { false };
+	std::atomic<bool> asyncHeroSaveInFlight_ { false };
+	std::atomic<bool> pingInFlight_ { false };
+	std::atomic<bool> inboxPollInFlight_ { false };
+	std::atomic<uint32_t> lastPacketSentTick_ { 0 };
+
+	// Worker -> main disconnect handoff (protected by netMutex_)
+	bool workerDisconnectSignaled_ = false;
+	bool workerDisconnectAllowOneShot_ = false;
+	bool workerDisconnectWipeResume_ = false;
+	std::string workerDisconnectReason_;
+
+	bool hasResumeToken_ = false;
+	uint64_t accountId_ = 0;
+	uint8_t sessionToken_[32] {};
 	std::string username_;
 
 	std::array<uint64_t, 64> slotCharIds_ {};
@@ -302,7 +463,6 @@ private:
 	bool activeGameIsHellfire_ = false;
 	uint8_t currentServerFloor_ = 0;
 	bool serverFloorSynced_ = false;
-	uint32_t lastPacketSentTick_ = 0;
 	uint32_t keepaliveTickCounter_ = 0;
 	std::array<uint32_t, 3> pingSamplesMs_ {};
 	uint8_t pingSampleCount_ = 0;
@@ -314,6 +474,7 @@ private:
 	bool hasPingPollTime_ = false;
 	bool useLegacyPingPayload_ = false;
 
+	// Async server push queues (protected by netMutex_)
 	std::deque<RelayIncomingPacket> relayIncomingQueue_;
 	std::deque<realm::GameRelayPeersNotifyPayload> relayPeersQueue_;
 	std::deque<TradeAsyncEvent> tradeEventQueue_;

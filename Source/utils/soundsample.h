@@ -18,8 +18,10 @@ struct OpenAlBuffer;
 class SoundSample final {
 public:
 	SoundSample() = default;
-	SoundSample(SoundSample &&) noexcept = default;
-	SoundSample &operator=(SoundSample &&) noexcept = default;
+	SoundSample(const SoundSample &) = delete;
+	SoundSample &operator=(const SoundSample &) = delete;
+	SoundSample(SoundSample &&other) noexcept;
+	SoundSample &operator=(SoundSample &&other) noexcept;
 	~SoundSample();
 
 	[[nodiscard]] bool IsLoaded() const
@@ -78,7 +80,13 @@ public:
 	/**
 	 * @brief Start playing the sound with OpenAL 3D spatialization, HRTF, EFX reverb, and wall occlusion.
 	 */
-	bool PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, bool loop = false);
+	bool PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, bool loop = false, int worldX = 0, int worldY = 0);
+
+	/**
+	 * @brief Dynamically updates 3D OpenAL position, distance volume, and wall occlusion as the listener moves.
+	 * @return false when the source is no longer actively playing and should be removed from tracking.
+	 */
+	bool UpdateSpatialState(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY));
 
 	/**
 	 * @brief Stop playing the sound
@@ -108,12 +116,22 @@ public:
 	bool SeekToMs(std::uint64_t posMs);
 
 private:
+	bool PlayInternal(int numIterations);
+	void UnregisterSpatialTracking();
+
 	// OpenAL Soft fields for low-latency 3D/HRTF/EFX playback:
 	std::shared_ptr<OpenAlBuffer> al_buffer_;
 	std::uint32_t al_source_ = 0;
 	float saved_gain_ = 1.0F;
 	float fade_scale_ = 1.0F;
 	bool muted_ = false;
+	bool spatial_tracked_ = false;
+	int spatial_world_x_ = 0;
+	int spatial_world_y_ = 0;
+	int spatial_user_volume_ = 0;
+	bool spatial_apply_reverb_ = false;
+	bool spatial_last_occluded_ = false;
+	bool spatial_last_reverb_attached_ = false;
 
 	// Non-streaming fallback audio fields:
 	ArraySharedPtr<std::uint8_t> file_data_;

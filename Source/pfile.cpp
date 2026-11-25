@@ -1007,7 +1007,8 @@ void pfile_update(bool forceSave)
 		if ((MyPlayer != nullptr && !MyPlayer->HoldItem.isEmpty())
 		    || IsHoldItemFromStash()
 		    || HasCommittedStashSnapshot()
-		    || (!forceSave && IsClosedRealmStashTransferInProgress())) {
+		    || (!forceSave && IsClosedRealmStashTransferInProgress())
+		    || (!forceSave && GetRealmClient().IsAsyncHeroSaveInFlight())) {
 			return;
 		}
 	}
@@ -1017,6 +1018,18 @@ void pfile_update(bool forceSave)
 		return;
 
 	prevTick = tick;
+	if (gbIsClosedRealm && !forceSave) {
+		if (!Players.empty() && MyPlayer != nullptr && !GetRealmClient().HasInGameDisconnectPending()) {
+			PlayerPack pkplr {};
+			Player &myPlayer = *MyPlayer;
+			myPlayer._pGold = CalculateGold(myPlayer);
+			PackPlayer(pkplr, myPlayer);
+			pkplr.pDifficulty = sgGameInitInfo.nDifficulty;
+			GetRealmClient().SaveHeroAsync(GetRealmClient().GetActiveCharId(), pkplr);
+		}
+		sfile_write_stash();
+		return;
+	}
 	pfile_write_hero();
 	sfile_write_stash();
 }
