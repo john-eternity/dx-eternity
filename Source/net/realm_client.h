@@ -240,6 +240,14 @@ public:
 	bool ConsumePendingLobbyNotice(std::string &outNotice);
 
 private:
+	void ResetConnectionCryptoState() noexcept;
+	void WipeResumeToken() noexcept;
+	void CloseAndResetConnection() noexcept;
+	bool SendPacket(
+	    realm::RealmOpcode opcode,
+	    const void *plaintextPayload,
+	    uint32_t plaintextLen,
+	    std::string &outError);
 	bool OpenAndAttestSocket(std::string &outError);
 	bool EnsureAuthenticatedSession(std::string &outError);
 	bool ReceivePacket(
@@ -272,8 +280,12 @@ private:
 	uint64_t accountId_ = 0;
 	uint8_t sessionToken_[32] {};
 	uint8_t serverNonce_[32] {};
-	uint8_t trafficKey_[32] {};
-	uint32_t nextSeq_ = 1;
+	uint8_t clientNonce_[32] {};
+	uint8_t clientRxKey_[32] {};
+	uint8_t clientTxKey_[32] {};
+	bool aeadActive_ = false;
+	uint32_t clientSeq_ = 0;
+	uint32_t lastServerSeq_ = 0;
 	std::string username_;
 
 	std::array<uint64_t, 64> slotCharIds_ {};

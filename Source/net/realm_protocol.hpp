@@ -14,11 +14,22 @@ namespace devilution {
 namespace realm {
 
 constexpr uint32_t ProtocolMagic = 0x52455844U; // "DXER" in little-endian
-constexpr uint16_t ProtocolVersion = 1U;
-constexpr size_t PacketMacSize = 16U;           // 128-bit BLAKE2b authentication tag
-constexpr uint32_t MaxPayloadSize = 65536U;     // 64 KB max packet payload
+constexpr uint16_t ProtocolVersion = 2U;
+constexpr size_t PacketMacSize = 16U;           // 128-bit BLAKE2b authentication tag (pre-handshake only)
+constexpr size_t PacketAeadTagSize = 16U;       // 128-bit Poly1305 AEAD tag
+constexpr size_t PacketAeadNonceSize = 24U;     // 192-bit XChaCha20-Poly1305 IETF nonce
+constexpr size_t PacketKxPublicKeySize = 32U;   // X25519 ephemeral public key
+constexpr size_t PacketKxSecretKeySize = 32U;   // X25519 ephemeral secret key
+constexpr uint32_t MaxPayloadSize = 65536U;     // 64 KB max plaintext payload
+constexpr uint32_t MaxWirePayloadSize = MaxPayloadSize + static_cast<uint32_t>(PacketAeadTagSize); // 65552 B max AEAD ciphertext
 constexpr uint16_t DefaultRealmPort = 6112U;
-constexpr uint32_t ClientBuildVersion = 0x00000704U; // Beta v0.7d (0.7.4)
+constexpr uint32_t kClientBuildVersion = 0x00000817U; // Beta v0.8w: (0 << 16) | (8 << 8) | 23
+constexpr uint32_t ClientBuildVersion = kClientBuildVersion;
+
+enum RealmPacketFlags : uint16_t {
+	PACKET_FLAG_NONE = 0x0000U,
+	PACKET_FLAG_AEAD_ENCRYPTED = 0x0001U,
+};
 
 constexpr size_t MaxHeroesPerAccount = 12U;
 constexpr size_t MaxCharactersPerAccount = MaxHeroesPerAccount;
@@ -201,6 +212,8 @@ enum class RealmStatus : uint16_t {
 	ERR_FRIEND_INVALID_TARGET = 47,
 	ERR_FRIEND_LIMIT_REACHED = 48,
 	ERR_AUTH_RATE_LIMITED = 49,
+	ERR_PROTOCOL_VERSION_MISMATCH = 50,
+	ERR_CLIENT_BUILD_MISMATCH = 51,
 };
 
 enum class WardenMemoryTableId : uint8_t {
@@ -323,11 +336,21 @@ struct RealmPacketHeader {
 	uint32_t magic;
 	uint16_t version;
 	uint16_t opcode;
+	uint16_t flags;
+	uint16_t reserved;
 	uint32_t payloadLength;
 	uint32_t sequenceNumber;
 	uint8_t mac[PacketMacSize];
 };
-static_assert(sizeof(RealmPacketHeader) == 32, "RealmPacketHeader must be 32 bytes");
+static_assert(sizeof(RealmPacketHeader) == 36, "RealmPacketHeader must be 36 bytes");
+static_assert(offsetof(RealmPacketHeader, magic) == 0, "RealmPacketHeader.magic offset must be 0");
+static_assert(offsetof(RealmPacketHeader, version) == 4, "RealmPacketHeader.version offset must be 4");
+static_assert(offsetof(RealmPacketHeader, opcode) == 6, "RealmPacketHeader.opcode offset must be 6");
+static_assert(offsetof(RealmPacketHeader, flags) == 8, "RealmPacketHeader.flags offset must be 8");
+static_assert(offsetof(RealmPacketHeader, reserved) == 10, "RealmPacketHeader.reserved offset must be 10");
+static_assert(offsetof(RealmPacketHeader, payloadLength) == 12, "RealmPacketHeader.payloadLength offset must be 12");
+static_assert(offsetof(RealmPacketHeader, sequenceNumber) == 16, "RealmPacketHeader.sequenceNumber offset must be 16");
+static_assert(offsetof(RealmPacketHeader, mac) == 20, "RealmPacketHeader.mac offset must be 20");
 
 struct PingPongPayload {
 	uint64_t clientTimestampMs;
@@ -345,22 +368,34 @@ static_assert(sizeof(ErrorResponsePayload) == 128, "ErrorResponsePayload must be
 struct AuthChallengeResponsePayload {
 	uint8_t serverNonce[32];
 	uint32_t serverProtocolVersion;
+	uint8_t serverEphemeralPk[PacketKxPublicKeySize];
 };
-static_assert(sizeof(AuthChallengeResponsePayload) == 36, "AuthChallengeResponsePayload must be 36 bytes");
+static_assert(sizeof(AuthChallengeResponsePayload) == 68, "AuthChallengeResponsePayload must be 68 bytes");
+static_assert(offsetof(AuthChallengeResponsePayload, serverNonce) == 0, "AuthChallengeResponsePayload.serverNonce offset must be 0");
+static_assert(offsetof(AuthChallengeResponsePayload, serverProtocolVersion) == 32, "AuthChallengeResponsePayload.serverProtocolVersion offset must be 32");
+static_assert(offsetof(AuthChallengeResponsePayload, serverEphemeralPk) == 36, "AuthChallengeResponsePayload.serverEphemeralPk offset must be 36");
 
 struct AttestHandshakeRequestPayload {
 	uint8_t clientNonce[32];
 	uint8_t clientTextSectionHash[32];
 	uint32_t clientBuildVersion;
+	uint8_t clientEphemeralPk[PacketKxPublicKeySize];
 	uint8_t attestationHmac[32];
 };
-static_assert(sizeof(AttestHandshakeRequestPayload) == 100, "AttestHandshakeRequestPayload must be 100 bytes");
+static_assert(sizeof(AttestHandshakeRequestPayload) == 132, "AttestHandshakeRequestPayload must be 132 bytes");
+static_assert(offsetof(AttestHandshakeRequestPayload, clientNonce) == 0, "AttestHandshakeRequestPayload.clientNonce offset must be 0");
+static_assert(offsetof(AttestHandshakeRequestPayload, clientTextSectionHash) == 32, "AttestHandshakeRequestPayload.clientTextSectionHash offset must be 32");
+static_assert(offsetof(AttestHandshakeRequestPayload, clientBuildVersion) == 64, "AttestHandshakeRequestPayload.clientBuildVersion offset must be 64");
+static_assert(offsetof(AttestHandshakeRequestPayload, clientEphemeralPk) == 68, "AttestHandshakeRequestPayload.clientEphemeralPk offset must be 68");
+static_assert(offsetof(AttestHandshakeRequestPayload, attestationHmac) == 100, "AttestHandshakeRequestPayload.attestationHmac offset must be 100");
 
 struct AttestHandshakeResponsePayload {
 	uint16_t statusCode;
 	uint16_t reserved;
 };
 static_assert(sizeof(AttestHandshakeResponsePayload) == 4, "AttestHandshakeResponsePayload must be 4 bytes");
+static_assert(offsetof(AttestHandshakeResponsePayload, statusCode) == 0, "AttestHandshakeResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(AttestHandshakeResponsePayload, reserved) == 2, "AttestHandshakeResponsePayload.reserved offset must be 2");
 
 struct AuthCredentialsRequestPayload {
 	char username[32];
@@ -1081,7 +1116,7 @@ inline const char *StatusToString(RealmStatus status) noexcept
 	case RealmStatus::ERR_REPLAY_DETECTED:
 		return "Packet replay or out-of-order sequence detected";
 	case RealmStatus::ERR_ATTESTATION_FAILED:
-		return "Client binary attestation failed";
+		return "Official client verification failed. Please use the unmodified DX:Eternity client.";
 	case RealmStatus::ERR_AUTH_INVALID_CREDENTIALS:
 		return "Invalid username or password";
 	case RealmStatus::ERR_AUTH_ACCOUNT_EXISTS:
@@ -1168,6 +1203,10 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Friends list is full (32 max)";
 	case RealmStatus::ERR_AUTH_RATE_LIMITED:
 		return "Too many authentication attempts; please wait before retrying";
+	case RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH:
+		return "Client protocol version is outdated. Please update your DX:Eternity client.";
+	case RealmStatus::ERR_CLIENT_BUILD_MISMATCH:
+		return "Client build is outdated. Please update your DX:Eternity client build.";
 	default:
 		return "Unknown realm error";
 	}

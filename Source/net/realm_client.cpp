@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <limits>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -162,38 +163,190 @@ SocketPollStatus PollSocketReadable(uintptr_t sock, int *outErrCode = nullptr)
 #endif
 }
 
-void ComputeRunningExecutableTextSectionHash(uint8_t outHash[32])
+bool IsAllZeroBytes(const uint8_t *buf, std::size_t len) noexcept
+{
+	return sodium_is_zero(buf, len) != 0;
+}
+
+struct ScopedSodiumZero {
+	void *ptr;
+	std::size_t len;
+	ScopedSodiumZero(void *p, std::size_t n) noexcept
+	    : ptr(p)
+	    , len(n)
+	{
+	}
+	~ScopedSodiumZero()
+	{
+		if (ptr != nullptr && len > 0)
+			sodium_memzero(ptr, len);
+	}
+};
+
+std::string FormatHexBytes32(const uint8_t bytes[32])
+{
+	static constexpr char kHex[] = "0123456789abcdef";
+	std::string out(64, '0');
+	for (std::size_t i = 0; i < 32; ++i) {
+		out[i * 2] = kHex[(bytes[i] >> 4U) & 0x0FU];
+		out[i * 2 + 1] = kHex[bytes[i] & 0x0FU];
+	}
+	return out;
+}
+
+#ifdef _WIN32
+bool SeekFileAbsWin32(HANDLE hFile, uint64_t offset) noexcept
+{
+	LARGE_INTEGER li {};
+	li.QuadPart = static_cast<LONGLONG>(offset);
+	return SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN) != FALSE;
+}
+
+bool ReadExactFileWin32(HANDLE hFile, void *dst, DWORD len) noexcept
+{
+	auto *out = static_cast<uint8_t *>(dst);
+	DWORD totalRead = 0;
+	while (totalRead < len) {
+		DWORD chunkRead = 0;
+		if (!ReadFile(hFile, out + totalRead, len - totalRead, &chunkRead, nullptr) || chunkRead == 0)
+			return false;
+		totalRead += chunkRead;
+	}
+	return true;
+}
+#endif
+
+// ASLR-invariant BLAKE2b-256 digest of the on-disk PE .text section.
+// Hashing the clean on-disk .text image avoids Windows DYNAMIC_BASE / HIGH_ENTROPY_VA
+// base-relocation drift while staying bit-for-bit identical across launches and matching
+// Server 0.8c's --text-hash-allowlist. Never falls back to a synthetic placeholder hash.
+bool ComputeRunningExecutableTextSectionHash(uint8_t outHash[32])
 {
 	std::memset(outHash, 0, 32);
 #ifdef _WIN32
-	const auto *base = reinterpret_cast<const uint8_t *>(GetModuleHandleA(nullptr));
-	if (base != nullptr) {
-		const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
-		if (dos->e_magic == IMAGE_DOS_SIGNATURE) {
-			const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
-			if (nt->Signature == IMAGE_NT_SIGNATURE) {
-				const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
-				for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-					if (std::memcmp(sec[i].Name, ".text", 5) == 0) {
-						const uint8_t *textPtr = base + sec[i].VirtualAddress;
-						const DWORD textLen = sec[i].Misc.VirtualSize > 0 ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
-						crypto_generichash_blake2b(outHash, 32, textPtr, textLen, nullptr, 0);
-						return;
-					}
-				}
-			}
+	std::vector<wchar_t> exePath(MAX_PATH, L'\0');
+	for (;;) {
+		const DWORD copied = GetModuleFileNameW(nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));
+		if (copied == 0)
+			return false;
+		if (copied < exePath.size() - 1)
+			break;
+		if (exePath.size() >= 32768U)
+			return false;
+		exePath.resize(exePath.size() * 2U, L'\0');
+	}
+
+	HANDLE hFile = CreateFileW(
+	    exePath.data(),
+	    GENERIC_READ,
+	    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+	    nullptr,
+	    OPEN_EXISTING,
+	    FILE_ATTRIBUTE_NORMAL,
+	    nullptr);
+	if (hFile == INVALID_HANDLE_VALUE)
+		return false;
+
+	struct HandleCloser {
+		HANDLE h;
+		~HandleCloser()
+		{
+			if (h != INVALID_HANDLE_VALUE)
+				CloseHandle(h);
+		}
+	} fileGuard { hFile };
+
+	IMAGE_DOS_HEADER dos {};
+	if (!ReadExactFileWin32(hFile, &dos, sizeof(dos))
+	    || dos.e_magic != IMAGE_DOS_SIGNATURE
+	    || dos.e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))) {
+		return false;
+	}
+
+	const uint64_t peOffset = static_cast<uint64_t>(dos.e_lfanew);
+	if (!SeekFileAbsWin32(hFile, peOffset))
+		return false;
+
+	DWORD peSignature = 0;
+	IMAGE_FILE_HEADER fileHdr {};
+	if (!ReadExactFileWin32(hFile, &peSignature, sizeof(peSignature))
+	    || peSignature != IMAGE_NT_SIGNATURE
+	    || !ReadExactFileWin32(hFile, &fileHdr, sizeof(fileHdr))) {
+		return false;
+	}
+	if (fileHdr.NumberOfSections == 0 || fileHdr.NumberOfSections > 96)
+		return false;
+
+	const uint64_t sectionTableOffset = peOffset + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) + fileHdr.SizeOfOptionalHeader;
+	if (!SeekFileAbsWin32(hFile, sectionTableOffset))
+		return false;
+
+	IMAGE_SECTION_HEADER textSec {};
+	bool foundText = false;
+	for (WORD i = 0; i < fileHdr.NumberOfSections; ++i) {
+		IMAGE_SECTION_HEADER sec {};
+		if (!ReadExactFileWin32(hFile, &sec, sizeof(sec)))
+			return false;
+		if (std::memcmp(sec.Name, ".text\0\0\0", 8) == 0) {
+			textSec = sec;
+			foundText = true;
+			break;
 		}
 	}
+	if (!foundText)
+		return false;
+
+	const uint32_t textLen = (textSec.Misc.VirtualSize > 0 && textSec.Misc.VirtualSize <= textSec.SizeOfRawData)
+	    ? textSec.Misc.VirtualSize
+	    : textSec.SizeOfRawData;
+	if (textLen == 0 || textSec.PointerToRawData == 0)
+		return false;
+
+	if (!SeekFileAbsWin32(hFile, static_cast<uint64_t>(textSec.PointerToRawData)))
+		return false;
+
+	crypto_generichash_blake2b_state st {};
+	if (crypto_generichash_blake2b_init(&st, nullptr, 0, 32) != 0)
+		return false;
+
+	std::array<uint8_t, 65536> buf {};
+	uint32_t remaining = textLen;
+	while (remaining > 0) {
+		const DWORD toRead = static_cast<DWORD>(std::min<uint32_t>(remaining, static_cast<uint32_t>(buf.size())));
+		if (!ReadExactFileWin32(hFile, buf.data(), toRead))
+			return false;
+		crypto_generichash_blake2b_update(&st, buf.data(), toRead);
+		remaining -= toRead;
+	}
+	crypto_generichash_blake2b_final(&st, outHash, 32);
+
+	if (IsAllZeroBytes(outHash, 32)) {
+		std::memset(outHash, 0, 32);
+		return false;
+	}
+
+	static bool loggedTextHash = false;
+	if (!loggedTextHash) {
+		loggedTextHash = true;
+		RealmTraceLog("[ATTEST] Computed ASLR-invariant PE .text BLAKE2b-256 (%u bytes): %s",
+		    static_cast<unsigned>(textLen), FormatHexBytes32(outHash).c_str());
+	}
+	return true;
+#else
+	return false;
 #endif
-	const char fallbackTag[] = "DXE-TEXT-FALLBACK";
-	crypto_generichash_blake2b(outHash, 32, reinterpret_cast<const unsigned char *>(fallbackTag), sizeof(fallbackTag) - 1, nullptr, 0);
 }
 
+// Protocol v2 attestation transcript (164 bytes exact):
+// serverNonce[32] || clientNonce[32] || clientTextSectionHash[32] ||
+// clientBuildVersionLE[4] || serverEphemeralPk[32] || clientEphemeralPk[32]
 void ComputeClientAttestationProof(
     const uint8_t serverNonce[32],
     const uint8_t clientNonce[32],
     const uint8_t textSectionHash[32],
     uint32_t buildVersion,
+    const uint8_t serverEphemeralPk[realm::PacketKxPublicKeySize],
+    const uint8_t clientEphemeralPk[realm::PacketKxPublicKeySize],
     uint8_t outProof[32])
 {
 	crypto_generichash_state st {};
@@ -208,21 +361,37 @@ void ComputeClientAttestationProof(
 		static_cast<uint8_t>((buildVersion >> 24U) & 0xFFU)
 	};
 	crypto_generichash_update(&st, verLe, sizeof(verLe));
+	crypto_generichash_update(&st, serverEphemeralPk, realm::PacketKxPublicKeySize);
+	crypto_generichash_update(&st, clientEphemeralPk, realm::PacketKxPublicKeySize);
 	crypto_generichash_final(&st, outProof, 32);
 }
 
-void DeriveSessionTrafficKey(
+// Deterministic 24-byte XChaCha20-Poly1305 IETF nonce matching Server 0.8c bit-for-bit:
+// [0..7]   "DXER2C2S" (client->server) or "DXER2S2C" (server->client)
+// [8..15]  uint64_t(sequenceNumber) little-endian
+// [16..19] serverNonce[0..3]
+// [20..23] clientNonce[0..3]
+void BuildAeadPacketNonce(
+    bool clientToServer,
+    uint32_t sequenceNumber,
     const uint8_t serverNonce[32],
     const uint8_t clientNonce[32],
-    uint8_t outTrafficKey[32])
+    uint8_t outNonce[realm::PacketAeadNonceSize]) noexcept
 {
-	crypto_generichash_state st {};
-	const char label[] = "DXER-TRAFFIC-V1";
-	crypto_generichash_init(&st, DefaultAttestationKey.data(), DefaultAttestationKey.size(), 32);
-	crypto_generichash_update(&st, reinterpret_cast<const unsigned char *>(label), sizeof(label) - 1);
-	crypto_generichash_update(&st, serverNonce, 32);
-	crypto_generichash_update(&st, clientNonce, 32);
-	crypto_generichash_final(&st, outTrafficKey, 32);
+	static constexpr uint8_t kC2S[8] = { 'D', 'X', 'E', 'R', '2', 'C', '2', 'S' };
+	static constexpr uint8_t kS2C[8] = { 'D', 'X', 'E', 'R', '2', 'S', '2', 'C' };
+	std::memcpy(outNonce, clientToServer ? kC2S : kS2C, 8);
+	const uint64_t seq64 = static_cast<uint64_t>(sequenceNumber);
+	outNonce[8] = static_cast<uint8_t>(seq64 & 0xFFULL);
+	outNonce[9] = static_cast<uint8_t>((seq64 >> 8U) & 0xFFULL);
+	outNonce[10] = static_cast<uint8_t>((seq64 >> 16U) & 0xFFULL);
+	outNonce[11] = static_cast<uint8_t>((seq64 >> 24U) & 0xFFULL);
+	outNonce[12] = static_cast<uint8_t>((seq64 >> 32U) & 0xFFULL);
+	outNonce[13] = static_cast<uint8_t>((seq64 >> 40U) & 0xFFULL);
+	outNonce[14] = static_cast<uint8_t>((seq64 >> 48U) & 0xFFULL);
+	outNonce[15] = static_cast<uint8_t>((seq64 >> 56U) & 0xFFULL);
+	std::memcpy(outNonce + 16, serverNonce, 4);
+	std::memcpy(outNonce + 20, clientNonce, 4);
 }
 
 void ComputePacketMac(
@@ -627,7 +796,11 @@ bool IsFatalSessionErrorPayload(const realm::ErrorResponsePayload &errPayload, b
 		outSupersededOrBanned = true;
 		return true;
 	}
-	if (st == realm::RealmStatus::ERR_AUTH_ACCOUNT_BANNED || st == realm::RealmStatus::ERR_UNAUTHORIZED) {
+	if (st == realm::RealmStatus::ERR_AUTH_ACCOUNT_BANNED
+	    || st == realm::RealmStatus::ERR_UNAUTHORIZED
+	    || st == realm::RealmStatus::ERR_ATTESTATION_FAILED
+	    || st == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
+	    || st == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH) {
 		outSupersededOrBanned = true;
 		return true;
 	}
@@ -851,12 +1024,38 @@ RealmClient::RealmClient()
 {
 	slotCharIds_.fill(0);
 	slotHasCachedPack_.fill(false);
-	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
+	ResetConnectionCryptoState();
+	WipeResumeToken();
 }
 
 RealmClient::~RealmClient()
 {
 	Disconnect();
+}
+
+void RealmClient::ResetConnectionCryptoState() noexcept
+{
+	sodium_memzero(serverNonce_, sizeof(serverNonce_));
+	sodium_memzero(clientNonce_, sizeof(clientNonce_));
+	sodium_memzero(clientRxKey_, sizeof(clientRxKey_));
+	sodium_memzero(clientTxKey_, sizeof(clientTxKey_));
+	aeadActive_ = false;
+	clientSeq_ = 0;
+	lastServerSeq_ = 0;
+}
+
+void RealmClient::WipeResumeToken() noexcept
+{
+	sodium_memzero(sessionToken_, sizeof(sessionToken_));
+	hasResumeToken_ = false;
+}
+
+void RealmClient::CloseAndResetConnection() noexcept
+{
+	CloseRawSocketHandle(sock_);
+	connected_ = false;
+	authenticated_ = false;
+	ResetConnectionCryptoState();
 }
 
 void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
@@ -874,10 +1073,9 @@ void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 	if (serverHost_ != host || serverPort_ != newPort) {
 		serverHost_ = std::move(host);
 		serverPort_ = newPort;
-		if (connected_) {
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
+		if (connected_ || hasResumeToken_) {
+			CloseAndResetConnection();
+			WipeResumeToken();
 		}
 	}
 }
@@ -885,10 +1083,8 @@ void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 void RealmClient::Disconnect()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	CloseRawSocketHandle(sock_);
-	connected_ = false;
-	authenticated_ = false;
-	hasResumeToken_ = false;
+	CloseAndResetConnection();
+	WipeResumeToken();
 	activeCharId_ = 0;
 	activeGameId_ = 0;
 	activeGameSeed_ = 0;
@@ -910,7 +1106,6 @@ void RealmClient::Disconnect()
 	latestChatRoster_ = {};
 	hasChatRosterUpdate_ = false;
 	hasLatestChatRoster_ = false;
-	nextSeq_ = 1;
 	pingSamplesMs_.fill(0);
 	pingSampleCount_ = 0;
 	pingSampleWriteIdx_ = 0;
@@ -934,18 +1129,120 @@ void RealmClient::Disconnect()
 	resumeFailures_ = 0;
 	lastDisconnectError_.clear();
 	pendingLobbyNotice_.clear();
-	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
 	ResetLobbyClearedChatState();
+}
+
+bool RealmClient::SendPacket(
+    realm::RealmOpcode opcode,
+    const void *plaintextPayload,
+    uint32_t plaintextLen,
+    std::string &outError)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (!connected_ || sock_ == ~uintptr_t(0)) {
+		outError = "Not connected to Realm server.";
+		CloseAndResetConnection();
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
+		return false;
+	}
+	if (plaintextLen > realm::MaxPayloadSize || (plaintextLen > 0 && plaintextPayload == nullptr)) {
+		outError = "Invalid outbound packet payload size.";
+		CloseAndResetConnection();
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
+		return false;
+	}
+	if (clientSeq_ == std::numeric_limits<uint32_t>::max()) {
+		outError = "Client sequence counter exhausted; reconnect required.";
+		CloseAndResetConnection();
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
+		return false;
+	}
+
+	const uint32_t seq = ++clientSeq_;
+	const auto *plainBytes = static_cast<const uint8_t *>(plaintextPayload);
+
+	realm::RealmPacketHeader hdr {};
+	hdr.magic = realm::ProtocolMagic;
+	hdr.version = realm::ProtocolVersion;
+	hdr.opcode = static_cast<uint16_t>(opcode);
+	hdr.reserved = 0;
+	hdr.sequenceNumber = seq;
+	std::memset(hdr.mac, 0, sizeof(hdr.mac));
+
+	int sendErr = 0;
+	if (!aeadActive_) {
+		if (opcode != realm::RealmOpcode::OP_AUTH_CHALLENGE_REQ
+		    && opcode != realm::RealmOpcode::OP_ATTEST_HANDSHAKE_REQ) {
+			outError = "Refused to send non-handshake packet before AEAD activation.";
+			CloseAndResetConnection();
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
+		hdr.flags = realm::PACKET_FLAG_NONE;
+		hdr.payloadLength = plaintextLen;
+		ComputePacketMac(hdr, plainBytes, plaintextLen, DefaultHandshakeKey.data(), hdr.mac);
+		if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr), &sendErr)
+		    || (plaintextLen > 0 && !SendAllBytes(sock_, plainBytes, plaintextLen, &sendErr))) {
+			outError = fmt::format("Connection lost while sending handshake packet to Realm server (wsaErr={}).", sendErr);
+			CloseAndResetConnection();
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
+	} else {
+		hdr.flags = realm::PACKET_FLAG_AEAD_ENCRYPTED;
+		hdr.payloadLength = plaintextLen + static_cast<uint32_t>(realm::PacketAeadTagSize);
+		// hdr.mac MUST be all-zero on AEAD frames.
+
+		uint8_t nonce[realm::PacketAeadNonceSize] {};
+		ScopedSodiumZero nonceGuard(nonce, sizeof(nonce));
+		BuildAeadPacketNonce(/*clientToServer=*/true, seq, serverNonce_, clientNonce_, nonce);
+
+		std::vector<uint8_t> ciphertext(hdr.payloadLength);
+		static constexpr uint8_t kEmptyPlainByte = 0;
+		const uint8_t *mPtr = (plaintextLen > 0) ? plainBytes : &kEmptyPlainByte;
+		unsigned long long cipherLen = 0;
+		if (crypto_aead_xchacha20poly1305_ietf_encrypt(
+		        ciphertext.data(),
+		        &cipherLen,
+		        mPtr,
+		        plaintextLen,
+		        reinterpret_cast<const unsigned char *>(&hdr),
+		        sizeof(hdr),
+		        nullptr,
+		        nonce,
+		        clientTxKey_)
+		        != 0
+		    || cipherLen != hdr.payloadLength) {
+			outError = "Failed to encrypt outbound Realm packet.";
+			CloseAndResetConnection();
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
+
+		if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr), &sendErr)
+		    || !SendAllBytes(sock_, ciphertext.data(), ciphertext.size(), &sendErr)) {
+			outError = fmt::format("Connection lost while sending encrypted packet to Realm server (wsaErr={}).", sendErr);
+			CloseAndResetConnection();
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
+	}
+
+	lastPacketSentTick_ = SDL_GetTicks();
+	return true;
 }
 
 bool RealmClient::OpenAndAttestSocket(std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	CloseRawSocketHandle(sock_);
-	connected_ = false;
-	authenticated_ = false;
-	nextSeq_ = 1;
-	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
+	CloseAndResetConnection();
 
 	if (sodium_init() < 0) {
 		outError = "Failed to initialize libsodium.";
@@ -1032,60 +1329,110 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 	connected_ = true;
 	lastPacketSentTick_ = SDL_GetTicks();
 
-	// Step 1: Request 32-byte challenge nonce (0-byte payload)
+	// Step 1 (seq = 1): Request server challenge nonce + ephemeral X25519 public key (0-byte payload)
 	realm::RealmPacketHeader respHdr {};
 	std::vector<uint8_t> respPayload;
 	if (!SendAndReceive(realm::RealmOpcode::OP_AUTH_CHALLENGE_REQ, nullptr, 0, respHdr, respPayload, outError)) {
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
+		CloseAndResetConnection();
 		return false;
 	}
 	if (static_cast<realm::RealmOpcode>(respHdr.opcode) != realm::RealmOpcode::OP_AUTH_CHALLENGE_RESP
-	    || respPayload.size() < sizeof(realm::AuthChallengeResponsePayload)) {
+	    || respPayload.size() != sizeof(realm::AuthChallengeResponsePayload)) {
 		outError = "Invalid challenge response from Realm server.";
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
+		CloseAndResetConnection();
 		return false;
 	}
 	realm::AuthChallengeResponsePayload chResp {};
 	std::memcpy(&chResp, respPayload.data(), sizeof(chResp));
-	std::memcpy(serverNonce_, chResp.serverNonce, 32);
+	if (chResp.serverProtocolVersion != realm::ProtocolVersion) {
+		outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
+		WipeResumeToken();
+		CloseAndResetConnection();
+		return false;
+	}
+	if (IsAllZeroBytes(chResp.serverNonce, sizeof(chResp.serverNonce))
+	    || IsAllZeroBytes(chResp.serverEphemeralPk, sizeof(chResp.serverEphemeralPk))) {
+		outError = "Invalid challenge cryptographic parameters from Realm server.";
+		CloseAndResetConnection();
+		return false;
+	}
+	std::memcpy(serverNonce_, chResp.serverNonce, sizeof(serverNonce_));
 
-	// Step 2: Official Binary Attestation Handshake
+	// Step 2 (seq = 2): Official Binary Attestation + Ephemeral X25519 Key Exchange
+	randombytes_buf(clientNonce_, sizeof(clientNonce_));
+	if (IsAllZeroBytes(clientNonce_, sizeof(clientNonce_))) {
+		randombytes_buf(clientNonce_, sizeof(clientNonce_));
+		if (IsAllZeroBytes(clientNonce_, sizeof(clientNonce_))) {
+			outError = "Client CSPRNG failed to generate nonce.";
+			CloseAndResetConnection();
+			return false;
+		}
+	}
+
+	uint8_t clientPk[realm::PacketKxPublicKeySize] {};
+	uint8_t clientSk[realm::PacketKxSecretKeySize] {};
+	ScopedSodiumZero clientSkGuard(clientSk, sizeof(clientSk));
+	if (crypto_kx_keypair(clientPk, clientSk) != 0 || IsAllZeroBytes(clientPk, sizeof(clientPk))) {
+		outError = "Failed to generate ephemeral X25519 keypair.";
+		CloseAndResetConnection();
+		return false;
+	}
+
 	realm::AttestHandshakeRequestPayload attReq {};
-	randombytes_buf(attReq.clientNonce, sizeof(attReq.clientNonce));
-	ComputeRunningExecutableTextSectionHash(attReq.clientTextSectionHash);
-	attReq.clientBuildVersion = realm::ClientBuildVersion;
+	std::memcpy(attReq.clientNonce, clientNonce_, sizeof(attReq.clientNonce));
+	if (!ComputeRunningExecutableTextSectionHash(attReq.clientTextSectionHash)) {
+		outError = "Official client verification failed: unable to verify client executable.";
+		WipeResumeToken();
+		CloseAndResetConnection();
+		return false;
+	}
+	attReq.clientBuildVersion = realm::kClientBuildVersion;
+	std::memcpy(attReq.clientEphemeralPk, clientPk, sizeof(attReq.clientEphemeralPk));
 	ComputeClientAttestationProof(
 	    serverNonce_,
 	    attReq.clientNonce,
 	    attReq.clientTextSectionHash,
 	    attReq.clientBuildVersion,
+	    chResp.serverEphemeralPk,
+	    attReq.clientEphemeralPk,
 	    attReq.attestationHmac);
 
 	if (!SendAndReceive(realm::RealmOpcode::OP_ATTEST_HANDSHAKE_REQ, &attReq, sizeof(attReq), respHdr, respPayload, outError)) {
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
+		CloseAndResetConnection();
 		return false;
 	}
 	if (static_cast<realm::RealmOpcode>(respHdr.opcode) != realm::RealmOpcode::OP_ATTEST_HANDSHAKE_RESP
-	    || respPayload.size() < sizeof(realm::AttestHandshakeResponsePayload)) {
+	    || respPayload.size() != sizeof(realm::AttestHandshakeResponsePayload)) {
 		outError = "Binary attestation handshake failed.";
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
+		CloseAndResetConnection();
 		return false;
 	}
 	realm::AttestHandshakeResponsePayload attResp {};
 	std::memcpy(&attResp, respPayload.data(), sizeof(attResp));
-	if (static_cast<realm::RealmStatus>(attResp.statusCode) != realm::RealmStatus::OK) {
-		outError = fmt::format("Attestation rejected: {}", realm::StatusToString(static_cast<realm::RealmStatus>(attResp.statusCode)));
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
+	const auto attStatus = static_cast<realm::RealmStatus>(attResp.statusCode);
+	if (attStatus != realm::RealmStatus::OK) {
+		if (attStatus == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
+		    || attStatus == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
+		    || attStatus == realm::RealmStatus::ERR_ATTESTATION_FAILED) {
+			outError = realm::StatusToString(attStatus);
+			WipeResumeToken();
+		} else {
+			outError = fmt::format("Attestation rejected: {}", realm::StatusToString(attStatus));
+		}
+		CloseAndResetConnection();
 		return false;
 	}
 
-	// Rotate session traffic MAC key immediately after receiving OP_ATTEST_HANDSHAKE_RESP
-	DeriveSessionTrafficKey(serverNonce_, attReq.clientNonce, trafficKey_);
+	// Derive directional XChaCha20-Poly1305 session keys strictly before any auth/login/resume packet.
+	if (crypto_kx_client_session_keys(clientRxKey_, clientTxKey_, clientPk, clientSk, chResp.serverEphemeralPk) != 0) {
+		outError = "Secure session key exchange failed.";
+		CloseAndResetConnection();
+		return false;
+	}
+	sodium_memzero(clientSk, sizeof(clientSk));
+	aeadActive_ = true;
+	RealmTraceLog("[CRYPTO] Protocol v2 handshake complete; X25519 + XChaCha20-Poly1305 AEAD active (next clientSeq=%u)",
+	    static_cast<unsigned>(clientSeq_ + 1U));
 	return true;
 }
 
@@ -1098,9 +1445,7 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	// Server P2.1: GAME_SESSION_REBIND was permanently removed. OP_AUTH_RESUME_REQ is Lobby-only
 	// (activeGameId == 0 && !inGameDisconnectPending_) and must never silently resume in-game.
 	if (activeGameId_ != 0 || inGameDisconnectPending_) {
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		outError = "Connection to the Realm server was lost during gameplay.";
 		MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
@@ -1118,8 +1463,8 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	ScopedBoolFlag authGuard(authInFlight_);
 
 	if (!OpenAndAttestSocket(outError)) {
-		if (++resumeFailures_ >= 3)
-			hasResumeToken_ = false;
+		if (!hasResumeToken_ || ++resumeFailures_ >= 3)
+			WipeResumeToken();
 		lastDisconnectError_ = outError;
 		return false;
 	}
@@ -1130,12 +1475,12 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
-	if (!SendAndReceive(realm::RealmOpcode::OP_AUTH_RESUME_REQ, &req, sizeof(req), hdr, payload, outError)) {
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
-		if (++resumeFailures_ >= 3)
-			hasResumeToken_ = false;
+	const bool sentOk = SendAndReceive(realm::RealmOpcode::OP_AUTH_RESUME_REQ, &req, sizeof(req), hdr, payload, outError);
+	sodium_memzero(&req, sizeof(req));
+	if (!sentOk) {
+		CloseAndResetConnection();
+		if (!hasResumeToken_ || ++resumeFailures_ >= 3)
+			WipeResumeToken();
 		lastDisconnectError_ = outError;
 		return false;
 	}
@@ -1143,36 +1488,47 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_AUTH_RESULT
 	    || payload.size() < sizeof(realm::AuthResultPayload)) {
 		outError = "Session resume failed.";
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
-		if (++resumeFailures_ >= 3)
-			hasResumeToken_ = false;
+		CloseAndResetConnection();
+		WipeResumeToken();
 		lastDisconnectError_ = outError;
 		return false;
 	}
 
 	realm::AuthResultPayload res {};
+	ScopedSodiumZero resGuard(&res, sizeof(res));
 	std::memcpy(&res, payload.data(), sizeof(res));
 	res.message[sizeof(res.message) - 1] = '\0';
 	const auto st = static_cast<realm::RealmStatus>(res.statusCode);
 	if (st != realm::RealmStatus::OK) {
 		outError = res.message[0] != '\0' ? res.message : realm::StatusToString(st);
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		if (st == realm::RealmStatus::ERR_UNAUTHORIZED
 		    || st == realm::RealmStatus::ERR_AUTH_INVALID_CREDENTIALS
 		    || st == realm::RealmStatus::ERR_ACCOUNT_INVALID
 		    || st == realm::RealmStatus::ERR_AUTH_ACCOUNT_BANNED
 		    || st == realm::RealmStatus::ERR_AUTH_RATE_LIMITED
+		    || st == realm::RealmStatus::ERR_ATTESTATION_FAILED
+		    || st == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
+		    || st == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
 		    || ++resumeFailures_ >= 3) {
-			hasResumeToken_ = false;
+			WipeResumeToken();
 		}
 		lastDisconnectError_ = outError;
 		return false;
 	}
 
+	if (IsAllZeroBytes(res.sessionToken, sizeof(res.sessionToken))) {
+		outError = "Realm server returned an invalid rotated session token.";
+		CloseAndResetConnection();
+		WipeResumeToken();
+		lastDisconnectError_ = outError;
+		return false;
+	}
+
+	// SEC-06: Single-use rotating resume token — wipe old token and store newly rotated token.
+	sodium_memzero(sessionToken_, sizeof(sessionToken_));
+	std::memcpy(sessionToken_, res.sessionToken, sizeof(sessionToken_));
+	hasResumeToken_ = true;
 	resumeFailures_ = 0;
 	lastDisconnectError_.clear();
 	authenticated_ = true;
@@ -1213,30 +1569,74 @@ bool RealmClient::ReceivePacket(
 		} else {
 			outError = fmt::format("Realm socket receive error (hdrBytes={}, wsaErr={}).", bytesRead, sockErr);
 		}
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		if (activeGameId_ != 0)
 			MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
 	}
 
-	if (outHdr.magic != realm::ProtocolMagic || outHdr.version != realm::ProtocolVersion || outHdr.payloadLength > realm::MaxPayloadSize) {
+	if (outHdr.magic != realm::ProtocolMagic) {
 		outError = "Malformed packet header received from Realm server.";
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
+		return false;
+	}
+	if (outHdr.version != realm::ProtocolVersion) {
+		outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
+		WipeResumeToken();
+		CloseAndResetConnection();
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, false);
+		return false;
+	}
+	if (outHdr.reserved != 0) {
+		outError = "Malformed packet header received from Realm server.";
+		CloseAndResetConnection();
 		if (activeGameId_ != 0)
 			MarkInGameDisconnected(outError, hasResumeToken_);
 		return false;
 	}
 
-	outPayload.clear();
-	outPayload.resize(outHdr.payloadLength);
+	// Enforce strictly monotonic server sequenceNumber on BOTH pre-handshake and post-handshake frames.
+	if (outHdr.sequenceNumber == 0
+	    || outHdr.sequenceNumber <= lastServerSeq_
+	    || outHdr.sequenceNumber == std::numeric_limits<uint32_t>::max()) {
+		outError = realm::StatusToString(realm::RealmStatus::ERR_REPLAY_DETECTED);
+		CloseAndResetConnection();
+		if (activeGameId_ != 0)
+			MarkInGameDisconnected(outError, hasResumeToken_);
+		return false;
+	}
+
+	if (!aeadActive_) {
+		if (outHdr.flags != realm::PACKET_FLAG_NONE || outHdr.payloadLength > realm::MaxPayloadSize) {
+			outError = "Malformed handshake packet header received from Realm server.";
+			CloseAndResetConnection();
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
+	} else {
+		// Post-handshake: ZERO plaintext fallback. Must carry PACKET_FLAG_AEAD_ENCRYPTED,
+		// all-zero mac[16], and wire payload length in [16..65552].
+		if (outHdr.flags != realm::PACKET_FLAG_AEAD_ENCRYPTED
+		    || !IsAllZeroBytes(outHdr.mac, sizeof(outHdr.mac))
+		    || outHdr.payloadLength < realm::PacketAeadTagSize
+		    || outHdr.payloadLength > realm::MaxWirePayloadSize) {
+			outError = "Realm encrypted packet header validation failed.";
+			CloseAndResetConnection();
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
+	}
+
+	std::vector<uint8_t> wirePayload(outHdr.payloadLength);
 	if (outHdr.payloadLength > 0) {
 		int payloadErr = 0;
 		std::size_t payloadRead = 0;
-		const RecvBytesStatus paySt = RecvAllBytes(sock_, outPayload.data(), outHdr.payloadLength, &payloadErr, &payloadRead);
+		const RecvBytesStatus paySt = RecvAllBytes(sock_, wirePayload.data(), outHdr.payloadLength, &payloadErr, &payloadRead);
 		if (paySt != RecvBytesStatus::Ok) {
 			if (paySt == RecvBytesStatus::PeerClosed) {
 				outError = fmt::format("Connection closed while reading Realm payload ({}/{} bytes).", payloadRead, outHdr.payloadLength);
@@ -1245,27 +1645,58 @@ bool RealmClient::ReceivePacket(
 			} else {
 				outError = fmt::format("Realm payload socket error ({}/{} bytes, err={}).", payloadRead, outHdr.payloadLength, payloadErr);
 			}
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
+			CloseAndResetConnection();
 			if (activeGameId_ != 0)
 				MarkInGameDisconnected(outError, hasResumeToken_);
 			return false;
 		}
 	}
 
-	uint8_t expectedMac[realm::PacketMacSize] {};
-	ComputePacketMac(outHdr, outPayload.data(), outPayload.size(), trafficKey_, expectedMac);
-	if (sodium_memcmp(expectedMac, outHdr.mac, realm::PacketMacSize) != 0) {
-		outError = "Realm packet MAC verification failed.";
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
+	if (!aeadActive_) {
+		uint8_t expectedMac[realm::PacketMacSize] {};
+		ComputePacketMac(outHdr, wirePayload.data(), wirePayload.size(), DefaultHandshakeKey.data(), expectedMac);
+		if (sodium_memcmp(expectedMac, outHdr.mac, realm::PacketMacSize) != 0) {
+			outError = "Realm handshake packet MAC verification failed.";
+			CloseAndResetConnection();
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
+		outPayload = std::move(wirePayload);
+	} else {
+		const uint32_t plaintextLen = outHdr.payloadLength - static_cast<uint32_t>(realm::PacketAeadTagSize);
+		uint8_t nonce[realm::PacketAeadNonceSize] {};
+		ScopedSodiumZero nonceGuard(nonce, sizeof(nonce));
+		BuildAeadPacketNonce(/*clientToServer=*/false, outHdr.sequenceNumber, serverNonce_, clientNonce_, nonce);
+
+		outPayload.clear();
+		outPayload.resize(plaintextLen);
+		uint8_t dummyPlainByte = 0;
+		unsigned char *plainPtr = (plaintextLen > 0) ? outPayload.data() : &dummyPlainByte;
+		unsigned long long decryptedLen = 0;
+		const int decRc = crypto_aead_xchacha20poly1305_ietf_decrypt(
+		    plainPtr,
+		    &decryptedLen,
+		    nullptr,
+		    wirePayload.data(),
+		    wirePayload.size(),
+		    reinterpret_cast<const unsigned char *>(&outHdr),
+		    sizeof(outHdr),
+		    nonce,
+		    clientRxKey_);
+		if (decRc != 0 || decryptedLen != plaintextLen) {
+			outPayload.clear();
+			outError = "Realm packet AEAD decryption or authentication failed.";
+			CloseAndResetConnection();
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
+		outHdr.payloadLength = plaintextLen;
 	}
 
+	// Advance server sequence high-water mark ONLY after MAC/AEAD verification succeeds.
+	lastServerSeq_ = outHdr.sequenceNumber;
 	return true;
 }
 
@@ -1494,9 +1925,7 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 	if (activeGameId_ == 0 || inGameDisconnectPending_)
 		return false;
 	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		MarkInGameDisconnected("Lost connection to the Realm relay server.", hasResumeToken_);
 		return false;
 	}
@@ -1514,28 +1943,11 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 	std::memcpy(wirePayload.data(), &relayHdr, sizeof(relayHdr));
 	std::memcpy(wirePayload.data() + sizeof(relayHdr), data, len);
 
-	realm::RealmPacketHeader hdr {};
-	hdr.magic = realm::ProtocolMagic;
-	hdr.version = realm::ProtocolVersion;
-	hdr.opcode = static_cast<uint16_t>(realm::RealmOpcode::OP_GAME_RELAY_SEND_REQ);
-	hdr.payloadLength = totalPayloadLen;
-	hdr.sequenceNumber = nextSeq_++;
-	std::memset(hdr.mac, 0, sizeof(hdr.mac));
-	ComputePacketMac(hdr, wirePayload.data(), wirePayload.size(), trafficKey_, hdr.mac);
-
-	int sendErr = 0;
-	if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr), &sendErr)
-	    || !SendAllBytes(sock_, wirePayload.data(), wirePayload.size(), &sendErr)) {
-		const std::string errMsg = fmt::format("Lost connection to the Realm relay server (send wsaErr={}).", sendErr);
-		RealmTraceLog("[RELAY_SEND] %s; closing socket", errMsg.c_str());
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
-		MarkInGameDisconnected(errMsg, hasResumeToken_);
+	std::string sendErr;
+	if (!SendPacket(realm::RealmOpcode::OP_GAME_RELAY_SEND_REQ, wirePayload.data(), totalPayloadLen, sendErr)) {
+		RealmTraceLog("[RELAY_SEND] %s; socket closed", sendErr.c_str());
 		return false;
 	}
-
-	lastPacketSentTick_ = SDL_GetTicks();
 	return true;
 }
 
@@ -1545,9 +1957,7 @@ bool RealmClient::PollAsyncPackets()
 	if (inGameDisconnectPending_)
 		return false;
 	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		if (activeGameId_ != 0)
 			MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
@@ -1563,9 +1973,7 @@ bool RealmClient::PollAsyncPackets()
 		if (pollSt == SocketPollStatus::Error) {
 			const std::string pollErrMsg = fmt::format("Realm socket poll error (err={}).", pollErr);
 			RealmTraceLog("[RELAY_POLL] %s; closing socket", pollErrMsg.c_str());
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
+			CloseAndResetConnection();
 			if (activeGameId_ != 0)
 				MarkInGameDisconnected(pollErrMsg, hasResumeToken_);
 			break;
@@ -1579,9 +1987,7 @@ bool RealmClient::PollAsyncPackets()
 			if (wouldBlock)
 				break;
 			RealmTraceLog("[RELAY_POLL] ReceivePacket failed: %s", err.c_str());
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
+			CloseAndResetConnection();
 			if (activeGameId_ != 0)
 				MarkInGameDisconnected(err.empty() ? "Connection to the Realm server was lost." : err, hasResumeToken_);
 			break;
@@ -1591,9 +1997,7 @@ bool RealmClient::PollAsyncPackets()
 		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE) {
 			if (payload.size() < sizeof(realm::ErrorResponsePayload)) {
 				RealmTraceLog("[RELAY_POLL] Malformed OP_ERROR_RESPONSE size=%zu", payload.size());
-				CloseRawSocketHandle(sock_);
-				connected_ = false;
-				authenticated_ = false;
+				CloseAndResetConnection();
 				if (activeGameId_ != 0)
 					MarkInGameDisconnected("Malformed error packet received from Realm server.", hasResumeToken_);
 				break;
@@ -1610,11 +2014,9 @@ bool RealmClient::PollAsyncPackets()
 				const std::string reason = errPayload.message[0] != '\0'
 				    ? std::string(errPayload.message)
 				    : std::string(realm::StatusToString(static_cast<realm::RealmStatus>(errPayload.statusCode)));
-				CloseRawSocketHandle(sock_);
-				connected_ = false;
-				authenticated_ = false;
+				CloseAndResetConnection();
 				if (supersededOrBanned)
-					hasResumeToken_ = false;
+					WipeResumeToken();
 				if (activeGameId_ != 0)
 					MarkInGameDisconnected(reason, !supersededOrBanned && hasResumeToken_);
 				break;
@@ -1624,9 +2026,7 @@ bool RealmClient::PollAsyncPackets()
 		if (!IsKnownAsyncServerPushOpcode(rxOpcode)) {
 			RealmTraceLog("[RELAY_POLL] Unexpected non-async opcode=0x%04X len=%zu; closing socket",
 			    static_cast<unsigned>(rxOpcode), payload.size());
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
+			CloseAndResetConnection();
 			if (activeGameId_ != 0)
 				MarkInGameDisconnected("Unexpected protocol packet received from Realm server.", hasResumeToken_);
 			break;
@@ -2487,28 +2887,8 @@ bool RealmClient::SendAndReceive(
     std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	realm::RealmPacketHeader hdr {};
-	hdr.magic = realm::ProtocolMagic;
-	hdr.version = realm::ProtocolVersion;
-	hdr.opcode = static_cast<uint16_t>(opcode);
-	hdr.payloadLength = reqLen;
-	hdr.sequenceNumber = nextSeq_++;
-	std::memset(hdr.mac, 0, sizeof(hdr.mac));
-
-	const auto *payloadBytes = static_cast<const uint8_t *>(reqPayload);
-	ComputePacketMac(hdr, payloadBytes, reqLen, trafficKey_, hdr.mac);
-
-	int sendErr = 0;
-	if (!SendAllBytes(sock_, reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr), &sendErr)
-	    || (reqLen > 0 && !SendAllBytes(sock_, payloadBytes, reqLen, &sendErr))) {
-		outError = fmt::format("Connection lost while sending packet to Realm server (wsaErr={}).", sendErr);
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
+	if (!SendPacket(opcode, reqPayload, reqLen, outError))
 		return false;
-	}
 
 	const realm::RealmOpcode expectedRespOpcode = GetExpectedResponseOpcode(opcode);
 	for (int recvAttempt = 0; recvAttempt < 1024; ++recvAttempt) {
@@ -2519,9 +2899,7 @@ bool RealmClient::SendAndReceive(
 		if (rxOpcode == realm::RealmOpcode::OP_ERROR_RESPONSE) {
 			if (outPayload.size() < sizeof(realm::ErrorResponsePayload)) {
 				outError = "Malformed error packet received from Realm server.";
-				CloseRawSocketHandle(sock_);
-				connected_ = false;
-				authenticated_ = false;
+				CloseAndResetConnection();
 				if (activeGameId_ != 0)
 					MarkInGameDisconnected(outError, hasResumeToken_);
 				return false;
@@ -2529,16 +2907,15 @@ bool RealmClient::SendAndReceive(
 			realm::ErrorResponsePayload errPayload {};
 			std::memcpy(&errPayload, outPayload.data(), sizeof(errPayload));
 			errPayload.message[sizeof(errPayload.message) - 1] = '\0';
+			const auto errStatus = static_cast<realm::RealmStatus>(errPayload.statusCode);
 			bool supersededOrBanned = false;
 			if (IsFatalSessionErrorPayload(errPayload, supersededOrBanned)) {
 				outError = errPayload.message[0] != '\0'
 				    ? errPayload.message
-				    : realm::StatusToString(static_cast<realm::RealmStatus>(errPayload.statusCode));
-				CloseRawSocketHandle(sock_);
-				connected_ = false;
-				authenticated_ = false;
+				    : realm::StatusToString(errStatus);
+				CloseAndResetConnection();
 				if (supersededOrBanned)
-					hasResumeToken_ = false;
+					WipeResumeToken();
 				if (activeGameId_ != 0)
 					MarkInGameDisconnected(outError, !supersededOrBanned && hasResumeToken_);
 				return false;
@@ -2552,7 +2929,12 @@ bool RealmClient::SendAndReceive(
 			}
 			outError = errPayload.message[0] != '\0'
 			    ? errPayload.message
-			    : realm::StatusToString(static_cast<realm::RealmStatus>(errPayload.statusCode));
+			    : realm::StatusToString(errStatus);
+			if (errStatus == realm::RealmStatus::ERR_AUTH_RATE_LIMITED) {
+				CloseAndResetConnection();
+				if (opcode == realm::RealmOpcode::OP_AUTH_RESUME_REQ)
+					WipeResumeToken();
+			}
 			return false;
 		}
 
@@ -2568,9 +2950,7 @@ bool RealmClient::SendAndReceive(
 			    static_cast<unsigned>(expectedRespOpcode),
 			    static_cast<unsigned>(opcode));
 			outError = "Unexpected protocol response received from Realm server.";
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
+			CloseAndResetConnection();
 			if (activeGameId_ != 0)
 				MarkInGameDisconnected(outError, hasResumeToken_);
 			return false;
@@ -2581,9 +2961,7 @@ bool RealmClient::SendAndReceive(
 	}
 
 	outError = "Timed out draining async packets from Realm server.";
-	CloseRawSocketHandle(sock_);
-	connected_ = false;
-	authenticated_ = false;
+	CloseAndResetConnection();
 	if (activeGameId_ != 0)
 		MarkInGameDisconnected(outError, hasResumeToken_);
 	return false;
@@ -2648,9 +3026,7 @@ bool RealmClient::SendKeepalivePing()
 		RealmTraceLog("[KEEPALIVE] OP_PING failed activeGameId=%llu err='%s'",
 		    static_cast<unsigned long long>(activeGameId_), err.c_str());
 		if (activeGameId_ != 0) {
-			CloseRawSocketHandle(sock_);
-			connected_ = false;
-			authenticated_ = false;
+			CloseAndResetConnection();
 			MarkInGameDisconnected(
 			    err.empty() ? "Connection to the Realm server timed out (keepalive failed)." : err,
 			    hasResumeToken_);
@@ -2695,9 +3071,7 @@ std::optional<uint32_t> RealmClient::GetPingMs() const
 void RealmClient::MarkInGameDisconnected(const std::string &reason, bool allowOneShotExitSave)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	CloseRawSocketHandle(sock_);
-	connected_ = false;
-	authenticated_ = false;
+	CloseAndResetConnection();
 	relayIncomingQueue_.clear();
 	relayPeersQueue_.clear();
 	latestPeersState_ = {};
@@ -2764,7 +3138,7 @@ bool RealmClient::TryResumeLobbySession(std::string &outError)
 		return false;
 	}
 	if (!EnsureAuthenticatedSession(outError)) {
-		hasResumeToken_ = false;
+		WipeResumeToken();
 		return false;
 	}
 	return true;
@@ -3105,22 +3479,19 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 	const bool sentOk = SendAndReceive(realm::RealmOpcode::OP_AUTH_REGISTER_REQ, &req, sizeof(req), hdr, payload, outError);
 	sodium_memzero(&req, sizeof(req));
 	if (!sentOk) {
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		return false;
 	}
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_AUTH_RESULT
 	    || payload.size() < sizeof(realm::AuthResultPayload)) {
 		outError = "Unexpected registration response from server.";
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		return false;
 	}
 
 	realm::AuthResultPayload resp {};
+	ScopedSodiumZero respGuard(&resp, sizeof(resp));
 	std::memcpy(&resp, payload.data(), sizeof(resp));
 	resp.message[sizeof(resp.message) - 1] = '\0';
 	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
@@ -3128,13 +3499,17 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 		outError = resp.message[0] != '\0'
 		    ? resp.message
 		    : realm::StatusToString(st);
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
+		return false;
+	}
+	if (IsAllZeroBytes(resp.sessionToken, sizeof(resp.sessionToken))) {
+		outError = "Realm server returned an invalid session token.";
+		CloseAndResetConnection();
 		return false;
 	}
 
 	accountId_ = resp.accountId;
+	sodium_memzero(sessionToken_, sizeof(sessionToken_));
 	std::memcpy(sessionToken_, resp.sessionToken, sizeof(sessionToken_));
 	username_ = username;
 	hasResumeToken_ = true;
@@ -3165,22 +3540,19 @@ bool RealmClient::LoginAccount(const std::string &username, const std::string &p
 	const bool sentOk = SendAndReceive(realm::RealmOpcode::OP_AUTH_LOGIN_REQ, &req, sizeof(req), hdr, payload, outError);
 	sodium_memzero(&req, sizeof(req));
 	if (!sentOk) {
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		return false;
 	}
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_AUTH_RESULT
 	    || payload.size() < sizeof(realm::AuthResultPayload)) {
 		outError = "Unexpected login response from server.";
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
 		return false;
 	}
 
 	realm::AuthResultPayload resp {};
+	ScopedSodiumZero respGuard(&resp, sizeof(resp));
 	std::memcpy(&resp, payload.data(), sizeof(resp));
 	resp.message[sizeof(resp.message) - 1] = '\0';
 	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
@@ -3188,13 +3560,17 @@ bool RealmClient::LoginAccount(const std::string &username, const std::string &p
 		outError = resp.message[0] != '\0'
 		    ? resp.message
 		    : realm::StatusToString(st);
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
+		CloseAndResetConnection();
+		return false;
+	}
+	if (IsAllZeroBytes(resp.sessionToken, sizeof(resp.sessionToken))) {
+		outError = "Realm server returned an invalid session token.";
+		CloseAndResetConnection();
 		return false;
 	}
 
 	accountId_ = resp.accountId;
+	sodium_memzero(sessionToken_, sizeof(sessionToken_));
 	std::memcpy(sessionToken_, resp.sessionToken, sizeof(sessionToken_));
 	username_ = username;
 	hasResumeToken_ = true;
