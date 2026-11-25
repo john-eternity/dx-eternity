@@ -115,6 +115,7 @@ enum class LobbyExitReason : uint8_t {
 	CharacterSelect,
 	EnteredGame,
 	QuitApp,
+	Disconnected,
 };
 
 struct LobbyPlayer {

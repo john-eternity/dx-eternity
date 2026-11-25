@@ -6994,10 +6994,21 @@ LobbyExitReason RunEternityLobby(
 		if (isClosedRealmLive && !fadeInActive && (frameStart - lastKeepaliveTick) >= 1000u) {
 			lastKeepaliveTick = frameStart;
 			GetRealmClient().TickKeepalive();
-			if (syncLivePingToState()) {
+			if (!GetRealmClient().IsConnected() || !GetRealmClient().IsAuthenticated()) {
+				bool resumed = false;
+				if (GetRealmClient().CanResumeSession()) {
+					std::string resumeErr;
+					resumed = GetRealmClient().TryResumeLobbySession(resumeErr);
+				}
+				if (!resumed) {
+					state.exitReason = LobbyExitReason::Disconnected;
+					state.shouldExit = true;
+				}
+			}
+			if (!state.shouldExit && syncLivePingToState()) {
 				needsRedraw = true;
 			}
-			if (ApplyLiveRosterUpdates(state)) {
+			if (!state.shouldExit && ApplyLiveRosterUpdates(state)) {
 				needsRedraw = true;
 			}
 		}

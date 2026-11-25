@@ -638,11 +638,22 @@ void SettleClosedRealmHoldItemForExit(Player &player)
 
 	// If the Realm connection already dropped (unexpected disconnect), we cannot issue live
 	// OP_STASH_SAVE_REQ / OP_HERO_SAVE_REQ here. Move the held cursor item into Hero inventory/belt/body
-	// locally so the upcoming one-shot Lobby OP_HERO_SAVE_REQ preserves it cleanly without loss.
+	// locally so the upcoming one-shot Lobby OP_HERO_SAVE_REQ preserves it cleanly; if Hero is full
+	// (e.g., Stash-originated cursor item while backpack is full), restore it back into local Stash
+	// and stage a one-shot Lobby Stash flush so the item is never lost on cursor teardown.
 	RealmClient &realm = GetRealmClient();
 	if (!realm.IsConnected() || !realm.IsAuthenticated() || realm.HasInGameDisconnectPending()) {
 		if (TryRestoreHoldItemToHero(player)) {
 			SetHoldItemFromStash(false);
+			return;
+		}
+		const Item holdCopy = player.HoldItem;
+		if (AutoPlaceItemInStash(player, holdCopy, true)) {
+			player.HoldItem.clear();
+			SetHoldItemFromStash(false);
+			if (&player == MyPlayer)
+				NewCursor(CURSOR_HAND);
+			realm.StagePostDisconnectStashSave();
 		}
 		return;
 	}

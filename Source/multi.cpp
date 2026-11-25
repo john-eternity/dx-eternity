@@ -726,6 +726,17 @@ bool InitMulti(GameData *gameData)
 					gbIsClosedRealm = false;
 					return false;
 				}
+				if (exitReason == LobbyExitReason::Disconnected) {
+					const std::string errReason = GetRealmClient().GetLastDisconnectError();
+					const std::string body = errReason.empty()
+					    ? "Connection to the Closed Realm server was lost.\n\nPlease log in again to reconnect."
+					    : (errReason + "\n\nPlease log in again to reconnect.");
+					GetRealmClient().Disconnect();
+					UiSelOkDialog(_("Disconnected from Closed Realm").data(), body.c_str(), false);
+					gbIsClosedRealm = false;
+					gbSelectProvider = true;
+					return false;
+				}
 
 				// Character Select button returns straight to hero list without re-prompting Account Login.
 				if (!SNetInitializeProvider(SELCONN_REALM, gameData)) {

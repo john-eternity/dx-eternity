@@ -208,6 +208,38 @@ void FreeGame()
 	music_stop();
 }
 
+void UnwindClosedRealmUiOnDisconnect()
+{
+	// Tear down all active modal overlays/menus cleanly without issuing dead-socket RPCs.
+	CloseRealmTrade(/*sendCancelRpc=*/false);
+	stextflag = TalkID::None;
+	if (gmenu_is_active())
+		gamemenu_off();
+	PauseMode = 0;
+	if (dropGoldFlag) {
+		CloseGoldDrop();
+		dropGoldValue = 0;
+	}
+	if (IsWithdrawGoldOpen)
+		CloseGoldWithdraw();
+	IsStashOpen = false;
+	if (talkflag)
+		control_reset_talk();
+	QuestLogIsOpen = false;
+	HelpFlag = false;
+	qtextflag = false;
+	spselflag = false;
+	invflag = false;
+	chrflag = false;
+	sbookflag = false;
+	if (!Players.empty() && MyPlayer != nullptr) {
+		SettleClosedRealmHoldItemForExit(*MyPlayer);
+		PlayerPack finalPack {};
+		PackPlayer(finalPack, *MyPlayer);
+		GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
+	}
+}
+
 bool ProcessInput()
 {
 	if (PauseMode == 2) {
@@ -952,12 +984,7 @@ void RunGameLoop(interface_mode uMsg)
 		if (gbIsClosedRealm) {
 			GetRealmClient().TickKeepalive();
 			if (GetRealmClient().HasInGameDisconnectPending()) {
-				if (!Players.empty() && MyPlayer != nullptr) {
-					SettleClosedRealmHoldItemForExit(*MyPlayer);
-					PlayerPack finalPack {};
-					PackPlayer(finalPack, *MyPlayer);
-					GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
-				}
+				UnwindClosedRealmUiOnDisconnect();
 				gbRunGame = false;
 				gbRunGameResult = true;
 				ReturnToMainMenu = false;
@@ -985,12 +1012,7 @@ void RunGameLoop(interface_mode uMsg)
 
 		multi_process_network_packets();
 		if (gbIsClosedRealm && GetRealmClient().HasInGameDisconnectPending()) {
-			if (!Players.empty() && MyPlayer != nullptr) {
-				SettleClosedRealmHoldItemForExit(*MyPlayer);
-				PlayerPack finalPack {};
-				PackPlayer(finalPack, *MyPlayer);
-				GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
-			}
+			UnwindClosedRealmUiOnDisconnect();
 			gbRunGame = false;
 			gbRunGameResult = true;
 			ReturnToMainMenu = false;
@@ -999,12 +1021,7 @@ void RunGameLoop(interface_mode uMsg)
 		if (game_loop(gbGameLoopStartup))
 			diablo_color_cyc_logic();
 		if (gbIsClosedRealm && GetRealmClient().HasInGameDisconnectPending()) {
-			if (!Players.empty() && MyPlayer != nullptr) {
-				SettleClosedRealmHoldItemForExit(*MyPlayer);
-				PlayerPack finalPack {};
-				PackPlayer(finalPack, *MyPlayer);
-				GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
-			}
+			UnwindClosedRealmUiOnDisconnect();
 			gbRunGame = false;
 			gbRunGameResult = true;
 			ReturnToMainMenu = false;

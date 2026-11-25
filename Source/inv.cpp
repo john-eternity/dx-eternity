@@ -1720,6 +1720,10 @@ void InvGetItem(Player &player, int ii)
 		return;
 
 	item._iCreateInfo &= ~CF_PREGEN;
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		if (!GetRealmClient().NotifyItemPickup(item))
+			return;
+	}
 	CheckQuestItem(player, item);
 	item.updateRequiredStatsCacheForPlayer(player);
 
@@ -1739,10 +1743,6 @@ void InvGetItem(Player &player, int ii)
 		// need to copy here instead of move so CleanupItems still has access to the position
 		player.HoldItem = item;
 		NewCursor(player.HoldItem);
-	}
-
-	if (gbIsClosedRealm && &player == MyPlayer) {
-		GetRealmClient().NotifyItemPickup(item);
 	}
 
 	// This potentially moves items in memory so must be done after we've made a copy
@@ -1801,6 +1801,26 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 	CheckQuestItem(player, item);
 	item.updateRequiredStatsCacheForPlayer(player);
 
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		bool canFit = false;
+		if (item._itype == ItemType::Gold) {
+			canFit = RoomForGold() >= item._ivalue;
+		} else {
+			canFit = (AutoEquipEnabled(player, item) && AutoEquip(player, item, false))
+			    || AutoPlaceItemInBelt(player, item, false)
+			    || AutoPlaceItemInInventory(player, item, false);
+		}
+		if (!canFit) {
+			player.Say(HeroSpeech::ICantCarryAnymore);
+			RespawnItem(item, true);
+			NetSendCmdPItem(true, CMD_SPAWNITEM, item.position, item);
+			return;
+		}
+		if (!GetRealmClient().NotifyItemPickup(item)) {
+			return;
+		}
+	}
+
 	bool done;
 	bool autoEquipped = false;
 
@@ -1824,9 +1844,6 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 	}
 
 	if (done) {
-		if (gbIsClosedRealm && &player == MyPlayer) {
-			GetRealmClient().NotifyItemPickup(item);
-		}
 		if (!autoEquipped && *sgOptions.Audio.itemPickupSound && &player == MyPlayer) {
 			PlaySFX(IS_IGRAB);
 		}

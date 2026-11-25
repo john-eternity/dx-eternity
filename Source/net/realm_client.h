@@ -231,7 +231,11 @@ public:
 	bool HasInGameDisconnectPending() const;
 	void ConsumeInGameDisconnect(std::string &outReason, bool &outAllowOneShotExitSave);
 	void StagePostDisconnectExitSave(uint64_t charId, const PlayerPack &pack);
+	void StagePostDisconnectStashSave();
 	bool TryOneShotLobbyExitSave(uint32_t saveNum, std::string &outError);
+	bool CanResumeSession() const;
+	bool TryResumeLobbySession(std::string &outError);
+	std::string GetLastDisconnectError() const;
 	void SetPendingLobbyNotice(const std::string &notice);
 	bool ConsumePendingLobbyNotice(std::string &outNotice);
 
@@ -313,10 +317,13 @@ private:
 	std::chrono::steady_clock::time_point lastInGameInboxPollTime_ {};
 	bool hasInGameInboxPollTime_ = false;
 	bool authInFlight_ = false;
+	uint8_t resumeFailures_ = 0;
 	bool inGameDisconnectPending_ = false;
 	bool allowOneShotExitSave_ = false;
 	std::string inGameDisconnectReason_;
+	std::string lastDisconnectError_;
 	bool hasStagedExitSave_ = false;
+	bool hasStagedStashExitSave_ = false;
 	uint64_t stagedExitSaveCharId_ = 0;
 	PlayerPack stagedExitSavePack_ {};
 	bool oneShotExitSaveAttempted_ = false;

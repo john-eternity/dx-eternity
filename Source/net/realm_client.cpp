@@ -858,7 +858,10 @@ void RealmClient::Disconnect()
 	hasStagedExitSave_ = false;
 	stagedExitSaveCharId_ = 0;
 	stagedExitSavePack_ = {};
+	hasStagedStashExitSave_ = false;
 	oneShotExitSaveAttempted_ = false;
+	resumeFailures_ = 0;
+	lastDisconnectError_.clear();
 	pendingLobbyNotice_.clear();
 	std::memcpy(trafficKey_, DefaultHandshakeKey.data(), 32);
 	ResetLobbyClearedChatState();
@@ -1043,8 +1046,12 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	}
 	ScopedBoolFlag authGuard(authInFlight_);
 
-	if (!OpenAndAttestSocket(outError))
+	if (!OpenAndAttestSocket(outError)) {
+		if (++resumeFailures_ >= 3)
+			hasResumeToken_ = false;
+		lastDisconnectError_ = outError;
 		return false;
+	}
 
 	realm::AuthResumeRequestPayload req {};
 	req.accountId = accountId_;
@@ -1056,6 +1063,9 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
+		if (++resumeFailures_ >= 3)
+			hasResumeToken_ = false;
+		lastDisconnectError_ = outError;
 		return false;
 	}
 
@@ -1065,6 +1075,9 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
+		if (++resumeFailures_ >= 3)
+			hasResumeToken_ = false;
+		lastDisconnectError_ = outError;
 		return false;
 	}
 
@@ -1077,12 +1090,20 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
-		if (st == realm::RealmStatus::ERR_UNAUTHORIZED || st == realm::RealmStatus::ERR_AUTH_ACCOUNT_BANNED) {
+		if (st == realm::RealmStatus::ERR_UNAUTHORIZED
+		    || st == realm::RealmStatus::ERR_AUTH_INVALID_CREDENTIALS
+		    || st == realm::RealmStatus::ERR_ACCOUNT_INVALID
+		    || st == realm::RealmStatus::ERR_AUTH_ACCOUNT_BANNED
+		    || st == realm::RealmStatus::ERR_AUTH_RATE_LIMITED
+		    || ++resumeFailures_ >= 3) {
 			hasResumeToken_ = false;
 		}
+		lastDisconnectError_ = outError;
 		return false;
 	}
 
+	resumeFailures_ = 0;
+	lastDisconnectError_.clear();
 	authenticated_ = true;
 	return true;
 }
@@ -2637,6 +2658,38 @@ void RealmClient::StagePostDisconnectExitSave(uint64_t charId, const PlayerPack 
 	hasStagedExitSave_ = true;
 }
 
+void RealmClient::StagePostDisconnectStashSave()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	hasStagedStashExitSave_ = true;
+}
+
+bool RealmClient::CanResumeSession() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return hasResumeToken_ && accountId_ != 0 && activeGameId_ == 0 && resumeFailures_ < 3;
+}
+
+bool RealmClient::TryResumeLobbySession(std::string &outError)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (activeGameId_ != 0) {
+		outError = "Cannot resume Lobby session while an active game ID is set.";
+		return false;
+	}
+	if (!EnsureAuthenticatedSession(outError)) {
+		hasResumeToken_ = false;
+		return false;
+	}
+	return true;
+}
+
+std::string RealmClient::GetLastDisconnectError() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return lastDisconnectError_;
+}
+
 bool RealmClient::TryOneShotLobbyExitSave(uint32_t saveNum, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -2648,9 +2701,11 @@ bool RealmClient::TryOneShotLobbyExitSave(uint32_t saveNum, std::string &outErro
 	oneShotExitSaveAttempted_ = true;
 
 	const bool hasPackToSave = hasStagedExitSave_ && stagedExitSaveCharId_ != 0;
+	const bool hasStashToSave = hasStagedStashExitSave_;
 	const uint64_t charIdToSave = stagedExitSaveCharId_;
 	const PlayerPack packToSave = stagedExitSavePack_;
 	hasStagedExitSave_ = false;
+	hasStagedStashExitSave_ = false;
 	stagedExitSaveCharId_ = 0;
 	stagedExitSavePack_ = {};
 
@@ -2668,17 +2723,30 @@ bool RealmClient::TryOneShotLobbyExitSave(uint32_t saveNum, std::string &outErro
 	if (!EnsureAuthenticatedSession(outError)) {
 		return false;
 	}
-	if (!hasPackToSave) {
+	if (!hasPackToSave && !hasStashToSave) {
 		return false;
 	}
 
 	// Exactly ONE OP_HERO_SAVE_REQ attempt within the server's 10-second post-disconnect window.
-	if (!SaveHero(charIdToSave, packToSave, outError)) {
-		return false;
+	bool heroSaved = true;
+	if (hasPackToSave) {
+		heroSaved = SaveHero(charIdToSave, packToSave, outError);
+		if (heroSaved) {
+			CacheSlotHeroPack(saveNum, packToSave);
+		}
 	}
 
-	CacheSlotHeroPack(saveNum, packToSave);
-	return true;
+	// If a Stash-originated cursor item could not fit in Hero on disconnect, flush the restored Stash once
+	// AFTER Hero save (preserving P1P3 ordering: Hero-without-item -> Stash-with-item).
+	bool stashSaved = true;
+	if (hasStashToSave && heroSaved) {
+		stashSaved = SaveStashToRealm();
+		if (!stashSaved && outError.empty()) {
+			outError = "Failed to flush restored Stash item after disconnect.";
+		}
+	}
+
+	return heroSaved && stashSaved;
 }
 
 void RealmClient::SetPendingLobbyNotice(const std::string &notice)
@@ -2984,6 +3052,8 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 	std::memcpy(sessionToken_, resp.sessionToken, sizeof(sessionToken_));
 	username_ = username;
 	hasResumeToken_ = true;
+	resumeFailures_ = 0;
+	lastDisconnectError_.clear();
 	authenticated_ = true;
 	return true;
 }
@@ -3042,6 +3112,8 @@ bool RealmClient::LoginAccount(const std::string &username, const std::string &p
 	std::memcpy(sessionToken_, resp.sessionToken, sizeof(sessionToken_));
 	username_ = username;
 	hasResumeToken_ = true;
+	resumeFailures_ = 0;
+	lastDisconnectError_.clear();
 	authenticated_ = true;
 	return true;
 }
@@ -3551,6 +3623,7 @@ bool RealmClient::CreateGame(
 	allowOneShotExitSave_ = false;
 	inGameDisconnectReason_.clear();
 	hasStagedExitSave_ = false;
+	hasStagedStashExitSave_ = false;
 	stagedExitSaveCharId_ = 0;
 	oneShotExitSaveAttempted_ = false;
 	RealmTraceLog("[2] CreateGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
@@ -3645,6 +3718,7 @@ bool RealmClient::JoinGame(
 	allowOneShotExitSave_ = false;
 	inGameDisconnectReason_.clear();
 	hasStagedExitSave_ = false;
+	hasStagedStashExitSave_ = false;
 	stagedExitSaveCharId_ = 0;
 	oneShotExitSaveAttempted_ = false;
 	RealmTraceLog("[2] JoinGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
@@ -3958,9 +4032,44 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
 	std::string err;
-	if (!SendAndReceive(realm::RealmOpcode::OP_ITEM_PICKUP_REQ, &req, sizeof(req), hdr, payload, err))
+	if (!SendAndReceive(realm::RealmOpcode::OP_ITEM_PICKUP_REQ, &req, sizeof(req), hdr, payload, err)) {
+		RealmTraceLog("[PICKUP] OP_ITEM_PICKUP_REQ transport/error failed idx=%u seed=0x%08X err='%s'",
+		    static_cast<unsigned>(idx), static_cast<unsigned>(seed), err.c_str());
 		return false;
-	return true;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_ITEM_PICKUP_RESP
+	    || payload.size() < sizeof(realm::ItemPickupResponsePayload)) {
+		RealmTraceLog("[PICKUP] Unexpected OP_ITEM_PICKUP_RESP opcode=0x%04X size=%zu",
+		    static_cast<unsigned>(hdr.opcode), payload.size());
+		return false;
+	}
+
+	realm::ItemPickupResponsePayload resp {};
+	std::memcpy(&resp, payload.data(), sizeof(resp));
+	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
+	if (st == realm::RealmStatus::OK) {
+		if (resp.itemUid != 0) {
+			RecordGroundItemUid(resp.item, resp.itemUid);
+		}
+		return true;
+	}
+
+	// Only explicitly exempt Divine Shrine locally-spawned stock potions have no server ground_items entry.
+	const bool isExemptDivinePotion = (item._itype == ItemType::Misc
+	    && (item._iMiscId == IMISC_FULLMANA || item._iMiscId == IMISC_FULLHEAL || item._iMiscId == IMISC_FULLREJUV));
+	if (isExemptDivinePotion && st == realm::RealmStatus::ERR_ITEM_NOT_ON_GROUND) {
+		RealmTraceLog("[PICKUP] Allowing exempt Divine Shrine stock potion pickup idx=%u miscId=%d",
+		    static_cast<unsigned>(idx), static_cast<int>(item._iMiscId));
+		return true;
+	}
+
+	RealmTraceLog("[PICKUP] OP_ITEM_PICKUP_RESP rejected status=%u (%s) idx=%u seed=0x%08X uid=%llu",
+	    static_cast<unsigned>(resp.statusCode),
+	    realm::StatusToString(st),
+	    static_cast<unsigned>(idx),
+	    static_cast<unsigned>(seed),
+	    static_cast<unsigned long long>(req.itemUid));
+	return false;
 }
 
 bool RealmClient::NotifyItemDrop(const Item &item, Point pos)

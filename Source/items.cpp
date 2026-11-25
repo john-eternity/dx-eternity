@@ -3367,6 +3367,8 @@ void SetupItem(Item &item)
 
 Item *SpawnUnique(_unique_items uid, Point position, std::optional<int> level /*= std::nullopt*/, bool sendmsg /*= true*/, bool exactPosition /*= false*/)
 {
+	if (gbIsClosedRealm)
+		return nullptr;
 	if (ActiveItemCount >= MAXITEMS)
 		return nullptr;
 
@@ -3584,6 +3586,8 @@ void RecreateEar(Item &item, uint16_t ic, uint32_t iseed, uint8_t bCursval, stri
 
 void CornerstoneSave()
 {
+	if (gbIsClosedRealm)
+		return;
 	if (!CornerStone.activated)
 		return;
 	if (!CornerStone.item.isEmpty()) {
@@ -3601,6 +3605,8 @@ void CornerstoneSave()
 
 void CornerstoneLoad(Point position)
 {
+	if (gbIsClosedRealm)
+		return;
 	ItemPack pkSItem;
 
 	if (CornerStone.activated || position.x == 0 || position.y == 0) {
@@ -3638,6 +3644,8 @@ void CornerstoneLoad(Point position)
 
 void SpawnQuestItem(_item_indexes itemid, Point position, int randarea, int selflag, bool sendmsg)
 {
+	if (gbIsClosedRealm)
+		return;
 	if (randarea > 0) {
 		int tries = 0;
 		while (true) {
@@ -3692,6 +3700,8 @@ void SpawnQuestItem(_item_indexes itemid, Point position, int randarea, int self
 
 void SpawnRewardItem(_item_indexes itemid, Point position, bool sendmsg)
 {
+	if (gbIsClosedRealm)
+		return;
 	if (ActiveItemCount >= MAXITEMS)
 		return;
 
