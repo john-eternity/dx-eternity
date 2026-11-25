@@ -485,7 +485,7 @@ void M_GetKnockback(Monster &monster);
 void M_StartHit(Monster &monster, int dam, bool playSound = true);
 void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound = true);
 void StartMonsterDeath(Monster &monster, const Player &player, bool sendmsg);
-void MonsterDeath(Monster &monster, Direction md, bool sendmsg);
+void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *killer = nullptr);
 void KillMyGolem();
 void M_StartKill(Monster &monster, const Player &player);
 void M_SyncStartKill(Monster &monster, Point position, const Player &player);

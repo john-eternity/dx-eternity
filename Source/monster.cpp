@@ -873,7 +873,7 @@ void DiabloDeath(Monster &diablo, bool sendmsg)
 	myPlayer.pDiabloKillLevel = std::max(myPlayer.pDiabloKillLevel, static_cast<uint8_t>(sgGameInitInfo.nDifficulty + 1));
 }
 
-void SpawnLoot(Monster &monster, bool sendmsg)
+void SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 {
 	if (monster.type().type == MT_HORKSPWN) {
 		return;
@@ -881,7 +881,7 @@ void SpawnLoot(Monster &monster, bool sendmsg)
 
 	if (gbIsClosedRealm) {
 		if (!monster.isPlayerMinion())
-			GetRealmClient().HandleMonsterKill(monster, sendmsg);
+			GetRealmClient().HandleMonsterKill(monster, sendmsg, killer);
 		return;
 	}
 
@@ -998,7 +998,13 @@ void MonsterHitMonster(Monster &attacker, Monster &target, int dam)
 void StartDeathFromMonster(Monster &attacker, Monster &target)
 {
 	Direction md = GetDirection(target.position.tile, attacker.position.tile);
-	MonsterDeath(target, md, true);
+	const Player *killer = nullptr;
+	if (attacker.isPlayerMinion()) {
+		const size_t ownerSlot = static_cast<size_t>(attacker.getId());
+		if (ownerSlot < Players.size() && Players[ownerSlot].plractive)
+			killer = &Players[ownerSlot];
+	}
+	MonsterDeath(target, md, true, killer);
 
 	if (gbIsHellfire)
 		M_StartStand(attacker, attacker.direction);
@@ -3736,7 +3742,7 @@ void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound)
 	M_StartHit(monster, dam, playSound);
 }
 
-void MonsterDeath(Monster &monster, Direction md, bool sendmsg)
+void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *killer)
 {
 	if (!monster.isPlayerMinion())
 		AddPlrMonstExper(monster.level(sgGameInitInfo.nDifficulty), monster.exp(sgGameInitInfo.nDifficulty), monster.whoHit);
@@ -3746,7 +3752,7 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg)
 	monster.flags &= ~MFLAG_HIDDEN;
 	SetRndSeed(monster.rndItemSeed);
 
-	SpawnLoot(monster, sendmsg);
+	SpawnLoot(monster, sendmsg, killer);
 
 	if (monster.type().type == MT_DIABLO)
 		DiabloDeath(monster, true);
@@ -3777,7 +3783,7 @@ void StartMonsterDeath(Monster &monster, const Player &player, bool sendmsg)
 {
 	monster.tag(player);
 	Direction md = GetDirection(monster.position.tile, player.position.tile);
-	MonsterDeath(monster, md, sendmsg);
+	MonsterDeath(monster, md, sendmsg, &player);
 }
 
 void KillMyGolem()

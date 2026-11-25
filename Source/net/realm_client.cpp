@@ -78,29 +78,76 @@ void CloseRawSocketHandle(uintptr_t &sock)
 	if (sock == ~uintptr_t(0))
 		return;
 #ifdef _WIN32
-	::closesocket(static_cast<SOCKET>(sock));
+	const SOCKET s = static_cast<SOCKET>(sock);
+	::shutdown(s, SD_BOTH);
+	::closesocket(s);
 #else
-	::close(static_cast<int>(sock));
+	const int s = static_cast<int>(sock);
+	::shutdown(s, SHUT_RDWR);
+	::close(s);
 #endif
 	sock = ~uintptr_t(0);
 }
 
-bool HasSocketReadableData(uintptr_t sock)
+enum class SocketPollStatus {
+	NoData,
+	Readable,
+	Error
+};
+
+SocketPollStatus PollSocketReadable(uintptr_t sock, int *outErrCode = nullptr)
 {
+	if (outErrCode != nullptr)
+		*outErrCode = 0;
 	if (sock == ~uintptr_t(0))
-		return false;
+		return SocketPollStatus::Error;
 	fd_set rfds;
+	fd_set efds;
 	FD_ZERO(&rfds);
+	FD_ZERO(&efds);
 #ifdef _WIN32
 	SOCKET rawSock = static_cast<SOCKET>(sock);
 	FD_SET(rawSock, &rfds);
+	FD_SET(rawSock, &efds);
 	timeval tv { 0, 0 };
-	return ::select(0, &rfds, nullptr, nullptr, &tv) > 0;
+	const int sel = ::select(0, &rfds, nullptr, &efds, &tv);
+	if (sel < 0) {
+		const int wsaErr = ::WSAGetLastError();
+		if (wsaErr == WSAEINTR)
+			return SocketPollStatus::NoData;
+		if (outErrCode != nullptr)
+			*outErrCode = wsaErr;
+		return SocketPollStatus::Error;
+	}
+	if (sel == 0)
+		return SocketPollStatus::NoData;
+	if (FD_ISSET(rawSock, &efds)) {
+		if (outErrCode != nullptr)
+			*outErrCode = ::WSAGetLastError();
+		return SocketPollStatus::Error;
+	}
+	return FD_ISSET(rawSock, &rfds) ? SocketPollStatus::Readable : SocketPollStatus::NoData;
 #else
 	int rawSock = static_cast<int>(sock);
 	FD_SET(rawSock, &rfds);
+	FD_SET(rawSock, &efds);
 	timeval tv { 0, 0 };
-	return ::select(rawSock + 1, &rfds, nullptr, nullptr, &tv) > 0;
+	const int sel = ::select(rawSock + 1, &rfds, nullptr, &efds, &tv);
+	if (sel < 0) {
+		if (errno == EINTR)
+			return SocketPollStatus::NoData;
+		if (outErrCode != nullptr)
+			*outErrCode = errno;
+		return SocketPollStatus::Error;
+	}
+	if (sel == 0)
+		return SocketPollStatus::NoData;
+	if (FD_ISSET(rawSock, &efds)) {
+		if (outErrCode != nullptr)
+			*outErrCode = errno;
+		return SocketPollStatus::Error;
+	}
+	return FD_ISSET(rawSock, &rfds) ? SocketPollStatus::Readable : SocketPollStatus::NoData;
 #endif
 }
 
@@ -190,30 +237,132 @@ bool SendAllBytes(uintptr_t sock, const uint8_t *buf, std::size_t len)
 	while (sentTotal < len) {
 #ifdef _WIN32
 		int n = ::send(static_cast<SOCKET>(sock), reinterpret_cast<const char *>(buf + sentTotal), static_cast<int>(len - sentTotal), 0);
+		if (n < 0) {
+			const int wsaErr = ::WSAGetLastError();
+			if (wsaErr == WSAEINTR)
+				continue;
+			return false;
+		}
+		if (n == 0)
+			return false;
 #else
 		ssize_t n = ::send(static_cast<int>(sock), buf + sentTotal, len - sentTotal, 0);
-#endif
-		if (n <= 0)
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
 			return false;
+		}
+		if (n == 0)
+			return false;
+#endif
 		sentTotal += static_cast<std::size_t>(n);
 	}
 	return true;
 }
 
-bool RecvAllBytes(uintptr_t sock, uint8_t *buf, std::size_t len)
+enum class RecvBytesStatus {
+	Ok,
+	WouldBlock,
+	Timeout,
+	PeerClosed,
+	SocketError
+};
+
+RecvBytesStatus RecvAllBytes(
+    uintptr_t sock,
+    uint8_t *buf,
+    std::size_t len,
+    int *outErrCode = nullptr,
+    std::size_t *outBytesRead = nullptr)
 {
+	if (outErrCode != nullptr)
+		*outErrCode = 0;
 	std::size_t recvdTotal = 0;
 	while (recvdTotal < len) {
 #ifdef _WIN32
-		int n = ::recv(static_cast<SOCKET>(sock), reinterpret_cast<char *>(buf + recvdTotal), static_cast<int>(len - recvdTotal), 0);
+		SOCKET rawSock = static_cast<SOCKET>(sock);
+		int n = ::recv(rawSock, reinterpret_cast<char *>(buf + recvdTotal), static_cast<int>(len - recvdTotal), 0);
+		if (n > 0) {
+			recvdTotal += static_cast<std::size_t>(n);
+			continue;
+		}
+		if (n == 0) {
+			if (outBytesRead != nullptr)
+				*outBytesRead = recvdTotal;
+			return RecvBytesStatus::PeerClosed;
+		}
+		const int wsaErr = ::WSAGetLastError();
+		if (wsaErr == WSAEINTR)
+			continue;
+		if (wsaErr == WSAEWOULDBLOCK) {
+			if (recvdTotal == 0) {
+				if (outBytesRead != nullptr)
+					*outBytesRead = 0;
+				return RecvBytesStatus::WouldBlock;
+			}
+			// Mid-frame would-block: wait up to 8s for remaining frame bytes to arrive.
+			fd_set rfds;
+			FD_ZERO(&rfds);
+			FD_SET(rawSock, &rfds);
+			timeval tv { 8, 0 };
+			const int sel = ::select(0, &rfds, nullptr, nullptr, &tv);
+			if (sel > 0 && FD_ISSET(rawSock, &rfds))
+				continue;
+			if (outErrCode != nullptr)
+				*outErrCode = (sel == 0) ? WSAETIMEDOUT : ::WSAGetLastError();
+			if (outBytesRead != nullptr)
+				*outBytesRead = recvdTotal;
+			return (sel == 0) ? RecvBytesStatus::Timeout : RecvBytesStatus::SocketError;
+		}
+		if (outErrCode != nullptr)
+			*outErrCode = wsaErr;
+		if (outBytesRead != nullptr)
+			*outBytesRead = recvdTotal;
+		return (wsaErr == WSAETIMEDOUT) ? RecvBytesStatus::Timeout : RecvBytesStatus::SocketError;
 #else
-		ssize_t n = ::recv(static_cast<int>(sock), buf + recvdTotal, len - recvdTotal, 0);
+		int rawSock = static_cast<int>(sock);
+		ssize_t n = ::recv(rawSock, buf + recvdTotal, len - recvdTotal, 0);
+		if (n > 0) {
+			recvdTotal += static_cast<std::size_t>(n);
+			continue;
+		}
+		if (n == 0) {
+			if (outBytesRead != nullptr)
+				*outBytesRead = recvdTotal;
+			return RecvBytesStatus::PeerClosed;
+		}
+		const int err = errno;
+		if (err == EINTR)
+			continue;
+		if (err == EAGAIN || err == EWOULDBLOCK) {
+			if (recvdTotal == 0) {
+				if (outBytesRead != nullptr)
+					*outBytesRead = 0;
+				return RecvBytesStatus::WouldBlock;
+			}
+			fd_set rfds;
+			FD_ZERO(&rfds);
+			FD_SET(rawSock, &rfds);
+			timeval tv { 8, 0 };
+			const int sel = ::select(rawSock + 1, &rfds, nullptr, nullptr, &tv);
+			if (sel > 0 && FD_ISSET(rawSock, &rfds))
+				continue;
+			if (outErrCode != nullptr)
+				*outErrCode = (sel == 0) ? ETIMEDOUT : errno;
+			if (outBytesRead != nullptr)
+				*outBytesRead = recvdTotal;
+			return (sel == 0) ? RecvBytesStatus::Timeout : RecvBytesStatus::SocketError;
+		}
+		if (outErrCode != nullptr)
+			*outErrCode = err;
+		if (outBytesRead != nullptr)
+			*outBytesRead = recvdTotal;
+		return (err == ETIMEDOUT) ? RecvBytesStatus::Timeout : RecvBytesStatus::SocketError;
 #endif
-		if (n <= 0)
-			return false;
-		recvdTotal += static_cast<std::size_t>(n);
 	}
-	return true;
+	if (outBytesRead != nullptr)
+		*outBytesRead = recvdTotal;
+	return RecvBytesStatus::Ok;
 }
 
 void CopyItemPackToRealm(const ItemPack &src, realm::PkItemStruct &dst)
@@ -242,10 +391,14 @@ void UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallba
 	pk.wValue = gitem.wValue;
 	pk.dwBuff = gitem.dwBuff;
 
+	// Preserve deterministic LCG state so unpacking server-minted drops on the
+	// authoritative killer/opener never perturbs lockstep RNG vs peers on the floor.
+	const uint32_t savedRngState = GetLCGEngineState();
 	Item tempItem {};
 	Player fallbackPlayer {};
 	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
 	UnPackItem(pk, refPlayer, tempItem, true);
+	SetRndSeed(static_cast<int32_t>(savedRngState));
 	if (tempItem.isEmpty())
 		return;
 	tempItem._iStatFlag = (!Players.empty() && MyPlayerId < Players.size()) ? Players[MyPlayerId].CanUseItem(tempItem) : true;
@@ -261,6 +414,9 @@ void UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallba
 	Items[ii].position = pos;
 	RespawnItem(Items[ii], true);
 	dItem[pos.x][pos.y] = ii + 1;
+	// Broadcast server-minted floor item to co-op peers on the same floor and record floor delta.
+	if (gbIsMultiplayer)
+		NetSendCmdPItem(false, CMD_SPAWNITEM, Items[ii].position, Items[ii]);
 }
 
 realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
@@ -934,11 +1090,30 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 bool RealmClient::ReceivePacket(
     realm::RealmPacketHeader &outHdr,
     std::vector<uint8_t> &outPayload,
-    std::string &outError)
+    std::string &outError,
+    bool *outWouldBlock)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!RecvAllBytes(sock_, reinterpret_cast<uint8_t *>(&outHdr), sizeof(outHdr))) {
-		outError = "Connection closed by Realm server.";
+	if (outWouldBlock != nullptr)
+		*outWouldBlock = false;
+
+	int sockErr = 0;
+	std::size_t bytesRead = 0;
+	const RecvBytesStatus hdrSt = RecvAllBytes(sock_, reinterpret_cast<uint8_t *>(&outHdr), sizeof(outHdr), &sockErr, &bytesRead);
+	if (hdrSt == RecvBytesStatus::WouldBlock) {
+		// Non-blocking EWOULDBLOCK before any frame bytes arrived — NOT an EOF or socket drop.
+		if (outWouldBlock != nullptr)
+			*outWouldBlock = true;
+		return false;
+	}
+	if (hdrSt != RecvBytesStatus::Ok) {
+		if (hdrSt == RecvBytesStatus::PeerClosed) {
+			outError = fmt::format("Connection closed by Realm server (EOF, hdrBytes={}).", bytesRead);
+		} else if (hdrSt == RecvBytesStatus::Timeout) {
+			outError = fmt::format("Realm server read timed out (hdrBytes={}, err={}).", bytesRead, sockErr);
+		} else {
+			outError = fmt::format("Realm socket receive error (hdrBytes={}, err={}).", bytesRead, sockErr);
+		}
 		CloseRawSocketHandle(sock_);
 		connected_ = false;
 		authenticated_ = false;
@@ -959,14 +1134,25 @@ bool RealmClient::ReceivePacket(
 
 	outPayload.clear();
 	outPayload.resize(outHdr.payloadLength);
-	if (outHdr.payloadLength > 0 && !RecvAllBytes(sock_, outPayload.data(), outHdr.payloadLength)) {
-		outError = "Connection lost while reading Realm payload.";
-		CloseRawSocketHandle(sock_);
-		connected_ = false;
-		authenticated_ = false;
-		if (activeGameId_ != 0)
-			MarkInGameDisconnected(outError, hasResumeToken_);
-		return false;
+	if (outHdr.payloadLength > 0) {
+		int payloadErr = 0;
+		std::size_t payloadRead = 0;
+		const RecvBytesStatus paySt = RecvAllBytes(sock_, outPayload.data(), outHdr.payloadLength, &payloadErr, &payloadRead);
+		if (paySt != RecvBytesStatus::Ok) {
+			if (paySt == RecvBytesStatus::PeerClosed) {
+				outError = fmt::format("Connection closed while reading Realm payload ({}/{} bytes).", payloadRead, outHdr.payloadLength);
+			} else if (paySt == RecvBytesStatus::Timeout) {
+				outError = fmt::format("Realm payload read timed out ({}/{} bytes, err={}).", payloadRead, outHdr.payloadLength, payloadErr);
+			} else {
+				outError = fmt::format("Realm payload socket error ({}/{} bytes, err={}).", payloadRead, outHdr.payloadLength, payloadErr);
+			}
+			CloseRawSocketHandle(sock_);
+			connected_ = false;
+			authenticated_ = false;
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(outError, hasResumeToken_);
+			return false;
+		}
 	}
 
 	uint8_t expectedMac[realm::PacketMacSize] {};
@@ -1206,9 +1392,12 @@ void RealmClient::HandleAsyncNotification(
 bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const uint8_t *data, uint16_t len)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (activeGameId_ == 0)
+	if (activeGameId_ == 0 || inGameDisconnectPending_)
 		return false;
 	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		MarkInGameDisconnected("Lost connection to the Realm relay server.", hasResumeToken_);
 		return false;
 	}
@@ -1251,7 +1440,12 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 bool RealmClient::PollAsyncPackets()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (inGameDisconnectPending_)
+		return false;
 	if (!connected_ || !authenticated_ || sock_ == ~uintptr_t(0)) {
+		CloseRawSocketHandle(sock_);
+		connected_ = false;
+		authenticated_ = false;
 		if (activeGameId_ != 0)
 			MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
@@ -1260,14 +1454,34 @@ bool RealmClient::PollAsyncPackets()
 	bool receivedAny = false;
 	constexpr int MaxFramesPerPoll = 1024;
 	for (int i = 0; i < MaxFramesPerPoll; ++i) {
-		if (!HasSocketReadableData(sock_))
+		int pollErr = 0;
+		const SocketPollStatus pollSt = PollSocketReadable(sock_, &pollErr);
+		if (pollSt == SocketPollStatus::NoData)
 			break;
+		if (pollSt == SocketPollStatus::Error) {
+			const std::string pollErrMsg = fmt::format("Realm socket poll error (err={}).", pollErr);
+			RealmTraceLog("[RELAY_POLL] %s; closing socket", pollErrMsg.c_str());
+			CloseRawSocketHandle(sock_);
+			connected_ = false;
+			authenticated_ = false;
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(pollErrMsg, hasResumeToken_);
+			break;
+		}
 
 		realm::RealmPacketHeader hdr {};
 		std::vector<uint8_t> payload;
 		std::string err;
-		if (!ReceivePacket(hdr, payload, err)) {
+		bool wouldBlock = false;
+		if (!ReceivePacket(hdr, payload, err, &wouldBlock)) {
+			if (wouldBlock)
+				break;
 			RealmTraceLog("[RELAY_POLL] ReceivePacket failed: %s", err.c_str());
+			CloseRawSocketHandle(sock_);
+			connected_ = false;
+			authenticated_ = false;
+			if (activeGameId_ != 0)
+				MarkInGameDisconnected(err.empty() ? "Connection to the Realm server was lost." : err, hasResumeToken_);
 			break;
 		}
 		receivedAny = true;
@@ -3553,11 +3767,41 @@ uint64_t RealmClient::LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t
 	return it != floorItemUids_.end() ? it->second : 0ULL;
 }
 
-bool RealmClient::HandleMonsterKill(const Monster &monster, bool /*sendmsg*/)
+bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const Player *killer)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (activeGameId_ == 0 || activeCharId_ == 0)
 		return false;
+	if (!sendmsg)
+		return false;
+
+	// Lockstep co-op gate: only the authoritative killer sends OP_MONSTER_DROP_REQ.
+	// If killer is non-player/ambiguous, elect a single deterministic host on currlevel
+	// (game host if on currlevel, otherwise lowest active player slot on currlevel).
+	if (MyPlayer == nullptr)
+		return false;
+	if (killer != nullptr) {
+		if (killer != MyPlayer)
+			return false;
+	} else {
+		bool elected = false;
+		if (hasLatestPeersState_
+		    && latestPeersState_.hostSlot < Players.size()
+		    && Players[latestPeersState_.hostSlot].plractive
+		    && Players[latestPeersState_.hostSlot].plrlevel == currlevel) {
+			elected = (MyPlayerId == latestPeersState_.hostSlot);
+		} else {
+			for (size_t i = 0; i < Players.size(); ++i) {
+				if (Players[i].plractive && Players[i].plrlevel == currlevel) {
+					elected = (i == MyPlayerId);
+					break;
+				}
+			}
+		}
+		if (!elected)
+			return false;
+	}
+
 	if (!connected_ || !authenticated_) {
 		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
@@ -3668,8 +3912,10 @@ bool RealmClient::RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, 
 	return true;
 }
 
-bool RealmClient::HandleChestOpen(const Object &chest, bool /*sendLootMsg*/, realm::DungeonContainerType containerType)
+bool RealmClient::HandleChestOpen(const Object &chest, bool sendLootMsg, realm::DungeonContainerType containerType)
 {
+	if (!sendLootMsg)
+		return false;
 	const uint8_t tx = ClampRealmTileCoord(chest.position.x);
 	const uint8_t ty = ClampRealmTileCoord(chest.position.y);
 	const uint8_t quality = (chest._oVar2 >= 0 && chest._oVar2 <= 2) ? static_cast<uint8_t>(chest._oVar2) : 0;

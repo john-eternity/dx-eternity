@@ -192,3 +192,19 @@ This document tracks every wire protocol addition, behavioral requirement, and s
    - Display `AuthResultPayload::message` cleanly in the Login / Register UI (e.g., *"Too many failed login attempts; please wait before retrying"* or *"Authentication server busy; please retry shortly"*) and disable rapid auto-retry loops.
 2. **Do Not Pipeline Multiple Auth Requests on One Socket:**
    - Wait for `OP_AUTH_RESULT` before sending another login/register request on the same connection, and close superseded/abandoned TCP sockets promptly so clients behind a shared NAT stay within the 4-connections-per-IP / 2-unauthenticated-per-IP limits.
+
+---
+
+## Section 3 — Lobby Stat/Elixir Freeze, Updater & Admin Hardening
+
+**Status:** Implemented & Verified on Server.
+
+### What Changed on the Server
+1. **Zero Wire Protocol Changes:** No opcodes, status codes, or payload structs were added or modified.
+2. **Strict Lobby Stat & Elixir Freeze (`OP_HERO_SAVE_REQ`):**
+   - Pure Lobby saves (`activeGameId == 0` with no pending 10s post-disconnect exit-save window) now strictly freeze `_pBaseStr`, `_pBaseMag`, `_pBaseDex`, `_pBaseVit`, `_pStatPts`, and elixir gain; any positive stat/elixir delta in Lobby is rejected with `ERR_SAVE_AUDIT_FAILED`.
+   - In-game saves and the one-shot 10s post-disconnect exit save enforce cumulative elixir conservation against `sessionStartHeldElixirs + purchasedInGame` (`<= 4` purchased per game).
+
+### Client Action Required
+- **None for honest clients:** Level-up stat allocation and Stat Elixir consumption already occur in-game (`activeGameId != 0`), and the one-shot 10s post-leave exit save continues to accept stats backed by elixirs held at game start or purchased during that game. Do not mutate base stats or `_pStatPts` while in the Lobby outside of an active game or exit-save window.
+

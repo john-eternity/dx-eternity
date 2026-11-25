@@ -3637,7 +3637,7 @@ void BreakBarrel(const Player &player, Object &barrel, bool forcebreak, bool sen
 		SetRndSeed(barrel._oRndSeed);
 		if (barrel._oVar2 <= 1) {
 			if (gbIsClosedRealm) {
-				GetRealmClient().HandleChestOpen(barrel, sendmsg, realm::DungeonContainerType::Barrel);
+				GetRealmClient().HandleChestOpen(barrel, sendmsg && (&player == MyPlayer), realm::DungeonContainerType::Barrel);
 			} else if (barrel._oVar3 == 0) {
 				CreateRndUseful(barrel.position, sendmsg);
 			} else {

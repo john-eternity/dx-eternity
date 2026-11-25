@@ -91,7 +91,7 @@ public:
 	bool EnsureServerFloorSynced(uint8_t expectedFloor, std::string *outError = nullptr);
 	uint8_t GetCurrentServerFloor() const;
 	bool IsServerFloorSynced() const;
-	bool HandleMonsterKill(const Monster &monster, bool sendmsg);
+	bool HandleMonsterKill(const Monster &monster, bool sendmsg, const Player *killer = nullptr);
 	bool RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, uint8_t chestQuality, uint16_t objectIndex, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
 	bool HandleChestOpen(const Object &chest, bool sendLootMsg, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
 	bool NotifyItemPickup(const Item &item);
@@ -241,7 +241,8 @@ private:
 	bool ReceivePacket(
 	    realm::RealmPacketHeader &outHdr,
 	    std::vector<uint8_t> &outPayload,
-	    std::string &outError);
+	    std::string &outError,
+	    bool *outWouldBlock = nullptr);
 	void HandleAsyncNotification(
 	    realm::RealmOpcode rxOpcode,
 	    const std::vector<uint8_t> &payload);

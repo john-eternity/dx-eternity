@@ -469,7 +469,11 @@ void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 
 bool SyncLocalOfferToServer(bool pollOnly)
 {
-	if (!IsRealmTradeOpen || gTrade.tradeId == 0 || MyPlayer == nullptr)
+	if (!IsRealmTradeOpen || gTrade.tradeId == 0 || gTrade.tradeId == gTrade.lastFinalizedTradeId || MyPlayer == nullptr)
+		return false;
+	// Once local confirmation is locked (wait=1), never emit further OP_TRADE_SET_OFFER_REQ
+	// updates (prevents status=36 rejection races right before ConfirmTrade settlement).
+	if (gTrade.selfConfirmed)
 		return false;
 
 	PruneInvalidOfferedIndices();
@@ -540,7 +544,7 @@ void CommitGoldInputInternal(bool sendToServer)
 {
 	const bool wasFocused = gTrade.goldInputFocused;
 	StopGoldInputFocus();
-	if (!wasFocused || !IsRealmTradeOpen || MyPlayer == nullptr)
+	if (!wasFocused || !IsRealmTradeOpen || gTrade.selfConfirmed || MyPlayer == nullptr)
 		return;
 
 	uint64_t parsed = 0;
@@ -596,6 +600,7 @@ void HandleConfirmClick()
 			gTrade.statusText = "Safety cooldown active — try again in a moment.";
 			gTrade.statusColor = UiFlags::ColorRed;
 		} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_OFFER_CHANGED)) {
+			gTrade.selfConfirmed = false;
 			gTrade.statusText = "Offer changed — refreshing...";
 			gTrade.statusColor = UiFlags::ColorRed;
 			SyncLocalOfferToServer(/*pollOnly=*/true);
@@ -627,7 +632,9 @@ void HandleConfirmClick()
 
 	PlaySFX(IS_TITLSLCT);
 	if (resp.waitingForPartner != 0) {
+		StopGoldInputFocus();
 		gTrade.selfConfirmed = true;
+		gTrade.lastPollTick = SDL_GetTicks();
 		gTrade.statusText = "Confirmed — waiting for partner...";
 		gTrade.statusColor = UiFlags::ColorGold;
 	} else {
@@ -1095,19 +1102,47 @@ void TickRealmTrade()
 		}
 	}
 
-	// Periodic non-modifying sync poll while Trade Window is open so partner [READY] state
-	// and offer updates stay 100% in sync even if an async push wasn't emitted on Confirm.
-	if (IsRealmTradeOpen && gTrade.tradeId != 0) {
+	// Periodic sync poll while Trade Window is open:
+	// - While editing (!selfConfirmed), poll OP_TRADE_SET_OFFER_REQ (pollOnly=true) for partner changes.
+	// - Once local confirmation is locked (selfConfirmed / wait=1), NEVER send OP_TRADE_SET_OFFER_REQ;
+	//   poll ConfirmTrade by explicit tradeId instead so settled receipts arrive cleanly without status=36 chatter.
+	if (IsRealmTradeOpen && gTrade.tradeId != 0 && gTrade.tradeId != gTrade.lastFinalizedTradeId) {
 		const uint32_t now = SDL_GetTicks();
 		if (now - gTrade.lastPollTick >= kTradeSyncPollIntervalMs) {
-			SyncLocalOfferToServer(/*pollOnly=*/true);
-			// Self-healing guard: if server reports BOTH confirmed but finalization wasn't received yet,
-			// re-issue ConfirmTrade once to settle atomically.
-			if (IsRealmTradeOpen && gTrade.selfConfirmed && gTrade.partnerConfirmed && GetOfferLockRemainingMs() == 0) {
+			if (!gTrade.selfConfirmed) {
+				SyncLocalOfferToServer(/*pollOnly=*/true);
+			} else if (GetOfferLockRemainingMs() == 0) {
+				gTrade.lastPollTick = now;
 				realm::TradeFinalizeResponsePayload resp {};
 				std::string err;
-				if (client.ConfirmTrade(gTrade.tradeId, gTrade.offerHash, resp, err) && resp.waitingForPartner == 0) {
-					ApplyTradeFinalization(resp);
+				if (client.ConfirmTrade(gTrade.tradeId, gTrade.offerHash, resp, err)) {
+					if (resp.waitingForPartner == 0) {
+						ApplyTradeFinalization(resp);
+					}
+				} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_OFFER_CHANGED)) {
+					gTrade.selfConfirmed = false;
+					SyncLocalOfferToServer(/*pollOnly=*/true);
+					StartOfferCooldownLock();
+				} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION)) {
+					EventPlrMsg("Trade canceled — both players must remain in Tristram.", UiFlags::ColorRed);
+					CloseRealmTrade(false);
+				} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_BUSY_OR_NONE)) {
+					client.PollAsyncPackets();
+					RealmClient::TradeAsyncEvent settledEv {};
+					bool settled = false;
+					while (client.PopTradeEvent(settledEv)) {
+						if (settledEv.opcode == realm::RealmOpcode::OP_TRADE_FINALIZE_RESP
+						    && settledEv.finalizeResp.statusCode == static_cast<uint16_t>(realm::RealmStatus::OK)
+						    && settledEv.finalizeResp.waitingForPartner == 0) {
+							ApplyTradeFinalization(settledEv.finalizeResp);
+							settled = true;
+							break;
+						}
+					}
+					if (!settled && IsRealmTradeOpen) {
+						EventPlrMsg("Trade session ended.", UiFlags::ColorWhitegold);
+						CloseRealmTrade(false);
+					}
 				}
 			}
 		}
@@ -1118,6 +1153,12 @@ bool ToggleInventoryItemInRealmTrade(int invItemSlot)
 {
 	if (!IsRealmTradeOpen || MyPlayer == nullptr)
 		return false;
+
+	if (gTrade.selfConfirmed) {
+		gTrade.statusText = "Confirmed — Cancel trade to change your offer.";
+		gTrade.statusColor = UiFlags::ColorGold;
+		return true;
+	}
 
 	CommitGoldInputInternal(/*sendToServer=*/true);
 
@@ -1236,8 +1277,13 @@ bool CheckRealmTradeClick(Point mousePosition)
 		return false;
 	}
 
-	// Click inside manual Gold input box -> focus for typing
+	// Click inside manual Gold input box -> focus for typing (disabled once confirmed)
 	if (ToPanelRect(kGoldInputRectRel).contains(mousePosition)) {
+		if (gTrade.selfConfirmed) {
+			gTrade.statusText = "Confirmed — Cancel trade to change your offer.";
+			gTrade.statusColor = UiFlags::ColorGold;
+			return true;
+		}
 		if (!gTrade.goldInputFocused) {
 			gTrade.goldInputFocused = true;
 			gTrade.goldInputText = (gTrade.offeredGold == 0) ? "" : StrCat(gTrade.offeredGold);
@@ -1249,6 +1295,11 @@ bool CheckRealmTradeClick(Point mousePosition)
 
 	// Click "Set" button beside Gold input -> commit & sync
 	if (ToPanelRect(kGoldSetBtnRel).contains(mousePosition)) {
+		if (gTrade.selfConfirmed) {
+			gTrade.statusText = "Confirmed — Cancel trade to change your offer.";
+			gTrade.statusColor = UiFlags::ColorGold;
+			return true;
+		}
 		if (gTrade.goldInputFocused) {
 			CommitGoldInputInternal(/*sendToServer=*/true);
 		} else {
@@ -1274,10 +1325,15 @@ bool CheckRealmTradeClick(Point mousePosition)
 		return true;
 	}
 
-	// Clicking an occupied slot in Your Offer removes it
+	// Clicking an occupied slot in Your Offer removes it (disabled once confirmed)
 	PruneInvalidOfferedIndices();
 	for (size_t i = 0; i < gTrade.offeredInvIndices.size() && i < static_cast<size_t>(kTradeVisibleSlots); ++i) {
 		if (GetSelfSlotRect(static_cast<int>(i)).contains(mousePosition)) {
+			if (gTrade.selfConfirmed) {
+				gTrade.statusText = "Confirmed — Cancel trade to change your offer.";
+				gTrade.statusColor = UiFlags::ColorGold;
+				return true;
+			}
 			const int invIdx = gTrade.offeredInvIndices[i];
 			if (MyPlayer != nullptr && invIdx >= 0 && invIdx < MyPlayer->_pNumInv) {
 				PlaySFX(ItemInvSnds[ItemCAnimTbl[MyPlayer->InvList[invIdx]._iCurs]]);
