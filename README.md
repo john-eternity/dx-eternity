@@ -58,7 +58,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 - **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items.
 ---
 
-### The Vanguard Class
+### The Slayer Class
 The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
 - Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons.
@@ -75,7 +75,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 | **Rogue** | **Deadeye** *(Disarm)* | 10s / 22s | Piercing arrows, 35% crit (2× physical), +50 To-Hit, faster bow speed; traps disarm passively |
 | **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +3 All Spell Levels, -50% mana cost, faster cast, lowers monster immunities to 75% res |
 | **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Unarmed/staff dodge, faster attack & walk speed, life & mana leech |
-| **Vanguard** | **Adrenaline** *(Rage)* | 12s / 20s | `+1.5×Lvl` STR & VIT, `+1×Lvl` DEX, Faster Walk (+35%), hit-recovery immunity |
+| **Slayer** | **Adrenaline** *(Rage)* | 12s / 20s | `+1.5×Lvl` STR & VIT, `+1×Lvl` DEX, Faster Walk (+35%), hit-recovery immunity |
 
 ---
 
