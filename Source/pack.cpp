@@ -498,6 +498,9 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 	player.wReflections = SDL_SwapLE16(packed.wReflections);
 	player.pDiabloKillLevel = SDL_SwapLE32(packed.pDiabloKillLevel);
 	if (gbIsClosedRealm) {
+		if (&player == MyPlayer) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 		RealmTraceLog("[5g] UnPackPlayer done: hp=%d/%d str=%d dex=%d mag=%d vit=%d",
 		    player._pHitPoints >> 6, player._pMaxHP >> 6,
 		    player._pStrength, player._pDexterity, player._pMagic, player._pVitality);
@@ -650,6 +653,9 @@ bool UnPackNetPlayer(const PlayerNetPack &packed, Player &player)
 
 	CalcPlrInv(player, false);
 	player._pGold = CalculateGold(player);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 
 	ValidateFields(player._pStrength, SDL_SwapLE32(packed.pStrength), player._pStrength == SDL_SwapLE32(packed.pStrength));
 	ValidateFields(player._pMagic, SDL_SwapLE32(packed.pMagic), player._pMagic == SDL_SwapLE32(packed.pMagic));

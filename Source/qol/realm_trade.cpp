@@ -453,6 +453,9 @@ void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 
 	// 5. Recompute authoritative inventory gold & stats.
 	player._pGold = CalculateGold(player);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 	CalcPlrInv(player, false);
 	PlaySFX(IS_GOLD);
 

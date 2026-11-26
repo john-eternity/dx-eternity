@@ -213,10 +213,16 @@ else()
     utils/soundsample.cpp)
 endif()
 
+option(DX_USE_GUARD_STUB "Compile open-source fail-closed dx-eternity-guard stub instead of linking official libdx_eternity_guard-win64.a" OFF)
+
 if(NOT NONET)
   list(APPEND libdevilutionx_SRCS
     dvlnet/realm_relay.cpp
     net/realm_client.cpp)
+  if(DX_USE_GUARD_STUB)
+    list(APPEND libdevilutionx_SRCS
+      realm/dx_eternity_guard_stub.cpp)
+  endif()
   if(NOT DISABLE_TCP)
     list(APPEND libdevilutionx_SRCS
       dvlnet/tcp_client.cpp
@@ -260,7 +266,7 @@ endif()
 file(GENERATE OUTPUT ${CONFIG_PATH} CONTENT
 "#pragma once
 #define PROJECT_NAME \"DevilutionX: Eternity\"
-#define PROJECT_VERSION \"Beta v0.8y\"
+#define PROJECT_VERSION \"Beta v0.8z\"
 #define PROJECT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}
 #define PROJECT_VERSION_MINOR ${PROJECT_VERSION_MINOR}
 #define PROJECT_VERSION_PATCH ${PROJECT_VERSION_PATCH}
@@ -295,6 +301,24 @@ if(NOT NONET)
   if(NOT DISABLE_TCP)
     target_link_libraries(libdevilutionx PUBLIC asio)
   endif()
+  if(NOT DX_USE_GUARD_STUB)
+    set(DX_GUARD_ARCHIVE "" CACHE FILEPATH "Path to official private libdx_eternity_guard-win64.a static archive")
+    if(NOT DX_GUARD_ARCHIVE)
+      if(EXISTS "${PROJECT_SOURCE_DIR}/../../work_cache/guard_private/libdx_eternity_guard-win64.a")
+        set(DX_GUARD_ARCHIVE "${PROJECT_SOURCE_DIR}/../../work_cache/guard_private/libdx_eternity_guard-win64.a")
+      elseif(EXISTS "${PROJECT_SOURCE_DIR}/work_cache/guard_private/libdx_eternity_guard-win64.a")
+        set(DX_GUARD_ARCHIVE "${PROJECT_SOURCE_DIR}/work_cache/guard_private/libdx_eternity_guard-win64.a")
+      endif()
+    endif()
+    if(NOT EXISTS "${DX_GUARD_ARCHIVE}")
+      message(FATAL_ERROR "Official DX:Eternity build requires private Guard archive (libdx_eternity_guard-win64.a) at '${DX_GUARD_ARCHIVE}'. Build it into work_cache/guard_private/ or pass -DDX_USE_GUARD_STUB=ON for open-source non-Closed-Realm builds.")
+    endif()
+    message(STATUS "dx-eternity-guard: linking official static archive ${DX_GUARD_ARCHIVE}")
+    # Link guard archive BEFORE sodium & Win32 libs so GNU ld resolves static symbols in one pass
+    target_link_libraries(libdevilutionx PUBLIC "${DX_GUARD_ARCHIVE}")
+  else()
+    message(STATUS "dx-eternity-guard: DX_USE_GUARD_STUB=ON (fail-closed open-source stub)")
+  endif()
   if(PACKET_ENCRYPTION)
     target_link_libraries(libdevilutionx PUBLIC sodium)
   endif()
@@ -306,7 +330,7 @@ if(NOT NOSOUND)
 endif()
 
 if(MINGW)
-  target_link_libraries(libdevilutionx PUBLIC -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic ws2_32)
+  target_link_libraries(libdevilutionx PUBLIC -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic ws2_32 kernel32 advapi32 bcrypt)
 endif()
 
 if(NOT NONET AND NOT DISABLE_ZERO_TIER)

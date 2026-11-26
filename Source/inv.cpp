@@ -674,6 +674,9 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 			player.HoldItem = heroBefore.holdItem;
 			player._pNumInv = heroBefore.numInv;
 			player._pGold = heroBefore.gold;
+			if (gbIsClosedRealm && &player == MyPlayer) {
+				GetRealmClient().SealLocalPlayerGuardStats();
+			}
 			CalcPlrInv(player, true);
 			RedrawComponent(PanelDrawComponent::Belt);
 
@@ -684,6 +687,9 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 		}
 
 		SetHoldItemFromStash(false);
+	}
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
 	}
 	if (&player == MyPlayer) {
 		NewCursor(player.HoldItem);
@@ -931,6 +937,9 @@ void CheckInvCut(Player &player, Point cursorPosition, bool automaticMove, bool 
 	if (!holdItem.isEmpty()) {
 		if (holdItem._itype == ItemType::Gold) {
 			player._pGold = CalculateGold(player);
+			if (gbIsClosedRealm && &player == MyPlayer) {
+				GetRealmClient().SealLocalPlayerGuardStats();
+			}
 		}
 
 		CalcPlrInv(player, true);
@@ -1560,6 +1569,9 @@ bool GoldAutoPlace(Player &player, Item &goldStack)
 	SetPlrHandGoldCurs(goldStack);
 
 	player._pGold = CalculateGold(player);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 
 	return goldStack._ivalue == 0;
 }
@@ -1673,6 +1685,9 @@ void TransferItemToStash(Player &player, int location)
 			std::copy_n(invGridBefore.begin(), InventoryGridCells, player.InvGrid);
 			player._pNumInv = numInvBefore;
 			player._pGold = goldBefore;
+			if (gbIsClosedRealm && &player == MyPlayer) {
+				GetRealmClient().SealLocalPlayerGuardStats();
+			}
 			CalcPlrInv(player, true);
 			if (&player == MyPlayer)
 				RedrawComponent(PanelDrawComponent::Belt);
@@ -1690,6 +1705,9 @@ void TransferItemToStash(Player &player, int location)
 			player.RemoveSpdBarItem(location - INVITEM_BELT_FIRST);
 		}
 		player._pGold = CalculateGold(player);
+		if (gbIsClosedRealm && &player == MyPlayer) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 
 		// Step 1: Commit OP_HERO_SAVE_REQ FIRST (item/gold absent from Hero).
 		if (!pfile_write_hero_sync(false)) {
@@ -2389,6 +2407,9 @@ void CloseStash()
 				myPlayer.HoldItem = holdBefore;
 				myPlayer._pNumInv = numInvBefore;
 				myPlayer._pGold = goldBefore;
+				if (gbIsClosedRealm) {
+					GetRealmClient().SealLocalPlayerGuardStats();
+				}
 				CalcPlrInv(myPlayer, true);
 				NewCursor(myPlayer.HoldItem);
 				RedrawComponent(PanelDrawComponent::Belt);

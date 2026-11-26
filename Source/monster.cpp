@@ -871,6 +871,9 @@ void DiabloDeath(Monster &diablo, bool sendmsg)
 	diablo.position.temp.y = (int)((diablo.var3 - (diablo.position.tile.x << 16)) / (double)dist);
 	Player &myPlayer = *MyPlayer;
 	myPlayer.pDiabloKillLevel = std::max(myPlayer.pDiabloKillLevel, static_cast<uint8_t>(sgGameInitInfo.nDifficulty + 1));
+	if (gbIsClosedRealm) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 }
 
 void SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
@@ -3890,6 +3893,9 @@ void PrepDoEnding()
 	Player &myPlayer = *MyPlayer;
 
 	myPlayer.pDiabloKillLevel = std::max(myPlayer.pDiabloKillLevel, static_cast<uint8_t>(sgGameInitInfo.nDifficulty + 1));
+	if (gbIsClosedRealm) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 
 	for (Player &player : Players) {
 		player._pmode = PM_QUIT;

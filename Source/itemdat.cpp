@@ -219,8 +219,10 @@ const ItemData AllItemsList[] = {
 /*IDI_SORCERER   */ { IDROP_NEVER,   ICLASS_WEAPON, ILOC_TWOHAND,     ICURS_SHORT_STAFF,                 ItemType::Staff,       UITYPE_NONE,        N_("Short Staff of Charged Bolt"), nullptr,              1,           25,        2,        4,       0,       0,        0,       20,        0, ItemSpecialEffect::None,            IMISC_STAFF,     SpellID::ChargedBolt,    false,        520 },
 /*IDI_ARENAPOT   */ { IDROP_NEVER,   ICLASS_MISC,   ILOC_UNEQUIPABLE, ICURS_ARENA_POTION,                ItemType::Misc,        UITYPE_NONE,        N_("Arena Potion"),                nullptr,              7,            0,        0,        0,       0,       0,        0,        0,        0, ItemSpecialEffect::None,            IMISC_ARENAPOT,  SpellID::Null,           true,           0 },
 /*               */ { IDROP_NEVER,   ICLASS_NONE,   ILOC_INVALID,     ICURS_POTION_OF_FULL_MANA,         ItemType::Misc,        UITYPE_NONE,        nullptr,                           nullptr,              0,            0,        0,        0,       0,       0,        0,        0,        0, ItemSpecialEffect::None,            IMISC_NONE,      SpellID::Null,           false,          0 },
+/* GUARD_PAD_169 */ { IDROP_NEVER,   ICLASS_NONE,   ILOC_NONE,        ICURS_POTION_OF_FULL_MANA,         ItemType::Misc,        UITYPE_NONE,        nullptr,                           nullptr,              0,            0,        0,        0,       0,       0,        0,        0,        0, ItemSpecialEffect::None,            IMISC_NONE,      SpellID::Null,           false,          0 },
 	// clang-format on
 };
+static_assert(sizeof(AllItemsList) / sizeof(AllItemsList[0]) == 170U, "AllItemsList must have 170 entries for dx-eternity-guard parity");
 
 /** Contains the data related to each item prefix. */
 const PLStruct ItemPrefixes[] = {
@@ -549,5 +551,6 @@ const UniqueItem UniqueItems[] = {
 { "",                            UITYPE_INVALID,             0,        0,        0, { {                                   }, {                                   }, {                                   }, {                                   }, {                                   }, {                                   } }  },
 	// clang-format on
 };
+static_assert(sizeof(UniqueItems) / sizeof(UniqueItems[0]) == 115U, "UniqueItems must have 114 active entries (0..113 incl. Worldbreaker) plus 1 sentinel");
 
 } // namespace devilution

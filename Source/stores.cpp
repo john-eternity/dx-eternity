@@ -1867,6 +1867,9 @@ bool StoreSellItem()
 	AddGoldToInventory(myPlayer, cost);
 
 	myPlayer._pGold = CalculateGold(myPlayer);
+	if (gbIsClosedRealm) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 	return true;
 }
 

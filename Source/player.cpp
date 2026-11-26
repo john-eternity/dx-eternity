@@ -438,6 +438,9 @@ void DropHalfPlayersGold(Player &player)
 	}
 
 	player._pGold /= 2;
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 }
 
 void InitLevelChange(Player &player)
@@ -2541,6 +2544,10 @@ void NextPlrLevel(Player &player)
 
 	CalcPlrInv(player, true);
 
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
+
 	if (gbIsClosedRealm && &player == MyPlayer && gbRunGame) {
 		RealmTraceLog("[LEVEL_UP] Autosaving hero lvl=%d xp=%u currlevel=%d",
 		    static_cast<int>(player._pLevel),
@@ -2557,6 +2564,9 @@ void AddPlrExperience(Player &player, int lvl, int exp)
 
 	if (player._pLevel >= MaxCharacterLevel) {
 		player._pLevel = MaxCharacterLevel;
+		if (gbIsClosedRealm) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 		return;
 	}
 
@@ -2590,6 +2600,10 @@ void AddPlrExperience(Player &player, int lvl, int exp)
 		for (int i = newLvl - player._pLevel; i > 0; i--) {
 			NextPlrLevel(player);
 		}
+	}
+
+	if (gbIsClosedRealm) {
+		GetRealmClient().SealLocalPlayerGuardStats();
 	}
 
 	NetSendCmdParam1(false, CMD_PLRLEVEL, player._pLevel);
@@ -2959,6 +2973,9 @@ void StripTopGold(Player &player)
 		}
 	}
 	player._pGold = CalculateGold(player);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 }
 
 void ApplyPlrDamage(DamageType damageType, Player &player, int dam, int minHP /*= 0*/, int frac /*= 0*/, DeathReason deathReason /*= DeathReason::MonsterOrTrap*/)
@@ -3508,6 +3525,9 @@ void CheckStats(Player &player)
 			break;
 		}
 	}
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 }
 
 void ModifyPlrStr(Player &player, int l)
@@ -3520,6 +3540,9 @@ void ModifyPlrStr(Player &player, int l)
 	CalcPlrInv(player, true);
 
 	if (&player == MyPlayer) {
+		if (gbIsClosedRealm) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 		NetSendCmdParam1(false, CMD_SETSTR, player._pBaseStr);
 	}
 }
@@ -3544,6 +3567,9 @@ void ModifyPlrMag(Player &player, int l)
 	CalcPlrInv(player, true);
 
 	if (&player == MyPlayer) {
+		if (gbIsClosedRealm) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 		NetSendCmdParam1(false, CMD_SETMAG, player._pBaseMag);
 	}
 }
@@ -3557,6 +3583,9 @@ void ModifyPlrDex(Player &player, int l)
 	CalcPlrInv(player, true);
 
 	if (&player == MyPlayer) {
+		if (gbIsClosedRealm) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 		NetSendCmdParam1(false, CMD_SETDEX, player._pBaseDex);
 	}
 }
@@ -3579,6 +3608,9 @@ void ModifyPlrVit(Player &player, int l)
 	CalcPlrInv(player, true);
 
 	if (&player == MyPlayer) {
+		if (gbIsClosedRealm) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 		NetSendCmdParam1(false, CMD_SETVIT, player._pBaseVit);
 	}
 }
@@ -3597,6 +3629,9 @@ void SetPlrStr(Player &player, int v)
 {
 	player._pBaseStr = v;
 	CalcPlrInv(player, true);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 }
 
 void SetPlrMag(Player &player, int v)
@@ -3609,12 +3644,18 @@ void SetPlrMag(Player &player, int v)
 	player._pMaxManaBase = m;
 	player._pMaxMana = m;
 	CalcPlrInv(player, true);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 }
 
 void SetPlrDex(Player &player, int v)
 {
 	player._pBaseDex = v;
 	CalcPlrInv(player, true);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 }
 
 void SetPlrVit(Player &player, int v)
@@ -3627,6 +3668,9 @@ void SetPlrVit(Player &player, int v)
 	player._pHPBase = hp;
 	player._pMaxHPBase = hp;
 	CalcPlrInv(player, true);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 }
 
 void InitDungMsgs(Player &player)

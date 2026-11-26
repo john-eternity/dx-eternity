@@ -23,7 +23,7 @@ constexpr size_t PacketKxSecretKeySize = 32U;   // X25519 ephemeral secret key
 constexpr uint32_t MaxPayloadSize = 65536U;     // 64 KB max plaintext payload
 constexpr uint32_t MaxWirePayloadSize = MaxPayloadSize + static_cast<uint32_t>(PacketAeadTagSize); // 65552 B max AEAD ciphertext
 constexpr uint16_t DefaultRealmPort = 6112U;
-constexpr uint32_t kClientBuildVersion = 0x00000819U; // Beta v0.8y: (0 << 16) | (8 << 8) | 25
+constexpr uint32_t kClientBuildVersion = 0x0000081AU; // Beta v0.8z: (0 << 16) | (8 << 8) | 26
 constexpr uint32_t ClientBuildVersion = kClientBuildVersion;
 
 enum RealmPacketFlags : uint16_t {
@@ -231,6 +231,9 @@ enum WardenClientAnomalyFlags : uint32_t {
 	WARDEN_FLAG_SUSPICIOUS_DLL = 1U << 2,
 	WARDEN_FLAG_XOR_CANARY_MISMATCH = 1U << 3,
 	WARDEN_FLAG_TEXT_SECTION_MODIFIED = 1U << 4,
+	// High-16-bit non-kick telemetry flags (Server 0.8f parity; never OR into low 16 bits)
+	WARDEN_TELEMETRY_NTDLL_HOOK = 1U << 16,
+	WARDEN_TELEMETRY_CLOCK_JITTER = 1U << 19,
 };
 
 enum class RealmChatChannel : uint8_t {
@@ -760,6 +763,11 @@ struct WardenChallengePayload {
 	uint16_t sliceIndex;
 };
 static_assert(sizeof(WardenChallengePayload) == 28, "WardenChallengePayload must be 28 bytes");
+static_assert(offsetof(WardenChallengePayload, challengeId) == 0, "WardenChallengePayload.challengeId offset must be 0");
+static_assert(offsetof(WardenChallengePayload, wardenNonce) == 8, "WardenChallengePayload.wardenNonce offset must be 8");
+static_assert(offsetof(WardenChallengePayload, tableId) == 24, "WardenChallengePayload.tableId offset must be 24");
+static_assert(offsetof(WardenChallengePayload, reserved) == 25, "WardenChallengePayload.reserved offset must be 25");
+static_assert(offsetof(WardenChallengePayload, sliceIndex) == 26, "WardenChallengePayload.sliceIndex offset must be 26");
 
 struct WardenResponsePayload {
 	uint64_t challengeId;
@@ -768,6 +776,10 @@ struct WardenResponsePayload {
 	uint8_t sliceBlake2b[32];
 };
 static_assert(sizeof(WardenResponsePayload) == 52, "WardenResponsePayload must be 52 bytes");
+static_assert(offsetof(WardenResponsePayload, challengeId) == 0, "WardenResponsePayload.challengeId offset must be 0");
+static_assert(offsetof(WardenResponsePayload, clientMonotonicMs) == 8, "WardenResponsePayload.clientMonotonicMs offset must be 8");
+static_assert(offsetof(WardenResponsePayload, anomalyFlags) == 16, "WardenResponsePayload.anomalyFlags offset must be 16");
+static_assert(offsetof(WardenResponsePayload, sliceBlake2b) == 20, "WardenResponsePayload.sliceBlake2b offset must be 20");
 
 struct WardenVerdictPayload {
 	uint16_t statusCode;
@@ -776,6 +788,10 @@ struct WardenVerdictPayload {
 	uint64_t challengeId;
 };
 static_assert(sizeof(WardenVerdictPayload) == 16, "WardenVerdictPayload must be 16 bytes");
+static_assert(offsetof(WardenVerdictPayload, statusCode) == 0, "WardenVerdictPayload.statusCode offset must be 0");
+static_assert(offsetof(WardenVerdictPayload, reserved) == 2, "WardenVerdictPayload.reserved offset must be 2");
+static_assert(offsetof(WardenVerdictPayload, driftPermille) == 4, "WardenVerdictPayload.driftPermille offset must be 4");
+static_assert(offsetof(WardenVerdictPayload, challengeId) == 8, "WardenVerdictPayload.challengeId offset must be 8");
 
 struct ShopBuyRequestPayload {
 	uint64_t gameId;

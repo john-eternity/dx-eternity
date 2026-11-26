@@ -709,6 +709,9 @@ void RemoveGold(Player &player, int goldIndex)
 	NewCursor(player.HoldItem);
 
 	player._pGold = CalculateGold(player);
+	if (gbIsClosedRealm && &player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 	dropGoldValue = 0;
 }
 
@@ -1382,6 +1385,9 @@ void ReleaseChrBtns(bool addAllStatPoints)
 				NetSendCmdParam1(true, CMD_ADDVIT, statPointsToAdd);
 				myPlayer._pStatPts -= statPointsToAdd;
 				break;
+			}
+			if (gbIsClosedRealm) {
+				GetRealmClient().SealLocalPlayerGuardStats();
 			}
 		}
 	}

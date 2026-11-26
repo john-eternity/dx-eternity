@@ -51,6 +51,12 @@ public:
 	uint64_t GetAccountId() const { return accountId_; }
 	const std::string &GetUsername() const { return username_; }
 
+	bool InitializeGuard();
+	bool IsGuardInitialized() const { return guardInitialized_.load(std::memory_order_acquire); }
+	void SetInGameGuardVerificationArmed(bool armed);
+	void SealLocalPlayerGuardStats();
+	void VerifyLocalPlayerGuardCanaries();
+
 	void Disconnect();
 
 	bool RegisterAccount(const std::string &username, const std::string &password, std::string &outError);
@@ -365,9 +371,11 @@ private:
 	    const std::vector<uint8_t> &payload,
 	    std::string &outError,
 	    bool &outWipeResume);
-	void WorkerHandleAsyncNotification(
+	bool WorkerHandleAsyncNotification(
 	    realm::RealmOpcode rxOpcode,
-	    const std::vector<uint8_t> &payload);
+	    const std::vector<uint8_t> &payload,
+	    std::string &outError,
+	    bool &outWipeResume);
 	void WorkerResolveRpcFailure(
 	    WorkerPendingRpc &rpc,
 	    const realm::RealmPacketHeader &hdr,
@@ -440,6 +448,10 @@ private:
 	std::atomic<bool> pingInFlight_ { false };
 	std::atomic<bool> inboxPollInFlight_ { false };
 	std::atomic<uint32_t> lastPacketSentTick_ { 0 };
+	std::atomic<bool> guardInitialized_ { false };
+	std::atomic<bool> inGameGuardArmed_ { false };
+	uint64_t lastGuardVerifyTickMs_ = 0;
+	bool guardCanaryViolationLogged_ = false;
 
 	// Worker -> main disconnect handoff (protected by netMutex_)
 	bool workerDisconnectSignaled_ = false;

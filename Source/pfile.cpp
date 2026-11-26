@@ -626,6 +626,7 @@ bool pfile_write_hero_sync(bool writeGameData, std::string *outError)
 		PlayerPack pkplr {};
 		Player &myPlayer = *MyPlayer;
 		myPlayer._pGold = CalculateGold(myPlayer);
+		GetRealmClient().SealLocalPlayerGuardStats();
 		PackPlayer(pkplr, myPlayer);
 		pkplr.pDifficulty = sgGameInitInfo.nDifficulty;
 		std::string errMsg;
@@ -1023,6 +1024,7 @@ void pfile_update(bool forceSave)
 			PlayerPack pkplr {};
 			Player &myPlayer = *MyPlayer;
 			myPlayer._pGold = CalculateGold(myPlayer);
+			GetRealmClient().SealLocalPlayerGuardStats();
 			PackPlayer(pkplr, myPlayer);
 			pkplr.pDifficulty = sgGameInitInfo.nDifficulty;
 			GetRealmClient().SaveHeroAsync(GetRealmClient().GetActiveCharId(), pkplr);

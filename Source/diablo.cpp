@@ -120,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.8y";
+char gszProductName[64] = "DX-Eternity Beta v0.8z";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.8y";
+char gszVersionNumber[64] = "Beta v0.8z";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -210,6 +210,7 @@ void FreeGame()
 
 void UnwindClosedRealmUiOnDisconnect()
 {
+	GetRealmClient().SetInGameGuardVerificationArmed(false);
 	// Tear down all active modal overlays/menus cleanly without issuing dead-socket RPCs.
 	CloseRealmTrade(/*sendCancelRpc=*/false);
 	stextflag = TalkID::None;
@@ -936,6 +937,9 @@ void RunGameLoop(interface_mode uMsg)
 	run_delta_info();
 	gbRunGame = true;
 	ResetClosedRealmExitSaveFlag();
+	if (gbIsClosedRealm) {
+		GetRealmClient().SetInGameGuardVerificationArmed(true);
+	}
 	gbProcessPlayers = IsDiabloAlive(true);
 	gbRunGameResult = true;
 
@@ -986,6 +990,7 @@ void RunGameLoop(interface_mode uMsg)
 			break;
 
 		if (gbIsClosedRealm) {
+			GetRealmClient().VerifyLocalPlayerGuardCanaries();
 			GetRealmClient().PumpAsyncRealmReplies();
 			GetRealmClient().TickKeepalive();
 			if (GetRealmClient().HasInGameDisconnectPending()) {
@@ -1044,6 +1049,7 @@ void RunGameLoop(interface_mode uMsg)
 	demo::NotifyGameLoopEnd();
 
 	if (gbIsClosedRealm) {
+		GetRealmClient().SetInGameGuardVerificationArmed(false);
 		FlushClosedRealmExitSave("run_game_loop_exit");
 	} else if (gbIsMultiplayer) {
 		pfile_write_hero(/*writeGameData=*/false);
@@ -1258,8 +1264,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.8y") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.8y") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.8z") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.8z") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -2604,6 +2610,7 @@ int DiabloMain(int argc, char **argv)
 	LoadLanguageArchive();
 
 	ApplicationInit();
+	GetRealmClient().InitializeGuard();
 	SaveOptions();
 
 	// Finally load game data

@@ -36,9 +36,11 @@
 #include "effects.h"
 #include "engine/random.hpp"
 #include "inv.h"
+#include "itemdat.h"
 #include "items.h"
 #include "loadsave.h"
 #include "menu.h"
+#include "monstdat.h"
 #include "msg.h"
 #include "multi.h"
 #include "options.h"
@@ -47,6 +49,8 @@
 #include "player.h"
 #include "plrmsg.h"
 #include "qol/stash.h"
+#include "realm/dx_eternity_guard.h"
+#include "spelldat.h"
 #include "utils/log.hpp"
 #include "utils/paths.h"
 #include "utils/str_cat.hpp"
@@ -59,7 +63,7 @@ namespace {
 
 char gLastRealmTraceStep[512] = "Startup";
 
-// Matches Server/net/packet_codec.cpp GetDefaultHandshakeKey()
+// Matches Server/net/packet_codec.cpp GetDefaultHandshakeKey() (pre-AEAD framing bootstrap key only)
 constexpr std::array<uint8_t, 32> DefaultHandshakeKey = {
 	0x44, 0x58, 0x2D, 0x45, 0x54, 0x45, 0x52, 0x4E,
 	0x49, 0x54, 0x59, 0x2D, 0x52, 0x45, 0x41, 0x4C,
@@ -67,13 +71,20 @@ constexpr std::array<uint8_t, 32> DefaultHandshakeKey = {
 	0x44, 0x53, 0x48, 0x41, 0x4B, 0x45, 0x2D, 0x4B
 };
 
-// Matches Server/auth/realm_auth.cpp GetDefaultAttestationKey()
-constexpr std::array<uint8_t, 32> DefaultAttestationKey = {
-	0x8F, 0x3A, 0xC1, 0x94, 0x2B, 0x7E, 0x5D, 0x10,
-	0xE6, 0x42, 0x9B, 0x08, 0x77, 0xD3, 0x19, 0xA5,
-	0x61, 0xF0, 0x3C, 0x88, 0x54, 0x2E, 0xB9, 0x72,
-	0x0D, 0xC6, 0x4F, 0x91, 0xA8, 0x33, 0xE2, 0x5B
-};
+DxGuardPlayerStatSnapshot BuildGuardStatSnapshot(const Player &player) noexcept
+{
+	DxGuardPlayerStatSnapshot snap {};
+	snap.pGold = static_cast<int32_t>(player._pGold);
+	snap.pExperience = static_cast<int32_t>(player._pExperience);
+	snap.pBaseStr = static_cast<int32_t>(player._pBaseStr);
+	snap.pBaseMag = static_cast<int32_t>(player._pBaseMag);
+	snap.pBaseDex = static_cast<int32_t>(player._pBaseDex);
+	snap.pBaseVit = static_cast<int32_t>(player._pBaseVit);
+	snap.pLevel = static_cast<int32_t>(player._pLevel);
+	snap.pStatPts = static_cast<int32_t>(player._pStatPts);
+	snap.pDiabloKillLevel = static_cast<uint32_t>(player.pDiabloKillLevel);
+	return snap;
+}
 
 bool EnsureWinsockInitialized() noexcept
 {
@@ -153,177 +164,9 @@ std::string FormatHexBytes32(const uint8_t bytes[32])
 	return out;
 }
 
-#ifdef _WIN32
-bool SeekFileAbsWin32(HANDLE hFile, uint64_t offset) noexcept
-{
-	LARGE_INTEGER li {};
-	li.QuadPart = static_cast<LONGLONG>(offset);
-	return SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN) != FALSE;
-}
-
-bool ReadExactFileWin32(HANDLE hFile, void *dst, DWORD len) noexcept
-{
-	auto *out = static_cast<uint8_t *>(dst);
-	DWORD totalRead = 0;
-	while (totalRead < len) {
-		DWORD chunkRead = 0;
-		if (!ReadFile(hFile, out + totalRead, len - totalRead, &chunkRead, nullptr) || chunkRead == 0)
-			return false;
-		totalRead += chunkRead;
-	}
-	return true;
-}
-#endif
-
-// ASLR-invariant BLAKE2b-256 digest of the on-disk PE .text section.
-// Hashing the clean on-disk .text image avoids Windows DYNAMIC_BASE / HIGH_ENTROPY_VA
-// base-relocation drift while staying bit-for-bit identical across launches and matching
-// Server 0.8c's --text-hash-allowlist. Never falls back to a synthetic placeholder hash.
-bool ComputeRunningExecutableTextSectionHash(uint8_t outHash[32])
-{
-	std::memset(outHash, 0, 32);
-#ifdef _WIN32
-	std::vector<wchar_t> exePath(MAX_PATH, L'\0');
-	for (;;) {
-		const DWORD copied = GetModuleFileNameW(nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));
-		if (copied == 0)
-			return false;
-		if (copied < exePath.size() - 1)
-			break;
-		if (exePath.size() >= 32768U)
-			return false;
-		exePath.resize(exePath.size() * 2U, L'\0');
-	}
-
-	HANDLE hFile = CreateFileW(
-	    exePath.data(),
-	    GENERIC_READ,
-	    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-	    nullptr,
-	    OPEN_EXISTING,
-	    FILE_ATTRIBUTE_NORMAL,
-	    nullptr);
-	if (hFile == INVALID_HANDLE_VALUE)
-		return false;
-
-	struct HandleCloser {
-		HANDLE h;
-		~HandleCloser()
-		{
-			if (h != INVALID_HANDLE_VALUE)
-				CloseHandle(h);
-		}
-	} fileGuard { hFile };
-
-	IMAGE_DOS_HEADER dos {};
-	if (!ReadExactFileWin32(hFile, &dos, sizeof(dos))
-	    || dos.e_magic != IMAGE_DOS_SIGNATURE
-	    || dos.e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))) {
-		return false;
-	}
-
-	const uint64_t peOffset = static_cast<uint64_t>(dos.e_lfanew);
-	if (!SeekFileAbsWin32(hFile, peOffset))
-		return false;
-
-	DWORD peSignature = 0;
-	IMAGE_FILE_HEADER fileHdr {};
-	if (!ReadExactFileWin32(hFile, &peSignature, sizeof(peSignature))
-	    || peSignature != IMAGE_NT_SIGNATURE
-	    || !ReadExactFileWin32(hFile, &fileHdr, sizeof(fileHdr))) {
-		return false;
-	}
-	if (fileHdr.NumberOfSections == 0 || fileHdr.NumberOfSections > 96)
-		return false;
-
-	const uint64_t sectionTableOffset = peOffset + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) + fileHdr.SizeOfOptionalHeader;
-	if (!SeekFileAbsWin32(hFile, sectionTableOffset))
-		return false;
-
-	IMAGE_SECTION_HEADER textSec {};
-	bool foundText = false;
-	for (WORD i = 0; i < fileHdr.NumberOfSections; ++i) {
-		IMAGE_SECTION_HEADER sec {};
-		if (!ReadExactFileWin32(hFile, &sec, sizeof(sec)))
-			return false;
-		if (std::memcmp(sec.Name, ".text\0\0\0", 8) == 0) {
-			textSec = sec;
-			foundText = true;
-			break;
-		}
-	}
-	if (!foundText)
-		return false;
-
-	const uint32_t textLen = (textSec.Misc.VirtualSize > 0 && textSec.Misc.VirtualSize <= textSec.SizeOfRawData)
-	    ? textSec.Misc.VirtualSize
-	    : textSec.SizeOfRawData;
-	if (textLen == 0 || textSec.PointerToRawData == 0)
-		return false;
-
-	if (!SeekFileAbsWin32(hFile, static_cast<uint64_t>(textSec.PointerToRawData)))
-		return false;
-
-	crypto_generichash_blake2b_state st {};
-	if (crypto_generichash_blake2b_init(&st, nullptr, 0, 32) != 0)
-		return false;
-
-	std::array<uint8_t, 65536> buf {};
-	uint32_t remaining = textLen;
-	while (remaining > 0) {
-		const DWORD toRead = static_cast<DWORD>(std::min<uint32_t>(remaining, static_cast<uint32_t>(buf.size())));
-		if (!ReadExactFileWin32(hFile, buf.data(), toRead))
-			return false;
-		crypto_generichash_blake2b_update(&st, buf.data(), toRead);
-		remaining -= toRead;
-	}
-	crypto_generichash_blake2b_final(&st, outHash, 32);
-
-	if (IsAllZeroBytes(outHash, 32)) {
-		std::memset(outHash, 0, 32);
-		return false;
-	}
-
-	static bool loggedTextHash = false;
-	if (!loggedTextHash) {
-		loggedTextHash = true;
-		RealmTraceLog("[ATTEST] Computed ASLR-invariant PE .text BLAKE2b-256 (%u bytes): %s",
-		    static_cast<unsigned>(textLen), FormatHexBytes32(outHash).c_str());
-	}
-	return true;
-#else
-	return false;
-#endif
-}
-
-// Protocol v2 attestation transcript (164 bytes exact):
-// serverNonce[32] || clientNonce[32] || clientTextSectionHash[32] ||
-// clientBuildVersionLE[4] || serverEphemeralPk[32] || clientEphemeralPk[32]
-void ComputeClientAttestationProof(
-    const uint8_t serverNonce[32],
-    const uint8_t clientNonce[32],
-    const uint8_t textSectionHash[32],
-    uint32_t buildVersion,
-    const uint8_t serverEphemeralPk[realm::PacketKxPublicKeySize],
-    const uint8_t clientEphemeralPk[realm::PacketKxPublicKeySize],
-    uint8_t outProof[32])
-{
-	crypto_generichash_state st {};
-	crypto_generichash_init(&st, DefaultAttestationKey.data(), DefaultAttestationKey.size(), 32);
-	crypto_generichash_update(&st, serverNonce, 32);
-	crypto_generichash_update(&st, clientNonce, 32);
-	crypto_generichash_update(&st, textSectionHash, 32);
-	const uint8_t verLe[4] = {
-		static_cast<uint8_t>(buildVersion & 0xFFU),
-		static_cast<uint8_t>((buildVersion >> 8U) & 0xFFU),
-		static_cast<uint8_t>((buildVersion >> 16U) & 0xFFU),
-		static_cast<uint8_t>((buildVersion >> 24U) & 0xFFU)
-	};
-	crypto_generichash_update(&st, verLe, sizeof(verLe));
-	crypto_generichash_update(&st, serverEphemeralPk, realm::PacketKxPublicKeySize);
-	crypto_generichash_update(&st, clientEphemeralPk, realm::PacketKxPublicKeySize);
-	crypto_generichash_final(&st, outProof, 32);
-}
+// Manual PE .text hashing and plaintext attestation HMAC removed (GUARD-INT-C):
+// All attestation proofs and on-disk PE .text BLAKE2b-256 hashes are delegated strictly
+// to private dx-eternity-guard (`DxGuard_BuildAttestationHandshakeV2` / `DxGuard_ComputeOnDiskTextHash`).
 
 // Deterministic 24-byte XChaCha20-Poly1305 IETF nonce matching Server 0.8c bit-for-bit:
 // [0..7]   "DXER2C2S" (client->server) or "DXER2S2C" (server->client)
@@ -1460,6 +1303,12 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	outWipeResume = false;
 	WorkerCloseAndResetSocket("Reconnecting to Realm server.", /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
 
+	if (!IsGuardInitialized()) {
+		outError = "Official signed DX:Eternity release binary is required for Closed Realm.";
+		outWipeResume = true;
+		return false;
+	}
+
 	if (sodium_init() < 0) {
 		outError = "Failed to initialize libsodium.";
 		return false;
@@ -1696,17 +1545,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	}
 	std::memcpy(serverNonce_, chResp.serverNonce, sizeof(serverNonce_));
 
-	// Step 2 (seq = 2): Official Binary Attestation + Ephemeral X25519 Key Exchange
-	randombytes_buf(clientNonce_, sizeof(clientNonce_));
-	if (IsAllZeroBytes(clientNonce_, sizeof(clientNonce_))) {
-		randombytes_buf(clientNonce_, sizeof(clientNonce_));
-		if (IsAllZeroBytes(clientNonce_, sizeof(clientNonce_))) {
-			outError = "Client CSPRNG failed to generate nonce.";
-			WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
-			return false;
-		}
-	}
-
+	// Step 2 (seq = 2): Official Guard Binary Attestation + Ephemeral X25519 Key Exchange
 	uint8_t clientPk[realm::PacketKxPublicKeySize] {};
 	uint8_t clientSk[realm::PacketKxSecretKeySize] {};
 	ScopedSodiumZero clientSkGuard(clientSk, sizeof(clientSk));
@@ -1716,24 +1555,28 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 		return false;
 	}
 
-	realm::AttestHandshakeRequestPayload attReq {};
-	std::memcpy(attReq.clientNonce, clientNonce_, sizeof(attReq.clientNonce));
-	if (!ComputeRunningExecutableTextSectionHash(attReq.clientTextSectionHash)) {
-		outError = "Official client verification failed: unable to verify client executable.";
+	DxGuardAttestHandshakeRequestV2 guardReq {};
+	ScopedSodiumZero guardReqGuard(&guardReq, sizeof(guardReq));
+	if (!DxGuard_BuildAttestationHandshakeV2(
+	        serverNonce_,
+	        chResp.serverEphemeralPk,
+	        clientPk,
+	        realm::kClientBuildVersion,
+	        &guardReq)
+	    || IsAllZeroBytes(guardReq.clientNonce, sizeof(guardReq.clientNonce))
+	    || IsAllZeroBytes(guardReq.clientTextSectionHash, sizeof(guardReq.clientTextSectionHash))) {
+		outError = "Official signed DX:Eternity release binary is required for Closed Realm.";
 		outWipeResume = true;
 		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/true);
 		return false;
 	}
-	attReq.clientBuildVersion = realm::kClientBuildVersion;
-	std::memcpy(attReq.clientEphemeralPk, clientPk, sizeof(attReq.clientEphemeralPk));
-	ComputeClientAttestationProof(
-	    serverNonce_,
-	    attReq.clientNonce,
-	    attReq.clientTextSectionHash,
-	    attReq.clientBuildVersion,
-	    chResp.serverEphemeralPk,
-	    attReq.clientEphemeralPk,
-	    attReq.attestationHmac);
+
+	// Bind AEAD packet nonces to the exact clientNonce generated inside DxGuard_BuildAttestationHandshakeV2.
+	std::memcpy(clientNonce_, guardReq.clientNonce, sizeof(clientNonce_));
+
+	realm::AttestHandshakeRequestPayload attReq {};
+	static_assert(sizeof(attReq) == sizeof(guardReq), "AttestHandshakeRequestPayload must match DxGuardAttestHandshakeRequestV2");
+	std::memcpy(&attReq, &guardReq, sizeof(attReq));
 
 	if (!WorkerEncodeAndQueueFrame(realm::RealmOpcode::OP_ATTEST_HANDSHAKE_REQ, &attReq, sizeof(attReq), outError)
 	    || !WorkerFlushTxBlockingDeadline(handshakeDeadline, outError)) {
@@ -2042,8 +1885,7 @@ bool RealmClient::WorkerDispatchInboundFrame(
 	}
 
 	if (IsKnownAsyncServerPushOpcode(rxOpcode)) {
-		WorkerHandleAsyncNotification(rxOpcode, payload);
-		return true;
+		return WorkerHandleAsyncNotification(rxOpcode, payload, outError, outWipeResume);
 	}
 
 	RealmTraceLog("[PROTO_ERR] Unexpected inbound opcode=0x%04X len=%zu; closing socket",
@@ -2346,6 +2188,12 @@ void RealmClient::SyncWorkerDisconnectStateLocked()
 	}
 	if (wipeResume) {
 		WipeResumeToken();
+		if (!reason.empty()) {
+			lastDisconnectError_ = reason;
+			if (activeGameId_ == 0 && pendingLobbyNotice_.empty()) {
+				pendingLobbyNotice_ = reason;
+			}
+		}
 	}
 	if (signaled && activeGameId_ != 0) {
 		if (!inGameDisconnectPending_) {
@@ -2361,6 +2209,128 @@ void RealmClient::SyncWorkerDisconnectStateLocked()
 			allowOneShotExitSave_ = false;
 		}
 		inGameDisconnectPendingAtomic_.store(true, std::memory_order_release);
+	}
+}
+
+bool RealmClient::InitializeGuard()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (guardInitialized_.load(std::memory_order_acquire))
+		return true;
+
+	// Verify exact MinGW x86_64 engine-table strides matching GUARD-INT-1B C-ABI.
+	static_assert(sizeof(AllItemsList[0]) == 48, "AllItemsList[0] stride must be 48 bytes on x64");
+	static_assert(sizeof(UniqueItems[0]) == 112, "UniqueItems[0] stride must be 112 bytes on x64");
+	static_assert(sizeof(SpellsData[0]) == 24, "SpellsData[0] stride must be 24 bytes on x64");
+	static_assert(sizeof(MonstersData[0]) == 88, "MonstersData[0] stride must be 88 bytes on x64");
+	static_assert(sizeof(realm::AttestHandshakeRequestPayload) == sizeof(DxGuardAttestHandshakeRequestV2),
+	    "Protocol v2 AttestHandshakeRequestPayload must be 132 bytes");
+	static_assert(sizeof(realm::WardenChallengePayload) == 28, "WardenChallengePayload must be 28 bytes");
+	static_assert(sizeof(realm::WardenResponsePayload) == 52, "WardenResponsePayload must be 52 bytes");
+	static_assert(sizeof(realm::WardenVerdictPayload) == 16, "WardenVerdictPayload must be 16 bytes");
+
+	DxGuardEngineTableView tableView {};
+	tableView.allItemsList = AllItemsList;
+	tableView.allItemsCount = DX_GUARD_EXPECTED_ALL_ITEMS_COUNT;
+	tableView.allItemsStride = sizeof(AllItemsList[0]);
+	tableView.uniqueItemsList = UniqueItems;
+	tableView.uniqueItemsCount = DX_GUARD_EXPECTED_UNIQUE_ITEMS_COUNT;
+	tableView.uniqueItemsStride = sizeof(UniqueItems[0]);
+	tableView.spellsDataList = SpellsData;
+	tableView.spellsDataCount = DX_GUARD_EXPECTED_SPELLS_COUNT;
+	tableView.spellsDataStride = sizeof(SpellsData[0]);
+	tableView.monstersDataList = MonstersData;
+	tableView.monstersDataCount = DX_GUARD_EXPECTED_MONSTERS_COUNT;
+	tableView.monstersDataStride = sizeof(MonstersData[0]);
+	tableView.clientBuildVersion = realm::kClientBuildVersion;
+	tableView.tableLayoutMode = DX_GUARD_TABLE_LAYOUT_CLIENT;
+
+	const bool ok = DxGuard_Initialize(&tableView);
+	guardInitialized_.store(ok, std::memory_order_release);
+
+	if (ok) {
+		uint8_t onDiskTextHash[32] {};
+		if (DxGuard_ComputeOnDiskTextHash(onDiskTextHash)) {
+			RealmTraceLog("[GUARD] Initialized build=0x%08X tables=(%zu/%zu/%zu/%zu) strides=(%zu/%zu/%zu/%zu) textHash=%s",
+			    static_cast<unsigned>(tableView.clientBuildVersion),
+			    tableView.allItemsCount, tableView.uniqueItemsCount,
+			    tableView.spellsDataCount, tableView.monstersDataCount,
+			    tableView.allItemsStride, tableView.uniqueItemsStride,
+			    tableView.spellsDataStride, tableView.monstersDataStride,
+			    FormatHexBytes32(onDiskTextHash).c_str());
+		} else {
+			RealmTraceLog("[GUARD] Initialized build=0x%08X (on-disk PE text hash unavailable on this platform)",
+			    static_cast<unsigned>(tableView.clientBuildVersion));
+		}
+	} else {
+		RealmTraceLog("[GUARD] DxGuard_Initialize FAILED (stub build or integrity failure) — Closed Realm disabled (fail-closed)");
+	}
+	return ok;
+}
+
+void RealmClient::SetInGameGuardVerificationArmed(bool armed)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	inGameGuardArmed_.store(armed, std::memory_order_release);
+	lastGuardVerifyTickMs_ = 0;
+	guardCanaryViolationLogged_ = false;
+	if (armed) {
+		SealLocalPlayerGuardStats();
+	}
+}
+
+void RealmClient::SealLocalPlayerGuardStats()
+{
+	if (!gbIsClosedRealm || !IsGuardInitialized())
+		return;
+	if (Players.empty() || MyPlayer == nullptr)
+		return;
+	const DxGuardPlayerStatSnapshot snap = BuildGuardStatSnapshot(*MyPlayer);
+	DxGuard_SealPlayerStats(&snap);
+}
+
+void RealmClient::VerifyLocalPlayerGuardCanaries()
+{
+	if (!gbIsClosedRealm || !IsGuardInitialized() || !inGameGuardArmed_.load(std::memory_order_acquire))
+		return;
+	if (!gbRunGame || activeGameId_ == 0 || Players.empty() || MyPlayer == nullptr)
+		return;
+	if (HasInGameDisconnectPending())
+		return;
+
+	const uint64_t nowMs = SDL_GetTicks64();
+	if (lastGuardVerifyTickMs_ != 0 && nowMs >= lastGuardVerifyTickMs_ && (nowMs - lastGuardVerifyTickMs_) < 1000ULL)
+		return;
+	lastGuardVerifyTickMs_ = nowMs;
+
+	const Player &myPlayer = *MyPlayer;
+	const DxGuardPlayerStatSnapshot snap = BuildGuardStatSnapshot(myPlayer);
+	const bool statsOk = DxGuard_VerifyPlayerStats(&snap);
+	const bool tickOk = DxGuard_ValidateTickRate(static_cast<uint32_t>(sgGameInitInfo.nTickRate));
+
+	uint32_t stashItemCount = 0;
+	for (const Item &item : Stash.stashList) {
+		if (!item.isEmpty())
+			++stashItemCount;
+	}
+	const int32_t physicalStashGold = std::max(0, GetPhysicalStashGoldTotal());
+	const int32_t legacyStashGold = std::max(0, Stash.gold);
+	const uint32_t effectiveStashGold = static_cast<uint32_t>(std::max(physicalStashGold, legacyStashGold));
+	const bool boundsOk = DxGuard_ValidateGoldAndStashBounds(
+	    static_cast<int32_t>(myPlayer._pGold),
+	    stashItemCount,
+	    effectiveStashGold);
+
+	if ((!statsOk || !tickOk || !boundsOk) && !guardCanaryViolationLogged_) {
+		guardCanaryViolationLogged_ = true;
+		RealmTraceLog("[GUARD] Canary violation latched statsOk=%d tickOk=%d boundsOk=%d tickRate=%u gold=%d stashItems=%u stashGold=%u",
+		    statsOk ? 1 : 0,
+		    tickOk ? 1 : 0,
+		    boundsOk ? 1 : 0,
+		    static_cast<unsigned>(sgGameInitInfo.nTickRate),
+		    myPlayer._pGold,
+		    static_cast<unsigned>(stashItemCount),
+		    static_cast<unsigned>(effectiveStashGold));
 	}
 }
 
@@ -2414,6 +2384,9 @@ void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 void RealmClient::Disconnect()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	inGameGuardArmed_.store(false, std::memory_order_release);
+	lastGuardVerifyTickMs_ = 0;
+	guardCanaryViolationLogged_ = false;
 	StopNetworkThread();
 	WipeResumeToken();
 	activeCharId_ = 0;
@@ -2478,6 +2451,12 @@ void RealmClient::Disconnect()
 bool RealmClient::OpenAndAttestSocket(std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+
+	if (!IsGuardInitialized() && !InitializeGuard()) {
+		WipeResumeToken();
+		outError = "Official signed DX:Eternity release binary is required for Closed Realm.";
+		return false;
+	}
 
 	if (sgOptions.Network.szRealmHost[0] != '\0') {
 		std::string optHost = sgOptions.Network.szRealmHost;
@@ -2631,29 +2610,116 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	return true;
 }
 
-void RealmClient::WorkerHandleAsyncNotification(
+bool RealmClient::WorkerHandleAsyncNotification(
     realm::RealmOpcode rxOpcode,
-    const std::vector<uint8_t> &payload)
+    const std::vector<uint8_t> &payload,
+    std::string &outError,
+    bool &outWipeResume)
 {
+	outWipeResume = false;
+
+	if (rxOpcode == realm::RealmOpcode::OP_WARDEN_CHALLENGE_REQ) {
+		if (payload.size() != sizeof(realm::WardenChallengePayload)) {
+			RealmTraceLog("[WARDEN] Drop malformed challenge len=%zu expected=%zu",
+			    payload.size(), sizeof(realm::WardenChallengePayload));
+			outError = "Malformed Warden challenge received from Realm server.";
+			outWipeResume = true;
+			return false;
+		}
+		if (!IsGuardInitialized()) {
+			outError = "Official signed DX:Eternity release binary is required for Closed Realm.";
+			outWipeResume = true;
+			return false;
+		}
+
+		realm::WardenChallengePayload challenge {};
+		std::memcpy(&challenge, payload.data(), sizeof(challenge));
+
+		realm::WardenResponsePayload resp {};
+		if (!DxGuard_AnswerWardenChallenge(&challenge, &resp)) {
+			RealmTraceLog("[WARDEN] DxGuard_AnswerWardenChallenge failed id=%llu table=%u slice=%u — closing session",
+			    static_cast<unsigned long long>(challenge.challengeId),
+			    static_cast<unsigned>(challenge.tableId),
+			    static_cast<unsigned>(challenge.sliceIndex));
+			outError = "Warden runtime verification failed.";
+			outWipeResume = true;
+			return false;
+		}
+
+		// Preserve low-16-bit hard tamper flags strictly; map non-kick telemetry into high-16-bit Server 0.8f bits.
+		resp.anomalyFlags &= 0x0000FFFFU;
+		const uint32_t teleFlags = DxGuard_GetTelemetryFlags();
+		if ((teleFlags & (DX_GUARD_TELEMETRY_NTDLL_AV_HOOK | DX_GUARD_TELEMETRY_NTDLL_QPC_HOOK)) != 0U) {
+			resp.anomalyFlags |= realm::WARDEN_TELEMETRY_NTDLL_HOOK;
+		}
+		if ((teleFlags & DX_GUARD_TELEMETRY_CLOCK_SLEEP_PAUSED) != 0U) {
+			resp.anomalyFlags |= realm::WARDEN_TELEMETRY_CLOCK_JITTER;
+		}
+
+		if (!WorkerEncodeAndQueueFrame(realm::RealmOpcode::OP_WARDEN_CHALLENGE_RESP, &resp, sizeof(resp), outError)) {
+			return false;
+		}
+		// Immediately flush non-blocking TX so the 52B AEAD Warden response hits the wire without waiting.
+		if (!WorkerFlushTxNonBlocking(outError)) {
+			return false;
+		}
+
+		RealmTraceLog("[WARDEN] Answered challengeId=%llu table=%u slice=%u flags=0x%08X tele=0x%X",
+		    static_cast<unsigned long long>(challenge.challengeId),
+		    static_cast<unsigned>(challenge.tableId),
+		    static_cast<unsigned>(challenge.sliceIndex),
+		    static_cast<unsigned>(resp.anomalyFlags),
+		    static_cast<unsigned>(teleFlags));
+		return true;
+	}
+
+	if (rxOpcode == realm::RealmOpcode::OP_WARDEN_VERDICT_RESP) {
+		if (payload.size() != sizeof(realm::WardenVerdictPayload)) {
+			RealmTraceLog("[WARDEN] Drop malformed verdict len=%zu expected=%zu",
+			    payload.size(), sizeof(realm::WardenVerdictPayload));
+			return true;
+		}
+
+		realm::WardenVerdictPayload verdict {};
+		std::memcpy(&verdict, payload.data(), sizeof(verdict));
+		const auto status = static_cast<realm::RealmStatus>(verdict.statusCode);
+		if (status == realm::RealmStatus::OK) {
+			RealmTraceLog("[WARDEN] Verdict OK challengeId=%llu driftPermille=%u",
+			    static_cast<unsigned long long>(verdict.challengeId),
+			    static_cast<unsigned>(verdict.driftPermille));
+			return true;
+		}
+
+		const char *statusText = realm::StatusToString(status);
+		RealmTraceLog("[WARDEN] FATAL verdict status=%u (%s) challengeId=%llu driftPermille=%u — disconnecting",
+		    static_cast<unsigned>(verdict.statusCode),
+		    statusText,
+		    static_cast<unsigned long long>(verdict.challengeId),
+		    static_cast<unsigned>(verdict.driftPermille));
+		outError = statusText;
+		outWipeResume = true;
+		return false;
+	}
+
 	if (rxOpcode == realm::RealmOpcode::OP_GAME_RELAY_PACKET_NOTIFY) {
 		if (payload.size() < sizeof(realm::GameRelayPacketNotifyHeader)) {
 			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=short_hdr len=%zu", payload.size());
-			return;
+			return true;
 		}
 		realm::GameRelayPacketNotifyHeader hdr {};
 		std::memcpy(&hdr, payload.data(), sizeof(hdr));
 		if (hdr.payloadLength == 0 || hdr.payloadLength > realm::MaxRelayPayloadBytes) {
 			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=bad_payload_len payloadLen=%u", static_cast<unsigned>(hdr.payloadLength));
-			return;
+			return true;
 		}
 		if (sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength != payload.size()) {
 			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=size_mismatch len=%zu expected=%zu",
 			    payload.size(), sizeof(realm::GameRelayPacketNotifyHeader) + hdr.payloadLength);
-			return;
+			return true;
 		}
 		if (hdr.senderSlot >= realm::MaxPlayersPerGame) {
 			RealmTraceLog("[RELAY] async_drop opcode=0x0329 reason=bad_sender_slot slot=%u", static_cast<unsigned>(hdr.senderSlot));
-			return;
+			return true;
 		}
 
 		RelayIncomingPacket pkt {};
@@ -2670,14 +2736,14 @@ void RealmClient::WorkerHandleAsyncNotification(
 			relayIncomingQueue_.pop_front();
 		}
 		relayIncomingQueue_.push_back(std::move(pkt));
-		return;
+		return true;
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_GAME_RELAY_PEERS_NOTIFY) {
 		if (payload.size() != sizeof(realm::GameRelayPeersNotifyPayload)) {
 			RealmTraceLog("[RELAY] async_drop opcode=0x032A reason=size_mismatch len=%zu expected=%zu",
 			    payload.size(), sizeof(realm::GameRelayPeersNotifyPayload));
-			return;
+			return true;
 		}
 		realm::GameRelayPeersNotifyPayload peers {};
 		std::memcpy(&peers, payload.data(), sizeof(peers));
@@ -2697,14 +2763,14 @@ void RealmClient::WorkerHandleAsyncNotification(
 		    static_cast<unsigned>(peers.activeSlotMask),
 		    static_cast<unsigned>(peers.hostSlot),
 		    static_cast<unsigned>(peers.maxSlots));
-		return;
+		return true;
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_TRADE_REQUEST_RESP) {
 		if (payload.size() != sizeof(realm::TradeRequestResponsePayload)) {
 			RealmTraceLog("[TRADE_ASYNC] Drop 0x0321 bad size=%zu expected=%zu",
 			    payload.size(), sizeof(realm::TradeRequestResponsePayload));
-			return;
+			return true;
 		}
 		TradeAsyncEvent ev {};
 		ev.opcode = rxOpcode;
@@ -2722,14 +2788,14 @@ void RealmClient::WorkerHandleAsyncNotification(
 		    static_cast<unsigned long long>(ev.requestResp.tradeId),
 		    ev.requestResp.partnerName,
 		    static_cast<unsigned long long>(ev.requestResp.partnerCharId));
-		return;
+		return true;
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_TRADE_UPDATE_NOTIFY) {
 		if (payload.size() != sizeof(realm::TradeUpdateNotifyPayload)) {
 			RealmTraceLog("[TRADE_ASYNC] Drop 0x0323 bad size=%zu expected=%zu",
 			    payload.size(), sizeof(realm::TradeUpdateNotifyPayload));
-			return;
+			return true;
 		}
 		TradeAsyncEvent ev {};
 		ev.opcode = rxOpcode;
@@ -2750,14 +2816,14 @@ void RealmClient::WorkerHandleAsyncNotification(
 		    static_cast<unsigned>(ev.updateNotify.partnerItemCount),
 		    static_cast<unsigned>(ev.updateNotify.selfConfirmed),
 		    static_cast<unsigned>(ev.updateNotify.partnerConfirmed));
-		return;
+		return true;
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_TRADE_FINALIZE_RESP) {
 		if (payload.size() != sizeof(realm::TradeFinalizeResponsePayload)) {
 			RealmTraceLog("[TRADE_ASYNC] Drop 0x0325 bad size=%zu expected=%zu",
 			    payload.size(), sizeof(realm::TradeFinalizeResponsePayload));
-			return;
+			return true;
 		}
 		TradeAsyncEvent ev {};
 		ev.opcode = rxOpcode;
@@ -2776,14 +2842,14 @@ void RealmClient::WorkerHandleAsyncNotification(
 		    ev.finalizeResp.goldReceived,
 		    ev.finalizeResp.goldSent,
 		    static_cast<unsigned>(ev.finalizeResp.receivedItemCount));
-		return;
+		return true;
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_TRADE_CANCEL_RESP) {
 		if (payload.size() != sizeof(realm::TradeCancelResponsePayload)) {
 			RealmTraceLog("[TRADE_ASYNC] Drop 0x0327 bad size=%zu expected=%zu",
 			    payload.size(), sizeof(realm::TradeCancelResponsePayload));
-			return;
+			return true;
 		}
 		TradeAsyncEvent ev {};
 		ev.opcode = rxOpcode;
@@ -2798,14 +2864,14 @@ void RealmClient::WorkerHandleAsyncNotification(
 		RealmTraceLog("[TRADE_ASYNC] OP_TRADE_CANCEL_RESP status=%u tradeId=%llu",
 		    static_cast<unsigned>(ev.cancelResp.statusCode),
 		    static_cast<unsigned long long>(ev.cancelResp.tradeId));
-		return;
+		return true;
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_TRADE_INCOMING_NOTIFY) {
 		if (payload.size() != sizeof(realm::TradeIncomingNotifyPayload)) {
 			RealmTraceLog("[TRADE_ASYNC] Drop 0x032B bad size=%zu expected=%zu",
 			    payload.size(), sizeof(realm::TradeIncomingNotifyPayload));
-			return;
+			return true;
 		}
 		realm::TradeIncomingNotifyPayload notify {};
 		std::memcpy(&notify, payload.data(), sizeof(notify));
@@ -2822,14 +2888,14 @@ void RealmClient::WorkerHandleAsyncNotification(
 		    static_cast<unsigned long long>(notify.tradeId),
 		    notify.initiatorName,
 		    static_cast<unsigned long long>(notify.initiatorCharId));
-		return;
+		return true;
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_TRADE_CANCEL_NOTIFY) {
 		if (payload.size() != sizeof(realm::TradeCancelNotifyPayload)) {
 			RealmTraceLog("[TRADE_ASYNC] Drop 0x032C bad size=%zu expected=%zu",
 			    payload.size(), sizeof(realm::TradeCancelNotifyPayload));
-			return;
+			return true;
 		}
 		realm::TradeCancelNotifyPayload notify {};
 		std::memcpy(&notify, payload.data(), sizeof(notify));
@@ -2846,14 +2912,14 @@ void RealmClient::WorkerHandleAsyncNotification(
 		    static_cast<unsigned long long>(notify.tradeId),
 		    static_cast<unsigned>(notify.reason),
 		    notify.actorName);
-		return;
+		return true;
 	}
 
 	if (rxOpcode == realm::RealmOpcode::OP_CHAT_CHANNEL_ROSTER_NOTIFY) {
 		if (payload.size() != sizeof(realm::ChatChannelRosterNotifyPayload)) {
 			RealmTraceLog("[CHAT_ASYNC] Drop 0x0407 bad size=%zu expected=%zu",
 			    payload.size(), sizeof(realm::ChatChannelRosterNotifyPayload));
-			return;
+			return true;
 		}
 		realm::ChatChannelRosterNotifyPayload roster {};
 		std::memcpy(&roster, payload.data(), sizeof(roster));
@@ -2867,11 +2933,12 @@ void RealmClient::WorkerHandleAsyncNotification(
 		latestChatRoster_ = roster;
 		hasChatRosterUpdate_ = true;
 		hasLatestChatRoster_ = true;
-		return;
+		return true;
 	}
 
 	RealmTraceLog("[ASYNC_NOTIFY] Absorbed async opcode=0x%04X (len=%zu)",
 	    static_cast<unsigned>(rxOpcode), payload.size());
+	return true;
 }
 
 bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const uint8_t *data, uint16_t len)
@@ -6414,6 +6481,9 @@ bool DeductClosedRealmGold(Player &player, int goldCost)
 		takeFromInv(false);
 
 	player._pGold = CalculateGold(player);
+	if (&player == MyPlayer) {
+		GetRealmClient().SealLocalPlayerGuardStats();
+	}
 
 	bool spentFromStash = false;
 	if (remaining > 0) {

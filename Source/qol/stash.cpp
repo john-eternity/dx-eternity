@@ -87,6 +87,9 @@ struct PlayerInventorySnapshot {
 		player.HoldItem = holdItem;
 		player._pNumInv = numInv;
 		player._pGold = gold;
+		if (gbIsClosedRealm && &player == MyPlayer) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 		CalcPlrInv(player, true);
 		if (&player == MyPlayer) {
 			NewCursor(player.HoldItem);
@@ -822,6 +825,9 @@ bool TryRestoreHoldItemToHero(Player &player)
 		AddGoldToInventory(player, player.HoldItem._ivalue);
 		player.HoldItem.clear();
 		player._pGold = CalculateGold(player);
+		if (gbIsClosedRealm && &player == MyPlayer) {
+			GetRealmClient().SealLocalPlayerGuardStats();
+		}
 		CalcPlrInv(player, true);
 		if (&player == MyPlayer)
 			NewCursor(CURSOR_HAND);
@@ -961,6 +967,9 @@ void TransferItemToInventory(Player &player, uint16_t itemId)
 		if (isGold) {
 			AddGoldToInventory(player, item._ivalue);
 			player._pGold = CalculateGold(player);
+			if (gbIsClosedRealm && &player == MyPlayer) {
+				GetRealmClient().SealLocalPlayerGuardStats();
+			}
 			placed = true;
 		} else {
 			placed = AutoPlaceItemInInventory(player, item, true);
