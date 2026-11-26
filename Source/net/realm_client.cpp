@@ -2427,6 +2427,8 @@ void RealmClient::Disconnect()
 	activeGameIsHellfire_ = false;
 	currentServerFloor_ = 0;
 	serverFloorSynced_ = false;
+	monsterCombatTrack_.fill({});
+	floorEnteredTimeMs_ = 0;
 	floorItemUids_.clear();
 	{
 		std::lock_guard<std::mutex> netLock(netMutex_);
@@ -2991,6 +2993,8 @@ void RealmClient::ClearActiveGameRelayState()
 	activePlayerSlot_ = 0;
 	currentServerFloor_ = 0;
 	serverFloorSynced_ = false;
+	monsterCombatTrack_.fill({});
+	floorEnteredTimeMs_ = 0;
 }
 
 uint64_t RealmClient::GetPeerCharIdBySlot(uint8_t slot) const
@@ -5283,6 +5287,7 @@ bool RealmClient::CreateGame(
 	activeGameIsHellfire_ = outResp.bIsHellfire != 0;
 	currentServerFloor_ = 0;
 	serverFloorSynced_ = true;
+	ResetMonsterCombatTracking(true);
 	floorItemUids_.clear();
 	inGameDisconnectPending_ = false;
 	inGameDisconnectPendingAtomic_.store(false, std::memory_order_release);
@@ -5387,6 +5392,7 @@ bool RealmClient::JoinGame(
 	activeGameIsHellfire_ = outResp.bIsHellfire != 0;
 	currentServerFloor_ = 0;
 	serverFloorSynced_ = true;
+	ResetMonsterCombatTracking(true);
 	floorItemUids_.clear();
 	inGameDisconnectPending_ = false;
 	inGameDisconnectPendingAtomic_.store(false, std::memory_order_release);
@@ -5412,6 +5418,14 @@ static_assert(kMaxRealmDungeonTileCoord == 111, "Closed Realm tile coordinates m
 uint8_t ClampRealmTileCoord(int coord) noexcept
 {
 	return static_cast<uint8_t>(std::clamp<int>(coord, 0, kMaxRealmDungeonTileCoord));
+}
+
+uint64_t NowMonotonicMs() noexcept
+{
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	    std::chrono::steady_clock::now().time_since_epoch())
+	                    .count();
+	return ms > 0 ? static_cast<uint64_t>(ms) : 1ULL;
 }
 } // namespace
 
@@ -5479,6 +5493,11 @@ bool RealmClient::NotifyFloorTransition(uint8_t targetFloor, Point pos)
 
 	currentServerFloor_ = resp.currentLevel;
 	serverFloorSynced_ = (resp.currentLevel == targetFloor);
+	if (serverFloorSynced_) {
+		// Record floor entry timestamp AFTER server ACK so client dwellMs <= server-observed floor dwell time.
+		monsterCombatTrack_.fill({});
+		floorEnteredTimeMs_ = NowMonotonicMs();
+	}
 	return serverFloorSynced_;
 }
 
@@ -5517,6 +5536,44 @@ uint64_t RealmClient::LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t
 	return it != floorItemUids_.end() ? it->second : 0ULL;
 }
 
+void RealmClient::ResetMonsterCombatTracking(bool resetFloorEnteredTime)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	monsterCombatTrack_.fill({});
+	if (resetFloorEnteredTime) {
+		floorEnteredTimeMs_ = NowMonotonicMs();
+	}
+}
+
+void RealmClient::ResetMonsterCombatSlot(size_t monsterId)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (monsterId < monsterCombatTrack_.size()) {
+		monsterCombatTrack_[monsterId] = {};
+	}
+}
+
+void RealmClient::RecordMonsterDamage(const Monster &monster, int rawFixedPointDamage, bool recordMaxHit)
+{
+	if (rawFixedPointDamage <= 0)
+		return;
+	const size_t monsterId = monster.getId();
+	if (monsterId >= monsterCombatTrack_.size())
+		return;
+
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	auto &track = monsterCombatTrack_[monsterId];
+	if (track.firstDamageTimeMs == 0) {
+		track.firstDamageTimeMs = NowMonotonicMs();
+	}
+	if (recordMaxHit) {
+		const int32_t displayDamage = std::max<int32_t>(rawFixedPointDamage >> 6, 1);
+		if (displayDamage > track.maxSingleHitDealt) {
+			track.maxSingleHitDealt = displayDamage;
+		}
+	}
+}
+
 bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const Player *killer)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -5552,6 +5609,11 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 		return false;
 	}
 
+	const size_t monsterId = monster.getId();
+	const MonsterCombatTrack track = (monsterId < monsterCombatTrack_.size())
+	    ? monsterCombatTrack_[monsterId]
+	    : MonsterCombatTrack {};
+
 	std::string floorErr;
 	if (!EnsureServerFloorSynced(currlevel, &floorErr)) {
 		RealmTraceLog("[DROP] OP_MONSTER_DROP_REQ blocked: floor sync failed currlevel=%u err='%s'",
@@ -5559,20 +5621,33 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 		return false;
 	}
 
+	const uint64_t nowMs = NowMonotonicMs();
+	uint32_t combatMs = (track.firstDamageTimeMs != 0 && nowMs >= track.firstDamageTimeMs)
+	    ? static_cast<uint32_t>(std::min<uint64_t>(nowMs - track.firstDamageTimeMs, static_cast<uint64_t>(UINT32_MAX)))
+	    : 0U;
+	const uint32_t dwellMs = (floorEnteredTimeMs_ != 0 && nowMs >= floorEnteredTimeMs_)
+	    ? static_cast<uint32_t>(std::min<uint64_t>(nowMs - floorEnteredTimeMs_, static_cast<uint64_t>(UINT32_MAX)))
+	    : 0U;
+	if (combatMs > dwellMs) {
+		combatMs = dwellMs;
+	}
+
 	const int32_t monsterHp = std::max<int32_t>(monster.maxHitPoints >> 6, 1);
+	const int32_t maxSingleHitDealt = std::max<int32_t>(track.maxSingleHitDealt, 1);
+
 	realm::MonsterDropRequestPayload req {};
 	req.gameId = activeGameId_;
 	req.currlevel = currlevel;
 	req.tileX = ClampRealmTileCoord(monster.position.tile.x);
 	req.tileY = ClampRealmTileCoord(monster.position.tile.y);
 	req.isUniqueMonster = monster.isUnique() ? 1 : 0;
-	req.monsterIndex = static_cast<uint16_t>(monster.getId());
+	req.monsterIndex = static_cast<uint16_t>(monsterId);
 	req.monsterTypeOrUid = monster.isUnique()
 	    ? static_cast<int16_t>(monster.uniqueType)
 	    : static_cast<int16_t>(monster.type().type);
 	req.totalDamageDealt = monsterHp;
-	req.maxSingleHitDealt = std::clamp<int32_t>(MyPlayer != nullptr ? MyPlayer->_pIMaxDam : 10, 1, 25);
-	req.combatDurationMs = static_cast<uint32_t>(std::max<int32_t>(monsterHp, 10) * 200);
+	req.maxSingleHitDealt = maxSingleHitDealt;
+	req.combatDurationMs = combatMs;
 
 	// PERF-01: Dispatch asynchronously on dedicated network worker thread so monster kills never stall
 	// the 25 Hz main loop. Reply is drained on the main thread via PumpAsyncRealmReplies().
@@ -5586,6 +5661,9 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_MONSTER_DROP_REQ, &req, sizeof(req), meta, err)) {
 		RealmTraceLog("[DROP_ASYNC] OP_MONSTER_DROP_REQ enqueue failed err='%s'", err.c_str());
 		return false;
+	}
+	if (monsterId < monsterCombatTrack_.size()) {
+		monsterCombatTrack_[monsterId] = {};
 	}
 	return true;
 }

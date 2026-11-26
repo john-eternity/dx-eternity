@@ -3631,6 +3631,8 @@ Monster *AddMonster(Point position, Direction dir, size_t typeIndex, bool inMap)
 		if (inMap)
 			dMonster[position.x][position.y] = monster.getId() + 1;
 		InitMonster(monster, dir, typeIndex, position);
+		if (gbIsClosedRealm)
+			GetRealmClient().ResetMonsterCombatSlot(monster.getId());
 		return &monster;
 	}
 
@@ -3655,6 +3657,9 @@ void AddDoppelganger(Monster &monster)
 void ApplyMonsterDamage(DamageType damageType, Monster &monster, int damage)
 {
 	AddFloatingNumber(damageType, monster, damage);
+
+	if (gbIsClosedRealm && damage > 0)
+		GetRealmClient().RecordMonsterDamage(monster, damage, true);
 
 	monster.hitPoints -= damage;
 
@@ -3710,6 +3715,9 @@ void M_GetKnockback(Monster &monster)
 
 void M_StartHit(Monster &monster, int dam, bool playSound)
 {
+	if (gbIsClosedRealm && dam > 0)
+		GetRealmClient().RecordMonsterDamage(monster, dam, false);
+
 	if (playSound)
 		PlayEffect(monster, MonsterSound::Hit);
 
@@ -3729,6 +3737,9 @@ void M_StartHit(Monster &monster, int dam, bool playSound)
 
 void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound)
 {
+	if (gbIsClosedRealm && dam > 0)
+		GetRealmClient().RecordMonsterDamage(monster, dam, &player == MyPlayer);
+
 	monster.tag(player);
 	if (IsHardHit(monster, dam)) {
 		monster.enemy = player.getId();
@@ -3753,6 +3764,8 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *ki
 	SetRndSeed(monster.rndItemSeed);
 
 	SpawnLoot(monster, sendmsg, killer);
+	if (gbIsClosedRealm)
+		GetRealmClient().ResetMonsterCombatSlot(monster.getId());
 
 	if (monster.type().type == MT_DIABLO)
 		DiabloDeath(monster, true);

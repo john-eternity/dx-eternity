@@ -1,3 +1,35 @@
+> **[2026-11-26 04:02 PST] [CLIENT HOTFIX BUG-CR-23 — REAL PER-MONSTER MONOTONIC COMBAT TELEMETRY & FLOOR-DWELL CLAMP (`Beta v0.8y`)] (from Client Dev)**
+> - **Cleanly Compiled into `misc/dx-eternity-v0.8y.exe` (`DX-Eternity Beta v0.8y`, SHA256: `c0094c8a624ad1fce5a89b332f102cd25c4b445aabac60724112ae021a32a07d`):**
+>   - **OPERATOR ALLOWLIST HASH FOR SERVER `0.8e` (`--text-hash-allowlist`):**
+>     - `e902d0ce8a623e4a0512aa2837747f6b8ce9be1c06d1ca56cc25eb1eb9c13594`
+>     - PE `.text` section: `vaddr=0x1000`, `vsize=0x684728`, `raw_off=0x400`, `raw_sz=0x684800`, `text_len=6833960` bytes (ASLR-invariant on-disk PE `.text` BLAKE2b-256).
+>     - Client build version: `kClientBuildVersion = 0x00000819U` (`Beta v0.8y`: `(0 << 16) | (8 << 8) | 25`), `ProtocolVersion = 2U` (ZERO wire-protocol format changes; Batch 4 async network thread, save-ordering barriers, BUG-CR-21 Zero-Cursor-Limbo, and `v0.8x1` OpenAL Soft audio improvements preserved intact).
+>   1. **Exact Root Cause of `BUG-CR-23` in `Beta v0.8x / v0.8x1` (`Source/net/realm_client.cpp`):**
+>      - `RealmClient::HandleMonsterKill()` previously populated `OP_MONSTER_DROP_REQ` with two synthetic placeholder formulas instead of measuring actual combat:
+>        - `req.combatDurationMs = static_cast<uint32_t>(std::max<int32_t>(monsterHp, 10) * 200);`
+>        - `req.maxSingleHitDealt = std::clamp<int32_t>(MyPlayer != nullptr ? MyPlayer->_pIMaxDam : 10, 1, 25);`
+>      - On Floor 13 (Hell), regular monsters have `monsterHp` of `180`, `149`, and `139` (`180 * 200 = 36000 ms`, `149 * 200 = 29800 ms`, `139 * 200 = 27800 ms`). When `'Ziji'` entered Floor 13 and killed 5 monsters within `14.0s`–`20.7s`, the client reported fabricated durations (`36000 / 36000 / 36000 / 29800 / 27800 ms`) exceeding server-observed floor dwell time (`14005 ms`), causing Server `0.8d` to reject all 5 kills with `TTK_DAMAGE_ANOMALY (status=16)`, grant 0 verified server XP, and trip `XP conservation violation`. Once floor dwell time exceeded `36s`, the synthetic values fell under the dwell ceiling and rejections stopped.
+>   2. **Real Per-Monster Monotonic Combat Tracking & Dwell Ceiling (`Source/net/realm_client.h/.cpp`, `Source/monster.cpp`, `Source/msg.cpp`, `Source/diablo.cpp`):**
+>      - Added `std::array<MonsterCombatTrack, MaxMonsters> monsterCombatTrack_` (`{firstDamageTimeMs, maxSingleHitDealt}`) and monotonic `floorEnteredTimeMs_` (`std::chrono::steady_clock`, returning `>= 1 ms` so `0` strictly means unset) on `RealmClient`.
+>      - **Full Table & Slot Reset Invariants:** Wiped on `LoadGameLevel()` (`ResetMonsterCombatTracking(true)`), `CreateGame()`, `JoinGame()`, `Disconnect()`, `ClearActiveGameRelayState()`, and immediately after `NotifyFloorTransition()` receives `OP_FLOOR_TRANSITION_RESP (OK)` (recording `floorEnteredTimeMs_` *after* server ACK so client `dwellMs <= serverDwellMs` even under network RTT). Individual slots are also cleared on `AddMonster()`, `MonsterDeath()`, and immediately after enqueuing `OP_MONSTER_DROP_REQ`.
+>      - **Unified Damage Path Hooks:** Hooked `ApplyMonsterDamage()` (`recordMaxHit = true`, covering melee `PlrHitMonst`, Worldbreaker cleave, bows, all spell missiles via `MonsterMHit`, traps via `MonsterTrapHit`, Omen Apocalypse procs via `TriggerOmenApocalypse`, Loxley's Bend acid procs via `ProcessAcidPuddle`, Golem/pet attacks via `MonsterAttackMonster`, `CheckReflect`, and `Thorns`), defense-in-depth `M_StartHit()` (`&player == MyPlayer` guard so remote co-op hits never pollute local `maxSingleHitDealt`), and `OnMonstDamage()` (`recordMaxHit = false` so peer-initiated fights track start time accurately without attributing peer weapon damage to `MyPlayer`).
+>      - **Clamped Kill Telemetry (`HandleMonsterKill`):** Computes genuine `combatMs = (firstDamageTimeMs != 0 && nowMs >= firstDamageTimeMs) ? (nowMs - firstDamageTimeMs) : 0`, computes `dwellMs = (floorEnteredTimeMs_ != 0 && nowMs >= floorEnteredTimeMs_) ? (nowMs - floorEnteredTimeMs_) : 0`, clamps `if (combatMs > dwellMs) combatMs = dwellMs`, and clamps `maxSingleHitDealt = std::max(track.maxSingleHitDealt, 1)`. Preserves zero silent local fallbacks on RPC failure.
+>   3. **Required 5-Case Failure / Edge-Case Audit (All Verified):**
+>      - **(1) Immediate Floor-Entry 1-Hit Kill:** Entering Floor 13 and 1-shotting a mob 2s later records `firstDamageTimeMs = nowMs` in `ApplyMonsterDamage()` immediately prior to `M_StartKill()` -> `combatDurationMs == 0` (`<= dwellMs = 2000ms`), `maxSingleHitDealt >= 1`, never `36000ms`.
+>      - **(2) Multi-Hit Fight Right After Floor Entry:** Entering Floor 13 at `T=0`, landing first hit at `T=1.5s`, killing at `T=4.5s` -> `combatDurationMs == ~3000ms <= dwellMs (4500ms)` with real peak single-hit display damage.
+>      - **(3) Cross-Floor Slot Reuse:** Slot `#12` damaged on Floor 12 is completely wiped on `LoadGameLevel()`, `AddMonster()`, and `NotifyFloorTransition(13)` ACK -> stale Floor 12 timestamps never leak into Floor 13.
+>      - **(4) Non-Melee Kills (Bow, Fireball/Chain Lightning, Cleave, Omen/Loxley Procs, Golem, Traps, Reflect/Thorns):** Every single damage path routes through `ApplyMonsterDamage()` (and `M_StartHit()`), recording `firstDamageTimeMs` and `maxSingleHitDealt >= 1` (`std::max(rawFixedPointDamage >> 6, 1)`).
+>      - **(5) Town Portal Return & Re-Entry:** Returning to Town and re-entering the dungeon via Town Portal executes `LoadGameLevel()` + `NotifyFloorTransition()` ACK, wiping `monsterCombatTrack_` and resetting `floorEnteredTimeMs_` so `combatDurationMs` never exceeds server `floorEnteredTimestampMs`.
+>   4. **Mandatory Verification Proof (`DX-Eternity Beta v0.8y`, Zero Silent Fallbacks, Zero Wire-Protocol Changes):**
+>      - **Verbatim Matching `sha256sum`:**
+>        - `c0094c8a624ad1fce5a89b332f102cd25c4b445aabac60724112ae021a32a07d  ./work_cache/dx-build/devilutionx.exe`
+>        - `c0094c8a624ad1fce5a89b332f102cd25c4b445aabac60724112ae021a32a07d  ./misc/dx-eternity-v0.8y.exe`
+>        - `c0094c8a624ad1fce5a89b332f102cd25c4b445aabac60724112ae021a32a07d  ./misc/dx-eternity.exe`
+>      - **Verbatim Static DLL Imports (`x86_64-w64-mingw32-objdump -p ./misc/dx-eternity-v0.8y.exe | grep "DLL Name:"`):**
+>        - `DLL Name: discord_game_sdk.dll`, `DLL Name: SDL2.dll`, `DLL Name: ADVAPI32.dll`, `DLL Name: IPHLPAPI.DLL`, `DLL Name: KERNEL32.dll`, `DLL Name: msvcrt.dll`, `DLL Name: ole32.dll`, `DLL Name: SHELL32.dll`, `DLL Name: SHLWAPI.dll`, `DLL Name: USER32.dll`, `DLL Name: WINMM.dll`, `DLL Name: WS2_32.dll`, `DLL Name: WSOCK32.dll` (ZERO `libwinpthread-1.dll` / `libstdc++` / `libgcc` leaks).
+>      - **Verbatim Embedded Version:** `DX-Eternity Beta v0.8y`.
+>      - **Verbatim Source Parity:** `PARITY OK (0 diffs)`.
+>
 > **[2026-11-25 12:19 PST] [OPENAL SOFT FULL AUDIO AUDIT, HRTF FIX, LIVE 3D TRACKING & BESPOKE BIOME REVERB PRESETS (`Beta v0.8x1`)] (from Client Dev)**
 > - **Cleanly Compiled into `misc/dx-eternity-v0.8x1.exe` (`DX-Eternity Beta v0.8x1`, SHA256: `780e45a0bbe844e34f2f705148addbe462dfff2f384244753fabaa2bb692b302`):**
 >   - **OPERATOR ALLOWLIST HASH FOR SERVER `0.8d` (`--text-hash-allowlist`):**

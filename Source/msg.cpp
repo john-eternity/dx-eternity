@@ -1868,7 +1868,10 @@ size_t OnMonstDamage(const TCmd *pCmd, size_t pnum)
 				auto &monster = Monsters[monsterIdx];
 				monster.tag(player);
 				if (monster.hitPoints > 0) {
-					monster.hitPoints -= SDL_SwapLE32(message.dwDam);
+					const int32_t peerDam = SDL_SwapLE32(message.dwDam);
+					monster.hitPoints -= peerDam;
+					if (gbIsClosedRealm && peerDam > 0)
+						GetRealmClient().RecordMonsterDamage(monster, peerDam, false);
 					if ((monster.hitPoints >> 6) < 1)
 						monster.hitPoints = 1 << 6;
 					delta_monster_hp(monster, player);

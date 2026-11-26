@@ -120,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.8x1";
+char gszProductName[64] = "DX-Eternity Beta v0.8y";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.8x1";
+char gszVersionNumber[64] = "Beta v0.8y";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1258,8 +1258,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.8x1") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.8x1") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.8y") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.8y") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -2911,6 +2911,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	_music_id neededTrack = GetLevelMusic(leveltype);
 	ClearFloatingNumbers();
 	OnWeatherLevelLoad(firstflag, leveltype);
+	if (gbIsClosedRealm)
+		GetRealmClient().ResetMonsterCombatTracking(true);
 
 	if (neededTrack != sgnMusicTrack)
 		music_stop();
