@@ -56,12 +56,6 @@ constexpr size_t HeavySnowDropCount = 850;
 constexpr size_t LightAshDropCount = 513;
 constexpr size_t HeavyAshDropCount = 1148;
 
-constexpr size_t MaxSteamFogBanks = 14;
-constexpr size_t LightRainFogBankCount = 9;
-constexpr size_t HeavyRainFogBankCount = 14;
-constexpr int FogWorldWrapW = 1560;
-constexpr int FogWorldWrapH = 1040;
-
 constexpr uint32_t MinDungeonTimeForWeatherChangeMs = 60000;
 constexpr uint64_t ClosedRealmWeatherPeriodSeconds = 240ULL; // 4-minute synchronized UTC weather cycle
 constexpr uint64_t ClosedRealmLightningWindowSeconds = 45ULL;
@@ -76,29 +70,11 @@ struct RainDrop {
 	uint8_t colorIndex = PAL16_BLUE + 4;
 };
 
-struct SteamFogBank {
-	float worldX = 0.0F;
-	float worldY = 0.0F;
-	float phase = 0.0F;
-	float phaseSpeed = 0.50F;
-	float speedMultX = 1.0F;
-	float driftVelY = -4.0F;
-	float swayAmpY = 14.0F;
-	float swayFreq = 0.35F;
-	int16_t boundRx = 88;
-	int16_t boundRy = 56;
-	int16_t puffRx[4] = { 42, 54, 48, 40 };
-	int16_t puffRy[4] = { 30, 38, 34, 28 };
-	int8_t puffOffX[4] = { -22, -4, 14, 24 };
-	int8_t puffOffY[4] = { 8, -10, 10, -6 };
-	uint8_t colorIndex = PAL16_GRAY + 6;
-};
-
-struct DrawnFogRect {
-	int cx;
-	int cy;
-	int rx;
-	int ry;
+struct StormLiveSheets {
+	std::array<std::array<uint8_t, 256>, 256> riverA;
+	std::array<std::array<uint8_t, 256>, 256> riverB;
+	std::array<std::array<uint8_t, 256>, 256> scudA;
+	std::array<std::array<uint8_t, 256>, 256> scudB;
 };
 
 enum class TownWeatherKind : uint8_t {
@@ -117,6 +93,8 @@ constexpr int8_t WeatherBayer4x4[4][4] = {
 
 bool gWeatherInitialized = false;
 bool gPuddleLutInitialized = false;
+bool gStormCloudLutInitialized = false;
+bool gTownMistTopographyReady = false;
 bool gHasGameRainRoll = false;
 TownWeatherKind gSessionWeatherFamily = TownWeatherKind::Clear;
 TownWeatherKind gTownWeatherKind = TownWeatherKind::Clear;
@@ -155,6 +133,32 @@ uint32_t gCachedSnowLutPaletteVersion = 0xFFFFFFFFU;
 std::array<std::array<uint8_t, 256>, 16> gSnowBlendLut;
 std::array<std::array<uint8_t, 128>, 128> gTownPuddleLut;
 
+// 2-Deck 3D Isometric Storm Cloud & River Mist LUTs + double-buffered live domain-warped sheets
+std::array<std::array<uint8_t, 256>, 256> gStormRiverLutA;
+std::array<std::array<uint8_t, 256>, 256> gStormRiverLutB;
+std::array<std::array<uint8_t, 256>, 256> gStormScudLutA;
+std::array<std::array<uint8_t, 256>, 256> gStormScudLutB;
+std::array<std::array<uint8_t, 256>, 256> gStormWarpLut;
+std::array<uint8_t, 256> gStormMistCurveLut;
+std::array<uint8_t, 256> gStormScudCurveLut;
+std::array<StormLiveSheets, 2> gStormSheets;
+uint8_t gStormFrontSheetIdx = 0;
+uint8_t gStormBuildSliceIdx = 0;
+uint32_t gStormBuildWarpTick = 0;
+uint32_t gLastStormSliceTick = 0;
+bool gStormSheetsPrimed = false;
+
+int gMistDriftX1A = 0;
+int gMistDriftY1A = 0;
+int gMistDriftX1B = 0;
+int gMistDriftY1B = 0;
+int gScudDriftX2A = 0;
+int gScudDriftY2A = 0;
+int gScudDriftX2B = 0;
+int gScudDriftY2B = 0;
+
+std::array<std::array<uint16_t, MAXDUNY + 1>, MAXDUNX + 1> gTownMistVertexWeight;
+
 uint32_t gPendingThunderTick = 0;
 _sfx_id gPendingThunderSfx = SFX_NONE;
 int gPendingThunderVolume = 0;
@@ -191,7 +195,6 @@ int gLastViewportW = 0;
 int gLastViewportH = 0;
 
 std::array<RainDrop, MaxRainDrops> gRainDrops;
-std::array<SteamFogBank, MaxSteamFogBanks> gSteamFogBanks;
 
 std::vector<uint16_t> gBgRainMask;
 std::vector<uint8_t> gBgRainBlockGrid;
@@ -199,6 +202,11 @@ int gBgRainMaskW = 0;
 int gBgRainMaskH = 0;
 int gBgRainBlockCols = 0;
 int gBgRainBlockRows = 0;
+
+inline int GetEffectiveWeatherViewportW(int rawViewW)
+{
+	return (*sgOptions.Graphics.zoom) ? ((rawViewW + 1) / 2) : rawViewW;
+}
 
 inline size_t GetActiveWeatherDropCount(int viewW, int viewH)
 {
@@ -215,8 +223,9 @@ inline size_t GetActiveWeatherDropCount(int viewW, int viewH)
 		heavyCount = static_cast<float>(HeavyAshDropCount);
 	}
 
-	const float areaRatio = (static_cast<float>(viewW) * static_cast<float>(viewH)) / (640.0F * 352.0F);
-	const float areaScale = std::clamp(areaRatio, 0.35F, 2.25F);
+	const int effW = GetEffectiveWeatherViewportW(viewW);
+	const float areaRatio = (static_cast<float>(effW) * static_cast<float>(viewH)) / (640.0F * 352.0F);
+	const float areaScale = std::clamp(areaRatio, 0.25F, 2.25F);
 	const float rawCount = (lightCount + (heavyCount - lightCount) * gHeavyBlend) * gWeatherVisibility * areaScale;
 	return std::min<size_t>(MaxRainDrops, static_cast<size_t>(std::max(0.0F, rawCount)));
 }
@@ -233,12 +242,6 @@ inline float GetLayerBaseSlant(uint8_t layer, float heavyBlend)
 	if (layer == 1)
 		return -(0.21F + 0.08F * heavyBlend);
 	return -(0.31F + 0.10F * heavyBlend);
-}
-
-inline int PositiveMod(int value, int mod)
-{
-	const int r = value % mod;
-	return r < 0 ? r + mod : r;
 }
 
 inline uint8_t Blend50(uint8_t fg, uint8_t bg)
@@ -458,6 +461,278 @@ bool IsTownWaterOrLowSolidTile(Point tile)
 			return false;
 	}
 	return true;
+}
+
+float WeatherTileableNoise256(float fx, float fy, int period, uint32_t seed)
+{
+	const float cellSize = 256.0F / static_cast<float>(period);
+	const float gx = fx / cellSize;
+	const float gy = fy / cellSize;
+
+	const int ix = static_cast<int>(std::floor(gx));
+	const int iy = static_cast<int>(std::floor(gy));
+	const float tx = gx - static_cast<float>(ix);
+	const float ty = gy - static_cast<float>(iy);
+
+	const float ux = tx * tx * tx * (tx * (tx * 6.0F - 15.0F) + 10.0F);
+	const float uy = ty * ty * ty * (ty * (ty * 6.0F - 15.0F) + 10.0F);
+
+	const uint32_t gx0 = static_cast<uint32_t>((ix % period + period) % period);
+	const uint32_t gy0 = static_cast<uint32_t>((iy % period + period) % period);
+	const uint32_t gx1 = (gx0 + 1U) % static_cast<uint32_t>(period);
+	const uint32_t gy1 = (gy0 + 1U) % static_cast<uint32_t>(period);
+
+	const float v00 = static_cast<float>(CosmeticHashLattice(gx0, gy0, seed) & 0xFFFFU) / 65535.0F;
+	const float v10 = static_cast<float>(CosmeticHashLattice(gx1, gy0, seed) & 0xFFFFU) / 65535.0F;
+	const float v01 = static_cast<float>(CosmeticHashLattice(gx0, gy1, seed) & 0xFFFFU) / 65535.0F;
+	const float v11 = static_cast<float>(CosmeticHashLattice(gx1, gy1, seed) & 0xFFFFU) / 65535.0F;
+
+	const float nx0 = v00 + ux * (v10 - v00);
+	const float nx1 = v01 + ux * (v11 - v01);
+	return nx0 + uy * (nx1 - nx0);
+}
+
+inline int StormSampleLutBilinear(const std::array<std::array<uint8_t, 256>, 256> &lut, int uFixed, int vFixed)
+{
+	const int u0 = (uFixed >> 8) & 0xFF;
+	const int v0 = (vFixed >> 8) & 0xFF;
+	const int u1 = (u0 + 1) & 0xFF;
+	const int v1 = (v0 + 1) & 0xFF;
+	const int fu = uFixed & 0xFF;
+	const int fv = vFixed & 0xFF;
+
+	const int p00 = lut[v0][u0];
+	const int p10 = lut[v0][u1];
+	const int p01 = lut[v1][u0];
+	const int p11 = lut[v1][u1];
+
+	const int top = (p00 << 8) + (p10 - p00) * fu;
+	const int bot = (p01 << 8) + (p11 - p01) * fu;
+	return (top + (((bot - top) * fv) >> 8)) >> 8;
+}
+
+void EnsureStormCloudLutInitialized()
+{
+	if (gStormCloudLutInitialized)
+		return;
+
+	for (int i = 0; i < 256; i++) {
+		const float c = static_cast<float>(i) / 255.0F;
+		const float nMist = std::clamp((c - 0.39F) * 4.6F, 0.0F, 1.0F);
+		const float sMist = nMist * nMist * (3.0F - 2.0F * nMist);
+		gStormMistCurveLut[i] = static_cast<uint8_t>(std::clamp(static_cast<int>(sMist * 255.0F + 0.5F), 0, 255));
+
+		const float nScud = std::clamp((c - 0.36F) * 3.8F, 0.0F, 1.0F);
+		const float sScud = nScud * nScud * (3.0F - 2.0F * nScud);
+		gStormScudCurveLut[i] = static_cast<uint8_t>(std::clamp(static_cast<int>(sScud * 255.0F + 0.5F), 0, 255));
+	}
+
+	for (int y = 0; y < 256; y++) {
+		const float fy = static_cast<float>(y);
+		for (int x = 0; x < 256; x++) {
+			const float fx = static_cast<float>(x);
+
+			const float wxA = WeatherTileableNoise256(fx, fy, 8, 1901U);
+			const float wyA = WeatherTileableNoise256(fx, fy, 10, 1902U);
+			const float wxB = WeatherTileableNoise256(fx, fy, 6, 1911U);
+			const float wyB = WeatherTileableNoise256(fx, fy, 9, 1912U);
+			gStormWarpLut[y][x] = static_cast<uint8_t>(std::clamp(static_cast<int>(wxA * 255.0F + 0.5F), 0, 255));
+
+			// Deck 1 River Mist Sheets A (0..144) & B (0..111)
+			const float rxA = fx + (wxA - 0.5F) * 20.0F;
+			const float ryA = fy + (wyA - 0.5F) * 20.0F;
+			const float mA = WeatherTileableNoise256(rxA, ryA, 4, 2101U) * 0.42F
+			    + WeatherTileableNoise256(rxA, ryA, 9, 2202U) * 0.32F
+			    + WeatherTileableNoise256(rxA, ryA, 19, 2303U) * 0.18F
+			    + WeatherTileableNoise256(rxA, ryA, 33, 2404U) * 0.08F;
+			gStormRiverLutA[y][x] = static_cast<uint8_t>(std::clamp(static_cast<int>(mA * 144.0F + 0.5F), 0, 144));
+
+			const float rxB = fx - (wyB - 0.5F) * 22.0F;
+			const float ryB = fy + (wxB - 0.5F) * 22.0F;
+			const float mB = WeatherTileableNoise256(rxB, ryB, 3, 2151U) * 0.44F
+			    + WeatherTileableNoise256(rxB, ryB, 7, 2252U) * 0.30F
+			    + WeatherTileableNoise256(rxB, ryB, 15, 2353U) * 0.18F
+			    + WeatherTileableNoise256(rxB, ryB, 27, 2454U) * 0.08F;
+			gStormRiverLutB[y][x] = static_cast<uint8_t>(std::clamp(static_cast<int>(mB * 111.0F + 0.5F), 0, 111));
+
+			// Deck 2 Overhead Storm Scud Sheets A (0..144) & B (0..111) — elongated storm ribbons & billows
+			const float cxA = fx + (wyA - 0.5F) * 26.0F;
+			const float cyA = fy - (wxA - 0.5F) * 18.0F;
+			const float s0A = WeatherTileableNoise256(cxA, cyA, 3, 3101U);
+			const float s1A = WeatherTileableNoise256(cxA, cyA, 6, 3202U);
+			const float s2A = WeatherTileableNoise256(cxA, cyA, 13, 3303U);
+			const float s3A = WeatherTileableNoise256(cxA, cyA, 25, 3404U);
+			const float ridgeA = 1.0F - std::fabs(s1A * 2.0F - 1.0F);
+			const float scudA = (s0A * 0.46F + s1A * 0.28F + s2A * 0.16F + s3A * 0.10F) * 0.78F + (ridgeA * ridgeA) * 0.22F;
+			gStormScudLutA[y][x] = static_cast<uint8_t>(std::clamp(static_cast<int>(scudA * 144.0F + 0.5F), 0, 144));
+
+			const float cxB = fx - (wxB - 0.5F) * 24.0F;
+			const float cyB = fy - (wyB - 0.5F) * 18.0F;
+			const float s0B = WeatherTileableNoise256(cxB, cyB, 2, 3151U);
+			const float s1B = WeatherTileableNoise256(cxB, cyB, 5, 3252U);
+			const float s2B = WeatherTileableNoise256(cxB, cyB, 11, 3353U);
+			const float s3B = WeatherTileableNoise256(cxB, cyB, 21, 3454U);
+			const float scudB = s0B * 0.48F + s1B * 0.28F + s2B * 0.16F + s3B * 0.08F;
+			gStormScudLutB[y][x] = static_cast<uint8_t>(std::clamp(static_cast<int>(scudB * 111.0F + 0.5F), 0, 111));
+		}
+	}
+
+	gStormCloudLutInitialized = true;
+}
+
+void RebuildStormCloudSheetRows(StormLiveSheets &dst, uint32_t warpTicks, int yStart, int yEnd)
+{
+	const int32_t sTicks = static_cast<int32_t>(warpTicks);
+	const int wOffX0 = -(sTicks / 260);
+	const int wOffY0 = (sTicks / 340);
+	const int wOffX1 = 53 + (sTicks / 310);
+	const int wOffY1 = 97 + (sTicks / 270);
+	const int wOffX2 = 113 - (sTicks / 220);
+	const int wOffY2 = 161 - (sTicks / 290);
+
+	for (int y = yStart; y < yEnd; y++) {
+		const int baseV = (y << 8);
+		const uint8_t *warpRow0 = gStormWarpLut[(y + wOffY0) & 0xFF].data();
+		const uint8_t *warpRow1 = gStormWarpLut[(y + wOffY1) & 0xFF].data();
+		const uint8_t *warpRow2 = gStormWarpLut[(y + wOffY2) & 0xFF].data();
+
+		for (int x = 0; x < 256; x++) {
+			const int baseU = (x << 8);
+			const int wA = static_cast<int>(warpRow0[(x + wOffX0) & 0xFF]) - 128;
+			const int wB = static_cast<int>(warpRow1[(x + wOffX1) & 0xFF]) - 128;
+			const int wC = static_cast<int>(warpRow2[(x + wOffX2) & 0xFF]) - 128;
+
+			dst.riverA[y][x] = static_cast<uint8_t>(StormSampleLutBilinear(gStormRiverLutA, baseU + wA * 9 + wC * 5, baseV + wB * 8 - wC * 4));
+			dst.riverB[y][x] = static_cast<uint8_t>(StormSampleLutBilinear(gStormRiverLutB, baseU - wB * 8 + wA * 5 + (71 << 8), baseV - wC * 7 - wA * 4 + (157 << 8)));
+
+			dst.scudA[y][x] = static_cast<uint8_t>(StormSampleLutBilinear(gStormScudLutA, baseU - wB * 12 + wC * 6 + (131 << 8), baseV + wA * 9 + wC * 5 + (83 << 8)));
+			dst.scudB[y][x] = static_cast<uint8_t>(StormSampleLutBilinear(gStormScudLutB, baseU + wC * 11 - wA * 6 + (197 << 8), baseV - wB * 8 + wA * 5 + (47 << 8)));
+		}
+	}
+}
+
+void UpdateStormCloudSheetsAndDrift()
+{
+	EnsureStormCloudLutInitialized();
+
+	const int32_t sTicks = static_cast<int32_t>(gWeatherSimTick);
+	const int stormBoost = 100 + static_cast<int>(gHeavyBlend * 45.0F); // Faster storm wind in Heavy Rain
+
+	// Deck 1: Slow creeping isometric river & valley mist
+	gMistDriftX1A = ((sTicks * 9) / 16);
+	gMistDriftY1A = -((sTicks * 5) / 16);
+	gMistDriftX1B = ((sTicks * 7) / 16);
+	gMistDriftY1B = ((sTicks * 4) / 16);
+
+	// Deck 2: Sweeping diagonal overhead storm scud aligned with Rain wind slant
+	gScudDriftX2A = ((sTicks * stormBoost) / 72);
+	gScudDriftY2A = -((sTicks * stormBoost) / 165);
+	gScudDriftX2B = ((sTicks * stormBoost) / 96);
+	gScudDriftY2B = -((sTicks * stormBoost) / 210);
+
+	if (!gStormSheetsPrimed) {
+		gStormSheetsPrimed = true;
+		gStormBuildSliceIdx = 0;
+		gStormBuildWarpTick = gWeatherSimTick;
+		gLastStormSliceTick = gWeatherSimTick;
+		RebuildStormCloudSheetRows(gStormSheets[gStormFrontSheetIdx], gStormBuildWarpTick, 0, 256);
+		return;
+	}
+
+	if ((gWeatherSimTick - gLastStormSliceTick) < 12U)
+		return;
+	gLastStormSliceTick = gWeatherSimTick;
+
+	if (gStormBuildSliceIdx == 0) {
+		gStormBuildWarpTick = gWeatherSimTick;
+	}
+	const uint8_t backIdx = static_cast<uint8_t>(gStormFrontSheetIdx ^ 1U);
+	const int yStart = static_cast<int>(gStormBuildSliceIdx) * 32;
+	RebuildStormCloudSheetRows(gStormSheets[backIdx], gStormBuildWarpTick, yStart, yStart + 32);
+	gStormBuildSliceIdx = static_cast<uint8_t>((gStormBuildSliceIdx + 1U) & 7U);
+	if (gStormBuildSliceIdx == 0) {
+		gStormFrontSheetIdx = backIdx;
+	}
+}
+
+void EnsureTownMistTopographyBuilt()
+{
+	if (gTownMistTopographyReady)
+		return;
+	gTownMistTopographyReady = true;
+
+	std::array<std::array<bool, MAXDUNY>, MAXDUNX> openMistTile {};
+	std::array<std::array<bool, MAXDUNY>, MAXDUNX> waterTile {};
+	for (int x = 0; x < MAXDUNX; x++) {
+		for (int y = 0; y < MAXDUNY; y++) {
+			const Point pt { x, y };
+			const bool w = IsTownWaterOrLowSolidTile(pt);
+			waterTile[x][y] = w;
+			openMistTile[x][y] = w || IsOutdoorWalkableGround(pt);
+		}
+	}
+
+	for (int vx = 0; vx <= MAXDUNX; vx++) {
+		for (int vy = 0; vy <= MAXDUNY; vy++) {
+			const int x0 = std::clamp(vx - 1, 0, MAXDUNX - 1);
+			const int x1 = std::clamp(vx, 0, MAXDUNX - 1);
+			const int y0 = std::clamp(vy - 1, 0, MAXDUNY - 1);
+			const int y1 = std::clamp(vy, 0, MAXDUNY - 1);
+
+			const bool p00 = openMistTile[x0][y0];
+			const bool p10 = openMistTile[x1][y0];
+			const bool p01 = openMistTile[x0][y1];
+			const bool p11 = openMistTile[x1][y1];
+			const int open4 = (p00 ? 1 : 0) + (p10 ? 1 : 0) + (p01 ? 1 : 0) + (p11 ? 1 : 0);
+
+			if (open4 <= 1 || (open4 == 2 && p00 == p11)) {
+				gTownMistVertexWeight[vx][vy] = 0;
+				continue;
+			}
+
+			int wallFade256 = 256;
+			if (open4 == 2) {
+				wallFade256 = 28; // Soft 3D wrap right along building walls & fences
+			} else if (open4 == 3) {
+				wallFade256 = 132;
+			}
+
+			// Measure proximity to Tristram's cold river, stream, and Pepin's pond (within 7 tiles)
+			constexpr int MaxWaterSearch = 7;
+			int minWaterDistSq = (MaxWaterSearch + 1) * (MaxWaterSearch + 1);
+			for (int sx = std::max(0, vx - MaxWaterSearch); sx <= std::min(MAXDUNX - 1, vx + MaxWaterSearch); sx++) {
+				const int dx = sx - vx;
+				for (int sy = std::max(0, vy - MaxWaterSearch); sy <= std::min(MAXDUNY - 1, vy + MaxWaterSearch); sy++) {
+					if (!waterTile[sx][sy])
+						continue;
+					const int dy = sy - vy;
+					const int dSq = dx * dx + dy * dy;
+					if (dSq < minWaterDistSq)
+						minWaterDistSq = dSq;
+				}
+			}
+
+			// Topographic mist weight: lush over river/pond (235), medium in Cathedral/Adria hollows (145),
+			// and light airy storm wisps (56) across elevated central Town Square cobblestones
+			int topo256 = 56;
+			if (minWaterDistSq <= MaxWaterSearch * MaxWaterSearch) {
+				const int waterBoost = 235 - ((minWaterDistSq * 179) / (MaxWaterSearch * MaxWaterSearch));
+				topo256 = std::max(topo256, waterBoost);
+			}
+
+			// Cathedral courtyard hollow ~(25, 29) and Adria's east hollow ~(78, 76)
+			const int dCathSq = (vx - 25) * (vx - 25) + (vy - 29) * (vy - 29);
+			if (dCathSq < 196) {
+				topo256 = std::max(topo256, 152 - ((dCathSq * 96) / 196));
+			}
+			const int dEastSq = (vx - 78) * (vx - 78) + (vy - 76) * (vy - 76);
+			if (dEastSq < 196) {
+				topo256 = std::max(topo256, 160 - ((dEastSq * 104) / 196));
+			}
+
+			gTownMistVertexWeight[vx][vy] = static_cast<uint16_t>((topo256 * wallFade256) >> 8);
+		}
+	}
 }
 
 void EnsureGammaLutUpdated()
@@ -763,8 +1038,9 @@ void RollSessionWeatherPhase(bool snapBlend = false)
 
 void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 {
+	const int effW = GetEffectiveWeatherViewportW(viewW);
 	const int marginX = 144;
-	drop.x = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewW + marginX * 2)) - marginX);
+	drop.x = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, effW + marginX * 2)) - marginX);
 	if (gRenderWeatherKind == TownWeatherKind::AshStorm) {
 		drop.y = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH)));
 	} else {
@@ -795,70 +1071,6 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.length = static_cast<uint8_t>(32 + NextWeatherCosmeticRnd(14));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_GRAY : PAL16_BLUE) + 2 + NextWeatherCosmeticRnd(2));
 	}
-}
-
-void InitSteamFogBank(SteamFogBank &bank, size_t index)
-{
-	const int slotX = static_cast<int>((index * 5U + 2U) % MaxSteamFogBanks);
-	const int slotY = static_cast<int>((index * 9U + 3U) % MaxSteamFogBanks);
-	const int stepX = FogWorldWrapW / static_cast<int>(MaxSteamFogBanks);
-	const int stepY = FogWorldWrapH / static_cast<int>(MaxSteamFogBanks);
-
-	bank.worldX = static_cast<float>((slotX * stepX + NextWeatherCosmeticRnd(std::max(1, stepX))) % FogWorldWrapW);
-	bank.worldY = static_cast<float>((slotY * stepY + NextWeatherCosmeticRnd(std::max(1, stepY))) % FogWorldWrapH);
-	bank.phase = static_cast<float>(NextWeatherCosmeticRnd(628)) * 0.01F;
-	bank.phaseSpeed = 0.42F + static_cast<float>(NextWeatherCosmeticRnd(48)) * 0.01F;
-
-	bank.speedMultX = 0.64F + static_cast<float>(NextWeatherCosmeticRnd(79)) * 0.01F;
-	bank.driftVelY = -9.5F + static_cast<float>(NextWeatherCosmeticRnd(165)) * 0.1F;
-	bank.swayAmpY = 10.0F + static_cast<float>(NextWeatherCosmeticRnd(140)) * 0.1F;
-	bank.swayFreq = 0.26F + static_cast<float>(NextWeatherCosmeticRnd(32)) * 0.01F;
-
-	const int shapeRoll = NextWeatherCosmeticRnd(100);
-	int baseRx = 48;
-	int baseRy = 34;
-	if (shapeRoll < 48) {
-		baseRx = 38 + NextWeatherCosmeticRnd(17);
-		baseRy = 29 + NextWeatherCosmeticRnd(14);
-	} else if (shapeRoll < 82) {
-		baseRx = 46 + NextWeatherCosmeticRnd(19);
-		baseRy = 26 + NextWeatherCosmeticRnd(12);
-	} else {
-		baseRx = 54 + NextWeatherCosmeticRnd(20);
-		baseRy = 22 + NextWeatherCosmeticRnd(10);
-	}
-
-	const int spreadX = (baseRx * 42) / 100;
-	const int spreadY = (baseRy * 38) / 100;
-
-	bank.puffOffX[0] = static_cast<int8_t>(-spreadX - NextWeatherCosmeticRnd(7));
-	bank.puffOffY[0] = static_cast<int8_t>(NextWeatherCosmeticRnd(spreadY + 1) - (spreadY / 2));
-
-	bank.puffOffX[1] = static_cast<int8_t>(-(spreadX / 4) + NextWeatherCosmeticRnd(9) - 4);
-	bank.puffOffY[1] = static_cast<int8_t>(-spreadY - NextWeatherCosmeticRnd(5));
-
-	bank.puffOffX[2] = static_cast<int8_t>((spreadX / 4) + NextWeatherCosmeticRnd(9) - 4);
-	bank.puffOffY[2] = static_cast<int8_t>(spreadY + NextWeatherCosmeticRnd(5));
-
-	bank.puffOffX[3] = static_cast<int8_t>(spreadX + NextWeatherCosmeticRnd(7));
-	bank.puffOffY[3] = static_cast<int8_t>(NextWeatherCosmeticRnd(spreadY + 1) - (spreadY / 2));
-
-	int maxExtentX = 24;
-	int maxExtentY = 20;
-	for (int i = 0; i < 4; ++i) {
-		const int pctX = (i == 1 || i == 2) ? (88 + NextWeatherCosmeticRnd(20)) : (74 + NextWeatherCosmeticRnd(22));
-		const int pctY = (i == 1 || i == 2) ? (92 + NextWeatherCosmeticRnd(22)) : (78 + NextWeatherCosmeticRnd(22));
-		bank.puffRx[i] = static_cast<int16_t>(std::max(14, (baseRx * pctX) / 100));
-		bank.puffRy[i] = static_cast<int16_t>(std::max(12, (baseRy * pctY) / 100));
-
-		maxExtentX = std::max(maxExtentX, std::abs(static_cast<int>(bank.puffOffX[i])) + static_cast<int>(bank.puffRx[i]) + 8);
-		maxExtentY = std::max(maxExtentY, std::abs(static_cast<int>(bank.puffOffY[i])) + static_cast<int>(bank.puffRy[i]) + 8);
-	}
-	bank.boundRx = static_cast<int16_t>(maxExtentX);
-	bank.boundRy = static_cast<int16_t>(maxExtentY);
-
-	const bool coolTint = (NextWeatherCosmeticRnd(3) == 0);
-	bank.colorIndex = static_cast<uint8_t>((coolTint ? PAL16_BLUE : PAL16_GRAY) + 6 + NextWeatherCosmeticRnd(2));
 }
 
 void StopWeatherLoopSlot(WeatherLoopSlot slot)
@@ -1168,103 +1380,306 @@ void DrawGroundSteamWisp(const Surface &out, Point basePos, uint32_t progressPer
 	}
 }
 
-void DrawSingleSteamFogBank(
-    const Surface &out,
-    const SteamFogBank &bank,
-    int screenCx,
-    int screenCy,
-    std::array<DrawnFogRect, 32> &drawnRects,
-    size_t &drawnCount)
+/**
+ * Deck 1 (Ground Pass): Renders projected overhead storm-cloud ground shadows AND
+ * 3D isometric low-lying river/valley mist onto walkable ground and river/pond tiles
+ * right before mt[2..15] roofs, walls, arches, NPCs, players, and tree canopies occlude it.
+ */
+void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePosition, Point targetBufferPosition)
 {
-	int puffCx[4];
-	int puffCy[4];
-	int invRx2[4];
-	int invRy2[4];
-	int rawMinX = out.w();
-	int rawMaxX = -1;
-	int rawMinY = out.h();
-	int rawMaxY = -1;
-
-	for (int i = 0; i < 4; ++i) {
-		const float angle = bank.phase + static_cast<float>(i) * 1.5707963F;
-		const float breathX = std::sin(angle);
-		const float breathY = std::cos(angle * 0.85F);
-		puffCx[i] = screenCx + static_cast<int>(bank.puffOffX[i]) + static_cast<int>(breathX * 5.0F);
-		puffCy[i] = screenCy + static_cast<int>(bank.puffOffY[i]) + static_cast<int>(breathY * 4.5F);
-
-		const int prx = std::max(12, static_cast<int>(bank.puffRx[i]) + static_cast<int>(breathY * 3.0F));
-		const int pry = std::max(10, static_cast<int>(bank.puffRy[i]) + static_cast<int>(breathX * 2.5F));
-		invRx2[i] = prx * prx;
-		invRy2[i] = pry * pry;
-
-		rawMinX = std::min(rawMinX, puffCx[i] - prx);
-		rawMaxX = std::max(rawMaxX, puffCx[i] + prx);
-		rawMinY = std::min(rawMinY, puffCy[i] - pry - 4);
-		rawMaxY = std::max(rawMaxY, puffCy[i] + pry + 4);
-	}
-
-	const int minX = std::max(0, rawMinX);
-	const int maxX = std::min(out.w() - 1, rawMaxX);
-	const int minY = std::max(0, rawMinY);
-	const int maxY = std::min(out.h() - 1, rawMaxY);
-	if (minX > maxX || minY > maxY)
+	if (gRenderWeatherKind != TownWeatherKind::Rain || gWeatherVisibility <= 0.02F)
 		return;
 
-	const int bankCx = (rawMinX + rawMaxX) / 2;
-	const int bankCy = (rawMinY + rawMaxY) / 2;
-	const int bankRx = std::max(16, (rawMaxX - rawMinX) / 2);
-	const int bankRy = std::max(14, (rawMaxY - rawMinY) / 2);
+	EnsureTownMistTopographyBuilt();
+	EnsureStormCloudLutInitialized();
+	if (!gStormSheetsPrimed) {
+		UpdateStormCloudSheetsAndDrift();
+	}
 
-	for (size_t r = 0; r < drawnCount; ++r) {
-		const float dx = static_cast<float>(bankCx - drawnRects[r].cx);
-		const float dy = static_cast<float>(bankCy - drawnRects[r].cy);
-		const float sumRx = static_cast<float>(bankRx + drawnRects[r].rx + 8);
-		const float sumRy = static_cast<float>(bankRy + drawnRects[r].ry + 8);
-		if ((dx * dx) / (sumRx * sumRx) + (dy * dy) / (sumRy * sumRy) < 1.0F) {
-			return;
+	const StormLiveSheets &sheets = gStormSheets[gStormFrontSheetIdx];
+	const int tx = tilePosition.x;
+	const int ty = tilePosition.y;
+
+	const int mw00 = static_cast<int>(gTownMistVertexWeight[tx][ty]);
+	const int mw10 = static_cast<int>(gTownMistVertexWeight[tx + 1][ty]);
+	const int mw01 = static_cast<int>(gTownMistVertexWeight[tx][ty + 1]);
+	const int mw11 = static_cast<int>(gTownMistVertexWeight[tx + 1][ty + 1]);
+	const bool hasLocalMist = ((mw00 | mw10 | mw01 | mw11) > 8);
+
+	const int vis256 = std::clamp(static_cast<int>(gWeatherVisibility * 256.0F + 0.5F), 0, 256);
+	const int heavy256 = std::clamp(static_cast<int>(gHeavyBlend * 256.0F + 0.5F), 0, 256);
+	const int mistGlobalBoost = 156 + ((heavy256 * 100) >> 8); // Richer valley mist in Heavy Rain
+	const int mistCutoff = 112 - ((heavy256 * 16) >> 8);
+	const int mistScaleRecip = (256 * 256) / std::max(64, 255 - mistCutoff);
+
+	const int scudCutoff = 160 - ((heavy256 * 22) >> 8);
+	const int shadowCutoff = scudCutoff + 20;
+
+	const bool lightningGlow = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 28);
+	const uint8_t mistCrestCol = lightningGlow
+	    ? static_cast<uint8_t>(PAL16_BLUE + 1)
+	    : static_cast<uint8_t>(PAL16_BLUE + 3);
+	const uint8_t mistBodyCol = lightningGlow
+	    ? static_cast<uint8_t>(PAL16_GRAY + 3)
+	    : static_cast<uint8_t>(PAL16_GRAY + 6);
+	const uint8_t mistTroughCol = static_cast<uint8_t>(PAL16_GRAY + 10);
+
+	auto evalBilinear256 = [](int c00, int c10, int c01, int c11, int u256, int v256) -> int {
+		const int top = (c00 << 8) + (c10 - c00) * u256;
+		const int bot = (c01 << 8) + (c11 - c01) * u256;
+		return (top + (((bot - top) * v256) >> 8)) >> 8;
+	};
+
+	const int viewW = out.w();
+	const int viewH = out.h();
+	const int topY = targetBufferPosition.y - 31;
+	const int leftX = targetBufferPosition.x;
+
+	// Exact disjoint 64x32 floor diamond scanlines (dy = 1..31 -> zero tile-overlap seams!)
+	for (int dy = 1; dy <= 31; ++dy) {
+		const int py = topY + dy;
+		if (py < 0 || py >= viewH)
+			continue;
+
+		const int halfSpan = (dy <= 16) ? (dy * 2) : ((32 - dy) * 2);
+		const int dLeft = 32 - halfSpan;
+		const int dRight = 32 + halfSpan;
+		const int spanLen = std::max(1, dRight - dLeft);
+		const int relY = dy - 16;
+
+		int mwFixed = 0;
+		int mwStep = 0;
+		if (hasLocalMist) {
+			const int relXL = dLeft - 32;
+			const int uL = std::clamp((relY * 2 + relXL) * 4 + 128, 0, 256);
+			const int vL = std::clamp((relY * 2 - relXL) * 4 + 128, 0, 256);
+			const int relXR = dRight - 32;
+			const int uR = std::clamp((relY * 2 + relXR) * 4 + 128, 0, 256);
+			const int vR = std::clamp((relY * 2 - relXR) * 4 + 128, 0, 256);
+
+			const int wL = evalBilinear256(mw00, mw10, mw01, mw11, uL, vL);
+			const int wR = evalBilinear256(mw00, mw10, mw01, mw11, uR, vR);
+			mwFixed = wL << 8;
+			mwStep = ((wR - wL) << 8) / spanLen;
 		}
-	}
-	if (drawnCount < drawnRects.size()) {
-		drawnRects[drawnCount++] = DrawnFogRect { bankCx, bankCy, bankRx, bankRy };
-	}
 
-	const float pulse = 0.85F + 0.15F * std::sin(bank.phase);
-	const int coreCutoff = static_cast<int>(64.0F * pulse);
+		const int wy = gCamWorldPixel.y + py;
+		const int8_t *bayerRow = WeatherBayer4x4[py & 3];
+		uint8_t *dstRow = &out[{ 0, py }];
 
-	for (int y = minY; y <= maxY; ++y) {
-		for (int x = minX; x <= maxX; ++x) {
-			const int waveOffsetY = (((x - screenCx) * 3 + (y - screenCy) * 2) >> 5) & 1;
-			const int wy = y + waveOffsetY;
+		for (int dx = dLeft; dx < dRight; ++dx, mwFixed += mwStep) {
+			const int px = leftX + dx;
+			if (px < 0 || px >= viewW)
+				continue;
 
-			int minD2 = 256;
-			int secondMinD2 = 256;
-			for (int i = 0; i < 4; ++i) {
-				const int dy = wy - puffCy[i];
-				const int dyNorm = (dy * dy * 256) / invRy2[i];
-				if (dyNorm >= secondMinD2)
-					continue;
-				const int dx = x - puffCx[i];
-				const int d2 = (dx * dx * 256) / invRx2[i] + dyNorm;
-				if (d2 < minD2) {
-					secondMinD2 = minD2;
-					minD2 = d2;
-				} else if (d2 < secondMinD2) {
-					secondMinD2 = d2;
+			uint8_t curPx = dstRow[px];
+			if (curPx == 0)
+				continue;
+
+			const int wx = gCamWorldPixel.x + px;
+			const int dither = bayerRow[px & 3];
+
+			// A. Projected Ground Shadow from Deck-2 Overhead Storm Clouds (offset -52, -34 from Z=140px)
+			if (!lightningGlow) {
+				const int shX = wx - 52;
+				const int shY = wy - 34;
+				const int su2A = (((shX * 43) + gScudDriftX2A) >> 8) & 0xFF;
+				const int sv2A = (((shY * 102) + (shX * 11) + gScudDriftY2A) >> 8) & 0xFF;
+				const int su2B = (((shX * 31) + (shY * 7) + gScudDriftX2B) >> 8) & 0xFF;
+				const int sv2B = (((shY * 74) - (shX * 15) + gScudDriftY2B) >> 8) & 0xFF;
+				const int rawScudShadow = gStormScudCurveLut[std::min(255, sheets.scudA[sv2A][su2A] + sheets.scudB[sv2B][su2B])];
+				if (rawScudShadow > shadowCutoff) {
+					const int shAlpha = (((rawScudShadow - shadowCutoff) * vis256) >> 8) + dither;
+					if (shAlpha > 52 && heavy256 > 128) {
+						const uint8_t d12 = Blend12(0, curPx);
+						if (d12 != 0)
+							curPx = d12;
+					} else if (shAlpha > 16) {
+						const uint8_t d6 = Blend6(0, curPx);
+						if (d6 != 0)
+							curPx = d6;
+					}
 				}
 			}
 
-			if (secondMinD2 < 256) {
-				minD2 = std::max(0, minD2 - ((256 - secondMinD2) >> 3));
+			// B. Deck 1 Low Isometric River & Valley Mist (2:1 ground plane + -10px Z-lofted billow)
+			const int localMistW = ((((mwFixed >> 8) * mistGlobalBoost) >> 8) * vis256) >> 8;
+			if (localMistW > 12) {
+				const int isoU = (wx >> 1) + wy;
+				const int isoV = wy - (wx >> 1);
+
+				const int u1A = (isoU * 144 + gMistDriftX1A);
+				const int v1A = (isoV * 144 + gMistDriftY1A);
+				const int u1B = (isoU * 98 + isoV * 46 + gMistDriftX1B);
+				const int v1B = (isoV * 98 - isoU * 46 + gMistDriftY1B);
+
+				// Fast 1-tap skip on clear gaps
+				const int c1 = sheets.riverA[(v1A >> 8) & 0xFF][(u1A >> 8) & 0xFF]
+				    + sheets.riverB[(v1B >> 8) & 0xFF][(u1B >> 8) & 0xFF];
+				if (gStormMistCurveLut[std::min(255, c1 + 18)] > mistCutoff) {
+					const int bedSum = StormSampleLutBilinear(sheets.riverA, u1A, v1A)
+					    + StormSampleLutBilinear(sheets.riverB, u1B, v1B);
+					// Lofted Z-crest sample (+10px world-Y lift for 3D vertical thickness above water/grass)
+					const int loftSum = StormSampleLutBilinear(sheets.riverA, u1A + (10 * 144), v1A + (10 * 144))
+					    + StormSampleLutBilinear(sheets.riverB, u1B + (10 * 144), v1B + (10 * 52));
+					const int rawMist = gStormMistCurveLut[std::min(255, std::max(bedSum, (bedSum + loftSum) >> 1))];
+
+					if (rawMist > mistCutoff) {
+						const int normMist = std::min(255, ((rawMist - mistCutoff) * mistScaleRecip) >> 8);
+						const int alpha = ((normMist * localMistW) >> 8) + dither;
+						if (alpha > 18) {
+							const int guA = ((u1A - 640) >> 8) & 0xFF;
+							const int gvA = ((v1A - 640) >> 8) & 0xFF;
+							const int guB = ((u1B - 512) >> 8) & 0xFF;
+							const int gvB = ((v1B - 512) >> 8) & 0xFF;
+							const int upLeftRaw = gStormMistCurveLut[std::min(255, sheets.riverA[gvA][guA] + sheets.riverB[gvB][guB])];
+							const int slope = rawMist - upLeftRaw;
+
+							uint8_t mistCol = mistBodyCol;
+							if (slope + dither > 14) {
+								mistCol = mistCrestCol;
+							} else if (slope + dither < -14) {
+								mistCol = mistTroughCol;
+							}
+
+							if (alpha > 122) {
+								curPx = Blend19(mistCol, curPx);
+							} else if (alpha > 62) {
+								curPx = Blend12(mistCol, curPx);
+							} else {
+								curPx = Blend6(mistCol, curPx);
+							}
+						}
+					}
+				}
 			}
 
-			if (minD2 >= 256)
+			dstRow[px] = curPx;
+		}
+	}
+}
+
+/**
+ * Deck 2 (Elevated Canopy Pass): Renders high-altitude (Z ~ 140px, 1.45x camera parallax)
+ * 2.4:1 foreshortened isometric storm scud ribbons with dark storm bellies and internal
+ * sheet-lightning illumination. Uses an 8x4 coarse sky-block pre-check to skip open sky in 1 tap.
+ */
+void DrawDeck2OverheadStormScud(const Surface &out, Point camWorld)
+{
+	if (gRenderWeatherKind != TownWeatherKind::Rain || gWeatherVisibility <= 0.02F)
+		return;
+
+	EnsureStormCloudLutInitialized();
+	if (!gStormSheetsPrimed) {
+		UpdateStormCloudSheetsAndDrift();
+	}
+
+	const StormLiveSheets &sheets = gStormSheets[gStormFrontSheetIdx];
+	const int effW = std::min(out.w(), GetEffectiveWeatherViewportW(out.w()));
+	const int viewH = out.h();
+	if (effW <= 0 || viewH <= 0)
+		return;
+
+	// 1.45x elevated 3D canopy parallax (371 / 256 = 1.4492x)
+	const int skyCamX = (camWorld.x * 371) >> 8;
+	const int skyCamY = (camWorld.y * 371) >> 8;
+
+	const int vis256 = std::clamp(static_cast<int>(gWeatherVisibility * 256.0F + 0.5F), 0, 256);
+	const int heavy256 = std::clamp(static_cast<int>(gHeavyBlend * 256.0F + 0.5F), 0, 256);
+	const int scudCutoff = 158 - ((heavy256 * 24) >> 8); // ~70-82% open readable viewport!
+	const int scudScaleRecip = (256 * 256) / std::max(64, 255 - scudCutoff);
+
+	const bool sheetLightning = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 24);
+	const int lightningWeight = sheetLightning ? std::min(256, static_cast<int>(gActiveAppliedStrength) * 2) : 0;
+
+	constexpr int BlockW = 8;
+	constexpr int BlockH = 4;
+
+	for (int by = 0; by < viewH; by += BlockH) {
+		const int yEnd = std::min(viewH, by + BlockH);
+		const int midY = skyCamY + ((by + yEnd) >> 1);
+
+		for (int bx = 0; bx < effW; bx += BlockW) {
+			const int xEnd = std::min(effW, bx + BlockW);
+			const int midX = skyCamX + ((bx + xEnd) >> 1);
+
+			// 1-tap coarse block bound check (skips 70-80% open sky blocks in O(1))
+			const int cu2A = ((midX * 43 + gScudDriftX2A) >> 8) & 0xFF;
+			const int cv2A = ((midY * 102 + midX * 11 + gScudDriftY2A) >> 8) & 0xFF;
+			const int cu2B = ((midX * 31 + midY * 7 + gScudDriftX2B) >> 8) & 0xFF;
+			const int cv2B = ((midY * 74 - midX * 15 + gScudDriftY2B) >> 8) & 0xFF;
+			const int coarseSum = sheets.scudA[cv2A][cu2A] + sheets.scudB[cv2B][cu2B];
+			if (gStormScudCurveLut[std::min(255, coarseSum + 24)] <= scudCutoff)
 				continue;
 
-			uint8_t &px = out[{ x, y }];
-			if (minD2 < coreCutoff && gWeatherVisibility >= 0.55F) {
-				px = Blend12(bank.colorIndex, px);
-			} else {
-				px = Blend6(bank.colorIndex, px);
+			for (int py = by; py < yEnd; ++py) {
+				const int sy = skyCamY + py;
+				const int sx0 = skyCamX + bx;
+
+				int u2A = sx0 * 43 + gScudDriftX2A;
+				int v2A = sy * 102 + sx0 * 11 + gScudDriftY2A;
+				int u2B = sx0 * 31 + sy * 7 + gScudDriftX2B;
+				int v2B = sy * 74 - sx0 * 15 + gScudDriftY2B;
+
+				const int8_t *bayerRow = WeatherBayer4x4[py & 3];
+				uint8_t *dstRow = &out[{ 0, py }];
+
+				for (int px = bx; px < xEnd; ++px, u2A += 43, v2A += 11, u2B += 31, v2B -= 15) {
+					const int sumScud = StormSampleLutBilinear(sheets.scudA, u2A, v2A)
+					    + StormSampleLutBilinear(sheets.scudB, u2B, v2B);
+					const int rawScud = gStormScudCurveLut[std::min(255, sumScud)];
+					if (rawScud <= scudCutoff)
+						continue;
+
+					const int normScud = std::min(255, ((rawScud - scudCutoff) * scudScaleRecip) >> 8);
+					const int dither = bayerRow[px & 3];
+					const int alpha = (((normScud * (180 + (heavy256 >> 2))) >> 8) * vis256 >> 8) + dither;
+					if (alpha <= 20)
+						continue;
+
+					// Directional derivative across the 3D storm billow
+					const int gu2A = ((u2A - 512) >> 8) & 0xFF;
+					const int gv2A = ((v2A - 768) >> 8) & 0xFF;
+					const int gu2B = ((u2B - 384) >> 8) & 0xFF;
+					const int gv2B = ((v2B - 640) >> 8) & 0xFF;
+					const int upLeftScud = gStormScudCurveLut[std::min(255, sheets.scudA[gv2A][gu2A] + sheets.scudB[gv2B][gu2B])];
+					const int dScud = rawScud - upLeftScud;
+
+					uint8_t &dstPx = dstRow[px];
+					if (sheetLightning && normScud + dither > 88) {
+						// Internal sheet-lightning illumination glowing from inside the storm cloud core!
+						const uint8_t flashCol = (normScud > 156)
+						    ? static_cast<uint8_t>(PAL16_GRAY + 2)
+						    : static_cast<uint8_t>(PAL16_BLUE + 2);
+						if (lightningWeight > 180 && alpha > 96) {
+							dstPx = Blend25(flashCol, dstPx);
+						} else if (alpha > 54) {
+							dstPx = Blend19(flashCol, dstPx);
+						} else {
+							dstPx = Blend12(flashCol, dstPx);
+						}
+						continue;
+					}
+
+					uint8_t cloudCol;
+					if (dScud + dither > 14) {
+						// Sky-lit windward upper billow rim
+						cloudCol = static_cast<uint8_t>(((px ^ py) & 1) != 0 ? (PAL16_BLUE + 4) : (PAL16_GRAY + 4));
+					} else if (dScud + dither < -10 && normScud > 104) {
+						// Heavy brooding dark storm-cloud belly
+						cloudCol = static_cast<uint8_t>(((px + py) & 1) != 0 ? (PAL16_GRAY + 11) : (PAL16_BLUE + 12));
+					} else {
+						cloudCol = static_cast<uint8_t>(PAL16_GRAY + 7);
+					}
+
+					if (alpha > 132 && heavy256 > 96) {
+						dstPx = Blend19(cloudCol, dstPx);
+					} else if (alpha > 66) {
+						dstPx = Blend12(cloudCol, dstPx);
+					} else {
+						dstPx = Blend6(cloudCol, dstPx);
+					}
+				}
 			}
 		}
 	}
@@ -1340,6 +1755,7 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 		} else {
 			StopSFX(LS_LAVABUBBLES);
 			gCachedSnowLutPaletteVersion = 0xFFFFFFFFU;
+			gTownMistTopographyReady = false;
 			gHasPrevCamPos = false;
 			gPendingThunderTick = 0;
 			gNextLightningTick = 0;
@@ -1374,6 +1790,7 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 	} else {
 		StopSFX(LS_LAVABUBBLES);
 		gCachedSnowLutPaletteVersion = 0xFFFFFFFFU;
+		gTownMistTopographyReady = false;
 		if (gInDungeon) {
 			gAccumulatedDungeonMs += (nowTick - gDungeonEnterTick);
 			gInDungeon = false;
@@ -1463,19 +1880,17 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 
 	const int viewW = out.w();
 	const int viewH = out.h();
+	const int effViewW = GetEffectiveWeatherViewportW(viewW);
 	const uint32_t nowTick = SDL_GetTicks();
 
-	if (!gWeatherInitialized || gLastViewportW != viewW || gLastViewportH != viewH) {
+	if (!gWeatherInitialized || gLastViewportW != effViewW || gLastViewportH != viewH) {
 		if (!gHasGameRainRoll) {
 			RollSessionWeatherFamily(/*snapBlend=*/true);
 		}
 		if (!gWeatherInitialized) {
 			ScheduleNextLightning(nowTick);
-			for (size_t i = 0; i < gSteamFogBanks.size(); ++i) {
-				InitSteamFogBank(gSteamFogBanks[i], i);
-			}
 		}
-		gLastViewportW = viewW;
+		gLastViewportW = effViewW;
 		gLastViewportH = viewH;
 		for (auto &drop : gRainDrops) {
 			InitRainDrop(drop, viewW, viewH, /*randomY=*/true);
@@ -1655,90 +2070,12 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		return;
 	}
 
+	if (gRenderWeatherKind == TownWeatherKind::Rain) {
+		UpdateStormCloudSheetsAndDrift();
+	}
+
 	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
-
-	const float baseFogWindX = isAshMode
-	    ? -(62.0F + 42.0F * gHeavyBlend)
-	    : -(15.0F + 11.0F * gHeavyBlend);
-	const float wrapW = static_cast<float>(FogWorldWrapW);
-	const float wrapH = static_cast<float>(FogWorldWrapH);
-	const float halfW = wrapW * 0.5F;
-	const float halfH = wrapH * 0.5F;
-
-	for (size_t i = 0; i < gSteamFogBanks.size(); ++i) {
-		SteamFogBank &bank = gSteamFogBanks[i];
-		bank.phase += bank.phaseSpeed * dt;
-		if (bank.phase > 6.2831853F) {
-			bank.phase -= 6.2831853F;
-		}
-
-		const float waveVelY = isAshMode
-		    ? (std::sin(bank.phase * bank.swayFreq + static_cast<float>(i) * 1.3F) * bank.swayAmpY * 1.45F
-		        + std::cos(bank.phase * 2.3F + static_cast<float>(i) * 2.1F) * 18.0F)
-		    : (std::sin(bank.phase * bank.swayFreq + static_cast<float>(i) * 1.1F) * bank.swayAmpY);
-		const float waveVelX = isAshMode
-		    ? (std::cos(bank.phase * 0.9F + static_cast<float>(i) * 0.7F) * 26.0F
-		        + std::sin(bank.phase * 2.1F + static_cast<float>(i) * 1.7F) * 19.0F)
-		    : (std::cos(bank.phase * 0.5F + static_cast<float>(i) * 0.7F) * 3.5F);
-
-		bank.worldX += (baseFogWindX * bank.speedMultX + waveVelX) * dt;
-		bank.worldY += (bank.driftVelY + waveVelY) * dt;
-	}
-
-	for (int pass = 0; pass < 2; ++pass) {
-		for (size_t i = 0; i < gSteamFogBanks.size(); ++i) {
-			for (size_t j = i + 1; j < gSteamFogBanks.size(); ++j) {
-				SteamFogBank &a = gSteamFogBanks[i];
-				SteamFogBank &b = gSteamFogBanks[j];
-
-				float dx = a.worldX - b.worldX;
-				if (dx > halfW)
-					dx -= wrapW;
-				else if (dx < -halfW)
-					dx += wrapW;
-
-				float dy = a.worldY - b.worldY;
-				if (dy > halfH)
-					dy -= wrapH;
-				else if (dy < -halfH)
-					dy += wrapH;
-
-				const float minSepX = static_cast<float>(a.boundRx + b.boundRx + 26);
-				const float minSepY = static_cast<float>(a.boundRy + b.boundRy + 24);
-				const float nx = dx / minSepX;
-				const float ny = dy / minSepY;
-				const float distSq = nx * nx + ny * ny;
-
-				if (distSq < 1.0F) {
-					const float dist = std::sqrt(std::max(0.0001F, distSq));
-					const float overlap = 1.0F - dist;
-					float dirX = nx / dist;
-					float dirY = ny / dist;
-					if (std::abs(dirY) < 0.35F) {
-						dirY = (dirY >= 0.0F) ? 0.55F : -0.55F;
-					}
-					const float pushX = dirX * overlap * minSepX * 0.52F;
-					const float pushY = dirY * overlap * minSepY * 0.58F;
-					a.worldX += pushX;
-					a.worldY += pushY;
-					b.worldX -= pushX;
-					b.worldY -= pushY;
-				}
-			}
-		}
-	}
-
-	for (auto &bank : gSteamFogBanks) {
-		while (bank.worldX < 0.0F)
-			bank.worldX += wrapW;
-		while (bank.worldX >= wrapW)
-			bank.worldX -= wrapW;
-		while (bank.worldY < 0.0F)
-			bank.worldY += wrapH;
-		while (bank.worldY >= wrapH)
-			bank.worldY -= wrapH;
-	}
 
 	const float zoomKinScale = curZoom ? 0.62F : 1.00F;
 	const float baseFallSpeed = (isSnowMode
@@ -1787,7 +2124,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		drop.y += vy * dt - static_cast<float>(camDeltaY) * drop.parallaxScale;
 
 		const float minX = static_cast<float>(-marginX);
-		const float maxX = static_cast<float>(viewW + marginX);
+		const float maxX = static_cast<float>(effViewW + marginX);
 		const float spanX = std::max(1.0F, maxX - minX);
 		if (drop.x < minX) {
 			drop.x += spanX;
@@ -1895,6 +2232,10 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 
 	if (!hasActivePrecip)
 		return;
+
+	if (gRenderWeatherKind == TownWeatherKind::Rain) {
+		DrawDeck1RiverMistAndCloudShadowOnTile(out, tilePosition, targetBufferPosition);
+	}
 
 	const uint32_t tileSeed = CosmeticFastHash32(static_cast<uint32_t>(tilePosition.x * 73856093 ^ tilePosition.y * 19349663));
 	const float visAlpha = GetVisibilityAlphaScale();
@@ -2207,38 +2548,10 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 	if (viewW <= 0 || viewH <= 0)
 		return;
 
-	// 1. Drifting Rain steam/fog banks (scheduled for 3D Isometric Dual-Deck replacement in Phase 3)
+	// 1. Deck 2 Elevated 3D Isometric Storm Scud (1.45x camera parallax, 2.4:1 foreshortening, internal lightning)
 	if (gRenderWeatherKind == TownWeatherKind::Rain) {
 		const Point camWorld = CalcCameraWorldPixel(startTilePosition, offset);
-		const float rawFogBanks = (static_cast<float>(LightRainFogBankCount)
-		                              + static_cast<float>(HeavyRainFogBankCount - LightRainFogBankCount) * gHeavyBlend)
-		    * gWeatherVisibility;
-		const size_t activeFogBanks = std::min<size_t>(
-		    MaxSteamFogBanks,
-		    static_cast<size_t>(std::max(0.0F, rawFogBanks + 0.5F)));
-
-		std::array<DrawnFogRect, 32> drawnFogRects {};
-		size_t drawnFogCount = 0;
-
-		for (size_t i = 0; i < activeFogBanks; ++i) {
-			const SteamFogBank &bank = gSteamFogBanks[i];
-			const int baseScreenX = PositiveMod(static_cast<int>(bank.worldX) - camWorld.x, FogWorldWrapW);
-			const int baseScreenY = PositiveMod(static_cast<int>(bank.worldY) - camWorld.y, FogWorldWrapH);
-
-			for (int ox = -FogWorldWrapW; ox <= FogWorldWrapW; ox += FogWorldWrapW) {
-				const int sx = baseScreenX + ox;
-				if (sx + bank.boundRx < 0 || sx - bank.boundRx >= viewW)
-					continue;
-
-				for (int oy = -FogWorldWrapH; oy <= FogWorldWrapH; oy += FogWorldWrapH) {
-					const int sy = baseScreenY + oy;
-					if (sy + bank.boundRy < 0 || sy - bank.boundRy >= viewH)
-						continue;
-
-					DrawSingleSteamFogBank(out, bank, sx, sy, drawnFogRects, drawnFogCount);
-				}
-			}
-		}
+		DrawDeck2OverheadStormScud(out, camWorld);
 	}
 
 	// 2. Midground (Layer 1) and Near-Camera DoF Foreground (Layer 2)
