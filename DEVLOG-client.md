@@ -1,3 +1,22 @@
+> **[2026-11-26 17:24 PST] [PHASE 2 — TRISTRAM WEATHER CORE FIXES, WET PUDDLES, PRECIPITATION POLISH & AUDIO CACHING]**
+>  **Pushed via 3rd-Party Agent to PR Branch `feat/fog-weather-day-night`  (Source-Only PR; Client `.exe` Compilation Intentionally Skipped)**
+> - **Eliminated all gameplay LCG calls in Tristram Weather (`Source/engine/render/weather.cpp`) and upgraded precipitation rendering, ground wetness, lightning, and audio loop caching with zero gameplay, save, or wire-protocol changes:**
+>   1. **100% Isolated Cosmetic RNG & Closed Realm Strike Window (`Source/engine/render/weather.cpp`, `Source/engine/render/cosmetic_rng.hpp`):**
+>      - Removed `#include "engine/random.hpp"` and all 8 `GenerateRnd()` calls across particle spawning, lightning scheduling, and thunder delays, routing all visual randomness through isolated `CosmeticPrng` (`gWeatherCosmeticPrng`) so frame-rate/resolution differences can never mutate `sglGameSeed` or desync multiplayer/demos. Relaxed Closed Realm UTC lightning trigger to a 3-second tolerance window (`strikeSec .. strikeSec + 2`) so brief frame hitches never drop synchronized strikes.
+>   2. **Panel-Shift Camera Guard, Area/Zoom Normalization & Sparse Layer-0 Mask Clearing:**
+>      - Guarded `camDeltaX/Y` across `IsLeftPanelOpen()`, `IsRightPanelOpen()`, and `*sgOptions.Graphics.zoom` transitions so opening Inventory/Character/Stash/Quest Log or toggling Zoom never flings Layer 2 particles across the screen.
+>      - Normalized `GetActiveWeatherDropCount()` by viewport pixel area (`MaxRainDrops = 2048`), scaled streak lengths (`0.65x`), kinematics (`0.62x`), and snow/ash stamp radii when `Zoom` is active, and replaced the per-frame 1–2 MB `std::fill` on `gBgRainMask` with `O(dirty_blocks)` clearing via `ClearDirtyBgRainBlocks()`.
+>   3. **Wu Subpixel Rain Streaks, Wet Ground & Glossy Puddles + River/Pond Layer-0 Fix:**
+>      - Added smooth visibility-alpha scaling (`GetVisibilityAlphaScale()`) so precipitation fades in/out translucently during the 10s Weather<->Clear ramp instead of popping at full opacity, and upgraded Layer 0/1/2 rain streaks to Wu subpixel anti-aliasing with specular droplet tips (`PAL16_GRAY + 2`).
+>      - Added `gGroundWetness` (`~12s` soak during Rain, `~25s` lingering dry-out after Clear) + precomputed `2:1` isometric `gTownPuddleLut[128][128]` rendering damp soil/cobblestone darkening, glossy sky/lightning-reflecting puddle basins with wind-ripple glints, and `1.8x` puddle-biased splash crowns.
+>      - Added `IsTownWaterOrLowSolidTile()` (`mt[4..15] == 0`) so Layer 0 precipitation and Rain water ripples render over Tristram's river and Pepin's pond (fixing the 42% density hole over water while keeping roofs/walls/trees occluding cleanly).
+>   4. **Snow LUT + 3 Crystal Shapes, Cyclic Volcanic AshStorm + Ember Sparks, UI-Safe Exponential Lightning & OpenAL Caching:**
+>      - Replaced per-pixel RGB math in snow rendering with palette-versioned `gSnowBlendLut[16][256]` and 3 varied crystal templates (`idx % 3`).
+>      - Replaced AshStorm's 31 Hz random mirror-strobe and desert yellow sand with smooth 96ms 4-step cyclic tumbling, volcanic charcoal/scorched-cinder shades (`PAL16_GRAY + 6..12`, `PAL16_BEIGE + 9..12`), and compact pulsing glowing ember sparks (`PAL16_YELLOW + 1` / `PAL16_ORANGE + 1` core + `PAL16_RED` wind tail).
+>      - Upgraded lightning to a `280ms` multi-stroke exponential decay envelope via cached `gGammaLut[256]` (zero per-tick `pow()` or `RedrawEverything()` thrashing) that keeps `[128..254]` at `0%` boost whenever any UI panel/dialog is open, and cached millibel volumes per weather loop (`gLastAppliedLoopVol`) to eliminate redundant per-frame OpenAL updates.
+
+
+
 > **[2026-11-26 16:52 PST] [PHASE 1 — DUNGEON GROUND FOG v7 OVERHAUL & ISOLATED COSMETIC RNG/CLOCK]**
 >  **Pushed via 3rd-Party Agent to PR Branch `feat/fog-weather-day-night`  (Source-Only PR; Client `.exe` Compilation Intentionally Skipped)**
 > - **3D Volumetric Dungeon Ground Fog Overhaul (`v7`) + Shared Isolated Cosmetic RNG/Timer Foundation Committed on PR Branch `feat/fog-weather-day-night` *(3rd-party contribution; source-verified for local/CI MinGW build)*:**
