@@ -1317,9 +1317,30 @@ void DrawGroundSteamWisp(const Surface &out, Point basePos, uint32_t progressPer
  * 3D isometric low-lying river/valley mist onto walkable ground and river/pond tiles
  * right before mt[2..15] roofs, walls, arches, NPCs, players, and tree canopies occlude it.
  */
+float GetEffectiveTownMistVisibility()
+{
+	if (!*sgOptions.Graphics.townFog)
+		return 0.0F;
+	if (*sgOptions.Graphics.weatherEffects && gRenderWeatherKind == TownWeatherKind::Rain && gWeatherVisibility > 0.02F) {
+		return std::max(0.38F, gWeatherVisibility);
+	}
+	// Calm cold-river & nocturnal valley mist when Tristram Fog is enabled outside Rain storms
+	const float nightFrac = std::clamp(static_cast<float>(GetTownAmbientShade()) / 12.0F, 0.0F, 1.0F);
+	return 0.36F + 0.30F * nightFrac;
+}
+
+float GetEffectiveStormScudVisibility()
+{
+	if (!*sgOptions.Graphics.townFog || !*sgOptions.Graphics.weatherEffects || gRenderWeatherKind != TownWeatherKind::Rain)
+		return 0.0F;
+	return gWeatherVisibility;
+}
+
 void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePosition, Point targetBufferPosition)
 {
-	if (gRenderWeatherKind != TownWeatherKind::Rain || gWeatherVisibility <= 0.02F)
+	const float mistVis = GetEffectiveTownMistVisibility();
+	const float scudVis = GetEffectiveStormScudVisibility();
+	if (mistVis <= 0.02F && scudVis <= 0.02F)
 		return;
 
 	EnsureTownMistTopographyBuilt();
@@ -1337,9 +1358,13 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
 	const int mw01 = static_cast<int>(gTownMistVertexWeight[tx][ty + 1]);
 	const int mw11 = static_cast<int>(gTownMistVertexWeight[tx + 1][ty + 1]);
 	const bool hasLocalMist = ((mw00 | mw10 | mw01 | mw11) > 8);
+	if (!hasLocalMist && scudVis <= 0.02F)
+		return;
 
-	const int vis256 = std::clamp(static_cast<int>(gWeatherVisibility * 256.0F + 0.5F), 0, 256);
-	const int heavy256 = std::clamp(static_cast<int>(gHeavyBlend * 256.0F + 0.5F), 0, 256);
+	const int mistVis256 = std::clamp(static_cast<int>(mistVis * 256.0F + 0.5F), 0, 256);
+	const int scudVis256 = std::clamp(static_cast<int>(scudVis * 256.0F + 0.5F), 0, 256);
+	const float activeHeavy = (*sgOptions.Graphics.weatherEffects && gRenderWeatherKind == TownWeatherKind::Rain) ? gHeavyBlend : 0.0F;
+	const int heavy256 = std::clamp(static_cast<int>(activeHeavy * 256.0F + 0.5F), 0, 256);
 	const int mistGlobalBoost = 156 + ((heavy256 * 100) >> 8); // Richer valley mist in Heavy Rain
 	const int mistCutoff = 112 - ((heavy256 * 16) >> 8);
 	const int mistScaleRecip = (256 * 256) / std::max(64, 255 - mistCutoff);
@@ -1347,7 +1372,7 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
 	const int scudCutoff = 160 - ((heavy256 * 22) >> 8);
 	const int shadowCutoff = scudCutoff + 20;
 
-	const bool lightningGlow = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 28);
+	const bool lightningGlow = (*sgOptions.Graphics.weatherEffects && gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 28);
 	const int ambientShade = GetTownAmbientShade();
 	const int tileShade = GetTownTileLight(tilePosition);
 	const bool warmLanternMist = (!lightningGlow && ambientShade >= 5 && tileShade <= 4);
@@ -1425,7 +1450,7 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
 			const int dither = bayerRow[px & 3];
 
 			// A. Projected Ground Shadow from Deck-2 Overhead Storm Clouds (offset -52, -34 from Z=140px)
-			if (!lightningGlow && ambientShade < 9) {
+			if (scudVis256 > 6 && !lightningGlow && ambientShade < 9) {
 				const int shX = wx - 52;
 				const int shY = wy - 34;
 				const int su2A = (((shX * 43) + gScudDriftX2A) >> 8) & 0xFF;
@@ -1434,7 +1459,7 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
 				const int sv2B = (((shY * 74) - (shX * 15) + gScudDriftY2B) >> 8) & 0xFF;
 				const int rawScudShadow = gStormScudCurveLut[std::min(255, sheets.scudA[sv2A][su2A] + sheets.scudB[sv2B][su2B])];
 				if (rawScudShadow > shadowCutoff) {
-					const int shAlpha = (((rawScudShadow - shadowCutoff) * vis256) >> 8) + dither;
+					const int shAlpha = (((rawScudShadow - shadowCutoff) * scudVis256) >> 8) + dither;
 					if (shAlpha > 52 && heavy256 > 128) {
 						const uint8_t d12 = Blend12(0, curPx);
 						if (d12 != 0)
@@ -1448,7 +1473,7 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
 			}
 
 			// B. Deck 1 Low Isometric River & Valley Mist (2:1 ground plane + -10px Z-lofted billow)
-			const int localMistW = ((((mwFixed >> 8) * mistGlobalBoost) >> 8) * vis256) >> 8;
+			const int localMistW = ((((mwFixed >> 8) * mistGlobalBoost) >> 8) * mistVis256) >> 8;
 			if (localMistW > 12) {
 				const int isoU = (wx >> 1) + wy;
 				const int isoV = wy - (wx >> 1);
@@ -1511,7 +1536,7 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
  */
 void DrawDeck2OverheadStormScud(const Surface &out, Point camWorld)
 {
-	if (gRenderWeatherKind != TownWeatherKind::Rain || gWeatherVisibility <= 0.02F)
+	if (GetEffectiveStormScudVisibility() <= 0.02F)
 		return;
 
 	EnsureStormCloudLutInitialized();
@@ -1850,10 +1875,50 @@ void ResetWeatherState()
 
 void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacement offset)
 {
-	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel) {
+	const bool wantWeather = *sgOptions.Graphics.weatherEffects;
+	const bool wantTownFog = *sgOptions.Graphics.townFog;
+
+	if ((!wantWeather && !wantTownFog) || !gbRunGame || leveltype != DTYPE_TOWN || setlevel) {
 		ResetWeatherState();
-		if (!*sgOptions.Graphics.weatherEffects) {
+		if (!wantWeather) {
 			gGroundWetness = 0.0F;
+		}
+		return;
+	}
+
+	const uint32_t nowTick = SDL_GetTicks();
+
+	// Fog-only mode (Tristram Fog ON while Tristram Weather is OFF): advance camera & mist drift with 0 precipitation/audio
+	if (!wantWeather) {
+		RestoreNormalTownPalette();
+		StopAllTownWeatherLoops();
+		StopSFX(LS_THUNDERA);
+		StopSFX(LS_THUNDERB);
+		gGroundWetness = 0.0F;
+		gSecondaryFlashTick = 0;
+		gPendingThunderTick = 0;
+		gFlashPeakStrength = 0;
+
+		if (!gWeatherInitialized) {
+			gWeatherInitialized = true;
+			gLastWeatherTick = nowTick;
+			if (gWeatherSimTick == 0) {
+				gWeatherSimTick = nowTick;
+			}
+		}
+
+		uint32_t dtMs = nowTick - gLastWeatherTick;
+		gLastWeatherTick = nowTick;
+		if (dtMs > 100U) {
+			dtMs = 33U;
+		}
+
+		gCamWorldPixel = CalcCameraWorldPixel(startTilePosition, offset);
+		gHasPrevCamPos = true;
+
+		if (PauseMode == 0 && (gbIsMultiplayer || !gmenu_is_active())) {
+			gWeatherSimTick += dtMs;
+			UpdateStormCloudSheetsAndDrift();
 		}
 		return;
 	}
@@ -1864,7 +1929,6 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	const int viewW = out.w();
 	const int viewH = out.h();
 	const int effViewW = GetEffectiveWeatherViewportW(viewW);
-	const uint32_t nowTick = SDL_GetTicks();
 
 	if (!gWeatherInitialized || gLastViewportW != effViewW || gLastViewportH != viewH) {
 		if (!gHasGameRainRoll) {
@@ -2048,13 +2112,13 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	gPrevZoomActive = curZoom;
 	gHasPrevCamPos = true;
 
+	if (wantTownFog) {
+		UpdateStormCloudSheetsAndDrift();
+	}
+
 	if (gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F) {
 		SyncWeatherAudio();
 		return;
-	}
-
-	if (gRenderWeatherKind == TownWeatherKind::Rain) {
-		UpdateStormCloudSheetsAndDrift();
 	}
 
 	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
@@ -2132,12 +2196,15 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 
 void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetBufferPosition)
 {
-	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized)
+	const bool wantWeather = *sgOptions.Graphics.weatherEffects;
+	const bool wantTownFog = *sgOptions.Graphics.townFog;
+	if ((!wantWeather && !wantTownFog) || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized)
 		return;
 
-	const bool hasActivePrecip = (gRenderWeatherKind != TownWeatherKind::Clear && gWeatherVisibility > 0.001F);
-	const bool hasWetGround = (gGroundWetness > 0.02F);
-	if (!hasActivePrecip && !hasWetGround)
+	const bool hasActivePrecip = wantWeather && (gRenderWeatherKind != TownWeatherKind::Clear && gWeatherVisibility > 0.001F);
+	const bool hasWetGround = wantWeather && (gGroundWetness > 0.02F);
+	const bool hasTownMist = wantTownFog && (GetEffectiveTownMistVisibility() > 0.02F);
+	if (!hasActivePrecip && !hasWetGround && !hasTownMist)
 		return;
 
 	const bool isWalkableGround = IsOutdoorWalkableGround(tilePosition);
@@ -2228,12 +2295,12 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 		}
 	}
 
-	if (!hasActivePrecip)
-		return;
-
-	if (gRenderWeatherKind == TownWeatherKind::Rain) {
+	if (hasTownMist) {
 		DrawDeck1RiverMistAndCloudShadowOnTile(out, tilePosition, targetBufferPosition);
 	}
+
+	if (!hasActivePrecip)
+		return;
 
 	const uint32_t tileSeed = CosmeticFastHash32(static_cast<uint32_t>(tilePosition.x * 73856093 ^ tilePosition.y * 19349663));
 	const float visAlpha = GetVisibilityAlphaScale();
@@ -2245,7 +2312,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 	    : std::clamp(256 - std::max(0, tileShade - 2) * 11, 140, 256);
 	const int visWeight256 = (rawVis256 * groundSnowScale) >> 8;
 
-	if (isWalkableGround && gRenderWeatherKind == TownWeatherKind::Rain && gWeatherVisibility >= 0.35F && (tileSeed & 7U) == 0U) {
+	if (wantTownFog && isWalkableGround && gRenderWeatherKind == TownWeatherKind::Rain && gWeatherVisibility >= 0.35F && (tileSeed & 7U) == 0U) {
 		const uint8_t wispVariant = static_cast<uint8_t>((tileSeed >> 4) & 3U);
 		const uint32_t wispPeriodMs = 3000U + ((tileSeed >> 8) % 900U);
 		const uint32_t wispPhaseMs = (nowTick + (tileSeed % wispPeriodMs)) % wispPeriodMs;
