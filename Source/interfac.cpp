@@ -503,10 +503,6 @@ void ShowProgress(interface_mode uMsg)
 	NetSendCmdLocParam2(true, CMD_PLAYER_JOINLEVEL, myPlayer.position.tile, myPlayer.plrlevel, myPlayer.plrIsOnSetLevel ? 1 : 0);
 	plrmsg_delay(false);
 
-	if (gbSomebodyWonGameKludge && myPlayer.isOnLevel(16)) {
-		PrepDoEnding();
-	}
-
 	gbSomebodyWonGameKludge = false;
 }
 

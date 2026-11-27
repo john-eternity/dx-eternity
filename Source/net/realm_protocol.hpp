@@ -214,6 +214,7 @@ enum class RealmStatus : uint16_t {
 	ERR_AUTH_RATE_LIMITED = 49,
 	ERR_PROTOCOL_VERSION_MISMATCH = 50,
 	ERR_CLIENT_BUILD_MISMATCH = 51,
+	ERR_TRADE_INVENTORY_FULL = 52,
 };
 
 enum class WardenMemoryTableId : uint8_t {
@@ -1223,6 +1224,8 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Client protocol version is outdated. Please update your DX:Eternity client.";
 	case RealmStatus::ERR_CLIENT_BUILD_MISMATCH:
 		return "Client build is outdated. Please update your DX:Eternity client build.";
+	case RealmStatus::ERR_TRADE_INVENTORY_FULL:
+		return "Not enough inventory space to complete trade.";
 	default:
 		return "Unknown realm error";
 	}

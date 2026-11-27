@@ -410,8 +410,11 @@ private:
 	    std::string &outError);
 	void ApplyPrivateInboxFeed(const realm::ChatChannelFeedResponsePayload &feed);
 
-	void RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid);
-	uint64_t LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo) const;
+	void RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid, uint8_t level, Point tile);
+	uint64_t LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo, uint8_t level, Point tile) const;
+	void ConsumeGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo, uint64_t itemUid, uint8_t level, Point tile);
+	void RecordOwnedItemUid(const realm::PkItemStruct &packed, uint64_t itemUid);
+	uint64_t LookupOwnedItemUidRaw(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo) const;
 
 	// Main-thread API lock (NEVER acquired by workerThread_)
 	mutable std::recursive_mutex mutex_;
@@ -544,7 +547,14 @@ private:
 			return (static_cast<size_t>(k.iSeed) << 16U) ^ (static_cast<size_t>(k.idx) << 8U) ^ static_cast<size_t>(k.iCreateInfo);
 		}
 	};
-	std::unordered_map<GroundItemKey, uint64_t, GroundItemKeyHash> floorItemUids_;
+	struct FloorItemUidEntry {
+		uint8_t level = 0;
+		uint8_t tileX = 0;
+		uint8_t tileY = 0;
+		uint64_t itemUid = 0;
+	};
+	std::unordered_map<GroundItemKey, std::deque<FloorItemUidEntry>, GroundItemKeyHash> floorItemUids_;
+	std::unordered_map<GroundItemKey, uint64_t, GroundItemKeyHash> ownedItemUids_;
 };
 
 RealmClient &GetRealmClient();

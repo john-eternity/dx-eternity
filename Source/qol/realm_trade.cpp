@@ -861,6 +861,11 @@ void HandleConfirmClick()
 			}
 			EventPlrMsg("Trade session ended.", UiFlags::ColorWhitegold);
 			CloseRealmTrade(false);
+		} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_INVENTORY_FULL)) {
+			gTrade.selfConfirmed = false;
+			gTrade.statusText = "Not enough inventory space to complete trade.";
+			gTrade.statusColor = UiFlags::ColorRed;
+			EventPlrMsg(gTrade.statusText, UiFlags::ColorRed);
 		} else {
 			gTrade.statusText = err.empty() ? "Confirm failed." : err;
 			gTrade.statusColor = UiFlags::ColorRed;
@@ -1360,8 +1365,15 @@ void TickRealmTrade()
 				}
 			} else {
 				const auto st = static_cast<realm::RealmStatus>(ev.finalizeResp.statusCode);
-				gTrade.statusText = realm::StatusToString(st);
-				gTrade.statusColor = UiFlags::ColorRed;
+				if (st == realm::RealmStatus::ERR_TRADE_INVENTORY_FULL) {
+					gTrade.selfConfirmed = false;
+					gTrade.statusText = "Not enough inventory space to complete trade.";
+					gTrade.statusColor = UiFlags::ColorRed;
+					EventPlrMsg(gTrade.statusText, UiFlags::ColorRed);
+				} else {
+					gTrade.statusText = realm::StatusToString(st);
+					gTrade.statusColor = UiFlags::ColorRed;
+				}
 			}
 			break;
 		}
@@ -1401,6 +1413,11 @@ void TickRealmTrade()
 					gTrade.selfConfirmed = false;
 					SyncLocalOfferToServer(/*pollOnly=*/true);
 					StartOfferCooldownLock();
+				} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_INVENTORY_FULL)) {
+					gTrade.selfConfirmed = false;
+					gTrade.statusText = "Not enough inventory space to complete trade.";
+					gTrade.statusColor = UiFlags::ColorRed;
+					EventPlrMsg(gTrade.statusText, UiFlags::ColorRed);
 				} else if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_ANOMALY_FLOOR_GATE_VIOLATION)) {
 					EventPlrMsg("Trade canceled — both players must remain in Tristram.", UiFlags::ColorRed);
 					CloseRealmTrade(false);

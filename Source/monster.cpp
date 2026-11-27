@@ -846,7 +846,7 @@ void DiabloDeath(Monster &diablo, bool sendmsg)
 	if (sendmsg)
 		NetSendCmdQuest(true, quest);
 	sgbSaveSoundOn = gbSoundOn;
-	gbProcessPlayers = !gbIsMultiplayer;
+	gbProcessPlayers = true;
 	for (size_t i = 0; i < ActiveMonsterCount; i++) {
 		int monsterId = ActiveMonsters[i];
 		Monster &monster = Monsters[monsterId];
@@ -1537,14 +1537,10 @@ void MonsterDeath(Monster &monster)
 		}
 
 		if (monster.var1 == 140) {
-			if (!gbIsMultiplayer) {
-				AddMissile({ 0, 0 }, monster.position.tile, Direction::South, MissileID::DiabloApocalypseBoom, TARGET_BOTH, monster.getId(), 0, 0);
-				dMonster[monster.position.tile.x][monster.position.tile.y] = 0;
-				monster.isInvalid = true;
-				M_UpdateRelations(monster);
-			} else {
-				PrepDoEnding();
-			}
+			AddMissile({ 0, 0 }, monster.position.tile, Direction::South, MissileID::DiabloApocalypseBoom, TARGET_BOTH, monster.getId(), 0, 0);
+			dMonster[monster.position.tile.x][monster.position.tile.y] = 0;
+			monster.isInvalid = true;
+			M_UpdateRelations(monster);
 		}
 	} else if (monster.animInfo.isLastFrame()) {
 		if (monster.isUnique())

@@ -227,7 +227,7 @@ void CopyRealmToItemPack(const realm::PkItemStruct &src, ItemPack &dst)
 	std::memcpy(&dst, &src, sizeof(ItemPack));
 }
 
-void UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallbackPos)
+std::optional<Point> UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallbackPos)
 {
 	ItemPack pk {};
 	pk.iSeed = gitem.dwSeed;
@@ -250,23 +250,40 @@ void UnpackDropAndSpawnFloorItem(const realm::RealmCmdGItem &gitem, Point fallba
 	UnPackItem(pk, refPlayer, tempItem, true);
 	SetRndSeed(static_cast<int32_t>(savedRngState));
 	if (tempItem.isEmpty())
-		return;
+		return std::nullopt;
 	tempItem._iStatFlag = (!Players.empty() && MyPlayerId < Players.size()) ? Players[MyPlayerId].CanUseItem(tempItem) : true;
 	Point pos { gitem.x, gitem.y };
 	if (!InDungeonBounds(pos))
 		pos = fallbackPos;
 	if (!InDungeonBounds(pos))
-		return;
+		return std::nullopt;
 	const int ii = AllocateItem();
 	if (ii < 0)
-		return;
+		return std::nullopt;
 	Items[ii] = tempItem;
-	Items[ii].position = pos;
+	Items[ii].position = { 0, 0 };
+	if (CanPut(pos)) {
+		Items[ii].position = pos;
+		dItem[pos.x][pos.y] = ii + 1;
+	} else {
+		const uint32_t placementRngState = GetLCGEngineState();
+		GetSuperItemSpace(pos, static_cast<int8_t>(ii));
+		SetRndSeed(static_cast<int32_t>(placementRngState));
+		if (!InDungeonBounds(Items[ii].position) || dItem[Items[ii].position.x][Items[ii].position.y] != ii + 1) {
+			for (int activeIdx = 0; activeIdx < ActiveItemCount; ++activeIdx) {
+				if (ActiveItems[activeIdx] == ii) {
+					DeleteItem(activeIdx);
+					break;
+				}
+			}
+			return std::nullopt;
+		}
+	}
 	RespawnItem(Items[ii], true);
-	dItem[pos.x][pos.y] = ii + 1;
 	// Broadcast server-minted floor item to co-op peers on the same floor and record floor delta.
 	if (gbIsMultiplayer)
 		NetSendCmdPItem(false, CMD_SPAWNITEM, Items[ii].position, Items[ii]);
+	return Items[ii].position;
 }
 
 realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
@@ -2406,6 +2423,7 @@ void RealmClient::Disconnect()
 	monsterCombatTrack_.fill({});
 	floorEnteredTimeMs_ = 0;
 	floorItemUids_.clear();
+	ownedItemUids_.clear();
 	{
 		std::lock_guard<std::mutex> netLock(netMutex_);
 		relayIncomingQueue_.clear();
@@ -3171,7 +3189,7 @@ uint64_t RealmClient::LookupOwnedItemUid(const Item &item) const
 	PackItem(pk, item, true);
 	realm::PkItemStruct wireItem {};
 	CopyItemPackToRealm(pk, wireItem);
-	return LookupGroundItemUid(wireItem.iSeed, wireItem.idx, wireItem.iCreateInfo);
+	return LookupOwnedItemUidRaw(wireItem.iSeed, wireItem.idx, wireItem.iCreateInfo);
 }
 
 bool RealmClient::PopTradeEvent(TradeAsyncEvent &outEvent)
@@ -3293,7 +3311,7 @@ bool RealmClient::SetTradeOffer(
 		if (i < itemUids.size() && itemUids[i] != 0) {
 			req.offeredItemUids[i] = itemUids[i];
 		} else {
-			req.offeredItemUids[i] = LookupGroundItemUid(req.offeredItems[i].iSeed, req.offeredItems[i].idx, req.offeredItems[i].iCreateInfo);
+			req.offeredItemUids[i] = LookupOwnedItemUidRaw(req.offeredItems[i].iSeed, req.offeredItems[i].idx, req.offeredItems[i].iCreateInfo);
 		}
 	}
 
@@ -4093,8 +4111,10 @@ void RealmClient::PumpAsyncRealmReplies()
 
 			const uint8_t count = std::min<uint8_t>(resp.dropCount, realm::MaxDropsPerKill);
 			for (uint8_t i = 0; i < count; ++i) {
-				RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid);
-				UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, reply.meta.fallbackPos);
+				const std::optional<Point> spawnedPos = UnpackDropAndSpawnFloorItem(resp.drops[i].dropCmd, reply.meta.fallbackPos);
+				if (spawnedPos.has_value()) {
+					RecordGroundItemUid(resp.drops[i].packed, resp.drops[i].itemUid, reply.meta.level, *spawnedPos);
+				}
 			}
 			break;
 		}
@@ -5362,7 +5382,7 @@ bool RealmClient::CreateGame(
 	std::snprintf(req.password, sizeof(req.password), "%s", gamePassword.c_str());
 	req.difficulty = std::min<uint8_t>(difficulty, DIFF_TORMENT);
 	req.maxPlayers = 4;
-	req.bIsHellfire = 1;
+	req.bIsHellfire = gbIsHellfire ? 1 : 0;
 	req.tickRate = (tickRate >= realm::MinClosedRealmTickRate && tickRate <= realm::MaxClosedRealmTickRate)
 	    ? tickRate
 	    : realm::DefaultClosedRealmTickRate;
@@ -5422,6 +5442,7 @@ bool RealmClient::CreateGame(
 	serverFloorSynced_ = true;
 	ResetMonsterCombatTracking(true);
 	floorItemUids_.clear();
+	ownedItemUids_.clear();
 	inGameDisconnectPending_ = false;
 	inGameDisconnectPendingAtomic_.store(false, std::memory_order_release);
 	allowOneShotExitSave_ = false;
@@ -5528,6 +5549,7 @@ bool RealmClient::JoinGame(
 	serverFloorSynced_ = true;
 	ResetMonsterCombatTracking(true);
 	floorItemUids_.clear();
+	ownedItemUids_.clear();
 	inGameDisconnectPending_ = false;
 	inGameDisconnectPendingAtomic_.store(false, std::memory_order_release);
 	allowOneShotExitSave_ = false;
@@ -5657,17 +5679,90 @@ bool RealmClient::EnsureServerFloorSynced(uint8_t expectedFloor, std::string *ou
 	return false;
 }
 
-void RealmClient::RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid)
+void RealmClient::RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid, uint8_t level, Point tile)
 {
 	if (itemUid == 0)
 		return;
-	floorItemUids_[{ packed.iSeed, packed.idx, packed.iCreateInfo }] = itemUid;
+	FloorItemUidEntry entry {};
+	entry.level = level;
+	entry.tileX = ClampRealmTileCoord(tile.x);
+	entry.tileY = ClampRealmTileCoord(tile.y);
+	entry.itemUid = itemUid;
+	auto &queue = floorItemUids_[{ packed.iSeed, packed.idx, packed.iCreateInfo }];
+	for (auto &existing : queue) {
+		if (existing.itemUid == itemUid) {
+			existing = entry;
+			return;
+		}
+	}
+	queue.push_back(entry);
 }
 
-uint64_t RealmClient::LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo) const
+uint64_t RealmClient::LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo, uint8_t level, Point tile) const
 {
 	const auto it = floorItemUids_.find({ iSeed, idx, iCreateInfo });
-	return it != floorItemUids_.end() ? it->second : 0ULL;
+	if (it == floorItemUids_.end() || it->second.empty())
+		return 0ULL;
+	const uint8_t tx = ClampRealmTileCoord(tile.x);
+	const uint8_t ty = ClampRealmTileCoord(tile.y);
+	for (const auto &entry : it->second) {
+		if (entry.level == level && entry.tileX == tx && entry.tileY == ty)
+			return entry.itemUid;
+	}
+	for (const auto &entry : it->second) {
+		if (entry.level == level)
+			return entry.itemUid;
+	}
+	return 0ULL;
+}
+
+void RealmClient::ConsumeGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo, uint64_t itemUid, uint8_t level, Point tile)
+{
+	const auto it = floorItemUids_.find({ iSeed, idx, iCreateInfo });
+	if (it == floorItemUids_.end())
+		return;
+	auto &queue = it->second;
+	if (itemUid != 0) {
+		for (auto qit = queue.begin(); qit != queue.end(); ++qit) {
+			if (qit->itemUid == itemUid) {
+				queue.erase(qit);
+				if (queue.empty())
+					floorItemUids_.erase(it);
+				return;
+			}
+		}
+	}
+	const uint8_t tx = ClampRealmTileCoord(tile.x);
+	const uint8_t ty = ClampRealmTileCoord(tile.y);
+	for (auto qit = queue.begin(); qit != queue.end(); ++qit) {
+		if (qit->level == level && qit->tileX == tx && qit->tileY == ty) {
+			queue.erase(qit);
+			if (queue.empty())
+				floorItemUids_.erase(it);
+			return;
+		}
+	}
+	for (auto qit = queue.begin(); qit != queue.end(); ++qit) {
+		if (qit->level == level) {
+			queue.erase(qit);
+			if (queue.empty())
+				floorItemUids_.erase(it);
+			return;
+		}
+	}
+}
+
+void RealmClient::RecordOwnedItemUid(const realm::PkItemStruct &packed, uint64_t itemUid)
+{
+	if (itemUid == 0)
+		return;
+	ownedItemUids_[{ packed.iSeed, packed.idx, packed.iCreateInfo }] = itemUid;
+}
+
+uint64_t RealmClient::LookupOwnedItemUidRaw(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo) const
+{
+	const auto it = ownedItemUids_.find({ iSeed, idx, iCreateInfo });
+	return it != ownedItemUids_.end() ? it->second : 0ULL;
 }
 
 void RealmClient::ResetMonsterCombatTracking(bool resetFloorEnteredTime)
@@ -5924,7 +6019,7 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 
 	realm::ItemPickupRequestPayload req {};
 	req.gameId = activeGameId_;
-	req.itemUid = LookupGroundItemUid(seed, idx, ci);
+	req.itemUid = LookupGroundItemUid(seed, idx, ci, currlevel, item.position);
 	req.currlevel = currlevel;
 	req.tileX = ClampRealmTileCoord(item.position.x);
 	req.tileY = ClampRealmTileCoord(item.position.y);
@@ -5952,10 +6047,16 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 	std::memcpy(&resp, payload.data(), sizeof(resp));
 	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
 	if (st == realm::RealmStatus::OK) {
+		const uint64_t consumedUid = resp.itemUid != 0 ? resp.itemUid : req.itemUid;
+		ConsumeGroundItemUid(seed, idx, ci, consumedUid, currlevel, item.position);
 		if (resp.itemUid != 0) {
-			RecordGroundItemUid(resp.item, resp.itemUid);
+			RecordOwnedItemUid(resp.item, resp.itemUid);
 		}
 		return true;
+	}
+
+	if (st == realm::RealmStatus::ERR_ITEM_NOT_ON_GROUND && req.itemUid != 0) {
+		ConsumeGroundItemUid(seed, idx, ci, req.itemUid, currlevel, item.position);
 	}
 
 	// Only explicitly exempt Divine Shrine locally-spawned stock potions have no server ground_items entry.
@@ -6015,7 +6116,7 @@ bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 		realm::ItemDropResponsePayload resp {};
 		std::memcpy(&resp, payload.data(), sizeof(resp));
 		if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK) {
-			RecordGroundItemUid(resp.dropped.packed, resp.dropped.itemUid);
+			RecordGroundItemUid(resp.dropped.packed, resp.dropped.itemUid, currlevel, pos);
 			return true;
 		}
 		RealmTraceLog("[DROP] OP_ITEM_DROP_RESP rejected status=%u", static_cast<unsigned>(resp.statusCode));
@@ -6196,7 +6297,7 @@ bool RealmClient::RequestShopBuy(
 	if ((resp.item.bId & 1U) != 0U || vendorItem._iIdentified) {
 		outPurchasedItem._iIdentified = true;
 	}
-	RecordGroundItemUid(resp.item, resp.itemUid);
+	RecordOwnedItemUid(resp.item, resp.itemUid);
 
 	RealmTraceLog("[SHOP_BUY] OK uid=%llu cost=%u remaining=%d idx=%u seed=0x%08X",
 	    static_cast<unsigned long long>(resp.itemUid),

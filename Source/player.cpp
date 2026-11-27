@@ -177,23 +177,6 @@ void StartWalkAnimation(Player &player, Direction dir, bool pmWillBeCalled)
 		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastWalk)) {
 			walkTier = 1;
 		}
-		if (walkTier < 3) {
-			for (const auto &item : player.InvBody) {
-				if (item.isEmpty() || !item._iStatFlag)
-					continue;
-				if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastestWalk)
-				    || HasAnyOf(item._iDamAcFlags, ItemSpecialEffectHf::FastWalk)
-				    || (item._iMagical == ITEM_QUALITY_UNIQUE && item._iUid == UITEM_KADISFURY)) {
-					walkTier = 3;
-					break;
-				}
-				if (HasAnyOf(item._iFlags, ItemSpecialEffect::FasterWalk)) {
-					walkTier = std::max(walkTier, 2);
-				} else if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastWalk)) {
-					walkTier = std::max(walkTier, 1);
-				}
-			}
-		}
 		if (walkTier == 3) {
 			// Fastest Walk: 5 ticks/tile (8 / 5 = 1.60x = +60% speed)
 			skippedFrames += 3;
@@ -781,7 +764,9 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 		RedrawComponent(PanelDrawComponent::Health);
 	}
 	if ((monster.hitPoints >> 6) <= 0) {
+		const uint32_t savedRngState = GetLCGEngineState();
 		M_StartKill(monster, player);
+		SetRndSeed(static_cast<int32_t>(savedRngState));
 	} else {
 		if (monster.mode != MonsterMode::Petrified && HasAnyOf(player._pIFlags, ItemSpecialEffect::Knockback))
 			M_GetKnockback(monster);
@@ -807,10 +792,10 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 					continue;
 				}
 				const int mid = dMonster[adjPos.x][adjPos.y];
-				if (mid <= 0) {
+				if (mid == 0) {
 					continue;
 				}
-				const int adjId = mid - 1;
+				const int adjId = abs(mid) - 1;
 				if (adjId == primaryMonsterId || adjId < 0 || static_cast<size_t>(adjId) >= std::size(Monsters)) {
 					continue;
 				}
@@ -836,8 +821,9 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 		}
 
 		if (currlevel != 0 && player.stoneNovaCooldown == 0 && GenerateRnd(100) < 10) {
-			player.stoneNovaCooldown = 60;
-			TriggerWorldbreakerStoneNova(static_cast<int>(player.getId()));
+			if (TriggerWorldbreakerStoneNova(static_cast<int>(player.getId()))) {
+				player.stoneNovaCooldown = 60;
+			}
 		}
 	}
 	return true;
@@ -957,7 +943,7 @@ bool DoAttack(Player &player)
 				didhit = PlrHitObj(player, *object);
 			}
 		}
-		if (!(didhit && HasUniqueEquipped(player, UITEM_WORLDBREAKER))
+		if (!HasUniqueEquipped(player, UITEM_WORLDBREAKER)
 		    && ((player._pClass == HeroClass::Monk
 		            && (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Staff || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Staff))
 		        || (player._pClass == HeroClass::Bard
@@ -3719,7 +3705,7 @@ void PlayDungMsgs()
 
 bool HasUniqueItem(const Item &item, _unique_items uid)
 {
-	if (item.isEmpty() || item._iMagical != ITEM_QUALITY_UNIQUE || !item._iStatFlag) {
+	if (item.isEmpty() || item._iMagical != ITEM_QUALITY_UNIQUE || !item._iIdentified || !item._iStatFlag) {
 		return false;
 	}
 	if (item._iUid == uid || item._iSeed == static_cast<uint32_t>(uid)) {

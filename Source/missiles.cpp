@@ -219,6 +219,8 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 		hper = player.GetRangedPiercingToHit();
 		hper -= player.CalculateArmorPierce(monster.armorClass, false);
 		hper -= (dist * dist) / 2;
+	} else if (t == MissileID::WeaponExplosion) {
+		hper = player.GetMeleeToHit() - (monster.level(sgGameInitInfo.nDifficulty) * 2) - dist;
 	} else {
 		hper = player.GetMagicToHit() - (monster.level(sgGameInitInfo.nDifficulty) * 2) - dist;
 	}
@@ -286,7 +288,9 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 		ApplyMonsterDamage(damageType, monster, dam, true);
 
 	if (monster.hitPoints >> 6 <= 0) {
+		const uint32_t savedRngState = GetLCGEngineState();
 		M_StartKill(monster, player);
+		SetRndSeed(static_cast<int32_t>(savedRngState));
 	} else if (resist) {
 		monster.tag(player);
 		PlayEffect(monster, MonsterSound::Hit);
@@ -1182,11 +1186,9 @@ void InitMissiles()
 	const bool hadAdrenaline = myPlayer.adrenalineActiveTicks > 0 || HasAnyOf(myPlayer._pSpellFlags, SpellFlag::RageActive | SpellFlag::RageCooldown);
 	myPlayer.adrenalineActiveTicks = 0;
 	myPlayer.adrenalineCooldownTicks = 0;
-	for (auto &player : Players) {
-		player.acidPoolProcCooldown = 0;
-		player.apocProcCooldown = 0;
-		player.stoneNovaCooldown = 0;
-	}
+	myPlayer.acidPoolProcCooldown = 0;
+	myPlayer.apocProcCooldown = 0;
+	myPlayer.stoneNovaCooldown = 0;
 	myPlayer._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	if (hadAdrenaline) {
 		CalcPlrInv(myPlayer, false);
@@ -2836,9 +2838,6 @@ bool TriggerOmenApocalypse(int pnum, Point targetTile)
 		if (std::max(abs(pos.x - player.position.tile.x), abs(pos.y - player.position.tile.y)) > 9) {
 			return false;
 		}
-		if (!LineClearMissile(player.position.tile, pos)) {
-			return false;
-		}
 
 		const int mid = dMonster[pos.x][pos.y];
 		if (mid == 0) {
@@ -2851,9 +2850,13 @@ bool TriggerOmenApocalypse(int pnum, Point targetTile)
 
 		const Monster &monster = Monsters[monsterId];
 		if ((mid <= 0 && monster.mode != MonsterMode::Petrified)
+		    || CanTalkToMonst(monster)
 		    || monster.isPlayerMinion()
 		    || !monster.isPossibleToHit()
 		    || (monster.hitPoints >> 6) <= 0) {
+			return false;
+		}
+		if (!LineClearMissile(player.position.tile, pos)) {
 			return false;
 		}
 
@@ -2885,11 +2888,17 @@ bool TriggerOmenApocalypse(int pnum, Point targetTile)
 			boom->var1 = 1;
 		}
 
+		if (monster.tryLiftGargoyle()) {
+			continue;
+		}
+
 		if (&player == MyPlayer) {
 			ApplyMonsterDamage(DamageType::Physical, monster, scaledDam, true);
 		}
 		if ((monster.hitPoints >> 6) <= 0) {
+			const uint32_t savedRngState = GetLCGEngineState();
 			M_StartKill(monster, player);
+			SetRndSeed(static_cast<int32_t>(savedRngState));
 		} else if (monster.type().type != MT_GOLEM) {
 			M_StartHit(monster, player, scaledDam);
 		}
@@ -2902,10 +2911,10 @@ bool TriggerOmenApocalypse(int pnum, Point targetTile)
 	return true;
 }
 
-void TriggerWorldbreakerStoneNova(int pnum)
+bool TriggerWorldbreakerStoneNova(int pnum)
 {
 	if (currlevel == 0 || pnum < 0 || pnum >= MAX_PLRS) {
-		return;
+		return false;
 	}
 
 	const Player &player = Players[pnum];
@@ -2919,7 +2928,7 @@ void TriggerWorldbreakerStoneNova(int pnum)
 				continue;
 			}
 			if (Missiles.size() >= Missiles.max_size()) {
-				return;
+				return affectedCount > 0;
 			}
 
 			const Point pos = player.position.tile + Displacement { dx, dy };
@@ -2928,11 +2937,11 @@ void TriggerWorldbreakerStoneNova(int pnum)
 			}
 
 			const int mid = dMonster[pos.x][pos.y];
-			if (mid <= 0) {
+			if (mid == 0) {
 				continue;
 			}
 
-			const int monsterId = mid - 1;
+			const int monsterId = abs(mid) - 1;
 			if (monsterId < 0 || static_cast<size_t>(monsterId) >= std::size(Monsters)) {
 				continue;
 			}
@@ -2949,12 +2958,23 @@ void TriggerWorldbreakerStoneNova(int pnum)
 			}
 
 			Monster &monster = Monsters[monsterId];
-			if (monster.isPlayerMinion()
+			if (CanTalkToMonst(monster)
+			    || monster.isPlayerMinion()
 			    || !monster.isPossibleToHit()
 			    || (monster.hitPoints >> 6) <= 0
 			    || monster.mode == MonsterMode::Petrified
 			    || IsAnyOf(monster.mode, MonsterMode::FadeIn, MonsterMode::FadeOut, MonsterMode::Charge)
-			    || IsAnyOf(monster.type().type, MT_DIABLO, MT_NAKRUL, MT_DEFILER, MT_SKING, MT_CLEAVER, MT_GOLEM)) {
+			    || IsAnyOf(monster.type().type, MT_DIABLO, MT_NAKRUL, MT_DEFILER, MT_SKING, MT_CLEAVER, MT_GOLEM, MT_HORKDMN)
+			    || IsAnyOf(monster.uniqueType, UniqueMonsterType::Lazarus, UniqueMonsterType::WarlordOfBlood, UniqueMonsterType::Lachdan, UniqueMonsterType::HorkDemon)
+			    || IsAnyOf(monster.ai, MonsterAIID::Lazarus, MonsterAIID::Warlord, MonsterAIID::Lachdanan)) {
+				continue;
+			}
+
+			if (!LineClearMissile(player.position.tile, pos)) {
+				continue;
+			}
+
+			if (monster.tryLiftGargoyle()) {
 				continue;
 			}
 
@@ -2989,6 +3009,8 @@ void TriggerWorldbreakerStoneNova(int pnum)
 			monster.petrify();
 		}
 	}
+
+	return affectedCount > 0;
 }
 
 void ProcessElementalArrow(Missile &missile)
@@ -3191,9 +3213,11 @@ void ProcessAcidPuddle(Missile &missile)
 					Monster &monster = Monsters[monsterId];
 					Player &player = Players[missile._misource];
 					if ((mid > 0 || monster.mode == MonsterMode::Petrified)
+					    && !CanTalkToMonst(monster)
 					    && !monster.isPlayerMinion()
 					    && monster.isPossibleToHit()
-					    && !monster.isImmune(MissileID::AcidPuddle, DamageType::Acid)) {
+					    && !monster.isImmune(MissileID::AcidPuddle, DamageType::Acid)
+					    && !monster.tryLiftGargoyle()) {
 						int dam = missile._midam << 6;
 						const bool resist = monster.isResistant(MissileID::AcidPuddle, DamageType::Acid);
 						if (resist) {
@@ -3203,12 +3227,13 @@ void ProcessAcidPuddle(Missile &missile)
 							ApplyMonsterDamage(DamageType::Acid, monster, dam, true);
 						}
 						if ((monster.hitPoints >> 6) <= 0) {
+							const uint32_t savedRngState = GetLCGEngineState();
 							M_StartKill(monster, player);
+							SetRndSeed(static_cast<int32_t>(savedRngState));
 						} else if (resist) {
 							monster.tag(player);
-							PlayEffect(monster, MonsterSound::Hit);
 						} else if (monster.type().type != MT_GOLEM) {
-							M_StartHit(monster, player, dam);
+							M_StartHit(monster, player, dam, false);
 						}
 						if (monster.activeForTicks == 0) {
 							monster.activeForTicks = UINT8_MAX;

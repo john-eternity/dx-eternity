@@ -38,8 +38,10 @@
 #include "options.h"
 #include "panels/info_box.hpp"
 #include "panels/ui_panels.hpp"
+#include "pfile.h"
 #include "player.h"
 #include "playerdat.hpp"
+#include "qol/realm_trade.h"
 #include "qol/stash.h"
 #include "spells.h"
 #include "stores.h"
@@ -608,25 +610,6 @@ bool GetItemSpace(Point position, int8_t inum)
 	return true;
 }
 
-void GetSuperItemSpace(Point position, int8_t inum)
-{
-	Point positionToCheck = position;
-	if (GetItemSpace(positionToCheck, inum))
-		return;
-	for (int k = 2; k < 50; k++) {
-		for (int j = -k; j <= k; j++) {
-			for (int i = -k; i <= k; i++) {
-				Displacement offset = { i, j };
-				positionToCheck = position + offset;
-				if (!ItemSpaceOk(positionToCheck))
-					continue;
-				Items[inum].position = positionToCheck;
-				dItem[positionToCheck.x][positionToCheck.y] = inum + 1;
-				return;
-			}
-		}
-	}
-}
 
 void CalcItemValue(Item &item)
 {
@@ -1627,10 +1610,12 @@ void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t
 			ItemRndDur(item);
 	} else {
 		if (item._iLoc != ILOC_UNEQUIPABLE) {
+			const bool isLegacyWarStaffOmen = (iseed == static_cast<uint32_t>(UITEM_APOSTATESCROOK)
+			    && AllItemsList[static_cast<size_t>(idx)].iItemId == UITYPE_WARSTAFF);
 			if (iseed > static_cast<uint32_t>(UITEM_WORLDBREAKER)
 			    || UniqueItems[iseed].UIName == nullptr
 			    || UniqueItems[iseed].UIItemId == UITYPE_INVALID
-			    || AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId) {
+			    || (!isLegacyWarStaffOmen && AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId)) {
 				item.clear();
 				return;
 			}
@@ -2518,6 +2503,26 @@ std::string GetTranslatedItemNameMagical(const Item &item, bool hellfireItem, bo
 
 } // namespace
 
+void GetSuperItemSpace(Point position, int8_t inum)
+{
+	Point positionToCheck = position;
+	if (GetItemSpace(positionToCheck, inum))
+		return;
+	for (int k = 2; k < 50; k++) {
+		for (int j = -k; j <= k; j++) {
+			for (int i = -k; i <= k; i++) {
+				Displacement offset = { i, j };
+				positionToCheck = position + offset;
+				if (!ItemSpaceOk(positionToCheck))
+					continue;
+				Items[inum].position = positionToCheck;
+				dItem[positionToCheck.x][positionToCheck.y] = inum + 1;
+				return;
+			}
+		}
+	}
+}
+
 bool IsItemAvailable(int i)
 {
 	if (i < 0 || i > IDI_LAST)
@@ -2710,13 +2715,43 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 		}
 	}
 
+	auto effectiveItemMaxDam = [](const Item &item) -> int {
+		int maxDam = item._iMaxDam;
+		if (item._iMagical == ITEM_QUALITY_UNIQUE && !item._iIdentified
+		    && item._iUid >= 0 && item._iUid <= UITEM_WORLDBREAKER) {
+			for (const auto &power : UniqueItems[item._iUid].powers) {
+				if (power.type == IPL_INVALID)
+					break;
+				if (power.type == IPL_MAXDAM) {
+					maxDam -= power.param1;
+				}
+			}
+		}
+		return std::max(maxDam, static_cast<int>(item._iMinDam));
+	};
+
+	auto effectiveItemAC = [](const Item &item) -> int {
+		int ac = item._iAC;
+		if (item._iMagical == ITEM_QUALITY_UNIQUE && !item._iIdentified
+		    && item._iUid >= 0 && item._iUid <= UITEM_WORLDBREAKER) {
+			for (const auto &power : UniqueItems[item._iUid].powers) {
+				if (power.type == IPL_INVALID)
+					break;
+				if (power.type == IPL_AC_CURSE) {
+					ac += power.param1;
+				}
+			}
+		}
+		return ac;
+	};
+
 	for (auto &item : player.InvBody) {
 		refreshRenamedUniqueName(item);
 		if (!item.isEmpty() && item._iStatFlag) {
 
 			mind += item._iMinDam;
-			maxd += item._iMaxDam;
-			tac += item._iAC;
+			maxd += effectiveItemMaxDam(item);
+			tac += effectiveItemAC(item);
 
 			if (IsValidSpell(item._iSpell)) {
 				spl |= GetSpellBitmask(item._iSpell);
@@ -3833,6 +3868,11 @@ void CheckIdentify(Player &player, int cii)
 
 	pi->_iIdentified = true;
 	CalcPlrInv(player, true);
+	if (gbIsClosedRealm && &player == MyPlayer && cii < NUM_INVLOC
+	    && player.HoldItem.isEmpty() && !IsRealmTradeOpen && !IsClosedRealmStashTransferInProgress()
+	    && !IsHoldItemFromStash() && !HasCommittedStashSnapshot()) {
+		pfile_update(true);
+	}
 }
 
 void DoRepair(Player &player, int cii)
@@ -4098,7 +4138,7 @@ bool DoOil(Player &player, int cii)
 	case IPL_ACIDPOOL:
 		return _("15% chance: Acid Pool on hit");
 	case IPL_APOCPROC:
-		return _("10% chance: 5x Apocalypse on hit");
+		return _("10% chance: Apocalypse (up to 5 targets)");
 	case IPL_WORLDBREAKER:
 		return _("360 cleave; 10% Stone Curse nova");
 	default:
@@ -4122,8 +4162,15 @@ void DrawUniqueInfo(const Surface &out)
 	const Rectangle dividerLineRect { position + Displacement { 26, 25 }, { 267, 3 } };
 	out.BlitFrom(out, MakeSdlRect(dividerLineRect), dividerLineRect.position + Displacement { 0, 5 * 12 + 13 });
 
-	rect.position.y += (10 - uitem.UINumPL) * 12;
 	assert(uitem.UINumPL <= sizeof(uitem.powers) / sizeof(*uitem.powers));
+	int displayedLines = uitem.UINumPL;
+	for (const auto &power : uitem.powers) {
+		if (power.type == IPL_INVALID)
+			break;
+		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+			displayedLines--;
+	}
+	rect.position.y += (10 - displayedLines) * 12;
 	for (const auto &power : uitem.powers) {
 		if (power.type == IPL_INVALID)
 			break;
@@ -4180,17 +4227,33 @@ void PrintItemDur(const Item &item)
 	if (HeadlessMode)
 		return;
 
+	int displayMaxDam = item._iMaxDam;
+	int displayAC = item._iAC;
+	if (item._iMagical == ITEM_QUALITY_UNIQUE && !item._iIdentified
+	    && item._iUid >= 0 && item._iUid <= UITEM_WORLDBREAKER) {
+		for (const auto &power : UniqueItems[item._iUid].powers) {
+			if (power.type == IPL_INVALID)
+				break;
+			if (power.type == IPL_MAXDAM) {
+				displayMaxDam -= power.param1;
+			} else if (power.type == IPL_AC_CURSE) {
+				displayAC += power.param1;
+			}
+		}
+		displayMaxDam = std::max(displayMaxDam, static_cast<int>(item._iMinDam));
+	}
+
 	if (item._iClass == ICLASS_WEAPON) {
-		if (item._iMinDam == item._iMaxDam) {
+		if (item._iMinDam == displayMaxDam) {
 			if (item._iMaxDur == DUR_INDESTRUCTIBLE)
 				AddPanelString(fmt::format(fmt::runtime(_("damage: {:d}  Indestructible")), item._iMinDam));
 			else
 				AddPanelString(fmt::format(fmt::runtime(_("damage: {:d}  Dur: {:d}/{:d}")), item._iMinDam, item._iDurability, item._iMaxDur));
 		} else {
 			if (item._iMaxDur == DUR_INDESTRUCTIBLE)
-				AddPanelString(fmt::format(fmt::runtime(_("damage: {:d}-{:d}  Indestructible")), item._iMinDam, item._iMaxDam));
+				AddPanelString(fmt::format(fmt::runtime(_("damage: {:d}-{:d}  Indestructible")), item._iMinDam, displayMaxDam));
 			else
-				AddPanelString(fmt::format(fmt::runtime(_("damage: {:d}-{:d}  Dur: {:d}/{:d}")), item._iMinDam, item._iMaxDam, item._iDurability, item._iMaxDur));
+				AddPanelString(fmt::format(fmt::runtime(_("damage: {:d}-{:d}  Dur: {:d}/{:d}")), item._iMinDam, displayMaxDam, item._iDurability, item._iMaxDur));
 		}
 		if (item._iMiscId == IMISC_STAFF && item._iMaxCharges > 0) {
 			AddPanelString(fmt::format(fmt::runtime(_("Charges: {:d}/{:d}")), item._iCharges, item._iMaxCharges));
@@ -4200,9 +4263,9 @@ void PrintItemDur(const Item &item)
 	}
 	if (item._iClass == ICLASS_ARMOR) {
 		if (item._iMaxDur == DUR_INDESTRUCTIBLE)
-			AddPanelString(fmt::format(fmt::runtime(_("armor: {:d}  Indestructible")), item._iAC));
+			AddPanelString(fmt::format(fmt::runtime(_("armor: {:d}  Indestructible")), displayAC));
 		else
-			AddPanelString(fmt::format(fmt::runtime(_("armor: {:d}  Dur: {:d}/{:d}")), item._iAC, item._iDurability, item._iMaxDur));
+			AddPanelString(fmt::format(fmt::runtime(_("armor: {:d}  Dur: {:d}/{:d}")), displayAC, item._iDurability, item._iMaxDur));
 		if (item._iMagical != ITEM_QUALITY_NORMAL)
 			AddPanelString(_("Not Identified"));
 		if (item._iMiscId == IMISC_STAFF && item._iMaxCharges > 0) {

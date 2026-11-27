@@ -272,12 +272,35 @@ bool CanEquip(Player &player, const Item &item, inv_body_loc bodyLocation)
 	}
 }
 
+namespace {
+bool sPendingClosedRealmEquipSync = false;
+
+void MaybeSyncClosedRealmEquipmentChange(Player &player)
+{
+	if (!gbIsClosedRealm || &player != MyPlayer || !sPendingClosedRealmEquipSync) {
+		return;
+	}
+	if (IsRealmTradeOpen || IsClosedRealmStashTransferInProgress()
+	    || IsHoldItemFromStash() || HasCommittedStashSnapshot()) {
+		return;
+	}
+	if (!player.HoldItem.isEmpty()) {
+		return;
+	}
+	sPendingClosedRealmEquipSync = false;
+	pfile_update(true);
+}
+} // namespace
+
 void ChangeEquipment(Player &player, inv_body_loc bodyLocation, const Item &item)
 {
 	player.InvBody[bodyLocation] = item;
 
 	if (&player == MyPlayer) {
 		NetSendCmdChItem(false, bodyLocation, true);
+		if (gbIsClosedRealm) {
+			sPendingClosedRealmEquipSync = true;
+		}
 	}
 }
 
@@ -295,6 +318,7 @@ bool AutoEquip(Player &player, const Item &item, inv_body_loc bodyLocation, bool
 		}
 
 		CalcPlrInv(player, true);
+		MaybeSyncClosedRealmEquipmentChange(player);
 	}
 
 	return true;
@@ -690,6 +714,7 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 	}
 	if (gbIsClosedRealm && &player == MyPlayer) {
 		GetRealmClient().SealLocalPlayerGuardStats();
+		MaybeSyncClosedRealmEquipmentChange(player);
 	}
 	if (&player == MyPlayer) {
 		NewCursor(player.HoldItem);
@@ -972,6 +997,7 @@ void CheckInvCut(Player &player, Point cursorPosition, bool automaticMove, bool 
 	if (dropItem && !holdItem.isEmpty()) {
 		TryDropItem();
 	}
+	MaybeSyncClosedRealmEquipmentChange(player);
 }
 
 void TryCombineNaKrulNotes(Player &player, Item &noteItem)
@@ -1342,6 +1368,9 @@ void RemoveEquipment(Player &player, inv_body_loc bodyLocation, bool hiPri)
 {
 	if (&player == MyPlayer) {
 		NetSendCmdDelItem(hiPri, bodyLocation);
+		if (gbIsClosedRealm) {
+			sPendingClosedRealmEquipSync = true;
+		}
 	}
 
 	player.InvBody[bodyLocation].clear();

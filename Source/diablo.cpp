@@ -944,7 +944,9 @@ void RunGameLoop(interface_mode uMsg)
 	if (gbIsClosedRealm) {
 		GetRealmClient().SetInGameGuardVerificationArmed(true);
 	}
-	gbProcessPlayers = IsDiabloAlive(true);
+	gbProcessPlayers = true;
+	gbSomebodyWonGameKludge = false;
+	cineflag = false;
 	gbRunGameResult = true;
 
 	RedrawEverything();
@@ -3264,14 +3266,9 @@ void diablo_color_cyc_logic()
 	}
 }
 
-bool IsDiabloAlive(bool playSFX)
+bool IsDiabloAlive(bool /*playSFX*/)
 {
-	if (Quests[Q_DIABLO]._qactive == QUEST_DONE && !gbIsMultiplayer) {
-		if (playSFX)
-			PlaySFX(USFX_DIABLOD);
-		return false;
-	}
-
+	// Diablo death no longer freezes players or forces game ending in SP, MP, or Closed Realm.
 	return true;
 }
 
