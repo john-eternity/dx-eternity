@@ -19,6 +19,7 @@
 #include "discord/discord.h"
 #include "engine/demomode.h"
 #include "engine/palette.h"
+#include "engine/render/day_night.h"
 #include "engine/sound_defs.hpp"
 #include "hwcursor.hpp"
 #include "levels/gendung.h"
@@ -1197,6 +1198,8 @@ GraphicsOptions::GraphicsOptions()
     , showFPS("Show FPS", OptionEntryFlags::None, N_("Show FPS"), N_("Displays the FPS in the upper left corner of the screen."), false)
     , randomizePalette("Randomize Level Palettes", OptionEntryFlags::None, N_("Randomize Level Palettes"), N_("Randomizes dungeon level color palettes."), true)
     , groundFog("Ground Fog", OptionEntryFlags::None, N_("Ground Fog"), N_("Enables 3D isometric volumetric ground fog that parts and swirls around moving characters and monsters."), false)
+    , weatherEffects("Weather Effects", OptionEntryFlags::None, N_("Weather Effects"), N_("Enables Tristram rain, snow, volcanic ash storms, 3D storm clouds, wet puddles, and lightning."), true)
+    , dayNightCycle("Town Day & Night", OptionEntryFlags::None, N_("Town Day & Night"), N_("Enables the 24-minute Tristram Day & Night cycle with warm town lanterns and moonlit shadows."), true)
 {
 	resolution.SetValueChangedCallback(ResizeWindow);
 	fullscreen.SetValueChangedCallback(SetFullscreenMode);
@@ -1210,6 +1213,8 @@ GraphicsOptions::GraphicsOptions()
 #endif
 	showFPS.SetValueChangedCallback(OptionShowFPSChanged);
 	randomizePalette.SetValueChangedCallback(OptionRandomizePaletteChanged);
+	weatherEffects.SetValueChangedCallback(OnDayNightOptionChanged);
+	dayNightCycle.SetValueChangedCallback(OnDayNightOptionChanged);
 }
 std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 {
@@ -1233,6 +1238,8 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 		&showFPS,
 		&colorCycling,
 		&groundFog,
+		&weatherEffects,
+		&dayNightCycle,
 		&alternateNestArt,
 		&randomizePalette,
 #if SDL_VERSION_ATLEAST(2, 0, 0)

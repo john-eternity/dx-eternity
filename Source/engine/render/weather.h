@@ -8,6 +8,8 @@
  */
 #pragma once
 
+#include <cstdint>
+
 #include "engine/point.hpp"
 #include "engine/surface.hpp"
 #include "levels/gendung.h"
@@ -17,6 +19,13 @@ namespace devilution {
 enum class RainMode : uint8_t {
 	Light,
 	Heavy,
+};
+
+enum class TownWeatherKind : uint8_t {
+	Clear,
+	Rain,
+	Snow,
+	AshStorm,
 };
 
 /**
@@ -73,5 +82,21 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
  * flash was active when leaving Town or exiting to the Main Menu.
  */
 void ResetWeatherState();
+
+/**
+ * @brief Returns the deterministic Closed Realm session hash derived from gameId and seed
+ * without network packets or core gameplay RNG calls.
+ */
+uint64_t GetClosedRealmWeatherSessionKey();
+
+/**
+ * @brief Queries the active Town weather overcast & lightning state for Day/Night sky
+ * darkening, storm-overcast palette grading, and lightning shadow-fill lift.
+ */
+void GetWeatherOvercastState(
+    TownWeatherKind &outKind,
+    float &outVisibility,
+    float &outHeavyBlend,
+    uint8_t &outLightningStrength);
 
 } // namespace devilution

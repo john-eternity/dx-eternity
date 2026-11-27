@@ -34,6 +34,7 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/palette.h"
 #include "engine/render/cosmetic_rng.hpp"
+#include "engine/render/day_night.h"
 #include "engine/sound.h"
 #include "gmenu.h"
 #include "levels/gendung.h"
@@ -77,13 +78,6 @@ struct StormLiveSheets {
 	std::array<std::array<uint8_t, 256>, 256> scudB;
 };
 
-enum class TownWeatherKind : uint8_t {
-	Clear,
-	Rain,
-	Snow,
-	AshStorm,
-};
-
 constexpr int8_t WeatherBayer4x4[4][4] = {
 	{ -15, 5, -11, 9 },
 	{ 13, -7, 15, -3 },
@@ -125,9 +119,6 @@ uint8_t gFlashPeakStrength = 0;
 uint32_t gNextLightningTick = 0;
 uint32_t gSecondaryFlashTick = 0;
 uint8_t gPendingFlashStrength = 0;
-
-int gCachedGammaValue = -1;
-std::array<uint8_t, 256> gGammaLut;
 
 uint32_t gCachedSnowLutPaletteVersion = 0xFFFFFFFFU;
 std::array<std::array<uint8_t, 256>, 16> gSnowBlendLut;
@@ -735,30 +726,6 @@ void EnsureTownMistTopographyBuilt()
 	}
 }
 
-void EnsureGammaLutUpdated()
-{
-	const int curGamma = *sgOptions.Graphics.gammaCorrection;
-	if (gCachedGammaValue == curGamma)
-		return;
-	gCachedGammaValue = curGamma;
-
-	const double g = static_cast<double>(curGamma) / 100.0;
-	for (int i = 0; i < 256; i++) {
-		gGammaLut[i] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::pow(static_cast<double>(i) / 256.0, g) * 256.0), 0, 255));
-	}
-}
-
-void ApplyGammaToSystemPaletteFast()
-{
-	EnsureGammaLutUpdated();
-	for (int i = 0; i < 256; i++) {
-		system_palette[i].r = gGammaLut[logical_palette[i].r];
-		system_palette[i].g = gGammaLut[logical_palette[i].g];
-		system_palette[i].b = gGammaLut[logical_palette[i].b];
-		system_palette[i].a = SDL_ALPHA_OPAQUE;
-	}
-}
-
 void RestoreNormalTownPalette()
 {
 	if (!gLightningFlashActiveOnPalette)
@@ -767,8 +734,7 @@ void RestoreNormalTownPalette()
 	gActiveAppliedStrength = 0;
 	gActiveFlashUiProtected = false;
 	if (IsPaletteFadedIn()) {
-		ApplyGammaToSystemPaletteFast();
-		palette_update(0, 256);
+		ComposeTownSystemPalette(0, false);
 	}
 }
 
@@ -785,34 +751,7 @@ void ApplyLightningPaletteBoost(uint8_t strength)
 	if (gLightningFlashActiveOnPalette && gActiveAppliedStrength == strength && gActiveFlashUiProtected == anyUiPanelOpen)
 		return;
 
-	ApplyGammaToSystemPaletteFast();
-
-	// 100% lightning boost on Town world tileset [1..127];
-	// 0% on UI/item ramp [128..254] when any UI panel/dialog is open (gentle 28% when closed)
-	const int worldStrength = static_cast<int>(strength);
-	const int uiStrength = anyUiPanelOpen ? 0 : ((worldStrength * 28) / 100);
-
-	auto boostRange = [](int idxStart, int idxEnd, int str) {
-		if (str <= 0)
-			return;
-		const int addR = (56 * str) / 100;
-		const int addG = (70 * str) / 100;
-		const int addB = (98 * str) / 100;
-		const int multNum = 256 + str;
-		for (int i = idxStart; i <= idxEnd; i++) {
-			const int r = (static_cast<int>(system_palette[i].r) * multNum) >> 8;
-			const int g = (static_cast<int>(system_palette[i].g) * multNum) >> 8;
-			const int b = (static_cast<int>(system_palette[i].b) * multNum) >> 8;
-			system_palette[i].r = static_cast<Uint8>(std::min(255, r + addR));
-			system_palette[i].g = static_cast<Uint8>(std::min(255, g + addG));
-			system_palette[i].b = static_cast<Uint8>(std::min(255, b + addB));
-		}
-	};
-
-	boostRange(1, 127, worldStrength);
-	boostRange(128, 254, uiStrength);
-
-	palette_update(0, 256);
+	ComposeTownSystemPalette(strength, anyUiPanelOpen);
 	gLightningFlashActiveOnPalette = true;
 	gActiveAppliedStrength = strength;
 	gActiveFlashUiProtected = anyUiPanelOpen;
@@ -858,13 +797,6 @@ uint32_t GetClosedRealmWeatherSeed()
 		seed = sgGameInitInfo.dwSeed;
 	}
 	return seed;
-}
-
-uint64_t GetClosedRealmWeatherSessionKey()
-{
-	const uint64_t gameId = GetRealmClient().GetActiveGameId();
-	const uint64_t seed = static_cast<uint64_t>(GetClosedRealmWeatherSeed());
-	return CosmeticSplitMix64((seed << 32) ^ seed ^ (gameId * 0x9E3779B97F4A7C15ULL) ^ 0x44584557544852ULL);
 }
 
 uint64_t GetCurrentUtcEpochSeconds()
@@ -1416,13 +1348,26 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
 	const int shadowCutoff = scudCutoff + 20;
 
 	const bool lightningGlow = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 28);
-	const uint8_t mistCrestCol = lightningGlow
-	    ? static_cast<uint8_t>(PAL16_BLUE + 1)
-	    : static_cast<uint8_t>(PAL16_BLUE + 3);
-	const uint8_t mistBodyCol = lightningGlow
-	    ? static_cast<uint8_t>(PAL16_GRAY + 3)
-	    : static_cast<uint8_t>(PAL16_GRAY + 6);
-	const uint8_t mistTroughCol = static_cast<uint8_t>(PAL16_GRAY + 10);
+	const int ambientShade = GetTownAmbientShade();
+	const int tileShade = GetTownTileLight(tilePosition);
+	const bool warmLanternMist = (!lightningGlow && ambientShade >= 5 && tileShade <= 4);
+	const bool darkNightMist = (!lightningGlow && ambientShade >= 6 && tileShade > 4);
+
+	uint8_t mistCrestCol = static_cast<uint8_t>(PAL16_BLUE + 3);
+	uint8_t mistBodyCol = static_cast<uint8_t>(PAL16_GRAY + 6);
+	uint8_t mistTroughCol = static_cast<uint8_t>(PAL16_GRAY + 10);
+	if (lightningGlow) {
+		mistCrestCol = static_cast<uint8_t>(PAL16_BLUE + 1);
+		mistBodyCol = static_cast<uint8_t>(PAL16_GRAY + 3);
+	} else if (warmLanternMist) {
+		mistCrestCol = static_cast<uint8_t>(PAL16_BEIGE + 5);
+		mistBodyCol = static_cast<uint8_t>(PAL16_BEIGE + 8);
+		mistTroughCol = static_cast<uint8_t>(PAL16_GRAY + 9);
+	} else if (darkNightMist) {
+		mistCrestCol = static_cast<uint8_t>(PAL16_BLUE + 9);
+		mistBodyCol = static_cast<uint8_t>(PAL16_GRAY + 10);
+		mistTroughCol = static_cast<uint8_t>(PAL16_GRAY + 13);
+	}
 
 	auto evalBilinear256 = [](int c00, int c10, int c01, int c11, int u256, int v256) -> int {
 		const int top = (c00 << 8) + (c10 - c00) * u256;
@@ -1480,7 +1425,7 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
 			const int dither = bayerRow[px & 3];
 
 			// A. Projected Ground Shadow from Deck-2 Overhead Storm Clouds (offset -52, -34 from Z=140px)
-			if (!lightningGlow) {
+			if (!lightningGlow && ambientShade < 9) {
 				const int shX = wx - 52;
 				const int shY = wy - 34;
 				const int su2A = (((shX * 43) + gScudDriftX2A) >> 8) & 0xFF;
@@ -1542,7 +1487,7 @@ void DrawDeck1RiverMistAndCloudShadowOnTile(const Surface &out, Point tilePositi
 								mistCol = mistTroughCol;
 							}
 
-							if (alpha > 122) {
+							if (alpha > 122 && !darkNightMist) {
 								curPx = Blend19(mistCol, curPx);
 							} else if (alpha > 62) {
 								curPx = Blend12(mistCol, curPx);
@@ -1591,6 +1536,9 @@ void DrawDeck2OverheadStormScud(const Surface &out, Point camWorld)
 
 	const bool sheetLightning = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 24);
 	const int lightningWeight = sheetLightning ? std::min(256, static_cast<int>(gActiveAppliedStrength) * 2) : 0;
+	const int ambientShade = GetTownAmbientShade();
+	const bool nightSkyClouds = (!sheetLightning && ambientShade >= 6);
+	const bool deepNightSky = (!sheetLightning && ambientShade >= 8);
 
 	constexpr int BlockW = 8;
 	constexpr int BlockH = 4;
@@ -1663,18 +1611,22 @@ void DrawDeck2OverheadStormScud(const Surface &out, Point camWorld)
 
 					uint8_t cloudCol;
 					if (dScud + dither > 14) {
-						// Sky-lit windward upper billow rim
-						cloudCol = static_cast<uint8_t>(((px ^ py) & 1) != 0 ? (PAL16_BLUE + 4) : (PAL16_GRAY + 4));
+						// Sky-lit windward upper billow rim (moonlit slate at night)
+						cloudCol = nightSkyClouds
+						    ? static_cast<uint8_t>(((px ^ py) & 1) != 0 ? (PAL16_BLUE + 8) : (PAL16_GRAY + 9))
+						    : static_cast<uint8_t>(((px ^ py) & 1) != 0 ? (PAL16_BLUE + 4) : (PAL16_GRAY + 4));
 					} else if (dScud + dither < -10 && normScud > 104) {
 						// Heavy brooding dark storm-cloud belly
-						cloudCol = static_cast<uint8_t>(((px + py) & 1) != 0 ? (PAL16_GRAY + 11) : (PAL16_BLUE + 12));
+						cloudCol = nightSkyClouds
+						    ? static_cast<uint8_t>(((px + py) & 1) != 0 ? (PAL16_GRAY + 13) : (PAL16_BLUE + 14))
+						    : static_cast<uint8_t>(((px + py) & 1) != 0 ? (PAL16_GRAY + 11) : (PAL16_BLUE + 12));
 					} else {
-						cloudCol = static_cast<uint8_t>(PAL16_GRAY + 7);
+						cloudCol = static_cast<uint8_t>(nightSkyClouds ? (PAL16_GRAY + 11) : (PAL16_GRAY + 7));
 					}
 
-					if (alpha > 132 && heavy256 > 96) {
+					if (alpha > 132 && heavy256 > 96 && !deepNightSky) {
 						dstPx = Blend19(cloudCol, dstPx);
-					} else if (alpha > 66) {
+					} else if (alpha > 66 && !deepNightSky) {
 						dstPx = Blend12(cloudCol, dstPx);
 					} else {
 						dstPx = Blend6(cloudCol, dstPx);
@@ -1711,6 +1663,33 @@ void ClearDirtyBgRainBlocks()
 }
 
 } // namespace
+
+uint64_t GetClosedRealmWeatherSessionKey()
+{
+	const uint64_t gameId = GetRealmClient().GetActiveGameId();
+	const uint64_t seed = static_cast<uint64_t>(GetClosedRealmWeatherSeed());
+	return CosmeticSplitMix64((seed << 32) ^ seed ^ (gameId * 0x9E3779B97F4A7C15ULL) ^ 0x44584557544852ULL);
+}
+
+void GetWeatherOvercastState(
+    TownWeatherKind &outKind,
+    float &outVisibility,
+    float &outHeavyBlend,
+    uint8_t &outLightningStrength)
+{
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized) {
+		outKind = TownWeatherKind::Clear;
+		outVisibility = 0.0F;
+		outHeavyBlend = 0.0F;
+		outLightningStrength = 0;
+		return;
+	}
+
+	outKind = gRenderWeatherKind;
+	outVisibility = std::clamp(gWeatherVisibility, 0.0F, 1.0F);
+	outHeavyBlend = std::clamp(gHeavyBlend, 0.0F, 1.0F);
+	outLightningStrength = gLightningFlashActiveOnPalette ? gActiveAppliedStrength : 0;
+}
 
 void OnWeatherNewGame()
 {
@@ -1812,7 +1791,8 @@ void OnWeatherGameTick()
 
 	SyncClosedRealmWeather(/*snapBlend=*/false);
 
-	if (leveltype != DTYPE_TOWN || setlevel
+	if (!*sgOptions.Graphics.weatherEffects
+	    || leveltype != DTYPE_TOWN || setlevel
 	    || gTownWeatherKind != TownWeatherKind::Rain
 	    || gRenderWeatherKind != TownWeatherKind::Rain
 	    || gWeatherVisibility < 0.65F) {
@@ -1870,8 +1850,11 @@ void ResetWeatherState()
 
 void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacement offset)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel) {
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel) {
 		ResetWeatherState();
+		if (!*sgOptions.Graphics.weatherEffects) {
+			gGroundWetness = 0.0F;
+		}
 		return;
 	}
 
@@ -2149,7 +2132,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 
 void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetBufferPosition)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized)
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized)
 		return;
 
 	const bool hasActivePrecip = (gRenderWeatherKind != TownWeatherKind::Clear && gWeatherVisibility > 0.001F);
@@ -2165,6 +2148,8 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 	const int viewW = out.w();
 	const int viewH = out.h();
 	const uint32_t nowTick = gWeatherSimTick;
+	const int ambientShade = GetTownAmbientShade();
+	const int tileShade = GetTownTileLight(tilePosition);
 
 	// 1. World-locked wet ground darkening & glossy puddle reflections (lingers naturally after Rain stops!)
 	if (isWalkableGround && hasWetGround) {
@@ -2172,9 +2157,22 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 		const int dampCutoff = 172 - ((wet256 * 54) >> 8);   // 172 -> 118 as town gets soaked
 		const int puddleCutoff = 212 - ((wet256 * 34) >> 8); // 212 -> 178 for glossy puddle basins
 		const bool lightningSheen = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 40);
-		const uint8_t puddleSkyCol = lightningSheen
-		    ? static_cast<uint8_t>(PAL16_BLUE + 2)
-		    : static_cast<uint8_t>(PAL16_BLUE + 5);
+		const bool warmLanternPool = (!lightningSheen && ambientShade >= 4 && tileShade <= 3);
+		const bool darkNightPool = (!lightningSheen && ambientShade >= 6 && tileShade > 4);
+
+		uint8_t puddleSkyCol = static_cast<uint8_t>(PAL16_BLUE + 5);
+		uint8_t puddleGlintCol = static_cast<uint8_t>(PAL16_GRAY + 3);
+		if (lightningSheen) {
+			puddleSkyCol = static_cast<uint8_t>(PAL16_BLUE + 2);
+		} else if (warmLanternPool) {
+			// Warm golden hearth/torchlight shimmering in rain-soaked cobblestones!
+			puddleSkyCol = static_cast<uint8_t>(PAL16_BEIGE + 5);
+			puddleGlintCol = static_cast<uint8_t>(PAL16_ORANGE + 3);
+		} else if (darkNightPool) {
+			puddleSkyCol = static_cast<uint8_t>(PAL16_BLUE + 11);
+			puddleGlintCol = static_cast<uint8_t>(PAL16_BLUE + 6);
+		}
+
 		const int topY = targetBufferPosition.y - 31;
 		const int leftX = targetBufferPosition.x;
 		const uint32_t ripplePhase = (nowTick >> 6);
@@ -2205,7 +2203,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 					continue;
 
 				if (wet256 > 84 && puddleVal + (dither >> 2) > puddleCutoff) {
-					// Glossy puddle basin: dark wet bed + cool sky reflection & subtle wind-ripple glint
+					// Glossy puddle basin: dark wet bed + sky/lantern reflection & wind-ripple glint
 					const uint8_t wetBed = Blend12(0, curPx);
 					if (wetBed != 0)
 						curPx = wetBed;
@@ -2213,7 +2211,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 					if (lightningSheen) {
 						curPx = Blend25(puddleSkyCol, curPx);
 					} else if (rippleGlint) {
-						curPx = Blend19(static_cast<uint8_t>(PAL16_GRAY + 3), curPx);
+						curPx = Blend19(puddleGlintCol, curPx);
 					} else {
 						curPx = Blend12(puddleSkyCol, curPx);
 					}
@@ -2240,7 +2238,12 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 	const uint32_t tileSeed = CosmeticFastHash32(static_cast<uint32_t>(tilePosition.x * 73856093 ^ tilePosition.y * 19349663));
 	const float visAlpha = GetVisibilityAlphaScale();
 	const int visWeight64 = std::clamp(static_cast<int>(visAlpha * 64.0F + 0.5F), 0, 64);
-	const int visWeight256 = std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256);
+	const int rawVis256 = std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256);
+	// Settling snow gleams brightly inside lantern pools (tileShade <= 3) and softens to moonlit silver in dark snowfields
+	const int groundSnowScale = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 32)
+	    ? 256
+	    : std::clamp(256 - std::max(0, tileShade - 2) * 11, 140, 256);
+	const int visWeight256 = (rawVis256 * groundSnowScale) >> 8;
 
 	if (isWalkableGround && gRenderWeatherKind == TownWeatherKind::Rain && gWeatherVisibility >= 0.35F && (tileSeed & 7U) == 0U) {
 		const uint8_t wispVariant = static_cast<uint8_t>((tileSeed >> 4) & 3U);
@@ -2388,7 +2391,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 
 void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Displacement /*offset*/)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
 	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F) {
 		ClearDirtyBgRainBlocks();
 		return;
@@ -2421,7 +2424,12 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
 	const float visAlpha = GetVisibilityAlphaScale();
 	const int vis64 = std::clamp(static_cast<int>(visAlpha * 64.0F + 0.5F), 0, 64);
-	const int vis256 = std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256);
+	const int ambientShade = GetTownAmbientShade();
+	const int nightSnowScale = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 32)
+	    ? 256
+	    : std::clamp(256 - std::max(0, ambientShade - 2) * 11, 144, 256);
+	const int vis256 = (std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256) * nightSnowScale) >> 8;
+	const int nightAshShift = (ambientShade >= 6) ? 2 : 0;
 
 	auto recordBgEntry = [&](int px, int py, uint8_t mode, uint8_t payload) {
 		if (px < 0 || px >= viewW || py < 0 || py >= viewH)
@@ -2491,7 +2499,7 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 		if (isAshMode) {
 			const bool isEmber = ((idx % 10U) == 0U);
 			if (isEmber) {
-				// Compact Layer-0 distant glowing cinder spark
+				// Compact Layer-0 distant glowing cinder spark (stays 100% vivid at night!)
 				const uint8_t coreCol = static_cast<uint8_t>(PAL16_ORANGE + 1 + (idx & 1U));
 				const uint8_t tailCol = static_cast<uint8_t>(PAL16_RED + 4 + (idx & 1U));
 				recordBgWeight(x0, y0, coreCol, (46 * vis64) >> 6);
@@ -2508,8 +2516,8 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 			const int sy = kRotY[rot];
 			const bool isScorched = ((idx % 5U) == 1U);
 			const uint8_t col = isScorched
-			    ? static_cast<uint8_t>(PAL16_BEIGE + 9 + (idx & 3U))
-			    : static_cast<uint8_t>(PAL16_GRAY + 7 + (idx & 3U));
+			    ? static_cast<uint8_t>(PAL16_BEIGE + std::min<int>(15, 9 + nightAshShift + static_cast<int>(idx & 3U)))
+			    : static_cast<uint8_t>(PAL16_GRAY + std::min<int>(15, 7 + nightAshShift + static_cast<int>(idx & 3U)));
 			recordBgWeight(x0, y0, col, (24 * vis64) >> 6);
 			recordBgWeight(x0 + sx, y0, col, (16 * vis64) >> 6);
 			recordBgWeight(x0, y0 + sy, col, (14 * vis64) >> 6);
@@ -2539,7 +2547,7 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 
 void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement offset)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
 	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F)
 		return;
 
@@ -2563,7 +2571,12 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
 	const float visAlpha = GetVisibilityAlphaScale();
 	const int vis64 = std::clamp(static_cast<int>(visAlpha * 64.0F + 0.5F), 0, 64);
-	const int vis256 = std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256);
+	const int ambientShade = GetTownAmbientShade();
+	const int nightSnowScale = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 32)
+	    ? 256
+	    : std::clamp(256 - std::max(0, ambientShade - 2) * 11, 148, 256);
+	const int vis256 = (std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256) * nightSnowScale) >> 8;
+	const int nightAshShift = (ambientShade >= 6) ? 2 : 0;
 	const float simSec = static_cast<float>(gWeatherSimTick) * 0.001F;
 
 	static constexpr int kRotX[4] = { 1, -1, -1, 1 };
@@ -2633,7 +2646,7 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 
 			const bool isEmber = ((idx % 10U) == 0U);
 			if (isEmber) {
-				// Compact glowing ember spark + wind-aligned red cinder tail (sinusoidal glow pulse)
+				// Compact glowing ember spark + wind-aligned red cinder tail (stays vivid at night!)
 				const float pulse = 0.82F + 0.18F * std::sin(simSec * 9.0F + static_cast<float>(idx) * 1.3F);
 				const int eW = static_cast<int>(static_cast<float>(vis64) * pulse);
 				const uint8_t sparkBright = static_cast<uint8_t>(((idx & 2U) != 0U) ? (PAL16_YELLOW + 1) : (PAL16_ORANGE + 1));
@@ -2660,11 +2673,11 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 			const int sy = kRotY[rot];
 			const bool isScorched = ((idx % 5U) == 1U);
 			const uint8_t headCol = isScorched
-			    ? static_cast<uint8_t>(PAL16_BEIGE + 9 + (idx & 3U))
-			    : static_cast<uint8_t>(PAL16_GRAY + 6 + (idx & 3U));
+			    ? static_cast<uint8_t>(PAL16_BEIGE + std::min<int>(15, 9 + nightAshShift + static_cast<int>(idx & 3U)))
+			    : static_cast<uint8_t>(PAL16_GRAY + std::min<int>(15, 6 + nightAshShift + static_cast<int>(idx & 3U)));
 			const uint8_t tailCol = isScorched
-			    ? static_cast<uint8_t>(PAL16_BEIGE + 11 + (idx & 3U))
-			    : static_cast<uint8_t>(PAL16_GRAY + 9 + (idx & 3U));
+			    ? static_cast<uint8_t>(PAL16_BEIGE + std::min<int>(15, 11 + nightAshShift + static_cast<int>(idx & 3U)))
+			    : static_cast<uint8_t>(PAL16_GRAY + std::min<int>(15, 9 + nightAshShift + static_cast<int>(idx & 3U)));
 
 			auto aw = [&](int base64) -> int { return (base64 * vis64) >> 6; };
 

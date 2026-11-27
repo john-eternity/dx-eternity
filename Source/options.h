@@ -544,6 +544,10 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean randomizePalette;
 	/** @brief Enable 3D isometric ground fog with entity dispersion. */
 	OptionEntryBoolean groundFog;
+	/** @brief Enable Tristram weather effects (Rain, Snow, AshStorm, storm clouds, puddles, lightning). */
+	OptionEntryBoolean weatherEffects;
+	/** @brief Enable Tristram 24-minute Day & Night cycle and warm Town lantern lighting. */
+	OptionEntryBoolean dayNightCycle;
 };
 
 struct GameplayOptions : OptionCategoryBase {
