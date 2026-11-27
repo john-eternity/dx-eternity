@@ -356,9 +356,10 @@ void BeginTimeout()
 
 void HandleAllPackets(size_t pnum, const byte *data, size_t size)
 {
-	for (unsigned offset = 0; offset < size;) {
-		size_t messageSize = ParseCmd(pnum, reinterpret_cast<const TCmd *>(&data[offset]));
-		if (messageSize == 0) {
+	for (size_t offset = 0; offset < size;) {
+		const size_t remBytes = size - offset;
+		size_t messageSize = ParseCmd(pnum, reinterpret_cast<const TCmd *>(&data[offset]), remBytes);
+		if (messageSize == 0 || messageSize > remBytes) {
 			break;
 		}
 		offset += messageSize;
@@ -868,7 +869,9 @@ bool multi_handle_delta()
 	for (size_t i = 0; i < Players.size(); i++) {
 		if (sgbSendDeltaTbl[i]) {
 			sgbSendDeltaTbl[i] = false;
-			DeltaExportData(i);
+			if (!gbIsClosedRealm) {
+				DeltaExportData(i);
+			}
 		}
 	}
 
@@ -920,6 +923,9 @@ void multi_process_network_packets()
 			continue;
 		Player &player = Players[playerId];
 		if (!IsNetPlayerValid(player)) {
+			if (dwMsgSize <= sizeof(TPktHdr)) {
+				continue;
+			}
 			_cmd_id cmd = *(const _cmd_id *)(pkt + 1);
 			if (gbBufferMsgs == 0 && IsNoneOf(cmd, CMD_SEND_PLRINFO, CMD_ACK_PLRINFO)) {
 				// Distrust all messages until
@@ -1058,7 +1064,7 @@ bool NetInit(bool bSinglePlayer)
 		BufferInit(&lowPriorityBuffer);
 		shareNextHighPriorityMessage = true;
 		sync_init();
-		nthread_start(sgbPlayerTurnBitTbl[MyPlayerId]);
+		nthread_start(!gbIsClosedRealm && sgbPlayerTurnBitTbl[MyPlayerId]);
 		tmsg_start();
 		sgdwGameLoops = 0;
 		sgbSentThisCycle = 0;
@@ -1081,7 +1087,7 @@ bool NetInit(bool bSinglePlayer)
 			    sgbPlayerTurnBitTbl[MyPlayerId] ? 1 : 0);
 		}
 
-		if (!sgbPlayerTurnBitTbl[MyPlayerId] || msg_wait_resync())
+		if (gbIsClosedRealm || !sgbPlayerTurnBitTbl[MyPlayerId] || msg_wait_resync())
 			break;
 		NetClose();
 		gbSelectProvider = false;
@@ -1102,20 +1108,35 @@ bool NetInit(bool bSinglePlayer)
 	return true;
 }
 
-void recv_plrinfo(int pnum, const TCmdPlrInfoHdr &header, bool recv)
+void recv_plrinfo(int pnum, const TCmdPlrInfoHdr &header, size_t remBytes, bool recv)
 {
 	static PlayerNetPack PackedPlayerBuffer[MAX_PLRS];
 
-	assert(pnum >= 0 && pnum < MAX_PLRS);
+	if (pnum < 0 || pnum >= MAX_PLRS) {
+		return;
+	}
+	if (remBytes < sizeof(TCmdPlrInfoHdr)) {
+		return;
+	}
+	const uint16_t wOffset = SDL_SwapLE16(header.wOffset);
+	const uint16_t wBytes = SDL_SwapLE16(header.wBytes);
+	if (static_cast<size_t>(wBytes) > remBytes - sizeof(TCmdPlrInfoHdr)) {
+		return;
+	}
+	auto &packedPlayer = PackedPlayerBuffer[pnum];
+	if (static_cast<size_t>(wOffset) > sizeof(packedPlayer) || static_cast<size_t>(wBytes) > sizeof(packedPlayer) - static_cast<size_t>(wOffset)) {
+		sgwPackPlrOffsetTbl[pnum] = 0;
+		return;
+	}
+
 	Player &player = Players[pnum];
 	if (&player == MyPlayer) {
 		return;
 	}
-	auto &packedPlayer = PackedPlayerBuffer[pnum];
 
-	if (sgwPackPlrOffsetTbl[pnum] != SDL_SwapLE16(header.wOffset)) {
+	if (sgwPackPlrOffsetTbl[pnum] != wOffset) {
 		sgwPackPlrOffsetTbl[pnum] = 0;
-		if (header.wOffset != 0) {
+		if (wOffset != 0) {
 			return;
 		}
 	}
@@ -1123,9 +1144,9 @@ void recv_plrinfo(int pnum, const TCmdPlrInfoHdr &header, bool recv)
 		SendPlayerInfo(pnum, CMD_ACK_PLRINFO);
 	}
 
-	memcpy(reinterpret_cast<uint8_t *>(&packedPlayer) + SDL_SwapLE16(header.wOffset), reinterpret_cast<const uint8_t *>(&header) + sizeof(header), SDL_SwapLE16(header.wBytes));
+	memcpy(reinterpret_cast<uint8_t *>(&packedPlayer) + wOffset, reinterpret_cast<const uint8_t *>(&header) + sizeof(header), wBytes);
 
-	sgwPackPlrOffsetTbl[pnum] += SDL_SwapLE16(header.wBytes);
+	sgwPackPlrOffsetTbl[pnum] += wBytes;
 	if (sgwPackPlrOffsetTbl[pnum] != sizeof(packedPlayer)) {
 		return;
 	}

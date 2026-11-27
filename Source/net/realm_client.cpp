@@ -933,6 +933,8 @@ void RealmClient::WorkerCloseAndResetSocket(const std::string &reason, bool sign
 				workerDisconnectAllowOneShot_ = false;
 			}
 			inGameDisconnectPendingAtomic_.store(true, std::memory_order_release);
+		} else if (!effReason.empty() && workerDisconnectReason_.empty()) {
+			workerDisconnectReason_ = effReason;
 		}
 	}
 	netCv_.notify_all();
@@ -2184,16 +2186,19 @@ void RealmClient::SyncWorkerDisconnectStateLocked()
 			workerDisconnectSignaled_ = false;
 			workerDisconnectAllowOneShot_ = false;
 			workerDisconnectReason_.clear();
+		} else if (!workerDisconnectReason_.empty()) {
+			reason = std::move(workerDisconnectReason_);
+			workerDisconnectReason_.clear();
+		}
+	}
+	if (!reason.empty()) {
+		lastDisconnectError_ = reason;
+		if (wipeResume && activeGameId_ == 0 && pendingLobbyNotice_.empty()) {
+			pendingLobbyNotice_ = reason;
 		}
 	}
 	if (wipeResume) {
 		WipeResumeToken();
-		if (!reason.empty()) {
-			lastDisconnectError_ = reason;
-			if (activeGameId_ == 0 && pendingLobbyNotice_.empty()) {
-				pendingLobbyNotice_ = reason;
-			}
-		}
 	}
 	if (signaled && activeGameId_ != 0) {
 		if (!inGameDisconnectPending_) {
@@ -2298,10 +2303,8 @@ void RealmClient::VerifyLocalPlayerGuardCanaries()
 	if (HasInGameDisconnectPending())
 		return;
 
-	const uint64_t nowMs = SDL_GetTicks64();
-	if (lastGuardVerifyTickMs_ != 0 && nowMs >= lastGuardVerifyTickMs_ && (nowMs - lastGuardVerifyTickMs_) < 1000ULL)
-		return;
-	lastGuardVerifyTickMs_ = nowMs;
+	// Audit 2 (CLI-BLK-03): Run Guard canary verification every simulation tick (25Hz) without a 1000ms blind window.
+	lastGuardVerifyTickMs_ = SDL_GetTicks64();
 
 	const Player &myPlayer = *MyPlayer;
 	const DxGuardPlayerStatSnapshot snap = BuildGuardStatSnapshot(myPlayer);

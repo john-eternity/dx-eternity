@@ -990,7 +990,6 @@ void RunGameLoop(interface_mode uMsg)
 			break;
 
 		if (gbIsClosedRealm) {
-			GetRealmClient().VerifyLocalPlayerGuardCanaries();
 			GetRealmClient().PumpAsyncRealmReplies();
 			GetRealmClient().TickKeepalive();
 			if (GetRealmClient().HasInGameDisconnectPending()) {
@@ -1030,6 +1029,9 @@ void RunGameLoop(interface_mode uMsg)
 		}
 		if (game_loop(gbGameLoopStartup))
 			diablo_color_cyc_logic();
+		if (gbIsClosedRealm) {
+			GetRealmClient().VerifyLocalPlayerGuardCanaries();
+		}
 		if (gbIsClosedRealm && GetRealmClient().HasInGameDisconnectPending()) {
 			UnwindClosedRealmUiOnDisconnect();
 			gbRunGame = false;

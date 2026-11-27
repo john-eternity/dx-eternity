@@ -1793,8 +1793,11 @@ void InvGetItem(Player &player, int ii)
 
 	item._iCreateInfo &= ~CF_PREGEN;
 	if (gbIsClosedRealm && &player == MyPlayer) {
-		if (!GetRealmClient().NotifyItemPickup(item))
+		if (!GetRealmClient().NotifyItemPickup(item)) {
+			CleanupItems(ii);
+			pcursitem = -1;
 			return;
+		}
 	}
 	CheckQuestItem(player, item);
 	item.updateRequiredStatsCacheForPlayer(player);
@@ -1889,6 +1892,8 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 			return;
 		}
 		if (!GetRealmClient().NotifyItemPickup(item)) {
+			CleanupItems(ii);
+			pcursitem = -1;
 			return;
 		}
 	}

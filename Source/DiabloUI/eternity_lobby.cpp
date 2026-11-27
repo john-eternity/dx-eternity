@@ -6995,12 +6995,24 @@ LobbyExitReason RunEternityLobby(
 			lastKeepaliveTick = frameStart;
 			GetRealmClient().TickKeepalive();
 			if (!GetRealmClient().IsConnected() || !GetRealmClient().IsAuthenticated()) {
+				const std::string disconnectReason = GetRealmClient().GetLastDisconnectError();
 				bool resumed = false;
+				bool resumeAttempted = false;
+				std::string resumeErr;
 				if (GetRealmClient().CanResumeSession()) {
-					std::string resumeErr;
+					resumeAttempted = true;
 					resumed = GetRealmClient().TryResumeLobbySession(resumeErr);
 				}
 				if (!resumed) {
+					const std::string finalReason = !disconnectReason.empty()
+					    ? disconnectReason
+					    : GetRealmClient().GetLastDisconnectError();
+					RealmTraceLog("[LOBBY_DISCONNECT] reason=%s resumeAttempted=%d resumeErr=%s connected=%d auth=%d",
+					    finalReason.empty() ? "unknown" : finalReason.c_str(),
+					    resumeAttempted ? 1 : 0,
+					    resumeErr.empty() ? "none" : resumeErr.c_str(),
+					    GetRealmClient().IsConnected() ? 1 : 0,
+					    GetRealmClient().IsAuthenticated() ? 1 : 0);
 					state.exitReason = LobbyExitReason::Disconnected;
 					state.shouldExit = true;
 				}

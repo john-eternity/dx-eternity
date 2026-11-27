@@ -3095,6 +3095,22 @@ void OperateShrineMurphys(Player &player)
 	InitDiabloMsg(EMSG_SHRINE_MURPHYS);
 }
 
+void OperateClosedRealmSafeShrine(Player &player, diablo_message message)
+{
+	if (&player != MyPlayer)
+		return;
+
+	player._pHitPoints = player._pMaxHP;
+	player._pHPBase = player._pMaxHPBase;
+	if (player._pMaxMana > 0) {
+		player._pMana = player._pMaxMana;
+		player._pManaBase = player._pMaxManaBase;
+	}
+
+	RedrawEverything();
+	InitDiabloMsg(message);
+}
+
 void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 {
 	if (shrine._oSelFlag == 0)
@@ -3114,16 +3130,28 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 
 	switch (shrine._oVar1) {
 	case ShrineMysterious:
-		OperateShrineMysterious(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_MYSTERIOUS);
+		else
+			OperateShrineMysterious(player);
 		break;
 	case ShrineHidden:
-		OperateShrineHidden(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_HIDDEN);
+		else
+			OperateShrineHidden(player);
 		break;
 	case ShrineGloomy:
-		OperateShrineGloomy(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_GLOOMY);
+		else
+			OperateShrineGloomy(player);
 		break;
 	case ShrineWeird:
-		OperateShrineWeird(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_WEIRD);
+		else
+			OperateShrineWeird(player);
 		break;
 	case ShrineMagical:
 	case ShrineMagicaL2:
@@ -3142,7 +3170,10 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineThaumaturgic(player);
 		break;
 	case ShrineFascinating:
-		OperateShrineCostOfWisdom(player, SpellID::Firebolt, EMSG_SHRINE_FASCINATING);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_FASCINATING);
+		else
+			OperateShrineCostOfWisdom(player, SpellID::Firebolt, EMSG_SHRINE_FASCINATING);
 		break;
 	case ShrineCryptic:
 		OperateShrineCryptic(player);
@@ -3151,7 +3182,10 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineEldritch(player);
 		break;
 	case ShrineEerie:
-		OperateShrineEerie(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_EERIE);
+		else
+			OperateShrineEerie(player);
 		break;
 	case ShrineDivine:
 		OperateShrineDivine(player, shrine.position);
@@ -3160,7 +3194,10 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineHoly(player);
 		break;
 	case ShrineSacred:
-		OperateShrineCostOfWisdom(player, SpellID::ChargedBolt, EMSG_SHRINE_SACRED);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_SACRED);
+		else
+			OperateShrineCostOfWisdom(player, SpellID::ChargedBolt, EMSG_SHRINE_SACRED);
 		break;
 	case ShrineSpiritual:
 		OperateShrineSpiritual(player);
@@ -3169,37 +3206,64 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineSpooky(player);
 		break;
 	case ShrineAbandoned:
-		OperateShrineAbandoned(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_ABANDONED);
+		else
+			OperateShrineAbandoned(player);
 		break;
 	case ShrineCreepy:
-		OperateShrineCreepy(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_CREEPY);
+		else
+			OperateShrineCreepy(player);
 		break;
 	case ShrineQuiet:
-		OperateShrineQuiet(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_QUIET);
+		else
+			OperateShrineQuiet(player);
 		break;
 	case ShrineSecluded:
 		OperateShrineSecluded(player);
 		break;
 	case ShrineOrnate:
-		OperateShrineCostOfWisdom(player, SpellID::HolyBolt, EMSG_SHRINE_ORNATE);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_ORNATE);
+		else
+			OperateShrineCostOfWisdom(player, SpellID::HolyBolt, EMSG_SHRINE_ORNATE);
 		break;
 	case ShrineGlimmering:
 		OperateShrineGlimmering(player);
 		break;
 	case ShrineTainted:
-		OperateShrineTainted(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_TAINTED1);
+		else
+			OperateShrineTainted(player);
 		break;
 	case ShrineOily:
-		OperateShrineOily(player, shrine.position);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_OILY);
+		else
+			OperateShrineOily(player, shrine.position);
 		break;
 	case ShrineGlowing:
-		OperateShrineGlowing(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_GLOWING);
+		else
+			OperateShrineGlowing(player);
 		break;
 	case ShrineMendicant:
-		OperateShrineMendicant(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_MENDICANT);
+		else
+			OperateShrineMendicant(player);
 		break;
 	case ShrineSparkling:
-		OperateShrineSparkling(player, shrine.position);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_SPARKLING);
+		else
+			OperateShrineSparkling(player, shrine.position);
 		break;
 	case ShrineTown:
 		OperateShrineTown(player, shrine.position);
@@ -3208,10 +3272,16 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineShimmering(player);
 		break;
 	case ShrineSolar:
-		OperateShrineSolar(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_SOLAR1);
+		else
+			OperateShrineSolar(player);
 		break;
 	case ShrineMurphys:
-		OperateShrineMurphys(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_MURPHYS);
+		else
+			OperateShrineMurphys(player);
 		break;
 	}
 
@@ -3409,6 +3479,18 @@ bool OperateFountains(Player &player, Object &fountain)
 		fountain._oSelFlag = 0;
 		if (&player != MyPlayer)
 			return false;
+
+		if (gbIsClosedRealm) {
+			player._pHitPoints = player._pMaxHP;
+			player._pHPBase = player._pMaxHPBase;
+			if (player._pMaxMana > 0) {
+				player._pMana = player._pMaxMana;
+				player._pManaBase = player._pMaxManaBase;
+			}
+			applied = true;
+			NetSendCmdLoc(MyPlayerId, false, CMD_OPERATEOBJ, fountain.position);
+			break;
+		}
 
 		unsigned randomValue = (fountain._oRndSeed >> 16) % 12;
 		unsigned fromStat = randomValue / 3;

@@ -10,6 +10,7 @@
 #include "net/realm_client.h"
 #include "options.h"
 #include "player.h"
+#include "storm/storm_net.hpp"
 
 namespace devilution {
 namespace net {
@@ -365,27 +366,33 @@ void realm_relay::poll()
 			const plr_t pktSrc = pkt->Source();
 			const plr_t pktDst = pkt->Destination();
 
-			const bool isControlPacket = (pktType == PT_CONNECT
-			    || pktType == PT_DISCONNECT
-			    || pktType == PT_JOIN_ACCEPT
-			    || pktType == PT_INFO_REQUEST
-			    || pktType == PT_INFO_REPLY
-			    || pktType == PT_ECHO_REQUEST
-			    || pktType == PT_ECHO_REPLY);
+			// Authoritative Closed Realm relay: every peer-relayed packet must originate from
+			// the authenticated incoming.senderSlot (never allow peers to claim PLR_MASTER or
+			// spoof another slot), and destination must target plr_self or PLR_BROADCAST.
+			bool drop = (pktSrc != incoming.senderSlot)
+			    || (pktDst != plr_self && pktDst != PLR_BROADCAST);
 
-			bool drop = false;
-			if (!isControlPacket) {
-				if (pktSrc != incoming.senderSlot) {
+			if (!drop) {
+				switch (pktType) {
+				case PT_JOIN_ACCEPT:
+				case PT_JOIN_REQUEST:
 					drop = true;
-				}
-			} else {
-				if (pktSrc != incoming.senderSlot && pktSrc != PLR_MASTER && pktSrc != PLR_BROADCAST) {
-					drop = true;
+					break;
+				case PT_CONNECT:
+					if (pkt->NewPlayer() != incoming.senderSlot) {
+						drop = true;
+					}
+					break;
+				case PT_DISCONNECT:
+					if (pkt->NewPlayer() != incoming.senderSlot || pkt->LeaveInfo() == LEAVE_ENDING) {
+						drop = true;
+					}
+					break;
+				default:
+					break;
 				}
 			}
-			if (!drop && pktDst != plr_self && pktDst != PLR_BROADCAST) {
-				drop = true;
-			}
+
 			if (drop) {
 				continue;
 			}

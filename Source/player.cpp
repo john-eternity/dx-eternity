@@ -730,7 +730,7 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 			dam = monster.hitPoints; /* ensure monster is killed with one hit */
 		}
 #endif
-		ApplyMonsterDamage(DamageType::Physical, monster, dam);
+		ApplyMonsterDamage(DamageType::Physical, monster, dam, true);
 	}
 
 	int skdam = 0;
@@ -1586,12 +1586,8 @@ void ValidatePlayer()
 	int gt = 0;
 	for (int i = 0; i < myPlayer._pNumInv; i++) {
 		if (myPlayer.InvList[i]._itype == ItemType::Gold) {
-			int maxGold = GOLD_MAX_LIMIT;
-			if (gbIsHellfire) {
-				maxGold *= 2;
-			}
-			if (myPlayer.InvList[i]._ivalue > maxGold) {
-				myPlayer.InvList[i]._ivalue = maxGold;
+			if (myPlayer.InvList[i]._ivalue > MaxGold) {
+				myPlayer.InvList[i]._ivalue = MaxGold;
 			}
 			gt += myPlayer.InvList[i]._ivalue;
 		}
@@ -2510,7 +2506,7 @@ void NextPlrLevel(Player &player)
 	if (CalcStatDiff(player) < 5) {
 		player._pStatPts = CalcStatDiff(player);
 	} else {
-		player._pStatPts += 5;
+		player._pStatPts = std::min(CalcStatDiff(player), player._pStatPts + 5);
 	}
 	player._pNextExper = ExpLvlsTbl[std::min<int8_t>(player._pLevel, MaxCharacterLevel - 1)];
 

@@ -495,6 +495,8 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 	if (gbIsClosedRealm)
 		RealmTraceLog("[5f] CalcPlrInv");
 	CalcPlrInv(player, false);
+	player._pGold = CalculateGold(player);
+	player._pStatPts = std::min(CalcStatDiff(player), player._pStatPts);
 	player.wReflections = SDL_SwapLE16(packed.wReflections);
 	player.pDiabloKillLevel = SDL_SwapLE32(packed.pDiabloKillLevel);
 	if (gbIsClosedRealm) {

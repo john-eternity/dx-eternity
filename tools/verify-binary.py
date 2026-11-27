@@ -116,6 +116,18 @@ def main() -> int:
     print("[verify] DLL ALLOWLIST OK (static runtime + OpenAL + libsodium + fmt + png + zlib)")
 
     data = pkg_exe.read_bytes()
+    forbidden_patterns = [
+        b"[Chaos Test F",
+        b"TriggerChaosTestF",
+        b"RunRealmChaosExploitTest",
+        b"REALM_ATTESTATION_KEY",
+    ]
+    found_forbidden = [pat.decode("ascii") for pat in forbidden_patterns if pat in data]
+    if found_forbidden:
+        print(f"ERROR: Forbidden Chaos Test / secret strings or symbols detected in binary: {found_forbidden}", file=sys.stderr)
+        return 1
+    print("[verify] CHAOS/SECRET SCAN OK (0 forbidden strings/symbols)")
+
     versions = sorted(
         set(m.group(0).decode("ascii", "ignore") for m in re.finditer(rb"DX-Eternity [^\x00]{1,40}", data))
     )

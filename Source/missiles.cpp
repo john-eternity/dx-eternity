@@ -24,6 +24,8 @@
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "monster.h"
+#include "net/realm_client.h"
+#include "portal.h"
 #include "spells.h"
 #include "utils/str_cat.hpp"
 
@@ -281,7 +283,7 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 	}
 
 	if (&player == MyPlayer)
-		ApplyMonsterDamage(damageType, monster, dam);
+		ApplyMonsterDamage(damageType, monster, dam, true);
 
 	if (monster.hitPoints >> 6 <= 0) {
 		M_StartKill(monster, player);
@@ -1002,7 +1004,7 @@ bool MonsterTrapHit(int monsterId, int mindam, int maxdam, int dist, MissileID t
 		dam <<= 6;
 	if (resist)
 		dam /= 4;
-	ApplyMonsterDamage(damageType, monster, dam);
+	ApplyMonsterDamage(damageType, monster, dam, false);
 #ifdef _DEBUG
 	if (DebugGodMode)
 		monster.hitPoints = 0;
@@ -2071,7 +2073,9 @@ void AddTownPortal(Missile &missile, AddMissileParameter &parameter)
 	}
 	PutMissile(missile);
 	if (missile.sourcePlayer() == MyPlayer && !missile._miDelFlag && leveltype != DTYPE_TOWN) {
-		if (!setlevel) {
+		if (gbIsClosedRealm) {
+			ActivatePortal(MyPlayerId, missile.position.tile, setlevel ? static_cast<int>(setlvlnum) : currlevel, leveltype, setlevel);
+		} else if (!setlevel) {
 			NetSendCmdLocParam3(true, CMD_ACTIVATEPORTAL, missile.position.tile, currlevel, leveltype, 0);
 		} else {
 			NetSendCmdLocParam3(true, CMD_ACTIVATEPORTAL, missile.position.tile, setlvlnum, leveltype, 1);
@@ -2882,7 +2886,7 @@ bool TriggerOmenApocalypse(int pnum, Point targetTile)
 		}
 
 		if (&player == MyPlayer) {
-			ApplyMonsterDamage(DamageType::Physical, monster, scaledDam);
+			ApplyMonsterDamage(DamageType::Physical, monster, scaledDam, true);
 		}
 		if ((monster.hitPoints >> 6) <= 0) {
 			M_StartKill(monster, player);
@@ -3196,7 +3200,7 @@ void ProcessAcidPuddle(Missile &missile)
 							dam >>= 2;
 						}
 						if (&player == MyPlayer) {
-							ApplyMonsterDamage(DamageType::Acid, monster, dam);
+							ApplyMonsterDamage(DamageType::Acid, monster, dam, true);
 						}
 						if ((monster.hitPoints >> 6) <= 0) {
 							M_StartKill(monster, player);

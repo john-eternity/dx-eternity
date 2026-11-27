@@ -876,16 +876,16 @@ void DiabloDeath(Monster &diablo, bool sendmsg)
 	}
 }
 
-void SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
+bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 {
 	if (monster.type().type == MT_HORKSPWN) {
-		return;
+		return false;
 	}
 
 	if (gbIsClosedRealm) {
 		if (!monster.isPlayerMinion())
-			GetRealmClient().HandleMonsterKill(monster, sendmsg, killer);
-		return;
+			return GetRealmClient().HandleMonsterKill(monster, sendmsg, killer);
+		return false;
 	}
 
 	if (Quests[Q_GARBUD].IsAvailable() && monster.uniqueType == UniqueMonsterType::Garbud) {
@@ -932,6 +932,7 @@ void SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 				SpawnUnique(UITEM_WORLDBREAKER, monster.position.tile + Displacement { -1, -1 }, std::nullopt, sendmsg);
 		}
 	}
+	return true;
 }
 
 std::optional<Point> GetTeleportTile(const Monster &monster)
@@ -1136,7 +1137,8 @@ void MonsterAttackMonster(Monster &attacker, Monster &target, int hper, int mind
 		return;
 
 	int dam = (mind + GenerateRnd(maxd - mind + 1)) << 6;
-	ApplyMonsterDamage(DamageType::Physical, target, dam);
+	const bool isLocalAttribution = attacker.isPlayerMinion() && attacker.getId() == MyPlayerId;
+	ApplyMonsterDamage(DamageType::Physical, target, dam, isLocalAttribution);
 
 	if (attacker.isPlayerMinion()) {
 		int playerId = attacker.getId();
@@ -1163,7 +1165,7 @@ int CheckReflect(Monster &monster, Player &player, int dam)
 		NetSendCmdParam1(true, CMD_SETREFLECT, 0);
 	// reflects 20-30% damage
 	int mdam = dam * RandomIntBetween(20, 30, true) / 100;
-	ApplyMonsterDamage(DamageType::Physical, monster, mdam);
+	ApplyMonsterDamage(DamageType::Physical, monster, mdam, &player == MyPlayer);
 	if (monster.hitPoints >> 6 <= 0)
 		M_StartKill(monster, player);
 	else
@@ -1253,7 +1255,7 @@ void MonsterAttackPlayer(Monster &monster, Player &player, int hit, int minDam, 
 	// Reflect can also kill a monster, so make sure the monster is still alive
 	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::Thorns) && monster.mode != MonsterMode::Death) {
 		int mdam = (GenerateRnd(3) + 1) << 6;
-		ApplyMonsterDamage(DamageType::Physical, monster, mdam);
+		ApplyMonsterDamage(DamageType::Physical, monster, mdam, &player == MyPlayer);
 		if (monster.hitPoints >> 6 <= 0)
 			M_StartKill(monster, player);
 		else
@@ -3657,12 +3659,12 @@ void AddDoppelganger(Monster &monster)
 	}
 }
 
-void ApplyMonsterDamage(DamageType damageType, Monster &monster, int damage)
+void ApplyMonsterDamage(DamageType damageType, Monster &monster, int damage, bool isLocalPlayerAttribution)
 {
 	AddFloatingNumber(damageType, monster, damage);
 
 	if (gbIsClosedRealm && damage > 0)
-		GetRealmClient().RecordMonsterDamage(monster, damage, true);
+		GetRealmClient().RecordMonsterDamage(monster, damage, isLocalPlayerAttribution);
 
 	monster.hitPoints -= damage;
 
@@ -3758,7 +3760,7 @@ void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound)
 
 void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *killer)
 {
-	if (!monster.isPlayerMinion())
+	if (!gbIsClosedRealm && !monster.isPlayerMinion())
 		AddPlrMonstExper(monster.level(sgGameInitInfo.nDifficulty), monster.exp(sgGameInitInfo.nDifficulty), monster.whoHit);
 
 	MonsterKillCounts[monster.type().type]++;
@@ -3766,9 +3768,15 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *ki
 	monster.flags &= ~MFLAG_HIDDEN;
 	SetRndSeed(monster.rndItemSeed);
 
-	SpawnLoot(monster, sendmsg, killer);
-	if (gbIsClosedRealm)
+	const bool killDispatchedToRealm = SpawnLoot(monster, sendmsg, killer);
+	if (gbIsClosedRealm) {
+		// SVR-BLK-05: Never grant unbounded unverified local XP from a remote peer's CMD_MONSTDEATH
+		// or unsubmitted kill; only award local XP when MyPlayer actually submitted OP_MONSTER_DROP_REQ.
+		if (killDispatchedToRealm && !monster.isPlayerMinion()) {
+			AddPlrMonstExper(monster.level(sgGameInitInfo.nDifficulty), monster.exp(sgGameInitInfo.nDifficulty), monster.whoHit);
+		}
 		GetRealmClient().ResetMonsterCombatSlot(monster.getId());
+	}
 
 	if (monster.type().type == MT_DIABLO)
 		DiabloDeath(monster, true);

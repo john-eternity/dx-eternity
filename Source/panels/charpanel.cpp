@@ -159,14 +159,8 @@ PanelEntry panelEntries[] = {
 	    []() { return StyledText { GetCurrentStatColor(CharacterAttribute::Vitality), StrCat(InspectPlayer->_pVitality) }; } },
 	{ N_("Points to distribute"), { LeftColumnLabelX, 248 }, 45, LeftColumnLabelWidth,
 	    []() {
-	        const int clampedStatPts = std::min(CalcStatDiff(*InspectPlayer), InspectPlayer->_pStatPts);
-	        if (clampedStatPts != InspectPlayer->_pStatPts) {
-		        InspectPlayer->_pStatPts = clampedStatPts;
-		        if (gbIsClosedRealm && InspectPlayer == MyPlayer) {
-			        GetRealmClient().SealLocalPlayerGuardStats();
-		        }
-	        }
-	        return StyledText { UiFlags::ColorRed, (InspectPlayer->_pStatPts > 0 ? StrCat(InspectPlayer->_pStatPts) : "") };
+	        const int displayedStatPts = std::min(CalcStatDiff(*InspectPlayer), InspectPlayer->_pStatPts);
+	        return StyledText { UiFlags::ColorRed, (displayedStatPts > 0 ? StrCat(displayedStatPts) : "") };
 	    } },
 
 	{ N_("Gold"), { TopRightLabelX, /* set dynamically */ 0 }, 0, 98, {} },
