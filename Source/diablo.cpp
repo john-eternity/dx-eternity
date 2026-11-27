@@ -120,7 +120,7 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.8z";
+char gszProductName[64] = "DX-Eternity Beta v0.9a";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.8z";
+char gszVersionNumber[64] = "Beta v0.9a";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -238,6 +238,10 @@ void UnwindClosedRealmUiOnDisconnect()
 		PlayerPack finalPack {};
 		PackPlayer(finalPack, *MyPlayer);
 		GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
+	}
+	// CLI-BLK-02 / SVR-BLK-03: Preserve any pending/rolled-back Stash mutation for the one-shot Lobby exit save.
+	if (Stash.dirty) {
+		GetRealmClient().StagePostDisconnectStashSave();
 	}
 }
 
@@ -1266,8 +1270,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.8z") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.8z") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.9a") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.9a") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1778,6 +1782,8 @@ void InitKeymapActions()
 		    N_("Use Belt item."),
 		    '1' + i,
 		    [i] {
+			    if (gbIsClosedRealm && (IsRealmTradeOpen || IsClosedRealmStashTransferInProgress()))
+				    return;
 			    Player &myPlayer = *MyPlayer;
 			    if (!myPlayer.SpdList[i].isEmpty() && myPlayer.SpdList[i]._itype != ItemType::Gold) {
 				    UseInvItem(INVITEM_BELT_FIRST + i);
@@ -2048,6 +2054,8 @@ void InitPadmapActions()
 		    N_("Use Belt item."),
 		    ControllerButton_NONE,
 		    [i] {
+			    if (gbIsClosedRealm && (IsRealmTradeOpen || IsClosedRealmStashTransferInProgress()))
+				    return;
 			    Player &myPlayer = *MyPlayer;
 			    if (!myPlayer.SpdList[i].isEmpty() && myPlayer.SpdList[i]._itype != ItemType::Gold) {
 				    UseInvItem(INVITEM_BELT_FIRST + i);

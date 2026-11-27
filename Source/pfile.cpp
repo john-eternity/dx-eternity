@@ -22,6 +22,7 @@
 #include "net/realm_client.h"
 #include "pack.h"
 #include "playerdat.hpp"
+#include "qol/realm_trade.h"
 #include "qol/stash.h"
 #include "utils/endian.hpp"
 #include "utils/file_util.h"
@@ -1009,6 +1010,7 @@ void pfile_update(bool forceSave)
 		    || IsHoldItemFromStash()
 		    || HasCommittedStashSnapshot()
 		    || (!forceSave && IsClosedRealmStashTransferInProgress())
+		    || (!forceSave && IsRealmTradeOpen)
 		    || (!forceSave && GetRealmClient().IsAsyncHeroSaveInFlight())) {
 			return;
 		}

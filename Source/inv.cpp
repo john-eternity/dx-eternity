@@ -2227,6 +2227,11 @@ bool UseInvItem(int cii)
 	if (IsInspectingPlayer())
 		return false;
 
+	// CLI-BLK-01: Never consume inventory/belt items (including autoRefillBelt from InvList)
+	// while a Closed Realm escrow trade is open or a stash transfer is in progress.
+	if (gbIsClosedRealm && (IsRealmTradeOpen || IsClosedRealmStashTransferInProgress()))
+		return true;
+
 	Player &player = *MyPlayer;
 
 	if (player._pInvincible && player._pHitPoints == 0 && &player == MyPlayer)

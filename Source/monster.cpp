@@ -3770,9 +3770,15 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *ki
 
 	const bool killDispatchedToRealm = SpawnLoot(monster, sendmsg, killer);
 	if (gbIsClosedRealm) {
-		// SVR-BLK-05: Never grant unbounded unverified local XP from a remote peer's CMD_MONSTDEATH
-		// or unsubmitted kill; only award local XP when MyPlayer actually submitted OP_MONSTER_DROP_REQ.
-		if (killDispatchedToRealm && !monster.isPlayerMinion()) {
+		// Wave 2 Co-Op XP Gate:
+		// - When MyPlayer dispatched OP_MONSTER_DROP_REQ (killDispatchedToRealm == true),
+		//   local XP is deferred into RealmClient::PumpAsyncRealmReplies() and awarded ONLY
+		//   when Server confirms OP_MONSTER_DROP_RESP with status == OK.
+		// - In legitimate 2P+ co-op where another active peer on currlevel dealt the killing blow
+		//   (single-owner OP_MONSTER_DROP_REQ), award Peer B's split XP only when MyPlayer
+		//   genuinely dealt local damage to this monster (localPlayerDamaged && mWhoHit).
+		if (!killDispatchedToRealm && !monster.isPlayerMinion()
+		    && GetRealmClient().ShouldGrantCoopAssistXp(monster, killer)) {
 			AddPlrMonstExper(monster.level(sgGameInitInfo.nDifficulty), monster.exp(sgGameInitInfo.nDifficulty), monster.whoHit);
 		}
 		GetRealmClient().ResetMonsterCombatSlot(monster.getId());

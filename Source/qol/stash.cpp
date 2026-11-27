@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -55,6 +56,25 @@ int InitialWithdrawGoldValue;
 bool gHoldItemFromStash = false;
 std::optional<StashStruct> gCommittedStashSnapshot;
 std::optional<std::tuple<uint32_t, _item_indexes, uint16_t>> gPreCommittedGroundDrop;
+
+unsigned GetClosedRealmMaxAccessiblePage()
+{
+	unsigned maxPage = 0;
+	for (const auto &entry : Stash.stashGrids) {
+		if (entry.first <= maxPage)
+			continue;
+		for (const auto &row : entry.second) {
+			for (StashStruct::StashCell cell : row) {
+				if (cell != 0) {
+					maxPage = entry.first;
+					goto next_grid;
+				}
+			}
+		}
+	next_grid:;
+	}
+	return maxPage;
+}
 
 struct PlayerInventorySnapshot {
 	std::array<Item, NUM_INVLOC> invBody {};
@@ -597,7 +617,12 @@ void CheckStashCut(Point cursorPosition, bool automaticMove)
 			if (!moved) {
 				Stash = stashBefore;
 				Stash.dirty = true;
-				sfile_write_stash_sync(true);
+				if (sfile_write_stash_sync(true)) {
+					Stash.dirty = false;
+				} else {
+					Stash.dirty = true;
+					GetRealmClient().StagePostDisconnectStashSave();
+				}
 				EventPlrMsg("Stash withdrawal failed: no room on hero. Item restored to stash.", UiFlags::ColorRed);
 				PlaySFX(IS_TITLEMOV);
 				return;
@@ -610,7 +635,12 @@ void CheckStashCut(Point cursorPosition, bool automaticMove)
 				heroBefore.Restore(player);
 				Stash = stashBefore;
 				Stash.dirty = true;
-				sfile_write_stash_sync(true);
+				if (sfile_write_stash_sync(true)) {
+					Stash.dirty = false;
+				} else {
+					Stash.dirty = true;
+					GetRealmClient().StagePostDisconnectStashSave();
+				}
 				EventPlrMsg("Stash withdrawal failed: could not save hero. Item restored to stash.", UiFlags::ColorRed);
 				PlaySFX(IS_TITLEMOV);
 				return;
@@ -746,8 +776,15 @@ void RollbackStashAfterDestinationFailure(Player &player, const StashStruct &com
 {
 	Stash = committedBackup;
 	Stash.dirty = true;
-	sfile_write_stash_sync(true);
-	Stash.dirty = false;
+	// CLI-BLK-02: Clear Stash.dirty ONLY on confirmed server OK; if rollback save fails
+	// (e.g. mid-transfer disconnect), keep Stash.dirty = true and stage the one-shot Lobby stash save.
+	if (sfile_write_stash_sync(true)) {
+		Stash.dirty = false;
+	} else {
+		Stash.dirty = true;
+		GetRealmClient().StagePostDisconnectStashSave();
+		EventPlrMsg("Stash rollback save pending — will commit on Lobby reconnect.", UiFlags::ColorRed);
+	}
 	gCommittedStashSnapshot.reset();
 	player.HoldItem.clear();
 	gHoldItemFromStash = false;
@@ -977,7 +1014,12 @@ void TransferItemToInventory(Player &player, uint16_t itemId)
 		if (!placed) {
 			Stash = stashBefore;
 			Stash.dirty = true;
-			sfile_write_stash_sync(true);
+			if (sfile_write_stash_sync(true)) {
+				Stash.dirty = false;
+			} else {
+				Stash.dirty = true;
+				GetRealmClient().StagePostDisconnectStashSave();
+			}
 			EventPlrMsg("Stash withdrawal failed: could not place item. Item restored to stash.", UiFlags::ColorRed);
 			PlaySFX(IS_TITLEMOV);
 			return;
@@ -990,7 +1032,12 @@ void TransferItemToInventory(Player &player, uint16_t itemId)
 			heroBefore.Restore(player);
 			Stash = stashBefore;
 			Stash.dirty = true;
-			sfile_write_stash_sync(true);
+			if (sfile_write_stash_sync(true)) {
+				Stash.dirty = false;
+			} else {
+				Stash.dirty = true;
+				GetRealmClient().StagePostDisconnectStashSave();
+			}
 			EventPlrMsg("Stash withdrawal failed: could not save hero. Item restored to stash.", UiFlags::ColorRed);
 			PlaySFX(IS_TITLEMOV);
 			return;
@@ -1022,6 +1069,19 @@ int StashButtonPressed = -1;
 void CheckStashButtonRelease(Point mousePosition)
 {
 	if (gbIsClosedRealm) {
+		const unsigned maxOverflowPage = GetClosedRealmMaxAccessiblePage();
+		if (maxOverflowPage == 0 || StashButtonPressed == -1) {
+			StashButtonPressed = -1;
+			return;
+		}
+		Rectangle stashButton = StashButtonRect[StashButtonPressed];
+		stashButton.position = GetPanelPosition(UiPanels::Stash, stashButton.position);
+		if (stashButton.contains(mousePosition)) {
+			if (StashButtonPressed == 1)
+				Stash.PreviousPage();
+			else if (StashButtonPressed == 3)
+				Stash.NextPage();
+		}
 		StashButtonPressed = -1;
 		return;
 	}
@@ -1056,6 +1116,19 @@ void CheckStashButtonRelease(Point mousePosition)
 void CheckStashButtonPress(Point mousePosition)
 {
 	if (gbIsClosedRealm) {
+		const unsigned maxOverflowPage = GetClosedRealmMaxAccessiblePage();
+		if (maxOverflowPage == 0) {
+			StashButtonPressed = -1;
+			return;
+		}
+		for (int i : { 1, 3 }) {
+			Rectangle stashButton = StashButtonRect[i];
+			stashButton.position = GetPanelPosition(UiPanels::Stash, stashButton.position);
+			if (stashButton.contains(mousePosition)) {
+				StashButtonPressed = i;
+				return;
+			}
+		}
 		StashButtonPressed = -1;
 		return;
 	}
@@ -1076,18 +1149,23 @@ void CheckStashButtonPress(Point mousePosition)
 
 void DrawStash(const Surface &out)
 {
-	if (gbIsClosedRealm && Stash.GetPage() != 0) {
-		Stash.SetPage(0);
+	const unsigned maxClosedRealmPage = gbIsClosedRealm ? GetClosedRealmMaxAccessiblePage() : 0U;
+	if (gbIsClosedRealm && Stash.GetPage() > maxClosedRealmPage) {
+		Stash.SetPage(maxClosedRealmPage);
 	}
 
 	RenderClxSprite(out, (*StashPanelArt)[0], GetPanelPosition(UiPanels::Stash));
 
-	if (!gbIsClosedRealm && StashButtonPressed != -1) {
+	if (StashButtonPressed != -1 && (!gbIsClosedRealm || (maxClosedRealmPage > 0 && (StashButtonPressed == 1 || StashButtonPressed == 3)))) {
 		Point stashButton = GetPanelPosition(UiPanels::Stash, StashButtonRect[StashButtonPressed].position);
 		RenderClxSprite(out, (*StashNavButtonArt)[StashButtonPressed], stashButton);
-	} else if (gbIsClosedRealm) {
-		// Visually mask/disable multi-page navigation arrows and virtual gold withdraw button in Closed Realm
-		for (const Rectangle &btnRect : StashButtonRect) {
+	}
+	if (gbIsClosedRealm) {
+		// Visually mask/disable unused navigation arrows and virtual gold withdraw button in Closed Realm
+		for (int i = 0; i < 5; ++i) {
+			if (maxClosedRealmPage > 0 && (i == 1 || i == 3))
+				continue;
+			const Rectangle &btnRect = StashButtonRect[i];
 			Point btnPos = GetPanelPosition(UiPanels::Stash, btnRect.position);
 			DrawHalfTransparentRectTo(out, btnPos.x, btnPos.y - ButtonSize.height + 1, ButtonSize.width, ButtonSize.height);
 		}
@@ -1238,12 +1316,64 @@ bool UseStashItem(uint16_t c)
 
 	if (gbIsClosedRealm && miscId != IMISC_MAPOFDOOM && miscId != IMISC_NOTE) {
 		ScopedStashTransferGuard transferGuard;
+		Player &player = *MyPlayer;
+		const PlayerInventorySnapshot invBefore = PlayerInventorySnapshot::Capture(player);
+		const int baseStrBefore = player._pBaseStr;
+		const int baseMagBefore = player._pBaseMag;
+		const int baseDexBefore = player._pBaseDex;
+		const int baseVitBefore = player._pBaseVit;
+		const int statPtsBefore = player._pStatPts;
+		const int hpBefore = player._pHitPoints;
+		const int maxHpBefore = player._pMaxHP;
+		const int hpBaseBefore = player._pHPBase;
+		const int maxHpBaseBefore = player._pMaxHPBase;
+		const int manaBefore = player._pMana;
+		const int maxManaBefore = player._pMaxMana;
+		const int manaBaseBefore = player._pManaBase;
+		const int maxManaBaseBefore = player._pMaxManaBase;
+		const uint64_t memSpellsBefore = player._pMemSpells;
+		int8_t splLvlBefore[64];
+		std::copy(std::begin(player._pSplLvl), std::end(player._pSplLvl), std::begin(splLvlBefore));
 		const StashStruct stashBefore = Stash;
 		Stash.RemoveStashItem(c);
 		Stash.dirty = true;
 		if (!sfile_write_stash_sync(true)) {
 			Stash = stashBefore;
+			Stash.dirty = false;
 			EventPlrMsg("Could not consume stash item: failed to save stash.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return true;
+		}
+		UseItem(MyPlayerId, miscId, spellId, -1);
+		if (!pfile_write_hero_sync(false)) {
+			// CLI-BLK-02: Zero silent swallow — roll back Hero and restore Stash cleanly on Hero save failure.
+			invBefore.Restore(player);
+			player._pBaseStr = baseStrBefore;
+			player._pBaseMag = baseMagBefore;
+			player._pBaseDex = baseDexBefore;
+			player._pBaseVit = baseVitBefore;
+			player._pStatPts = statPtsBefore;
+			player._pHitPoints = hpBefore;
+			player._pMaxHP = maxHpBefore;
+			player._pHPBase = hpBaseBefore;
+			player._pMaxHPBase = maxHpBaseBefore;
+			player._pMana = manaBefore;
+			player._pMaxMana = maxManaBefore;
+			player._pManaBase = manaBaseBefore;
+			player._pMaxManaBase = maxManaBaseBefore;
+			player._pMemSpells = memSpellsBefore;
+			std::copy(std::begin(splLvlBefore), std::end(splLvlBefore), std::begin(player._pSplLvl));
+			CalcPlrInv(player, true);
+			GetRealmClient().SealLocalPlayerGuardStats();
+			Stash = stashBefore;
+			Stash.dirty = true;
+			if (sfile_write_stash_sync(true)) {
+				Stash.dirty = false;
+			} else {
+				Stash.dirty = true;
+				GetRealmClient().StagePostDisconnectStashSave();
+			}
+			EventPlrMsg("Could not consume stash item: failed to save hero. Stash restored.", UiFlags::ColorRed);
 			PlaySFX(IS_TITLEMOV);
 			return true;
 		}
@@ -1251,8 +1381,6 @@ bool UseStashItem(uint16_t c)
 			PlaySFX(IS_RBOOK);
 		else
 			PlaySFX(ItemInvSnds[ItemCAnimTbl[cursId]]);
-		UseItem(MyPlayerId, miscId, spellId, -1);
-		pfile_write_hero_sync(false);
 		return true;
 	}
 
@@ -1313,9 +1441,10 @@ void StashStruct::RemoveStashItem(StashStruct::StashCell iv)
 void StashStruct::SetPage(unsigned newPage)
 {
 	if (gbIsClosedRealm) {
-		if (page != 0) {
-			page = 0;
-			dirty = true;
+		const unsigned maxPage = GetClosedRealmMaxAccessiblePage();
+		const unsigned clamped = std::min(newPage, maxPage);
+		if (page != clamped) {
+			page = clamped;
 		}
 		return;
 	}
@@ -1326,7 +1455,12 @@ void StashStruct::SetPage(unsigned newPage)
 void StashStruct::NextPage(unsigned offset)
 {
 	if (gbIsClosedRealm) {
-		page = 0;
+		const unsigned maxPage = GetClosedRealmMaxAccessiblePage();
+		if (page < maxPage) {
+			page += std::min(offset, maxPage - page);
+		} else {
+			page = maxPage;
+		}
 		return;
 	}
 	if (page <= LastStashPage) {
@@ -1340,7 +1474,12 @@ void StashStruct::NextPage(unsigned offset)
 void StashStruct::PreviousPage(unsigned offset)
 {
 	if (gbIsClosedRealm) {
-		page = 0;
+		const unsigned maxPage = GetClosedRealmMaxAccessiblePage();
+		if (page <= maxPage) {
+			page -= std::min(offset, page);
+		} else {
+			page = maxPage;
+		}
 		return;
 	}
 	if (page <= LastStashPage) {

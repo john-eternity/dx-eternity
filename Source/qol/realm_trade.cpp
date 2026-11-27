@@ -94,14 +94,42 @@ struct RealmTradeSessionState {
 	// Hover tracking (-1 = none, 0..3 = partner slot, 4..7 = self slot)
 	int hoveredSlot = -1;
 
-	// Deduplication & late-receipt recovery so goldSent/items are never skipped on settlement
+	// Deduplication & late-receipt recovery so goldSent/items are never skipped or double-applied on settlement
 	uint64_t lastFinalizedTradeId = 0;
+	std::array<uint64_t, 16> finalizedTradeHistory {};
+	size_t finalizedTradeHistoryWriteIdx = 0;
 	uint64_t lastClosedTradeId = 0;
 	std::string lastClosedPartnerName;
 	std::vector<int> lastClosedOfferedInvIndices;
 };
 
 RealmTradeSessionState gTrade;
+
+bool HasAppliedFinalizedTrade(uint64_t tradeId)
+{
+	if (tradeId == 0)
+		return false;
+	if (tradeId == gTrade.lastFinalizedTradeId)
+		return true;
+	for (uint64_t id : gTrade.finalizedTradeHistory) {
+		if (id == tradeId)
+			return true;
+	}
+	return false;
+}
+
+void RecordAppliedFinalizedTrade(uint64_t tradeId)
+{
+	if (tradeId == 0)
+		return;
+	gTrade.lastFinalizedTradeId = tradeId;
+	for (uint64_t id : gTrade.finalizedTradeHistory) {
+		if (id == tradeId)
+			return;
+	}
+	gTrade.finalizedTradeHistory[gTrade.finalizedTradeHistoryWriteIdx] = tradeId;
+	gTrade.finalizedTradeHistoryWriteIdx = (gTrade.finalizedTradeHistoryWriteIdx + 1U) % gTrade.finalizedTradeHistory.size();
+}
 
 std::string TrimString(string_view sv)
 {
@@ -376,7 +404,7 @@ void AddInventoryGoldStacks(Player &player, uint32_t goldToAdd)
 
 void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 {
-	if (resp.tradeId != 0 && resp.tradeId == gTrade.lastFinalizedTradeId) {
+	if (HasAppliedFinalizedTrade(resp.tradeId)) {
 		ClearActiveTradeState();
 		return;
 	}
@@ -385,8 +413,7 @@ void ApplyTradeFinalization(const realm::TradeFinalizeResponsePayload &resp)
 		return;
 	}
 
-	if (resp.tradeId != 0)
-		gTrade.lastFinalizedTradeId = resp.tradeId;
+	RecordAppliedFinalizedTrade(resp.tradeId);
 
 	Player &player = *MyPlayer;
 	const bool useClosedSnapshot = (!IsRealmTradeOpen || gTrade.tradeId == 0)
@@ -575,6 +602,202 @@ void CommitGoldInputInternal(bool sendToServer)
 	}
 }
 
+// CLI-BLK-04: Side-effect-free exact 10x4 recipient inventory grid simulation matching
+// ApplyTradeFinalization (remove own offered items -> deduct own offered gold ->
+// place partner gold stacks -> place partner items in AutoPlaceItemInInventory order).
+bool CanInventoryFitTradeSettlement(Player &player, std::string &outReason)
+{
+	outReason.clear();
+	const uint64_t currentGold = static_cast<uint64_t>(std::max(0, CalculateGold(player)));
+	if (gTrade.offeredGold > currentGold) {
+		outReason = "Offered gold exceeds current inventory gold.";
+		return false;
+	}
+	const uint64_t projectedGold = currentGold - static_cast<uint64_t>(gTrade.offeredGold) + static_cast<uint64_t>(gTrade.partnerGold);
+	if (projectedGold > static_cast<uint64_t>(realm::MaxHeroInventoryGold)) {
+		outReason = "Receiving gold would exceed the 200,000g inventory cap.";
+		return false;
+	}
+
+	std::array<int8_t, InventoryGridCells> grid {};
+	std::copy(std::begin(player.InvGrid), std::end(player.InvGrid), grid.begin());
+	int numInv = player._pNumInv;
+
+	// Track per-InvList gold values so we can simulate deducting offered gold and topping off existing stacks.
+	std::array<int, InventoryGridCells> invGoldValues {};
+	std::array<bool, InventoryGridCells> invIsGold {};
+	std::array<bool, InventoryGridCells> invRemoved {};
+	for (int i = 0; i < player._pNumInv && i < InventoryGridCells; ++i) {
+		if (!player.InvList[i].isEmpty() && player.InvList[i]._itype == ItemType::Gold) {
+			invIsGold[i] = true;
+			invGoldValues[i] = player.InvList[i]._ivalue;
+		}
+	}
+
+	auto clearSlotFromGrid = [&](int invIdx) {
+		const int8_t tag = static_cast<int8_t>(invIdx + 1);
+		for (int8_t &cell : grid) {
+			if (cell == tag || cell == -tag)
+				cell = 0;
+		}
+		if (!invRemoved[invIdx]) {
+			invRemoved[invIdx] = true;
+			if (numInv > 0)
+				--numInv;
+		}
+	};
+
+	// 1. Remove own offered non-gold items from simulated grid.
+	for (int idx : gTrade.offeredInvIndices) {
+		if (idx >= 0 && idx < player._pNumInv && idx < InventoryGridCells && !invIsGold[idx]) {
+			clearSlotFromGrid(idx);
+		}
+	}
+
+	// 2. Deduct own offered gold in exact DeductInventoryGoldOnly order (reverse InvList scan).
+	int goldToDeduct = static_cast<int>(gTrade.offeredGold);
+	for (int i = player._pNumInv - 1; i >= 0 && goldToDeduct > 0; --i) {
+		if (i >= InventoryGridCells || invRemoved[i] || !invIsGold[i])
+			continue;
+		if (invGoldValues[i] <= goldToDeduct) {
+			goldToDeduct -= invGoldValues[i];
+			invGoldValues[i] = 0;
+			clearSlotFromGrid(i);
+		} else {
+			invGoldValues[i] -= goldToDeduct;
+			goldToDeduct = 0;
+		}
+	}
+
+	// 3. Place partner offered gold in exact AddInventoryGoldStacks / AddGoldToInventory order.
+	int goldToAdd = static_cast<int>(gTrade.partnerGold);
+	for (int i = 0; i < player._pNumInv && i < InventoryGridCells && goldToAdd > 0; ++i) {
+		if (invRemoved[i] || !invIsGold[i] || invGoldValues[i] >= kMaxGoldStackSize)
+			continue;
+		const int room = kMaxGoldStackSize - invGoldValues[i];
+		const int add = std::min(goldToAdd, room);
+		invGoldValues[i] += add;
+		goldToAdd -= add;
+	}
+
+	auto tryPlaceGoldCell = [&](int slotIdx) {
+		if (goldToAdd <= 0 || grid[slotIdx] != 0)
+			return;
+		if (numInv >= InventoryGridCells)
+			return;
+		const int pile = std::min(goldToAdd, kMaxGoldStackSize);
+		grid[slotIdx] = 127;
+		++numInv;
+		goldToAdd -= pile;
+	};
+	for (int i = 39; i >= 30 && goldToAdd > 0; --i) {
+		tryPlaceGoldCell(i);
+	}
+	for (int x = 9; x >= 0 && goldToAdd > 0; --x) {
+		for (int y = 2; y >= 0 && goldToAdd > 0; --y) {
+			tryPlaceGoldCell(10 * y + x);
+		}
+	}
+	if (goldToAdd > 0) {
+		outReason = "Not enough inventory space for partner's gold.";
+		return false;
+	}
+
+	// 4. Place each partner offered item using exact AutoPlaceItemInInventory scan order.
+	auto tryPlaceRect = [&](int slotIndex, Size itemSize) -> bool {
+		if (numInv >= InventoryGridCells)
+			return false;
+		int yy = (slotIndex > 0) ? (10 * (slotIndex / 10)) : 0;
+		for (int j = 0; j < itemSize.height; ++j) {
+			if (yy >= InventoryGridCells)
+				return false;
+			int xx = (slotIndex > 0) ? (slotIndex % 10) : 0;
+			for (int i = 0; i < itemSize.width; ++i) {
+				if (xx >= 10 || grid[xx + yy] != 0)
+					return false;
+				++xx;
+			}
+			yy += 10;
+		}
+		yy = (slotIndex > 0) ? (10 * (slotIndex / 10)) : 0;
+		for (int j = 0; j < itemSize.height; ++j) {
+			int xx = (slotIndex > 0) ? (slotIndex % 10) : 0;
+			for (int i = 0; i < itemSize.width; ++i) {
+				grid[xx + yy] = 126;
+				++xx;
+			}
+			yy += 10;
+		}
+		++numInv;
+		return true;
+	};
+
+	auto tryAutoPlace = [&](Size itemSize) -> bool {
+		if (itemSize.height == 1) {
+			for (int i = 30; i <= 39; ++i) {
+				if (tryPlaceRect(i, itemSize))
+					return true;
+			}
+			for (int x = 9; x >= 0; --x) {
+				for (int y = 2; y >= 0; --y) {
+					if (tryPlaceRect(10 * y + x, itemSize))
+						return true;
+				}
+			}
+			return false;
+		}
+		if (itemSize.height == 2) {
+			for (int x = 10 - itemSize.width; x >= 0; x -= itemSize.width) {
+				for (int y = 0; y < 3; ++y) {
+					if (tryPlaceRect(10 * y + x, itemSize))
+						return true;
+				}
+			}
+			if (itemSize.width == 2) {
+				for (int x = 7; x >= 0; x -= 2) {
+					for (int y = 0; y < 3; ++y) {
+						if (tryPlaceRect(10 * y + x, itemSize))
+							return true;
+					}
+				}
+			}
+			return false;
+		}
+		if (itemSize == Size { 1, 3 }) {
+			for (int i = 0; i < 20; ++i) {
+				if (tryPlaceRect(i, itemSize))
+					return true;
+			}
+			return false;
+		}
+		if (itemSize == Size { 2, 3 }) {
+			for (int i = 0; i < 9; ++i) {
+				if (tryPlaceRect(i, itemSize))
+					return true;
+			}
+			for (int i = 10; i < 19; ++i) {
+				if (tryPlaceRect(i, itemSize))
+					return true;
+			}
+			return false;
+		}
+		return false;
+	};
+
+	const uint8_t partnerCount = std::min<uint8_t>(gTrade.partnerItemCount, static_cast<uint8_t>(realm::MaxTradeOfferItems));
+	for (uint8_t i = 0; i < partnerCount; ++i) {
+		const Item &item = gTrade.partnerItems[i];
+		if (item.isEmpty())
+			continue;
+		if (!tryAutoPlace(GetInventorySize(item))) {
+			outReason = "Not enough inventory space to fit partner's offered items.";
+			return false;
+		}
+	}
+
+	return true;
+}
+
 void HandleConfirmClick()
 {
 	if (!IsRealmTradeOpen || gTrade.tradeId == 0 || MyPlayer == nullptr)
@@ -595,6 +818,15 @@ void HandleConfirmClick()
 	if (GetOfferLockRemainingMs() > 0) {
 		gTrade.statusText = "Wait for 1.5s safety lock before confirming.";
 		gTrade.statusColor = UiFlags::ColorRed;
+		return;
+	}
+
+	std::string spaceErr;
+	if (!CanInventoryFitTradeSettlement(*MyPlayer, spaceErr)) {
+		gTrade.statusText = spaceErr.empty() ? "Not enough inventory space for trade." : spaceErr;
+		gTrade.statusColor = UiFlags::ColorRed;
+		EventPlrMsg(gTrade.statusText, UiFlags::ColorRed);
+		PlaySFX(IS_TITLEMOV);
 		return;
 	}
 
@@ -917,15 +1149,48 @@ bool TryInitiateRealmTradeBySlot(uint8_t slot)
 void CloseRealmTrade(bool sendCancelRpc)
 {
 	StopGoldInputFocus();
-	if (gTrade.tradeId != 0 && gTrade.tradeId != gTrade.lastFinalizedTradeId) {
-		gTrade.lastClosedTradeId = gTrade.tradeId;
+	const uint64_t closingTradeId = gTrade.tradeId;
+	const uint64_t closingOfferHash = gTrade.offerHash;
+	const bool wasSelfConfirmed = gTrade.selfConfirmed;
+	if (closingTradeId != 0 && !HasAppliedFinalizedTrade(closingTradeId)) {
+		gTrade.lastClosedTradeId = closingTradeId;
 		gTrade.lastClosedPartnerName = gTrade.partnerName;
 		gTrade.lastClosedOfferedInvIndices = gTrade.offeredInvIndices;
 	}
-	if (sendCancelRpc && gTrade.tradeId != 0 && gbIsClosedRealm && GetRealmClient().IsConnected()) {
+	if (sendCancelRpc && closingTradeId != 0 && gbIsClosedRealm && GetRealmClient().IsConnected()) {
+		RealmClient &client = GetRealmClient();
 		realm::TradeCancelResponsePayload resp {};
 		std::string err;
-		GetRealmClient().CancelTrade(gTrade.tradeId, resp, err);
+		const bool cancelOk = client.CancelTrade(closingTradeId, resp, err);
+		// CLI-BLK-04: If we already confirmed and CancelTrade returns ERR_TRADE_BUSY_OR_NONE,
+		// the trade may have already settled on the server — drain queued push receipts and
+		// query ConfirmTrade by explicit tradeId before clearing gTrade.
+		if (wasSelfConfirmed
+		    && !cancelOk
+		    && resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_TRADE_BUSY_OR_NONE)
+		    && !HasAppliedFinalizedTrade(closingTradeId)) {
+			client.PollAsyncPackets();
+			RealmClient::TradeAsyncEvent ev {};
+			while (client.PopTradeEvent(ev)) {
+				if (ev.opcode == realm::RealmOpcode::OP_TRADE_FINALIZE_RESP
+				    && ev.finalizeResp.statusCode == static_cast<uint16_t>(realm::RealmStatus::OK)
+				    && ev.finalizeResp.waitingForPartner == 0
+				    && (ev.finalizeResp.tradeId == 0 || ev.finalizeResp.tradeId == closingTradeId)) {
+					ApplyTradeFinalization(ev.finalizeResp);
+					return;
+				}
+			}
+			if (!HasAppliedFinalizedTrade(closingTradeId)) {
+				realm::TradeFinalizeResponsePayload finalizeResp {};
+				std::string confirmErr;
+				if (client.ConfirmTrade(closingTradeId, closingOfferHash, finalizeResp, confirmErr)
+				    && finalizeResp.statusCode == static_cast<uint16_t>(realm::RealmStatus::OK)
+				    && finalizeResp.waitingForPartner == 0) {
+					ApplyTradeFinalization(finalizeResp);
+					return;
+				}
+			}
+		}
 	}
 	ClearActiveTradeState();
 }
@@ -1073,7 +1338,7 @@ void TickRealmTrade()
 				    && ev.finalizeResp.waitingForPartner == 0
 				    && ev.finalizeResp.tradeId != 0
 				    && ev.finalizeResp.tradeId == gTrade.lastClosedTradeId
-				    && ev.finalizeResp.tradeId != gTrade.lastFinalizedTradeId) {
+				    && !HasAppliedFinalizedTrade(ev.finalizeResp.tradeId)) {
 					ApplyTradeFinalization(ev.finalizeResp);
 				}
 				break;

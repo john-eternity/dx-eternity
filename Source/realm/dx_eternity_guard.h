@@ -1,6 +1,6 @@
 /**
  * @file dx_eternity_guard.h
- * @brief Public C-ABI interface for `dx-eternity-guard` (GUARD-INT-1B, 12 exports).
+ * @brief Public C-ABI interface for `dx-eternity-guard` (AUDIT2-G1, 12 exports).
  *        Official release builds link the private static archive `libdx_eternity_guard-win64.a`.
  *        Open-source builds (`-DDX_USE_GUARD_STUB=ON`) compile `dx_eternity_guard_stub.cpp`,
  *        which fails closed for all Closed Realm attestation and Warden operations.
@@ -17,17 +17,17 @@ extern "C" {
 #endif
 
 typedef enum DxGuardRealmLimits {
-	DX_GUARD_EXPECTED_ALL_ITEMS_COUNT = 170U,
+	DX_GUARD_EXPECTED_ALL_ITEMS_COUNT = 170U,    // AllItemsList[170]
 	DX_GUARD_EXPECTED_UNIQUE_ITEMS_COUNT = 114U, // Includes Worldbreaker (index 113)
 	DX_GUARD_EXPECTED_SPELLS_COUNT = 52U,
 	DX_GUARD_EXPECTED_MONSTERS_COUNT = 138U,
 	DX_GUARD_MIN_TICK_RATE = 20U,
-	DX_GUARD_DEFAULT_TICK_RATE = 30U,
-	DX_GUARD_MAX_TICK_RATE = 30U,
+	DX_GUARD_DEFAULT_TICK_RATE = 25U,
+	DX_GUARD_MAX_TICK_RATE = 25U,
 	DX_GUARD_MAX_GOLD_STACK = 5000U,
 	DX_GUARD_MAX_INVENTORY_GOLD = 200000U,
 	DX_GUARD_MAX_STASH_ITEMS = 100U,
-	DX_GUARD_MAX_STASH_GOLD = 300000U,
+	DX_GUARD_MAX_STASH_GOLD = 5000000U,
 } DxGuardRealmLimits;
 
 typedef enum DxGuardTableLayoutMode {

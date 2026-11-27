@@ -4046,9 +4046,9 @@ void RealmClient::PumpAsyncRealmReplies()
 			    ? realm::RealmOpcode::OP_MONSTER_DROP_RESP
 			    : realm::RealmOpcode::OP_CHEST_DROP_RESP;
 
-			// Discard stale replies if the player changed floor, exited game, or disconnected.
+			// Discard stale replies if the player exited game or disconnected.
 			if (inGameDisconnectPending_ || activeGameId_ == 0
-			    || activeGameId_ != reply.meta.gameId || currlevel != reply.meta.level) {
+			    || activeGameId_ != reply.meta.gameId) {
 				RealmTraceLog("[DROP_ASYNC] Discarded stale %s (metaGame=%llu curGame=%llu metaLvl=%u curLvl=%u)",
 				    tag,
 				    static_cast<unsigned long long>(reply.meta.gameId),
@@ -4058,7 +4058,7 @@ void RealmClient::PumpAsyncRealmReplies()
 				break;
 			}
 
-			// Zero vanilla local loot fallback: if the server RPC failed or returned non-OK, spawn NOTHING.
+			// Zero vanilla local loot fallback: if the server RPC failed or returned non-OK, spawn NOTHING and award 0 XP.
 			if (!reply.ok
 			    || static_cast<realm::RealmOpcode>(reply.hdr.opcode) != expectedOp
 			    || reply.payload.size() < sizeof(realm::MonsterOrChestDropResponsePayload)) {
@@ -4075,6 +4075,19 @@ void RealmClient::PumpAsyncRealmReplies()
 				    tag,
 				    static_cast<unsigned>(resp.statusCode),
 				    realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode)));
+				break;
+			}
+
+			// Wave 2 Co-Op XP Gate: Award killer XP ONLY after Server confirms OP_MONSTER_DROP_RESP (status=OK).
+			if (isMonster && !reply.meta.monsterIsPlayerMinion && reply.meta.monsterExp > 0
+			    && MyPlayer != nullptr && MyPlayer->plractive) {
+				AddPlrMonstExper(reply.meta.monsterLevel, reply.meta.monsterExp, reply.meta.monsterWhoHit);
+			}
+
+			if (currlevel != reply.meta.level) {
+				RealmTraceLog("[DROP_ASYNC] Skipped floor loot spawn on floor change (metaLvl=%u curLvl=%u)",
+				    static_cast<unsigned>(reply.meta.level),
+				    static_cast<unsigned>(currlevel));
 				break;
 			}
 
@@ -4381,7 +4394,9 @@ bool RealmClient::TryOneShotLobbyExitSave(uint32_t saveNum, std::string &outErro
 	bool stashSaved = true;
 	if (hasStashToSave && heroSaved) {
 		stashSaved = SaveStashToRealm();
-		if (!stashSaved && outError.empty()) {
+		if (stashSaved) {
+			Stash.dirty = false;
+		} else if (outError.empty()) {
 			outError = "Failed to flush restored Stash item after disconnect.";
 		}
 	}
@@ -4864,6 +4879,7 @@ bool RealmClient::CreateHero(
 bool RealmClient::DeleteHero(uint64_t charId, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -5065,6 +5081,12 @@ bool RealmClient::LoadStashFromRealm()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	RealmTraceLog("[3b] LoadStashFromRealm start");
+	// NH-5: Always clear RAM stash on entry so network/auth failure can never leave a prior session's stash lingering.
+	Stash = StashStruct {};
+	Stash.gold = 0;
+	Stash.SetPage(0);
+	Stash.dirty = false;
+
 	std::string err;
 	if (!EnsureAuthenticatedSession(err)) {
 		RealmTraceLog("[3b] LoadStashFromRealm EnsureAuthenticatedSession failed: %s", err.c_str());
@@ -5097,6 +5119,12 @@ bool RealmClient::LoadStashFromRealm()
 	std::size_t offset = sizeof(realm::StashDataHeader);
 	int runningGoldTotal = 0;
 	const uint16_t maxItems = std::min<uint16_t>(respHdr.itemCount, static_cast<uint16_t>(realm::MaxStashItems));
+	std::vector<Item> decodedItems;
+	decodedItems.reserve(maxItems);
+
+	Player fallbackPlayer {};
+	const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
+
 	for (uint16_t i = 0; i < maxItems; ++i) {
 		if (offset + sizeof(realm::PkItemStruct) > payload.size())
 			break;
@@ -5107,8 +5135,6 @@ bool RealmClient::LoadStashFromRealm()
 		ItemPack pk {};
 		CopyRealmToItemPack(wireItem, pk);
 		Item decoded {};
-		Player fallbackPlayer {};
-		const Player &refPlayer = MyPlayer != nullptr ? *MyPlayer : (!Players.empty() ? Players[0] : fallbackPlayer);
 		UnPackItem(pk, refPlayer, decoded, true);
 		if (decoded.isEmpty())
 			continue;
@@ -5125,34 +5151,71 @@ bool RealmClient::LoadStashFromRealm()
 			runningGoldTotal += decoded._ivalue;
 			SetPlrHandGoldCurs(decoded);
 		}
+		decodedItems.push_back(decoded);
+	}
 
+	// CLI-BLK-03: Sort decoded items by (height * width) descending (tie-break by height descending)
+	// before greedy 10x10 placement, and auto-allocate overflow pages (1..N) so NO valid server item is ever dropped.
+	std::stable_sort(decodedItems.begin(), decodedItems.end(), [](const Item &a, const Item &b) {
+		const Size sa = GetInventorySize(a);
+		const Size sb = GetInventorySize(b);
+		const int areaA = sa.width * sa.height;
+		const int areaB = sb.width * sb.height;
+		if (areaA != areaB)
+			return areaA > areaB;
+		return sa.height > sb.height;
+	});
+
+	unsigned highestPageUsed = 0;
+	unsigned overflowItemCount = 0;
+	for (Item &decoded : decodedItems) {
 		const Size itemSize = GetInventorySize(decoded);
+		if (itemSize.width < 1 || itemSize.width > 10 || itemSize.height < 1 || itemSize.height > 10) {
+			RealmClientLog("ERROR", "STASH_LOAD",
+			    "Impossible stash item dimension %dx%d (idx=%d seed=%u); cannot place in 10x10 grid",
+			    itemSize.width, itemSize.height, static_cast<int>(decoded.IDidx), decoded._iSeed);
+			continue;
+		}
+
 		bool placed = false;
-		for (int gy = 0; gy <= 10 - itemSize.height && !placed; ++gy) {
-			for (int gx = 0; gx <= 10 - itemSize.width && !placed; ++gx) {
-				bool freeSpace = true;
-				for (int dy = 0; dy < itemSize.height && freeSpace; ++dy) {
-					for (int dx = 0; dx < itemSize.width; ++dx) {
-						if (Stash.stashGrids[0][gx + dx][gy + dy] != 0) {
-							freeSpace = false;
-							break;
+		for (unsigned page = 0; !placed; ++page) {
+			auto &grid = Stash.stashGrids[page];
+			for (int gy = 0; gy <= 10 - itemSize.height && !placed; ++gy) {
+				for (int gx = 0; gx <= 10 - itemSize.width && !placed; ++gx) {
+					bool freeSpace = true;
+					for (int dy = 0; dy < itemSize.height && freeSpace; ++dy) {
+						for (int dx = 0; dx < itemSize.width; ++dx) {
+							if (grid[gx + dx][gy + dy] != 0) {
+								freeSpace = false;
+								break;
+							}
 						}
 					}
-				}
-				if (!freeSpace)
-					continue;
+					if (!freeSpace)
+						continue;
 
-				decoded.position = Point { gx, gy + itemSize.height - 1 };
-				Stash.stashList.push_back(decoded);
-				const auto cellVal = static_cast<uint16_t>(Stash.stashList.size());
-				for (int dy = 0; dy < itemSize.height; ++dy) {
-					for (int dx = 0; dx < itemSize.width; ++dx) {
-						Stash.stashGrids[0][gx + dx][gy + dy] = cellVal;
+					decoded.position = Point { gx, gy + itemSize.height - 1 };
+					Stash.stashList.push_back(decoded);
+					const auto cellVal = static_cast<uint16_t>(Stash.stashList.size());
+					for (int dy = 0; dy < itemSize.height; ++dy) {
+						for (int dx = 0; dx < itemSize.width; ++dx) {
+							grid[gx + dx][gy + dy] = cellVal;
+						}
 					}
+					if (page > 0) {
+						++overflowItemCount;
+						if (page > highestPageUsed)
+							highestPageUsed = page;
+					}
+					placed = true;
 				}
-				placed = true;
 			}
 		}
+	}
+	if (overflowItemCount > 0) {
+		RealmClientLog("WARN", "STASH_LOAD",
+		    "Placed %u stash item(s) onto overflow page(s) 1..%u to prevent silent item loss",
+		    overflowItemCount, highestPageUsed);
 	}
 	Stash.dirty = false;
 	return true;
@@ -5167,7 +5230,6 @@ bool RealmClient::SaveStashToRealm()
 		return false;
 
 	Stash.gold = 0;
-	Stash.SetPage(0);
 
 	std::vector<realm::PkItemStruct> wireItems;
 	int runningGoldTotal = 0;
@@ -5269,6 +5331,7 @@ bool RealmClient::CreateGame(
     std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -5383,6 +5446,7 @@ bool RealmClient::JoinGame(
     std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -5637,11 +5701,48 @@ void RealmClient::RecordMonsterDamage(const Monster &monster, int rawFixedPointD
 		track.firstDamageTimeMs = NowMonotonicMs();
 	}
 	if (recordMaxHit) {
+		track.localPlayerDamaged = true;
 		const int32_t displayDamage = std::max<int32_t>(rawFixedPointDamage >> 6, 1);
 		if (displayDamage > track.maxSingleHitDealt) {
 			track.maxSingleHitDealt = displayDamage;
 		}
 	}
+}
+
+bool RealmClient::ShouldGrantCoopAssistXp(const Monster &monster, const Player *killer) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (activeGameId_ == 0 || activeCharId_ == 0 || inGameDisconnectPending_)
+		return false;
+	if (!IsConnected() || !IsAuthenticated())
+		return false;
+	if (MyPlayer == nullptr || !MyPlayer->plractive || MyPlayer->plrlevel != currlevel)
+		return false;
+	if (monster.isPlayerMinion())
+		return false;
+	if ((monster.whoHit & (1 << MyPlayerId)) == 0)
+		return false;
+
+	const size_t monsterId = monster.getId();
+	if (monsterId >= monsterCombatTrack_.size() || !monsterCombatTrack_[monsterId].localPlayerDamaged)
+		return false;
+
+	// Case A: Another active co-op peer on the same floor dealt the killing blow (single-owner OP_MONSTER_DROP_REQ).
+	if (killer != nullptr && killer != MyPlayer && killer->plractive && killer->plrlevel == currlevel)
+		return true;
+
+	// Case B: Non-player/trap/off-floor kill where a lower-slot active co-op peer on currlevel was
+	// deterministically elected as the single OP_MONSTER_DROP_REQ owner.
+	const bool hasValidKillerOnFloor = (killer != nullptr && killer->plractive && killer->plrlevel == currlevel);
+	if (!hasValidKillerOnFloor) {
+		for (size_t i = 0; i < Players.size(); ++i) {
+			if (Players[i].plractive && Players[i].plrlevel == currlevel) {
+				return i != MyPlayerId;
+			}
+		}
+	}
+
+	return false;
 }
 
 bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const Player *killer)
@@ -5726,6 +5827,10 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 	meta.gameId = activeGameId_;
 	meta.level = currlevel;
 	meta.fallbackPos = monster.position.tile;
+	meta.monsterLevel = monster.level(sgGameInitInfo.nDifficulty);
+	meta.monsterExp = monster.exp(sgGameInitInfo.nDifficulty);
+	meta.monsterWhoHit = monster.whoHit;
+	meta.monsterIsPlayerMinion = monster.isPlayerMinion();
 
 	std::string err;
 	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_MONSTER_DROP_REQ, &req, sizeof(req), meta, err)) {
@@ -6437,6 +6542,9 @@ void FlushClosedRealmExitSave(const char *reason)
 		PlayerPack finalPack {};
 		PackPlayer(finalPack, *MyPlayer);
 		GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
+		if (Stash.dirty) {
+			GetRealmClient().StagePostDisconnectStashSave();
+		}
 		return;
 	}
 
@@ -6451,6 +6559,9 @@ void FlushClosedRealmExitSave(const char *reason)
 	    static_cast<unsigned long long>(GetRealmClient().GetActiveGameId()));
 	pfile_write_hero(/*writeGameData=*/false);
 	sfile_write_stash();
+	if (Stash.dirty) {
+		GetRealmClient().StagePostDisconnectStashSave();
+	}
 }
 
 bool DeductClosedRealmGold(Player &player, int goldCost)
