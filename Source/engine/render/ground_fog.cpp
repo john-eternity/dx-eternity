@@ -1,11 +1,19 @@
 /**
  * @file ground_fog.cpp
  *
- * Implementation of 3D Isometric Volumetric Ground Fog v6 (Continuous Float FBM Noise,
- * High-Resolution 2-Layer World-Locked Volumetric Separation with Lively Internal Swirl,
- * True Darkening Charcoal Drop-Shadows, 4x4 Bayer Sub-Pixel Dithering, 4-Corner Tile
- * State Interpolation for Locked 60+ FPS, and Pure Neutral Gray Shading Across All
- * Dungeons) and Caves Boiling Lava Bubbles (Rendered Below Fog with 6-Tile Proximity Audio).
+ * Implementation of 3D Isometric Volumetric Ground Fog v7:
+ * - Double-buffered tear-free domain-warped FBM sheets + pause-safe sub-pixel frame drift
+ * - True 0%-at-wall feathering + live 20 Hz doorway passability updates
+ * - Disjoint NW/NE back-wall base vertical loft (zero floor-to-floor overlap)
+ * - Scanline-interpolated C0-continuous entity wake swirl + sub-tile walking wakes
+ * - Translucent internal 3D self-shading (no detached black floor blotches or chalky washout)
+ * - Pass-2 ankle/base submersion for standing players, monsters, corpses, and floor objects
+ * - Spatial room macro-pooling, torch thermal thinning, and 6 distinct dungeon biome profiles
+ * - Intact Caves boiling magma bubbles with 15-tile proximity audio & millibel caching
+ *
+ * MULTIPLAYER DETERMINISM INVARIANT:
+ * Uses strictly isolated client-side cosmetic state (cosmetic_rng.hpp). Never calls
+ * the core gameplay LCG and never mutates any gameplay, network, or save tables.
  */
 #include "engine/render/ground_fog.h"
 
@@ -20,6 +28,7 @@
 #include "effects.h"
 #include "engine/backbuffer_state.hpp"
 #include "engine/palette.h"
+#include "engine/render/cosmetic_rng.hpp"
 #include "engine/render/scrollrt.h"
 #include "gmenu.h"
 #include "levels/gendung.h"
@@ -52,14 +61,24 @@ struct LevelFogConfig {
 	uint8_t crestShade;
 	uint8_t coreShade;
 	uint8_t troughShade;
-	bool allowHeavyBlend;
+	uint8_t maxBlendTier; // 0 = gentle (<= Blend19), 1 = standard (<= Blend25), 2 = deep crypt (<= Blend31)
 	bool hasPulse;
+	bool warmEmberGlint;
 	int driftDivX;
 	int driftDivY;
 };
 
+struct FogSheetSet {
+	std::array<std::array<uint8_t, 256>, 256> floorA;
+	std::array<std::array<uint8_t, 256>, 256> floorB;
+	std::array<std::array<uint8_t, 256>, 256> canopyA;
+	std::array<std::array<uint8_t, 256>, 256> canopyB;
+};
+
 bool gNoiseInitialized = false;
 bool gLevelHasFog = false;
+bool gLevelHasCavesLava = false;
+uint32_t gLevelSeedHash = 0;
 
 std::array<std::array<uint8_t, 256>, 256> gFogNoiseLut;
 std::array<std::array<uint8_t, 256>, 256> gFogNoiseLutB;
@@ -68,149 +87,153 @@ std::array<std::array<uint8_t, 256>, 256> gFogCanopyNoiseLutB;
 std::array<std::array<uint8_t, 256>, 256> gFogWarpLut;
 std::array<uint8_t, 256> gFogFloorCurveLut;
 std::array<uint8_t, 256> gFogCanopyCurveLut;
+
+dungeon_type gCachedShadeDtype = DTYPE_NONE;
 std::array<uint8_t, 15> gCrestByLight;
+std::array<uint8_t, 15> gEmberCrestByLight;
 std::array<uint8_t, 15> gCoreByLight;
 std::array<uint8_t, 15> gTroughByLight;
 std::array<uint8_t, 15> gLowerDomeByLight;
 
-uint32_t gLastFogSheetUpdateTick = 0;
-uint8_t gFogSheetSliceIdx = 0;
+PauseSafeVisualClock gFogClock;
+std::array<FogSheetSet, 2> gFogSheets;
+uint8_t gFrontSheetIdx = 0;
+uint8_t gBuildSliceIdx = 0;
+uint32_t gBuildWarpTicks = 0;
+uint32_t gLastWarpSliceVisualTick = 0;
+uint32_t gLastFramePreparedWallTick = 0;
 dungeon_type gLastFogSheetDtype = DTYPE_NONE;
+
 int gCachedPulseOffset = 0;
-std::array<std::array<uint8_t, 256>, 256> gCachedFloorFog;
-std::array<std::array<uint8_t, 256>, 256> gCachedFloorFogB;
-std::array<std::array<uint8_t, 256>, 256> gCachedCanopyFog;
-std::array<std::array<uint8_t, 256>, 256> gCachedCanopyFogB;
+int gFrameDriftX1A = 0;
+int gFrameDriftY1A = 0;
+int gFrameDriftX1B = 0;
+int gFrameDriftY1B = 0;
+int gFrameDriftX2A = 0;
+int gFrameDriftY2A = 0;
+int gFrameDriftX2B = 0;
+int gFrameDriftY2B = 0;
 
 /**
  * Ordered 4x4 Bayer Dither Matrix (-15..+15):
- * Matches Ground Fog v6 (nice-fog2.png) to smoothly feather transitions across
- * the paletteTransparencyLookup blend tiers without contour rings or blockiness.
+ * Smoothly feathers transitions across paletteTransparencyLookup blend tiers
+ * without contour rings or blockiness.
  */
 constexpr int8_t Bayer4x4[4][4] = {
-	{ -15,   5, -11,   9 },
-	{  13,  -7,  15,  -3 },
-	{  -9,  11, -13,   7 },
-	{  15,  -5,   9, -11 },
+	{ -15, 5, -11, 9 },
+	{ 13, -7, 15, -3 },
+	{ -9, 11, -13, 7 },
+	{ 15, -5, 9, -11 },
 };
 
 std::array<std::array<FogHalfCell, HalfGridH>, HalfGridW> gFogHalfGrid;
+std::array<std::array<bool, MAXDUNY>, MAXDUNX> gFogBasePassable;
 std::array<std::array<bool, MAXDUNY>, MAXDUNX> gFogTilePassable;
+std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> gFogTileTargetDensity;
 std::array<std::array<uint16_t, MAXDUNY + 1>, MAXDUNX + 1> gFogVertexWallFade;
 
 LevelFogConfig GetLevelFogConfig()
 {
-	// Matches Ground Fog v6 (nice-fog2.png): pure neutral PAL16_GRAY (240..254) smoky shades
 	switch (leveltype) {
 	case DTYPE_CATHEDRAL:
 		return {
 			/*enabled=*/true,
-			/*spawnChancePercent=*/100,
-			/*maxDensity=*/232,
+			/*spawnChancePercent=*/static_cast<uint8_t>((currlevel <= 1) ? 65 : 80),
+			/*maxDensity=*/224,
 			/*intensityCutoff=*/98,
 			/*uvScale=*/44,
-			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 3),
-			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 6),
-			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 10),
-			/*allowHeavyBlend=*/true,
+			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 5),
+			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 8),
+			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 11),
+			/*maxBlendTier=*/1,
 			/*hasPulse=*/false,
-			/*driftDivX=*/520,
-			/*driftDivY=*/760
+			/*warmEmberGlint=*/false,
+			/*driftDivX=*/540,
+			/*driftDivY=*/780
 		};
 	case DTYPE_CATACOMBS:
 		return {
 			/*enabled=*/true,
-			/*spawnChancePercent=*/100,
-			/*maxDensity=*/230,
-			/*intensityCutoff=*/98,
-			/*uvScale=*/44,
-			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 3),
-			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 6),
-			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 10),
-			/*allowHeavyBlend=*/true,
+			/*spawnChancePercent=*/72,
+			/*maxDensity=*/212,
+			/*intensityCutoff=*/106,
+			/*uvScale=*/46,
+			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 6),
+			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 9),
+			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 11),
+			/*maxBlendTier=*/0,
 			/*hasPulse=*/false,
-			/*driftDivX=*/560,
-			/*driftDivY=*/800
+			/*warmEmberGlint=*/false,
+			/*driftDivX=*/580,
+			/*driftDivY=*/820
 		};
 	case DTYPE_CAVES:
 		return {
 			/*enabled=*/true,
-			/*spawnChancePercent=*/100,
-			/*maxDensity=*/234,
-			/*intensityCutoff=*/94,
+			/*spawnChancePercent=*/85,
+			/*maxDensity=*/228,
+			/*intensityCutoff=*/96,
 			/*uvScale=*/46,
-			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 3),
-			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 6),
-			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 10),
-			/*allowHeavyBlend=*/true,
+			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 5),
+			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 8),
+			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 11),
+			/*maxBlendTier=*/1,
 			/*hasPulse=*/false,
+			/*warmEmberGlint=*/false,
 			/*driftDivX=*/440,
 			/*driftDivY=*/-480
 		};
 	case DTYPE_HELL:
 		return {
 			/*enabled=*/true,
-			/*spawnChancePercent=*/100,
-			/*maxDensity=*/238,
-			/*intensityCutoff=*/94,
+			/*spawnChancePercent=*/80,
+			/*maxDensity=*/218,
+			/*intensityCutoff=*/100,
 			/*uvScale=*/44,
-			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 3),
-			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 6),
-			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 10),
-			/*allowHeavyBlend=*/true,
+			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 8),
+			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 11),
+			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 13),
+			/*maxBlendTier=*/0,
 			/*hasPulse=*/false,
-			/*driftDivX=*/440,
-			/*driftDivY=*/-460
+			/*warmEmberGlint=*/true,
+			/*driftDivX=*/430,
+			/*driftDivY=*/-420
 		};
 	case DTYPE_NEST:
 		return {
 			/*enabled=*/true,
-			/*spawnChancePercent=*/100,
-			/*maxDensity=*/232,
-			/*intensityCutoff=*/98,
+			/*spawnChancePercent=*/76,
+			/*maxDensity=*/220,
+			/*intensityCutoff=*/100,
 			/*uvScale=*/48,
-			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 3),
-			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 6),
-			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 10),
-			/*allowHeavyBlend=*/true,
+			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 7),
+			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 9),
+			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 12),
+			/*maxBlendTier=*/0,
 			/*hasPulse=*/true,
+			/*warmEmberGlint=*/false,
 			/*driftDivX=*/480,
 			/*driftDivY=*/-560
 		};
 	case DTYPE_CRYPT:
 		return {
 			/*enabled=*/true,
-			/*spawnChancePercent=*/100,
-			/*maxDensity=*/240,
+			/*spawnChancePercent=*/90,
+			/*maxDensity=*/236,
 			/*intensityCutoff=*/92,
 			/*uvScale=*/42,
-			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 3),
-			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 6),
+			/*crestShade=*/static_cast<uint8_t>(PAL16_GRAY + 4),
+			/*coreShade=*/static_cast<uint8_t>(PAL16_GRAY + 7),
 			/*troughShade=*/static_cast<uint8_t>(PAL16_GRAY + 10),
-			/*allowHeavyBlend=*/true,
+			/*maxBlendTier=*/2,
 			/*hasPulse=*/false,
+			/*warmEmberGlint=*/false,
 			/*driftDivX=*/600,
 			/*driftDivY=*/820
 		};
 	default:
-		return { false, 0, 0, 255, 44, 0, 0, 0, false, false, 600, 600 };
+		return { false, 0, 0, 255, 44, 0, 0, 0, 0, false, false, 600, 600 };
 	}
-}
-
-/**
- * Shades a fog palette index smoothly by dungeon lightIndex (0 = bright, 14 = dark)
- * WITHOUT allowing PAL16_GRAY (240..254) to snap to 0 (Pure Black) at lightIndex >= 6.
- */
-inline uint8_t ShadeFogColor(uint8_t baseColor, int lightIndex)
-{
-	const int clampedLight = std::clamp(lightIndex, 0, 14);
-	if (baseColor >= PAL16_GRAY && baseColor < PAL16_GRAY + 15) {
-		const int baseStep = static_cast<int>(baseColor - PAL16_GRAY);
-		const int shadedStep = std::clamp(baseStep + ((clampedLight * (13 - baseStep)) / 16), 1, 13);
-		return static_cast<uint8_t>(PAL16_GRAY + shadedStep);
-	}
-	const uint8_t lit = LightTables[clampedLight][baseColor];
-	return (lit == 0) ? static_cast<uint8_t>(PAL16_GRAY + 13) : lit;
 }
 
 inline uint8_t Blend50(uint8_t a, uint8_t b)
@@ -248,43 +271,68 @@ inline uint8_t Blend19(uint8_t a, uint8_t b)
 	return Blend50(Blend25(a, b), Blend12(a, b));
 }
 
-inline uint8_t ApplySoftFogBlend(uint8_t shade, uint8_t dst, int alpha, bool allowHeavy)
+/**
+ * Shades any upper-palette 16-color ramp index (160..254) smoothly by dungeon lightIndex (0 = bright, 14 = dark)
+ * WITHOUT allowing dark steps to snap to 0 (Pure Black) inside LightTables.
+ */
+inline uint8_t ShadeFogColor(uint8_t baseColor, int lightIndex)
 {
-	if (alpha > 195) {
-		return allowHeavy ? Blend50(shade, dst) : Blend37(shade, dst);
+	const int clampedLight = std::clamp(lightIndex, 0, 14);
+	if (baseColor >= PAL16_BEIGE && baseColor < 255) {
+		const int rampOffset = static_cast<int>(baseColor - PAL16_BEIGE);
+		const int rampBase = PAL16_BEIGE + (rampOffset & ~15);
+		const int maxStep = (rampBase == PAL16_GRAY) ? 13 : 14;
+		const int baseStep = std::min(maxStep, rampOffset & 15);
+		const int shadedStep = std::clamp(baseStep + ((clampedLight * (maxStep - baseStep)) / 16), 1, maxStep);
+		return static_cast<uint8_t>(rampBase + shadedStep);
 	}
-	if (alpha > 152) {
-		return Blend37(shade, dst);
+	const uint8_t lit = LightTables[clampedLight][baseColor];
+	return (lit == 0) ? static_cast<uint8_t>(PAL16_GRAY + 13) : lit;
+}
+
+void EnsureBiomeShadeTables(const LevelFogConfig &cfg)
+{
+	if (gCachedShadeDtype == leveltype)
+		return;
+	gCachedShadeDtype = leveltype;
+
+	for (int l = 0; l < 15; l++) {
+		gCrestByLight[l] = ShadeFogColor(cfg.crestShade, l);
+		gCoreByLight[l] = ShadeFogColor(cfg.coreShade, l);
+		gTroughByLight[l] = ShadeFogColor(cfg.troughShade, l);
+		gLowerDomeByLight[l] = Blend50(gTroughByLight[l], gCoreByLight[l]);
+		const uint8_t ember = ShadeFogColor(static_cast<uint8_t>(PAL16_RED + 10), l);
+		gEmberCrestByLight[l] = Blend50(ember, gCrestByLight[l]);
 	}
-	if (alpha > 114) {
+}
+
+/**
+ * Translucent vapor compositor: strictly caps maximum opacity at <= 19%..25%
+ * (<= 31% only in the deepest Crypt pockets) and bans Blend37 / Blend50 so floor
+ * flagstones, blood, traps, and dropped items always remain crisp and readable.
+ */
+inline uint8_t ApplyVaporFogBlend(uint8_t shade, uint8_t dst, int alpha, uint8_t maxBlendTier)
+{
+	if (maxBlendTier >= 2 && alpha > 212) {
 		return Blend31(shade, dst);
 	}
-	if (alpha > 80) {
+	if (maxBlendTier >= 1 && alpha > 164) {
 		return Blend25(shade, dst);
 	}
-	if (alpha > 48) {
+	if (alpha > 106) {
 		return Blend19(shade, dst);
 	}
-	if (alpha > 24) {
+	if (alpha > 56) {
 		return Blend12(shade, dst);
 	}
-	if (alpha > 8) {
+	if (alpha > 18) {
 		return Blend6(shade, dst);
 	}
 	return dst;
 }
 
-uint32_t HashLattice(uint32_t x, uint32_t y, uint32_t seed)
-{
-	uint32_t h = (x * 374761393U) + (y * 668265263U) + (seed * 1442695041U);
-	h = (h ^ (h >> 13)) * 1274126177U;
-	return h ^ (h >> 16);
-}
-
 /**
  * Continuous floating-point tileable value noise on a 256x256 torus.
- * Accepts continuous float coordinates (fx, fy) so domain-warping never truncates
- * coordinates to integer steps, eliminating baked staircase blocks in gFogNoiseLut.
  */
 float ValueNoiseTileableFloat(float fx, float fy, int period, uint32_t seed)
 {
@@ -305,10 +353,10 @@ float ValueNoiseTileableFloat(float fx, float fy, int period, uint32_t seed)
 	const uint32_t gx1 = (gx0 + 1U) % static_cast<uint32_t>(period);
 	const uint32_t gy1 = (gy0 + 1U) % static_cast<uint32_t>(period);
 
-	const float v00 = static_cast<float>(HashLattice(gx0, gy0, seed) & 0xFFFFU) / 65535.0F;
-	const float v10 = static_cast<float>(HashLattice(gx1, gy0, seed) & 0xFFFFU) / 65535.0F;
-	const float v01 = static_cast<float>(HashLattice(gx0, gy1, seed) & 0xFFFFU) / 65535.0F;
-	const float v11 = static_cast<float>(HashLattice(gx1, gy1, seed) & 0xFFFFU) / 65535.0F;
+	const float v00 = static_cast<float>(CosmeticHashLattice(gx0, gy0, seed) & 0xFFFFU) / 65535.0F;
+	const float v10 = static_cast<float>(CosmeticHashLattice(gx1, gy0, seed) & 0xFFFFU) / 65535.0F;
+	const float v01 = static_cast<float>(CosmeticHashLattice(gx0, gy1, seed) & 0xFFFFU) / 65535.0F;
+	const float v11 = static_cast<float>(CosmeticHashLattice(gx1, gy1, seed) & 0xFFFFU) / 65535.0F;
 
 	const float nx0 = v00 + ux * (v10 - v00);
 	const float nx1 = v01 + ux * (v11 - v01);
@@ -319,13 +367,6 @@ void EnsureFogNoiseInitialized()
 {
 	if (gNoiseInitialized)
 		return;
-
-	for (int l = 0; l < 15; l++) {
-		gCrestByLight[l] = ShadeFogColor(static_cast<uint8_t>(PAL16_GRAY + 3), l);
-		gCoreByLight[l] = ShadeFogColor(static_cast<uint8_t>(PAL16_GRAY + 6), l);
-		gTroughByLight[l] = ShadeFogColor(static_cast<uint8_t>(PAL16_GRAY + 10), l);
-		gLowerDomeByLight[l] = Blend50(gTroughByLight[l], gCoreByLight[l]);
-	}
 
 	for (int i = 0; i < 256; i++) {
 		const float c = static_cast<float>(i) / 255.0F;
@@ -436,47 +477,18 @@ inline int SampleLutBilinear(const std::array<std::array<uint8_t, 256>, 256> &lu
 }
 
 /**
- * Updates the dual world-locked fog sheets (Sheet A and rotated-axis Sheet B) in 8 interleaved 32-row slices.
- * Uses direct integer reads on the smooth low-frequency warp LUT to cut per-frame CPU overhead by 3.5x.
+ * Rebuilds domain-warped fog sheets into a back buffer using a single locked timestamp
+ * across all 8 slices, then atomically swaps gFrontSheetIdx on completion.
+ * Continuous X/Y sheet drift is applied per-frame in 24.8 UV space during scanline setup,
+ * delivering tear-free, zero-seam 60-240 Hz sub-pixel motion.
  */
-void UpdateCachedFogSheets30Hz(uint32_t ticks, const LevelFogConfig &cfg)
+void RebuildDomainWarpedSheetRows(FogSheetSet &dst, uint32_t warpTicks, int yStart, int yEnd)
 {
-	const bool forceFullRebuild = (gLastFogSheetDtype != leveltype);
-	if (!forceFullRebuild && (ticks - gLastFogSheetUpdateTick) < 8U)
-		return;
-
-	gLastFogSheetUpdateTick = ticks;
-	gLastFogSheetDtype = leveltype;
-
-	const int32_t sTicks = static_cast<int32_t>(ticks);
-	// Step 1: 40% slower screen-space travel speeds, scaled to the 11.1-tile and 15.1-tile world sheets
-	const int driftX1A = (sTicks * 256) / ((cfg.driftDivX * 100) / 121);
-	const int driftY1A = (sTicks * 256) / ((cfg.driftDivY * 100) / 60);
-	const int driftX1B = (sTicks * 256) / ((cfg.driftDivX * 100) / 89);
-	const int driftY1B = -(sTicks * 256) / ((cfg.driftDivY * 100) / 52);
-
-	const int driftX2A = -((sTicks * 256) / ((cfg.driftDivX * 100) / 199));
-	const int driftY2A = (sTicks * 256) / ((cfg.driftDivY * 100) / 127);
-	const int driftX2B = -((sTicks * 256) / ((cfg.driftDivX * 100) / 145));
-	const int driftY2B = -(sTicks * 256) / ((cfg.driftDivY * 100) / 96);
-
-	// Step 1: 40% slower counter-rotating internal swirl velocities
+	const int32_t sTicks = static_cast<int32_t>(warpTicks);
 	const int warpDriftX1 = -(sTicks * 256) / 280;
 	const int warpDriftY1 = (sTicks * 256) / 360;
 	const int warpDriftX2 = (sTicks * 256) / 245;
 	const int warpDriftY2 = -(sTicks * 256) / 310;
-
-	if (cfg.hasPulse) {
-		const int phase = (sTicks / 153) & 0xFF;
-		const int triWave = (phase < 128) ? phase : (255 - phase);
-		gCachedPulseOffset = (triWave >> 2) - 16;
-	} else {
-		gCachedPulseOffset = 0;
-	}
-
-	const int yStart = forceFullRebuild ? 0 : (static_cast<int>(gFogSheetSliceIdx) * 32);
-	const int yEnd = forceFullRebuild ? 256 : (yStart + 32);
-	gFogSheetSliceIdx = (gFogSheetSliceIdx + 1U) & 7U;
 
 	const int wOffX0 = (warpDriftX1 >> 8);
 	const int wOffY0 = (warpDriftY1 >> 8);
@@ -497,24 +509,69 @@ void UpdateCachedFogSheets30Hz(uint32_t ticks, const LevelFogConfig &cfg)
 			const int wB = static_cast<int>(warpRow1[(x + wOffX1) & 0xFF]) - 128;
 			const int wC = static_cast<int>(warpRow2[(x + wOffX2) & 0xFF]) - 128;
 
-			// 1. Layer 1 Dual Sheets (A & B swirl in counter-rotating directions)
 			const int warpX1A = wA * 10 + wC * 6;
 			const int warpY1A = wB * 8 - wC * 5;
-			gCachedFloorFog[y][x] = static_cast<uint8_t>(SampleLutBilinear(gFogNoiseLut, baseU + warpX1A + driftX1A, baseV + warpY1A + driftY1A));
+			dst.floorA[y][x] = static_cast<uint8_t>(SampleLutBilinear(gFogNoiseLut, baseU + warpX1A, baseV + warpY1A));
 
 			const int warpX1B = -wB * 9 + wA * 5;
 			const int warpY1B = -wC * 8 - wA * 5;
-			gCachedFloorFogB[y][x] = static_cast<uint8_t>(SampleLutBilinear(gFogNoiseLutB, baseU + warpX1B + driftX1B + (67 << 8), baseV + warpY1B + driftY1B + (149 << 8)));
+			dst.floorB[y][x] = static_cast<uint8_t>(SampleLutBilinear(gFogNoiseLutB, baseU + warpX1B + (67 << 8), baseV + warpY1B + (149 << 8)));
 
-			// 2. Layer 2 Dual Sheets (Elevated 3D Cloud Puffs A & B)
 			const int warpX2A = -wB * 11 + wC * 6;
 			const int warpY2A = wA * 9 + wC * 5;
-			gCachedCanopyFog[y][x] = static_cast<uint8_t>(SampleLutBilinear(gFogCanopyNoiseLut, baseU + warpX2A + driftX2A + (137 << 8), baseV + warpY2A + driftY2A + (89 << 8)));
+			dst.canopyA[y][x] = static_cast<uint8_t>(SampleLutBilinear(gFogCanopyNoiseLut, baseU + warpX2A + (137 << 8), baseV + warpY2A + (89 << 8)));
 
 			const int warpX2B = wC * 10 - wA * 6;
 			const int warpY2B = -wB * 8 + wA * 5;
-			gCachedCanopyFogB[y][x] = static_cast<uint8_t>(SampleLutBilinear(gFogCanopyNoiseLutB, baseU + warpX2B + driftX2B + (193 << 8), baseV + warpY2B + driftY2B + (53 << 8)));
+			dst.canopyB[y][x] = static_cast<uint8_t>(SampleLutBilinear(gFogCanopyNoiseLutB, baseU + warpX2B + (193 << 8), baseV + warpY2B + (53 << 8)));
 		}
+	}
+}
+
+void UpdateFogFrameDriftAndSheets(const LevelFogConfig &cfg, bool forceFullRebuild)
+{
+	const int32_t sTicks = static_cast<int32_t>(gFogClock.visualTicks);
+
+	gFrameDriftX1A = (sTicks * 256) / ((cfg.driftDivX * 100) / 121);
+	gFrameDriftY1A = (sTicks * 256) / ((cfg.driftDivY * 100) / 60);
+	gFrameDriftX1B = (sTicks * 256) / ((cfg.driftDivX * 100) / 89);
+	gFrameDriftY1B = -(sTicks * 256) / ((cfg.driftDivY * 100) / 52);
+
+	gFrameDriftX2A = -((sTicks * 256) / ((cfg.driftDivX * 100) / 199));
+	gFrameDriftY2A = (sTicks * 256) / ((cfg.driftDivY * 100) / 127);
+	gFrameDriftX2B = -((sTicks * 256) / ((cfg.driftDivX * 100) / 145));
+	gFrameDriftY2B = -(sTicks * 256) / ((cfg.driftDivY * 100) / 96);
+
+	if (cfg.hasPulse) {
+		const int phase = (sTicks / 153) & 0xFF;
+		const int triWave = (phase < 128) ? phase : (255 - phase);
+		gCachedPulseOffset = (triWave >> 2) - 16;
+	} else {
+		gCachedPulseOffset = 0;
+	}
+
+	if (forceFullRebuild || gLastFogSheetDtype != leveltype) {
+		gLastFogSheetDtype = leveltype;
+		gBuildSliceIdx = 0;
+		gBuildWarpTicks = gFogClock.visualTicks;
+		gLastWarpSliceVisualTick = gFogClock.visualTicks;
+		RebuildDomainWarpedSheetRows(gFogSheets[gFrontSheetIdx], gBuildWarpTicks, 0, 256);
+		return;
+	}
+
+	if ((gFogClock.visualTicks - gLastWarpSliceVisualTick) < 12U)
+		return;
+	gLastWarpSliceVisualTick = gFogClock.visualTicks;
+
+	if (gBuildSliceIdx == 0) {
+		gBuildWarpTicks = gFogClock.visualTicks;
+	}
+	const uint8_t backIdx = static_cast<uint8_t>(gFrontSheetIdx ^ 1U);
+	const int yStart = static_cast<int>(gBuildSliceIdx) * 32;
+	RebuildDomainWarpedSheetRows(gFogSheets[backIdx], gBuildWarpTicks, yStart, yStart + 32);
+	gBuildSliceIdx = static_cast<uint8_t>((gBuildSliceIdx + 1U) & 7U);
+	if (gBuildSliceIdx == 0) {
+		gFrontSheetIdx = backIdx;
 	}
 }
 
@@ -525,10 +582,7 @@ uint32_t GetFloorFogSeedHash()
 	h = (h ^ floorSeed) * 16777619U;
 	h = (h ^ static_cast<uint32_t>(currlevel)) * 16777619U;
 	h = (h ^ static_cast<uint32_t>(leveltype)) * 16777619U;
-	h ^= h >> 16;
-	h *= 0x85ebca6bU;
-	h ^= h >> 13;
-	return h;
+	return CosmeticFastHash32(h);
 }
 
 inline bool IsCavesLavaTile(Point tile)
@@ -538,7 +592,6 @@ inline bool IsCavesLavaTile(Point tile)
 	const uint16_t piece = dPiece[tile.x][tile.y];
 	if (piece == 0)
 		return false;
-	// Open lava river & pool pieces in l3.til
 	if ((piece >= 55 && piece <= 146) || (piece >= 153 && piece <= 160) || piece == 149 || piece == 151)
 		return true;
 	return false;
@@ -560,7 +613,7 @@ inline bool ComputeFogPassableTile(Point tile)
 	if (leveltype == DTYPE_CATHEDRAL && piece == 269)
 		return true;
 
-	// Caves open lava river tiles (excluding cliff/wall rock pieces!)
+	// Caves open lava river tiles (excluding cliff/wall rock pieces)
 	if (IsCavesLavaTile(tile)) {
 		const MICROS &micros = DPieceMicros[piece];
 		for (int i = 2; i < MicroTileLen; i++) {
@@ -573,6 +626,113 @@ inline bool ComputeFogPassableTile(Point tile)
 	return false;
 }
 
+inline bool ComputeDerivedTilePassable(int x, int y)
+{
+	if (x < 0 || x >= MAXDUNX || y < 0 || y >= MAXDUNY)
+		return false;
+	if (gFogBasePassable[x][y])
+		return true;
+	if (x <= 0 || x >= MAXDUNX - 1 || y <= 0 || y >= MAXDUNY - 1 || dPiece[x][y] == 0)
+		return false;
+
+	// Order-independent freestanding pillar check (>= 3 open cardinal neighbors)
+	const int passableCardinals = (gFogBasePassable[x - 1][y] ? 1 : 0)
+	    + (gFogBasePassable[x + 1][y] ? 1 : 0)
+	    + (gFogBasePassable[x][y - 1] ? 1 : 0)
+	    + (gFogBasePassable[x][y + 1] ? 1 : 0);
+	return passableCardinals >= 3;
+}
+
+inline uint16_t ComputeVertexWallFade(int vx, int vy)
+{
+	const int x0 = std::clamp(vx - 1, 0, MAXDUNX - 1);
+	const int x1 = std::clamp(vx, 0, MAXDUNX - 1);
+	const int y0 = std::clamp(vy - 1, 0, MAXDUNY - 1);
+	const int y1 = std::clamp(vy, 0, MAXDUNY - 1);
+
+	const bool p00 = gFogTilePassable[x0][y0];
+	const bool p10 = gFogTilePassable[x1][y0];
+	const bool p01 = gFogTilePassable[x0][y1];
+	const bool p11 = gFogTilePassable[x1][y1];
+	const int pass4 = (p00 ? 1 : 0) + (p10 ? 1 : 0) + (p01 ? 1 : 0) + (p11 ? 1 : 0);
+
+	if (pass4 <= 1) {
+		return 0;
+	}
+	if (pass4 == 2) {
+		// Diagonal pinch between two opposing solid corners -> 0; straight wall edge -> 28 (~11% subtle kiss)
+		if (p00 == p11)
+			return 0;
+		return 28;
+	}
+	if (pass4 == 3) {
+		return 128; // Smooth 50% wrap around convex wall corners & doorway jambs
+	}
+	return 256;
+}
+
+uint8_t ComputeTileTargetDensity(int tx, int ty, const LevelFogConfig &cfg, uint32_t seedHash, bool levelHasLava)
+{
+	if (!gFogTilePassable[tx][ty])
+		return 0;
+
+	// 1. Room openness pooling (5x5 neighborhood): thick in chambers, airy in narrow 1-tile corridors
+	int open25 = 0;
+	for (int ox = -2; ox <= 2; ox++) {
+		const int nx = std::clamp(tx + ox, 0, MAXDUNX - 1);
+		for (int oy = -2; oy <= 2; oy++) {
+			const int ny = std::clamp(ty + oy, 0, MAXDUNY - 1);
+			if (gFogTilePassable[nx][ny])
+				open25++;
+		}
+	}
+	const int openness256 = std::clamp(112 + ((open25 - 6) * 144) / 14, 120, 256);
+
+	// 2. Smooth low-frequency macro pooling (~16-tile pockets & clearings)
+	const float macroX = static_cast<float>((tx * 11) & 255);
+	const float macroY = static_cast<float>((ty * 11) & 255);
+	const float macroWave = ValueNoiseTileableFloat(macroX, macroY, 4, seedHash ^ 0x9E3779B9U);
+	const int macro256 = 158 + static_cast<int>(macroWave * 106.0F); // ~62%..103%
+
+	int target = (static_cast<int>(cfg.maxDensity) * openness256) >> 8;
+	target = (target * macro256) >> 8;
+
+	// 3. Torch / firepit thermal thinning (warm static flames gently thin cold mist right at the source)
+	if (leveltype != DTYPE_CAVES) {
+		const int preLight = static_cast<int>(dPreLight[tx][ty]);
+		if (preLight <= 3) {
+			const int thermal256 = 132 + preLight * 31; // 52% at core -> 88% at radius 3
+			target = (target * thermal256) >> 8;
+		}
+	} else if (levelHasLava) {
+		// 4. Caves geothermal steam concentrates around open magma rivers & pools
+		constexpr int MaxLavaSearch = 8;
+		int minDistSq = (MaxLavaSearch + 1) * (MaxLavaSearch + 1);
+		const int minX = std::max(0, tx - MaxLavaSearch);
+		const int maxX = std::min(MAXDUNX - 1, tx + MaxLavaSearch);
+		const int minY = std::max(0, ty - MaxLavaSearch);
+		const int maxY = std::min(MAXDUNY - 1, ty + MaxLavaSearch);
+		for (int lx = minX; lx <= maxX; lx++) {
+			const int dx = lx - tx;
+			for (int ly = minY; ly <= maxY; ly++) {
+				const int dy = ly - ty;
+				const int dSq = dx * dx + dy * dy;
+				if (dSq < minDistSq && IsCavesLavaTile({ lx, ly })) {
+					minDistSq = dSq;
+				}
+			}
+		}
+		if (minDistSq <= MaxLavaSearch * MaxLavaSearch) {
+			const int lavaProx256 = 264 - ((minDistSq * 168) / (MaxLavaSearch * MaxLavaSearch));
+			target = (target * lavaProx256) >> 8;
+		} else {
+			target = (target * 96) >> 8;
+		}
+	}
+
+	return static_cast<uint8_t>(std::clamp(target, 0, 255));
+}
+
 inline bool IsFogPassableTile(Point tile)
 {
 	if (!InDungeonBounds(tile))
@@ -580,13 +740,87 @@ inline bool IsFogPassableTile(Point tile)
 	return gFogTilePassable[tile.x][tile.y];
 }
 
+inline bool IsSolidBackWallTile(int tx, int ty)
+{
+	if (tx < 0 || tx >= MAXDUNX || ty < 0 || ty >= MAXDUNY)
+		return false;
+	if (gFogTilePassable[tx][ty])
+		return false;
+	const uint16_t piece = dPiece[tx][ty];
+	if (piece == 0 || !TileHasAny(piece, TileProperties::Solid))
+		return false;
+	const MICROS &micros = DPieceMicros[piece];
+	return (micros.mt[2] != 0 || micros.mt[3] != 0 || micros.mt[4] != 0 || micros.mt[5] != 0);
+}
+
+/**
+ * Live 20 Hz passability refresh around active players so opening/closing dungeon doors
+ * smoothly lets mist spill across thresholds without leaving permanent rectangular holes.
+ */
+void RefreshLocalFogPassability(const LevelFogConfig &cfg)
+{
+	auto refreshAroundCenter = [&](Point center) {
+		constexpr int ScanRadius = 9;
+		const int minX = std::max(1, center.x - ScanRadius);
+		const int maxX = std::min(MAXDUNX - 2, center.x + ScanRadius);
+		const int minY = std::max(1, center.y - ScanRadius);
+		const int maxY = std::min(MAXDUNY - 2, center.y + ScanRadius);
+
+		for (int x = minX; x <= maxX; x++) {
+			for (int y = minY; y <= maxY; y++) {
+				const bool newBase = ComputeFogPassableTile({ x, y });
+				if (newBase == gFogBasePassable[x][y])
+					continue;
+
+				gFogBasePassable[x][y] = newBase;
+
+				for (int rx = std::max(0, x - 1); rx <= std::min(MAXDUNX - 1, x + 1); rx++) {
+					for (int ry = std::max(0, y - 1); ry <= std::min(MAXDUNY - 1, y + 1); ry++) {
+						const bool wasPass = gFogTilePassable[rx][ry];
+						const bool nowPass = ComputeDerivedTilePassable(rx, ry);
+						gFogTilePassable[rx][ry] = nowPass;
+						const uint8_t newTarget = ComputeTileTargetDensity(rx, ry, cfg, gLevelSeedHash, gLevelHasCavesLava);
+						gFogTileTargetDensity[rx][ry] = newTarget;
+
+						if (!wasPass && nowPass) {
+							const uint8_t seedDens = static_cast<uint8_t>(newTarget / 3U);
+							for (int hx = rx * 2; hx <= std::min(HalfGridW - 1, rx * 2 + 2); hx++) {
+								for (int hy = ry * 2; hy <= std::min(HalfGridH - 1, ry * 2 + 2); hy++) {
+									gFogHalfGrid[hx][hy].density = std::max(gFogHalfGrid[hx][hy].density, seedDens);
+								}
+							}
+						}
+					}
+				}
+
+				for (int vx = std::max(0, x - 1); vx <= std::min(MAXDUNX, x + 2); vx++) {
+					for (int vy = std::max(0, y - 1); vy <= std::min(MAXDUNY, y + 2); vy++) {
+						gFogVertexWallFade[vx][vy] = ComputeVertexWallFade(vx, vy);
+					}
+				}
+			}
+		}
+	};
+
+	bool refreshedAnyPlayer = false;
+	for (const Player &player : Players) {
+		if (!player.plractive || !player.isOnActiveLevel())
+			continue;
+		refreshAroundCenter(player.position.tile);
+		refreshedAnyPlayer = true;
+	}
+	if (!refreshedAnyPlayer && InDungeonBounds(ViewPosition)) {
+		refreshAroundCenter(ViewPosition);
+	}
+}
+
 void CarveHalfTileEntityWake(Point tile, Displacement subTileOffset, int carveStrength, int pushVx, int pushVy)
 {
 	if (!InDungeonBounds(tile))
 		return;
 
-	const int offX = std::clamp(subTileOffset.deltaX, -32, 32);
-	const int offY = std::clamp(subTileOffset.deltaY, -16, 16);
+	const int offX = std::clamp(subTileOffset.deltaX, -48, 48);
+	const int offY = std::clamp(subTileOffset.deltaY, -24, 24);
 	// Matches scrollrt.cpp isometric axes: tx++ moves (+32, +16), ty++ moves (-32, +16)
 	const int dHx16 = (offY * 2 + offX) / 2;
 	const int dHy16 = (offY * 2 - offX) / 2;
@@ -594,7 +828,6 @@ void CarveHalfTileEntityWake(Point tile, Displacement subTileOffset, int carveSt
 	const int centerHx16 = (tile.x * 2 + 1) * 16 + dHx16;
 	const int centerHy16 = (tile.y * 2 + 1) * 16 + dHy16;
 
-	// Wider 1.6-tile wake radius (Radius16 = 52) so walking/attacking/missiles carve all 4 shared tile vertices!
 	constexpr int Radius16 = 52;
 	constexpr int RadiusSq = Radius16 * Radius16;
 
@@ -620,12 +853,14 @@ void CarveHalfTileEntityWake(Point tile, Displacement subTileOffset, int carveSt
 			FogHalfCell &cell = gFogHalfGrid[hx][hy];
 			cell.density = static_cast<uint8_t>(std::max(0, static_cast<int>(cell.density) - carve));
 
-			const int radialPushX = (dx * 16) / Radius16;
-			const int radialPushY = (dy * 16) / Radius16;
-			const int targetVx = ((pushVx + radialPushX) * smoothFalloff) >> 8;
-			const int targetVy = ((pushVy + radialPushY) * smoothFalloff) >> 8;
-			cell.velX = static_cast<int8_t>(std::clamp(static_cast<int>(cell.velX) + targetVx, -96, 96));
-			cell.velY = static_cast<int8_t>(std::clamp(static_cast<int>(cell.velY) + targetVy, -96, 96));
+			if ((pushVx | pushVy) != 0) {
+				const int radialPushX = (dx * 16) / Radius16;
+				const int radialPushY = (dy * 16) / Radius16;
+				const int targetVx = ((pushVx + radialPushX) * smoothFalloff) >> 8;
+				const int targetVy = ((pushVy + radialPushY) * smoothFalloff) >> 8;
+				cell.velX = static_cast<int8_t>(std::clamp(static_cast<int>(cell.velX) + targetVx, -96, 96));
+				cell.velY = static_cast<int8_t>(std::clamp(static_cast<int>(cell.velY) + targetVy, -96, 96));
+			}
 		}
 	}
 }
@@ -642,9 +877,7 @@ inline int LightIndexToVisibility256(int lIdx)
 
 /**
  * Evaluates fog weight (density * wallFade * lightVisibility), light shade index (0..14 * 256),
- * and entity wake swirl at a SHARED tile-grid vertex (vx, vy).
- * Samples the exact vertex half-grid node (vx * 2, vy * 2) so entity wakes disperse fog down to 0%
- * while preserving 100% C0 continuity across adjacent tiles!
+ * and entity wake swirl at a SHARED tile-grid vertex (vx, vy) for C0 continuity across tiles.
  */
 inline void SampleSharedGridVertex(
     int vx,
@@ -692,6 +925,99 @@ inline void SampleSharedGridVertex(
 	outSwirlY = static_cast<int>(vCell.velY);
 }
 
+/**
+ * Renders a subtle 5-pixel vertical mist loft along solid NW (tx - 1, ty) and NE (tx, ty - 1)
+ * stone back walls that were already drawn on row i - 1. Never overlaps adjacent open floor tiles!
+ */
+void DrawBackWallLoftSkirt(
+    const Surface &out,
+    const FogSheetSet &sheets,
+    const LevelFogConfig &cfg,
+    int tx,
+    int ty,
+    int leftX,
+    int topY,
+    int lightIndex,
+    int canopyCutoff,
+    int canopyScaleRecip,
+    int uvScale2A)
+{
+	const bool loftNW = IsSolidBackWallTile(tx - 1, ty);
+	const bool loftNE = IsSolidBackWallTile(tx, ty - 1);
+	if (!loftNW && !loftNE)
+		return;
+
+	const int vis256 = LightIndexToVisibility256(lightIndex);
+	if (vis256 <= 16)
+		return;
+
+	const FogHalfCell &centerCell = gFogHalfGrid[std::clamp(tx * 2 + 1, 0, HalfGridW - 1)][std::clamp(ty * 2 + 1, 0, HalfGridH - 1)];
+	const int baseWeight = (static_cast<int>(centerCell.density) * vis256) >> 8;
+	if (baseWeight <= 24)
+		return;
+
+	constexpr int UvScale2BMain = 12;
+	constexpr int UvScale2BCross = 7;
+	constexpr int LoftHeightPx = 5;
+	const int clipW = out.w();
+	const int clipH = out.h();
+	const int clampedLight = std::clamp(lightIndex, 0, 14);
+	const uint8_t litCrest = gCrestByLight[clampedLight];
+	const uint8_t litCore = gCoreByLight[clampedLight];
+
+	auto drawHalfEdgeLoft = [&](int dxBegin, int dxEnd, bool isNW) {
+		for (int dx = dxBegin; dx < dxEnd; dx++) {
+			const int screenX = leftX + dx;
+			if (screenX < 0 || screenX >= clipW)
+				continue;
+
+			// Floor diamond upper border Y for this dx:
+			const int edgeDy = isNW ? (16 - (dx >> 1)) : (((dx - 32) >> 1) + 1);
+			const int edgeParam256 = isNW ? ((32 - dx) * 8) : ((dx - 32) * 8);
+			const int worldU = (tx << 8) + (isNW ? 0 : edgeParam256);
+			const int worldV = (ty << 8) + (isNW ? edgeParam256 : 0);
+
+			const int u2A = worldU * uvScale2A + gFrameDriftX2A;
+			const int v2A = worldV * uvScale2A + gFrameDriftY2A;
+			const int u2B = worldU * UvScale2BMain + worldV * UvScale2BCross + gFrameDriftX2B;
+			const int v2B = worldV * UvScale2BMain - worldU * UvScale2BCross + gFrameDriftY2B;
+
+			for (int h = 1; h <= LoftHeightPx; h++) {
+				const int screenY = topY + edgeDy - h;
+				if (screenY < 0 || screenY >= clipH)
+					continue;
+
+				const int liftUv = h * 96;
+				const int sum2 = SampleLutBilinear(sheets.canopyA, u2A - liftUv, v2A - liftUv)
+				    + SampleLutBilinear(sheets.canopyB, u2B - liftUv, v2B - liftUv);
+				const int raw2 = gFogCanopyCurveLut[std::min(255, sum2)];
+				if (raw2 <= canopyCutoff + 8)
+					continue;
+
+				uint8_t &dstPx = out[{ screenX, screenY }];
+				if (leveltype == DTYPE_CAVES && dstPx >= 1 && dstPx <= 31)
+					continue;
+
+				const int norm2 = std::min(255, ((raw2 - canopyCutoff) * canopyScaleRecip) >> 8);
+				const int verticalTaper = ((LoftHeightPx + 1 - h) * 38); // ~75% at h=1 -> 15% at h=5
+				const int loftAlpha = ((((norm2 * baseWeight) >> 8) * verticalTaper) >> 8) + Bayer4x4[screenY & 3][screenX & 3];
+				if (loftAlpha > 64 && cfg.maxBlendTier >= 1) {
+					dstPx = Blend12(litCrest, dstPx);
+				} else if (loftAlpha > 20) {
+					dstPx = Blend6(litCore, dstPx);
+				}
+			}
+		}
+	};
+
+	if (loftNW) {
+		drawHalfEdgeLoft(0, 32, true);
+	}
+	if (loftNE) {
+		drawHalfEdgeLoft(32, 64, false);
+	}
+}
+
 // ============================================================================
 // Caves Boiling Lava Bubbles (Rendered Below Ground Fog + 15-Tile Smooth Audio)
 // ============================================================================
@@ -714,7 +1040,8 @@ struct LavaBubble {
 constexpr size_t MaxLavaBubbles = 36;
 std::array<LavaBubble, MaxLavaBubbles> gLavaBubbles;
 std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> gBubbleCountOnTile;
-uint32_t gLavaBubbleRngState = 0xA341316CU;
+CosmeticPrng gLavaBubbleRng;
+int gLastLavaBubbleMillibel = INT32_MIN;
 
 uint32_t gCachedLavaPaletteVersion = 0xFFFFFFFFU;
 uint8_t gLavaCrustIdx = 1;
@@ -724,12 +1051,7 @@ uint8_t gLavaSpecIdx = 31;
 
 uint32_t NextBubbleRand()
 {
-	uint32_t x = gLavaBubbleRngState;
-	x ^= x << 13;
-	x ^= x >> 17;
-	x ^= x << 5;
-	gLavaBubbleRngState = (x != 0) ? x : 0xA341316CU;
-	return gLavaBubbleRngState;
+	return gLavaBubbleRng.nextU32();
 }
 
 /**
@@ -763,19 +1085,22 @@ void EnsureLiveLavaBubbleShades()
 }
 
 /**
- * Plays LS_LAVABUBBLES with a 2.5x extended hearing distance (MaxHearRadius = 15 tiles)
- * and a smooth quadratic distance attenuation curve (no abrupt light-radius cutoff).
+ * Plays LS_LAVABUBBLES with a 15-tile hearing radius, smooth quadratic attenuation,
+ * and OpenAL millibel caching to avoid redundant audio-thread updates.
  */
 void SyncLavaBubbleAudio()
 {
 	const bool isMenuPaused = (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active()));
 	if (!gbRunGame || !gbSoundOn || isMenuPaused || leveltype != DTYPE_CAVES || setlevel) {
-		StopSFX(LS_LAVABUBBLES);
+		if (gLastLavaBubbleMillibel != INT32_MIN) {
+			StopSFX(LS_LAVABUBBLES);
+			gLastLavaBubbleMillibel = INT32_MIN;
+		}
 		return;
 	}
 
 	const Point center = MyPlayer != nullptr ? Point(MyPlayer->position.tile) : ViewPosition;
-	constexpr int MaxHearRadius = 15; // 2.5x previous 6-tile radius
+	constexpr int MaxHearRadius = 15;
 	int minDistSq = (MaxHearRadius + 1) * (MaxHearRadius + 1);
 
 	const int minX = std::max(0, center.x - MaxHearRadius);
@@ -797,16 +1122,21 @@ void SyncLavaBubbleAudio()
 	}
 
 	if (minDistSq > MaxHearRadius * MaxHearRadius) {
-		StopSFX(LS_LAVABUBBLES);
+		if (gLastLavaBubbleMillibel != INT32_MIN) {
+			StopSFX(LS_LAVABUBBLES);
+			gLastLavaBubbleMillibel = INT32_MIN;
+		}
 		return;
 	}
 
 	const float dist = std::sqrt(static_cast<float>(minDistSq));
 	const float normDist = std::clamp(dist / static_cast<float>(MaxHearRadius), 0.0F, 1.0F);
-	// Smoothly fade from -150 mB at 0 tiles down to -2350 mB at 15 tiles (no abrupt step)
 	const float smoothCurve = normDist * (0.45F + 0.55F * normDist);
 	const int lavaVolume = -150 - static_cast<int>(smoothCurve * 2200.0F);
-	PlayLoopingSFX(LS_LAVABUBBLES, lavaVolume);
+	if (!effect_is_playing(LS_LAVABUBBLES) || gLastLavaBubbleMillibel == INT32_MIN || std::abs(lavaVolume - gLastLavaBubbleMillibel) >= 8) {
+		PlayLoopingSFX(LS_LAVABUBBLES, lavaVolume);
+		gLastLavaBubbleMillibel = lavaVolume;
+	}
 }
 
 void TrySpawnCavesLavaBubble(Point center, bool randomInitialAge)
@@ -834,16 +1164,13 @@ void TrySpawnCavesLavaBubble(Point center, bool randomInitialAge)
 	const uint32_t r2 = NextBubbleRand();
 	freeSlot->active = true;
 	freeSlot->tile = candidate;
-	// Keep bubble center well inside the current tile's 64x32 diamond so neighbor tiles never clip it
 	freeSlot->offsetX = static_cast<int8_t>(-7 + static_cast<int>(r2 % 15U));
 	freeSlot->offsetY = static_cast<int8_t>(-3 + static_cast<int>((r2 >> 5) % 7U));
 	freeSlot->snappedToLava = false;
-	// Slow, viscous magma bubble growth (~3.0 - 4.5 seconds at 20 Hz simulation tick)
 	freeSlot->swellTicks = static_cast<uint8_t>(60 + ((r2 >> 9) % 32U));
 	freeSlot->burstTicks = static_cast<uint8_t>(14 + ((r2 >> 15) % 6U));
 	freeSlot->rippleTicks = static_cast<uint8_t>(16 + ((r2 >> 18) % 8U));
 	freeSlot->age = randomInitialAge ? static_cast<uint8_t>(r2 % freeSlot->swellTicks) : 0;
-	// +40% larger lava bubble radii (7..10 px horizontal, 5..7 px vertical)
 	freeSlot->maxRadX = static_cast<uint8_t>(7 + ((r2 >> 21) % 4U));
 	freeSlot->maxRadY = static_cast<uint8_t>(std::max<int>(5, (freeSlot->maxRadX * 2 + 1) / 3));
 	freeSlot->seed = static_cast<uint8_t>((r2 >> 24) & 0xFFU);
@@ -853,6 +1180,7 @@ void TrySpawnCavesLavaBubble(Point center, bool randomInitialAge)
 void ResetCavesLavaBubbles()
 {
 	StopSFX(LS_LAVABUBBLES);
+	gLastLavaBubbleMillibel = INT32_MIN;
 	for (LavaBubble &b : gLavaBubbles) {
 		b.active = false;
 	}
@@ -861,7 +1189,7 @@ void ResetCavesLavaBubbles()
 			gBubbleCountOnTile[x][y] = 0;
 		}
 	}
-	gLavaBubbleRngState = GetFloorFogSeedHash() ^ 0x5BF03635U;
+	gLavaBubbleRng.seed(static_cast<uint64_t>(GetFloorFogSeedHash()) ^ 0x5BF03635A341316CULL);
 	gCachedLavaPaletteVersion = 0xFFFFFFFFU;
 
 	if (leveltype == DTYPE_CAVES) {
@@ -875,12 +1203,18 @@ void ResetCavesLavaBubbles()
 void UpdateCavesLavaBubblesSimulation()
 {
 	if (leveltype != DTYPE_CAVES) {
-		StopSFX(LS_LAVABUBBLES);
+		if (gLastLavaBubbleMillibel != INT32_MIN) {
+			StopSFX(LS_LAVABUBBLES);
+			gLastLavaBubbleMillibel = INT32_MIN;
+		}
 		return;
 	}
 
 	if (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active())) {
-		StopSFX(LS_LAVABUBBLES);
+		if (gLastLavaBubbleMillibel != INT32_MIN) {
+			StopSFX(LS_LAVABUBBLES);
+			gLastLavaBubbleMillibel = INT32_MIN;
+		}
 		return;
 	}
 
@@ -933,7 +1267,6 @@ void DrawCavesLavaBubblesOnTile(const Surface &out, Point tilePosition, Point ta
 
 	EnsureLiveLavaBubbleShades();
 
-	// Use the live luminance-sorted lava palette indices (1..31) directly!
 	const uint8_t crustCol = gLavaCrustIdx;
 	const uint8_t bodyCol = gLavaBodyIdx;
 	const uint8_t rimCol = gLavaRimIdx;
@@ -987,7 +1320,6 @@ void DrawCavesLavaBubblesOnTile(const Surface &out, Point tilePosition, Point ta
 		if (b.age < b.swellTicks) {
 			const int progress256 = (static_cast<int>(b.age) * 256) / std::max<int>(1, b.swellTicks);
 			const int ease256 = 256 - (((256 - progress256) * (256 - progress256)) >> 8);
-			// Sub-pixel 1/16th fixed-point radii eliminate integer step-snapping during growth!
 			const int rx16 = std::max(40, (maxRx * 16 * ease256 + 128) >> 8);
 			const int ry16 = std::max(32, (maxRy * 16 * ease256 + 128) >> 8);
 			const int rxBound = (rx16 + 15) >> 4;
@@ -1078,55 +1410,40 @@ void ResetGroundFogLevel()
 {
 	EnsureFogNoiseInitialized();
 	gLastFogSheetDtype = DTYPE_NONE;
+	gCachedShadeDtype = DTYPE_NONE;
+	gFogClock.reset(SDL_GetTicks());
+	gLastFramePreparedWallTick = 0;
+	gLevelSeedHash = GetFloorFogSeedHash();
+	gLevelHasCavesLava = false;
 
 	for (int x = 0; x < MAXDUNX; x++) {
 		for (int y = 0; y < MAXDUNY; y++) {
-			gFogTilePassable[x][y] = ComputeFogPassableTile({ x, y });
+			gFogBasePassable[x][y] = ComputeFogPassableTile({ x, y });
+			if (leveltype == DTYPE_CAVES && IsCavesLavaTile({ x, y })) {
+				gLevelHasCavesLava = true;
+			}
 		}
 	}
-	for (int x = 1; x < MAXDUNX - 1; x++) {
-		for (int y = 1; y < MAXDUNY - 1; y++) {
-			if (gFogTilePassable[x][y] || dPiece[x][y] == 0)
-				continue;
-			const int passableCardinals = (gFogTilePassable[x - 1][y] ? 1 : 0)
-			    + (gFogTilePassable[x + 1][y] ? 1 : 0)
-			    + (gFogTilePassable[x][y - 1] ? 1 : 0)
-			    + (gFogTilePassable[x][y + 1] ? 1 : 0);
-			if (passableCardinals >= 3) {
-				gFogTilePassable[x][y] = true;
-			}
+	for (int x = 0; x < MAXDUNX; x++) {
+		for (int y = 0; y < MAXDUNY; y++) {
+			gFogTilePassable[x][y] = ComputeDerivedTilePassable(x, y);
 		}
 	}
 
-	// Precompute vertex wall-fade weights at every shared tile-grid vertex (vx, vy):
 	for (int vx = 0; vx <= MAXDUNX; vx++) {
 		for (int vy = 0; vy <= MAXDUNY; vy++) {
-			int pass4 = 0;
-			for (int ox = -1; ox <= 0; ox++) {
-				const int tx = std::clamp(vx + ox, 0, MAXDUNX - 1);
-				for (int oy = -1; oy <= 0; oy++) {
-					const int ty = std::clamp(vy + oy, 0, MAXDUNY - 1);
-					if (gFogTilePassable[tx][ty])
-						pass4++;
-				}
-			}
-			if (pass4 == 0) {
-				gFogVertexWallFade[vx][vy] = 0;
-			} else if (pass4 == 1) {
-				gFogVertexWallFade[vx][vy] = 148;
-			} else if (pass4 == 2) {
-				gFogVertexWallFade[vx][vy] = 192;
-			} else if (pass4 == 3) {
-				gFogVertexWallFade[vx][vy] = 228;
-			} else {
-				gFogVertexWallFade[vx][vy] = 256;
-			}
+			gFogVertexWallFade[vx][vy] = ComputeVertexWallFade(vx, vy);
 		}
 	}
 
 	const LevelFogConfig cfg = GetLevelFogConfig();
 	if (!cfg.enabled || leveltype == DTYPE_TOWN || setlevel) {
 		gLevelHasFog = false;
+		for (int x = 0; x < MAXDUNX; x++) {
+			for (int y = 0; y < MAXDUNY; y++) {
+				gFogTileTargetDensity[x][y] = 0;
+			}
+		}
 		for (int hx = 0; hx < HalfGridW; hx++) {
 			for (int hy = 0; hy < HalfGridH; hy++) {
 				gFogHalfGrid[hx][hy] = { 0, 0, 0 };
@@ -1136,20 +1453,51 @@ void ResetGroundFogLevel()
 		return;
 	}
 
-	const uint32_t roll = GetFloorFogSeedHash() % 100U;
+	EnsureBiomeShadeTables(cfg);
+
+	const uint32_t roll = gLevelSeedHash % 100U;
 	gLevelHasFog = (roll < cfg.spawnChancePercent);
 
-	const uint8_t initDensity = gLevelHasFog ? cfg.maxDensity : 0;
+	for (int x = 0; x < MAXDUNX; x++) {
+		for (int y = 0; y < MAXDUNY; y++) {
+			gFogTileTargetDensity[x][y] = gLevelHasFog
+			    ? ComputeTileTargetDensity(x, y, cfg, gLevelSeedHash, gLevelHasCavesLava)
+			    : 0;
+		}
+	}
+
 	for (int hx = 0; hx < HalfGridW; hx++) {
 		const int tx = std::clamp(hx / 2, 0, MAXDUNX - 1);
 		for (int hy = 0; hy < HalfGridH; hy++) {
 			const int ty = std::clamp(hy / 2, 0, MAXDUNY - 1);
-			const bool pass = gFogTilePassable[tx][ty];
-			gFogHalfGrid[hx][hy] = { static_cast<uint8_t>(pass ? initDensity : 0), 0, 0 };
+			gFogHalfGrid[hx][hy] = { gFogTileTargetDensity[tx][ty], 0, 0 };
 		}
 	}
 
+	if (gLevelHasFog) {
+		UpdateFogFrameDriftAndSheets(cfg, /*forceFullRebuild=*/true);
+	}
 	ResetCavesLavaBubbles();
+}
+
+void UpdateGroundFogFrame()
+{
+	const uint32_t nowTick = SDL_GetTicks();
+	gLastFramePreparedWallTick = nowTick;
+
+	const bool isMenuPaused = (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active()));
+	gFogClock.advance(nowTick, isMenuPaused);
+
+	if (!*sgOptions.Graphics.groundFog || !gLevelHasFog || leveltype == DTYPE_TOWN || setlevel)
+		return;
+
+	const LevelFogConfig cfg = GetLevelFogConfig();
+	if (!cfg.enabled)
+		return;
+
+	EnsureFogNoiseInitialized();
+	EnsureBiomeShadeTables(cfg);
+	UpdateFogFrameDriftAndSheets(cfg, /*forceFullRebuild=*/false);
 }
 
 void UpdateGroundFogSimulation()
@@ -1163,6 +1511,8 @@ void UpdateGroundFogSimulation()
 	if (!cfg.enabled || leveltype == DTYPE_TOWN || setlevel)
 		return;
 
+	RefreshLocalFogPassability(cfg);
+
 	for (int hx = 0; hx < HalfGridW; hx++) {
 		const int tx = std::clamp(hx / 2, 0, MAXDUNX - 1);
 		for (int hy = 0; hy < HalfGridH; hy++) {
@@ -1173,9 +1523,12 @@ void UpdateGroundFogSimulation()
 				continue;
 			}
 
-			if (cell.density < cfg.maxDensity) {
+			const uint8_t target = gFogTileTargetDensity[tx][ty];
+			if (cell.density < target) {
 				const int step = (cell.density < 110) ? 1 : 2;
-				cell.density = static_cast<uint8_t>(std::min<int>(cfg.maxDensity, static_cast<int>(cell.density) + step));
+				cell.density = static_cast<uint8_t>(std::min<int>(target, static_cast<int>(cell.density) + step));
+			} else if (cell.density > target) {
+				cell.density = static_cast<uint8_t>(std::max<int>(target, static_cast<int>(cell.density) - 2));
 			}
 			cell.velX = static_cast<int8_t>((static_cast<int>(cell.velX) * 7) / 8);
 			cell.velY = static_cast<int8_t>((static_cast<int>(cell.velY) * 7) / 8);
@@ -1188,20 +1541,27 @@ void UpdateGroundFogSimulation()
 
 		const Point pos = player.position.tile;
 		const Point fut = player.position.future;
-		const bool isMoving = (fut != pos) || (player._pmode == PM_WALK_NORTHWARDS || player._pmode == PM_WALK_SOUTHWARDS || player._pmode == PM_WALK_SIDEWAYS);
+		const bool isMoving = (fut != pos) || player.isWalking();
 		const bool isSwinging = (player._pmode == PM_ATTACK || player._pmode == PM_RATTACK || player._pmode == PM_SPELL);
-		if (!isMoving && !isSwinging)
+		const Displacement subOff = player.isWalking()
+		    ? GetOffsetForWalking(player.AnimInfo, player._pdir)
+		    : Displacement { 0, 0 };
+
+		if (!isMoving && !isSwinging) {
+			// Gentle ankle warmth pocket around a standing player so mist curls around boots without burying 100%
+			CarveHalfTileEntityWake(pos, { 0, 0 }, 24, 0, 0);
 			continue;
+		}
 
 		const int dirX = std::clamp(fut.x - pos.x, -1, 1);
 		const int dirY = std::clamp(fut.y - pos.y, -1, 1);
-		const int pushVx = -dirX * 36 + dirY * 14;
-		const int pushVy = -dirY * 36 - dirX * 14;
-		const int carve = isMoving ? 155 : 135;
+		const int pushVx = -dirX * 34 + dirY * 12;
+		const int pushVy = -dirY * 34 - dirX * 12;
+		const int carve = isMoving ? 148 : 125;
 
-		CarveHalfTileEntityWake(pos, { 0, 0 }, carve, pushVx, pushVy);
-		if (isMoving && InDungeonBounds(fut) && IsFogPassableTile(fut)) {
-			CarveHalfTileEntityWake(fut, { 0, 0 }, 115, pushVx, pushVy);
+		CarveHalfTileEntityWake(pos, subOff, carve, pushVx, pushVy);
+		if (isMoving && fut != pos && InDungeonBounds(fut) && IsFogPassableTile(fut)) {
+			CarveHalfTileEntityWake(fut, { 0, 0 }, 96, pushVx, pushVy);
 		}
 	}
 
@@ -1212,17 +1572,25 @@ void UpdateGroundFogSimulation()
 
 		const Point pos = monster.position.tile;
 		const Point fut = monster.position.future;
-		const bool isMoving = (fut != pos);
+		const bool isMoving = (fut != pos) || monster.isWalking();
 		if (!isMoving && monster.mode != MonsterMode::MeleeAttack && monster.mode != MonsterMode::SpecialMeleeAttack)
 			continue;
 
+		Displacement subOff = { 0, 0 };
+		if (monster.isWalking()) {
+			subOff = GetOffsetForWalking(monster.animInfo, monster.direction);
+			if (monster.mode == MonsterMode::MoveSideways && monster.direction == Direction::West) {
+				subOff -= Displacement { 64, 0 };
+			}
+		}
+
 		const int dirX = std::clamp(fut.x - pos.x, -1, 1);
 		const int dirY = std::clamp(fut.y - pos.y, -1, 1);
-		const int carve = isMoving ? 135 : 95;
+		const int carve = isMoving ? 132 : 92;
 
-		CarveHalfTileEntityWake(pos, { 0, 0 }, carve, -dirX * 28, -dirY * 28);
-		if (isMoving && InDungeonBounds(fut) && IsFogPassableTile(fut)) {
-			CarveHalfTileEntityWake(fut, { 0, 0 }, 95, -dirX * 28, -dirY * 28);
+		CarveHalfTileEntityWake(pos, subOff, carve, -dirX * 26, -dirY * 26);
+		if (isMoving && fut != pos && InDungeonBounds(fut) && IsFogPassableTile(fut)) {
+			CarveHalfTileEntityWake(fut, { 0, 0 }, 84, -dirX * 26, -dirY * 26);
 		}
 	}
 
@@ -1233,18 +1601,11 @@ void UpdateGroundFogSimulation()
 		const Point pos = missile.position.tile;
 		const int pushVx = std::clamp(-missile.position.velocity.deltaX / 512, -48, 48);
 		const int pushVy = std::clamp(-missile.position.velocity.deltaY / 512, -48, 48);
-		CarveHalfTileEntityWake(pos, missile.position.offset, 160, pushVx, pushVy);
+		CarveHalfTileEntityWake(pos, missile.position.offset, 155, pushVx, pushVy);
 	}
 }
 
-void DrawCavesLavaBubblesTile(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex)
-{
-	if (leveltype == DTYPE_CAVES) {
-		DrawCavesLavaBubblesOnTile(out, tilePosition, targetBufferPosition, lightIndex);
-	}
-}
-
-void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex, int dyMin, int dyMax)
+static void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex, int dyMin, int dyMax)
 {
 	if (!*sgOptions.Graphics.groundFog || !gLevelHasFog)
 		return;
@@ -1262,12 +1623,16 @@ void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetB
 		return;
 
 	EnsureFogNoiseInitialized();
+	EnsureBiomeShadeTables(cfg);
 	if (leveltype == DTYPE_CAVES) {
 		EnsureLiveLavaBubbleShades();
 	}
 
-	const uint32_t ticks = SDL_GetTicks();
-	UpdateCachedFogSheets30Hz(ticks, cfg);
+	if (gLastFogSheetDtype != leveltype || gLastFramePreparedWallTick == 0) {
+		UpdateGroundFogFrame();
+	}
+
+	const FogSheetSet &sheets = gFogSheets[gFrontSheetIdx];
 
 	// Evaluate fog weight, light index, and swirl at the 4 SHARED tile-grid vertices:
 	//   (tx, ty) = Top, (tx + 1, ty) = Right, (tx, ty + 1) = Left, (tx + 1, ty + 1) = Bottom.
@@ -1276,40 +1641,45 @@ void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetB
 	int w01 = 0, l01 = 0, sx01 = 0, sy01 = 0;
 	int w11 = 0, l11 = 0, sx11 = 0, sy11 = 0;
 
-	SampleSharedGridVertex(tx,     ty,     w00, l00, sx00, sy00);
-	SampleSharedGridVertex(tx + 1, ty,     w10, l10, sx10, sy10);
-	SampleSharedGridVertex(tx,     ty + 1, w01, l01, sx01, sy01);
+	SampleSharedGridVertex(tx, ty, w00, l00, sx00, sy00);
+	SampleSharedGridVertex(tx + 1, ty, w10, l10, sx10, sy10);
+	SampleSharedGridVertex(tx, ty + 1, w01, l01, sx01, sy01);
 	SampleSharedGridVertex(tx + 1, ty + 1, w11, l11, sx11, sy11);
+
+	const int floorCutoff = static_cast<int>(cfg.intensityCutoff) + gCachedPulseOffset;
+	const int canopyCutoff = static_cast<int>(cfg.intensityCutoff) + 22 + gCachedPulseOffset;
+	const int floorScaleRecip = (256 * 256) / std::max(64, 255 - floorCutoff);
+	const int canopyScaleRecip = (256 * 256) / std::max(64, 255 - canopyCutoff);
+	const int uvScale2A = std::max(15, (static_cast<int>(cfg.uvScale) * 19) / 44);
+
+	const int topY = targetBufferPosition.y - 31;
+	const int leftX = targetBufferPosition.x;
+
+	// Subtle 5-px vertical mist loft along solid NW/NE stone back walls (zero floor overlap)
+	DrawBackWallLoftSkirt(out, sheets, cfg, tx, ty, leftX, topY, lightIndex, canopyCutoff, canopyScaleRecip, uvScale2A);
 
 	if ((w00 | w10 | w01 | w11) <= 4)
 		return;
 
-	// Average entity-wake swirl offset across the tile (scaled to 24.8 fixed-point for the 11.1-tile sheet)
-	const int swirlFixedX = ((sx00 + sx10 + sx01 + sx11) * 12);
-	const int swirlFixedY = ((sy00 + sy10 + sy01 + sy11) * 12);
+	// Convert vertex wake velocities into 24.8 UV swirl offsets for C0-continuous scanline interpolation
+	const int vsx00 = sx00 * 48;
+	const int vsx10 = sx10 * 48;
+	const int vsx01 = sx01 * 48;
+	const int vsx11 = sx11 * 48;
+	const int vsy00 = sy00 * 48;
+	const int vsy10 = sy10 * 48;
+	const int vsy01 = sy01 * 48;
+	const int vsy11 = sy11 * 48;
 
-	// Dual incommensurate coprime UV scales (eliminates the 4x4-tile repeating clone stamp):
-	//   Layer 1 Sheet A: UvScale1A = 23 (~11.13x11.13 tiles per 256-wrap)
-	//   Layer 1 Sheet B: Rotated axes (15, 8) (~15.06x15.06 tiles per 256-wrap, rotated 28 deg)
-	//   Layer 2 Sheet A: uvScale2A = 19 (~13.47x13.47 tiles per 256-wrap)
-	//   Layer 2 Sheet B: Rotated axes (12, 7) (~18.42x18.42 tiles per 256-wrap, rotated 30 deg)
 	constexpr int UvScale1A = 23;
 	constexpr int UvScale1BMain = 15;
 	constexpr int UvScale1BCross = 8;
-	const int uvScale2A = std::max(15, (static_cast<int>(cfg.uvScale) * 19) / 44);
 	constexpr int UvScale2BMain = 12;
 	constexpr int UvScale2BCross = 7;
-	const int shadowOff2A = 29 * uvScale2A;
-	constexpr int ShadowOff2BU = 29 * (UvScale2BMain + UvScale2BCross);
-	constexpr int ShadowOff2BV = 29 * (UvScale2BMain - UvScale2BCross);
+	const int gradOff2A = 4 * uvScale2A;
+	constexpr int GradOff2BU = 4 * (UvScale2BMain + UvScale2BCross);
+	constexpr int GradOff2BV = 4 * (UvScale2BMain - UvScale2BCross);
 
-	const int floorCutoff = static_cast<int>(cfg.intensityCutoff) + gCachedPulseOffset;
-	const int canopyCutoff = static_cast<int>(cfg.intensityCutoff) + 24 + gCachedPulseOffset;
-	const int floorScaleRecip = (256 * 256) / std::max(64, 255 - floorCutoff);
-	const int canopyScaleRecip = (256 * 256) / std::max(64, 255 - canopyCutoff);
-
-	const int topY = targetBufferPosition.y - 31;
-	const int leftX = targetBufferPosition.x;
 	const int clipW = out.w();
 	const int clipH = out.h();
 
@@ -1322,7 +1692,7 @@ void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetB
 	const int clampedDyMin = std::max(1, dyMin);
 	const int clampedDyMax = std::min(31, dyMax);
 
-	// Exact non-overlapping isometric diamond scanline partition (dy = clampedDyMin..clampedDyMax)
+	// Exact disjoint isometric diamond scanline partition (dy = 1..31, 1024 pixels/tile)
 	for (int dy = clampedDyMin; dy <= clampedDyMax; dy++) {
 		const int screenY = topY + dy;
 		if (screenY < 0 || screenY >= clipH)
@@ -1334,7 +1704,6 @@ void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetB
 		const int spanLen = std::max(1, xEnd - xStart);
 		const int relY = dy - 16;
 
-		// Evaluate u256/v256 at the left and right endpoints of this scanline
 		const int relXLeft = xStart - 32;
 		const int uLeft = std::clamp((relY * 2 + relXLeft) * 4 + 128, 0, 256);
 		const int vLeft = std::clamp((relY * 2 - relXLeft) * 4 + 128, 0, 256);
@@ -1351,44 +1720,50 @@ void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetB
 		const int lLeft = evalBilinear256(l00, l10, l01, l11, uLeft, vLeft);
 		const int lRight = evalBilinear256(l00, l10, l01, l11, uRight, vRight);
 
+		const int sxLeft = evalBilinear256(vsx00, vsx10, vsx01, vsx11, uLeft, vLeft);
+		const int sxRight = evalBilinear256(vsx00, vsx10, vsx01, vsx11, uRight, vRight);
+		const int syLeft = evalBilinear256(vsy00, vsy10, vsy01, vsy11, uLeft, vLeft);
+		const int syRight = evalBilinear256(vsy00, vsy10, vsy01, vsy11, uRight, vRight);
+
 		int wFixed = wLeft << 8;
 		const int wStep = ((wRight - wLeft) << 8) / spanLen;
 		int lFixed = lLeft << 8;
 		const int lStep = ((lRight - lLeft) << 8) / spanLen;
 
-		// Seamless world-space isometric coordinates (worldU, worldV in 24.8 tile units):
-		// Each dx++ step advances worldU by +4 and worldV by -4.
+		const int sxStep = (sxRight - sxLeft) / spanLen;
+		const int syStep = (syRight - syLeft) / spanLen;
+
 		const int worldU = (tx << 8) + uLeft;
 		const int worldV = (ty << 8) + vLeft;
 
-		int u1AFixed = worldU * UvScale1A + swirlFixedX;
-		int v1AFixed = worldV * UvScale1A + swirlFixedY;
-		constexpr int U1AStep = 4 * UvScale1A;
-		constexpr int V1AStep = -4 * UvScale1A;
+		int u1AFixed = worldU * UvScale1A + gFrameDriftX1A + sxLeft;
+		int v1AFixed = worldV * UvScale1A + gFrameDriftY1A + syLeft;
+		const int stepU1A = 4 * UvScale1A + sxStep;
+		const int stepV1A = -4 * UvScale1A + syStep;
 
-		int u1BFixed = worldU * UvScale1BMain + worldV * UvScale1BCross - swirlFixedY;
-		int v1BFixed = worldV * UvScale1BMain - worldU * UvScale1BCross + swirlFixedX;
-		constexpr int U1BStep = 4 * (UvScale1BMain - UvScale1BCross);
-		constexpr int V1BStep = -4 * (UvScale1BMain + UvScale1BCross);
+		int u1BFixed = worldU * UvScale1BMain + worldV * UvScale1BCross + gFrameDriftX1B - syLeft;
+		int v1BFixed = worldV * UvScale1BMain - worldU * UvScale1BCross + gFrameDriftY1B + sxLeft;
+		const int stepU1B = 4 * (UvScale1BMain - UvScale1BCross) - syStep;
+		const int stepV1B = -4 * (UvScale1BMain + UvScale1BCross) + sxStep;
 
-		int u2AFixed = worldU * uvScale2A + (swirlFixedX >> 1);
-		int v2AFixed = worldV * uvScale2A + (swirlFixedY >> 1);
-		const int u2AStep = 4 * uvScale2A;
-		const int v2AStep = -4 * uvScale2A;
+		int u2AFixed = worldU * uvScale2A + gFrameDriftX2A + (sxLeft >> 1);
+		int v2AFixed = worldV * uvScale2A + gFrameDriftY2A + (syLeft >> 1);
+		const int stepU2A = 4 * uvScale2A + (sxStep >> 1);
+		const int stepV2A = -4 * uvScale2A + (syStep >> 1);
 
-		int u2BFixed = worldU * UvScale2BMain + worldV * UvScale2BCross - (swirlFixedY >> 1);
-		int v2BFixed = worldV * UvScale2BMain - worldU * UvScale2BCross + (swirlFixedX >> 1);
-		constexpr int U2BStep = 4 * (UvScale2BMain - UvScale2BCross);
-		constexpr int V2BStep = -4 * (UvScale2BMain + UvScale2BCross);
+		int u2BFixed = worldU * UvScale2BMain + worldV * UvScale2BCross + gFrameDriftX2B - (syLeft >> 1);
+		int v2BFixed = worldV * UvScale2BMain - worldU * UvScale2BCross + gFrameDriftY2B + (sxLeft >> 1);
+		const int stepU2B = 4 * (UvScale2BMain - UvScale2BCross) - (syStep >> 1);
+		const int stepV2B = -4 * (UvScale2BMain + UvScale2BCross) + (sxStep >> 1);
 
 		const int8_t *bayerRow = Bayer4x4[screenY & 3];
 		uint8_t *dstRow = &out[{ 0, screenY }];
 
 		for (int dx = xStart; dx < xEnd; dx++, wFixed += wStep, lFixed += lStep,
-		         u1AFixed += U1AStep, v1AFixed += V1AStep,
-		         u1BFixed += U1BStep, v1BFixed += V1BStep,
-		         u2AFixed += u2AStep, v2AFixed += v2AStep,
-		         u2BFixed += U2BStep, v2BFixed += V2BStep) {
+		         u1AFixed += stepU1A, v1AFixed += stepV1A,
+		         u1BFixed += stepU1B, v1BFixed += stepV1B,
+		         u2AFixed += stepU2A, v2AFixed += stepV2A,
+		         u2BFixed += stepU2B, v2BFixed += stepV2B) {
 			const int screenX = leftX + dx;
 			if (screenX < 0 || screenX >= clipW)
 				continue;
@@ -1397,117 +1772,91 @@ void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetB
 			if (weight <= 6)
 				continue;
 
-			// Fast 1-tap coarse bound check (skips ~55% bare-floor pixels with zero bilinear lerps or multiplications)
+			// Fast 1-tap coarse bound check (skips bare-floor pixels with zero bilinear lerps)
 			const int u1A0 = (u1AFixed >> 8) & 0xFF;
 			const int v1A0 = (v1AFixed >> 8) & 0xFF;
 			const int u1B0 = (u1BFixed >> 8) & 0xFF;
 			const int v1B0 = (v1BFixed >> 8) & 0xFF;
-			const int coarse1 = gCachedFloorFog[v1A0][u1A0] + gCachedFloorFogB[v1B0][u1B0];
+			const int coarse1 = sheets.floorA[v1A0][u1A0] + sheets.floorB[v1B0][u1B0];
 
 			const int u2A0 = (u2AFixed >> 8) & 0xFF;
 			const int v2A0 = (v2AFixed >> 8) & 0xFF;
 			const int u2B0 = (u2BFixed >> 8) & 0xFF;
 			const int v2B0 = (v2BFixed >> 8) & 0xFF;
-			const int coarse2 = gCachedCanopyFog[v2A0][u2A0] + gCachedCanopyFogB[v2B0][u2B0];
+			const int coarse2 = sheets.canopyA[v2A0][u2A0] + sheets.canopyB[v2B0][u2B0];
 
-			const int su2A0 = ((u2AFixed - shadowOff2A) >> 8) & 0xFF;
-			const int sv2A0 = ((v2AFixed - shadowOff2A) >> 8) & 0xFF;
-			const int su2B0 = ((u2BFixed - ShadowOff2BU) >> 8) & 0xFF;
-			const int sv2B0 = ((v2BFixed - ShadowOff2BV) >> 8) & 0xFF;
-			const int coarseS2 = gCachedCanopyFog[sv2A0][su2A0] + gCachedCanopyFogB[sv2B0][su2B0];
-
-			const bool hasL1 = (gFogFloorCurveLut[std::min(255, coarse1 + 8)] > floorCutoff);
-			const bool hasL2 = (gFogCanopyCurveLut[std::min(255, coarse2 + 8)] > canopyCutoff);
-			const bool hasS2 = (gFogCanopyCurveLut[std::min(255, coarseS2 + 8)] > canopyCutoff);
-			if (!hasL1 && !hasL2 && !hasS2)
+			const bool hasL1 = (gFogFloorCurveLut[std::min(255, coarse1 + 10)] > floorCutoff);
+			const bool hasL2 = (gFogCanopyCurveLut[std::min(255, coarse2 + 10)] > canopyCutoff);
+			if (!hasL1 && !hasL2)
 				continue;
 
 			uint8_t outPx = dstRow[screenX];
-			// Do not apply static paletteTransparencyLookup over animated Caves lava pixels (1..31)
+			// Preserve animated Caves magma indices (1..31)
 			if (leveltype == DTYPE_CAVES && outPx >= 1 && outPx <= 31)
 				continue;
 
 			int rawDensity1 = 0;
 			if (hasL1) {
-				const int u1A1 = (u1A0 + ((u1AFixed >> 7) & 1)) & 0xFF;
-				const int v1A1 = (v1A0 + ((v1AFixed >> 7) & 1)) & 0xFF;
-				const int u1B1 = (u1B0 + ((u1BFixed >> 7) & 1)) & 0xFF;
-				const int v1B1 = (v1B0 + ((v1BFixed >> 7) & 1)) & 0xFF;
-				const int fine1 = (coarse1 + gCachedFloorFog[v1A1][u1A1] + gCachedFloorFogB[v1B1][u1B1]) >> 1;
-				rawDensity1 = gFogFloorCurveLut[fine1];
+				const int sum1 = SampleLutBilinear(sheets.floorA, u1AFixed, v1AFixed)
+				    + SampleLutBilinear(sheets.floorB, u1BFixed, v1BFixed);
+				rawDensity1 = gFogFloorCurveLut[std::min(255, sum1)];
 			}
 
 			int rawDensity2 = 0;
+			int rawSlopeNeighbor2 = 0;
 			if (hasL2) {
-				const int sum2 = SampleLutBilinear(gCachedCanopyFog, u2AFixed, v2AFixed)
-				    + SampleLutBilinear(gCachedCanopyFogB, u2BFixed, v2BFixed);
+				const int sum2 = SampleLutBilinear(sheets.canopyA, u2AFixed, v2AFixed)
+				    + SampleLutBilinear(sheets.canopyB, u2BFixed, v2BFixed);
 				rawDensity2 = gFogCanopyCurveLut[std::min(255, sum2)];
+				if (rawDensity2 > canopyCutoff) {
+					const int gu2A = ((u2AFixed - gradOff2A) >> 8) & 0xFF;
+					const int gv2A = ((v2AFixed - gradOff2A) >> 8) & 0xFF;
+					const int gu2B = ((u2BFixed - GradOff2BU) >> 8) & 0xFF;
+					const int gv2B = ((v2BFixed - GradOff2BV) >> 8) & 0xFF;
+					const int sumUpLeft = sheets.canopyA[gv2A][gu2A] + sheets.canopyB[gv2B][gu2B];
+					rawSlopeNeighbor2 = gFogCanopyCurveLut[std::min(255, sumUpLeft)];
+				}
 			}
 
-			int rawShadow2 = 0;
-			if (hasS2) {
-				const int su2A1 = (su2A0 + (((u2AFixed - shadowOff2A) >> 7) & 1)) & 0xFF;
-				const int sv2A1 = (sv2A0 + (((v2AFixed - shadowOff2A) >> 7) & 1)) & 0xFF;
-				const int su2B1 = (su2B0 + (((u2BFixed - ShadowOff2BU) >> 7) & 1)) & 0xFF;
-				const int sv2B1 = (sv2B0 + (((v2BFixed - ShadowOff2BV) >> 7) & 1)) & 0xFF;
-				const int fineS2 = (coarseS2 + gCachedCanopyFog[sv2A1][su2A1] + gCachedCanopyFogB[sv2B1][su2B1]) >> 1;
-				rawShadow2 = gFogCanopyCurveLut[fineS2];
-			}
-
-			if (rawDensity1 <= floorCutoff && rawDensity2 <= canopyCutoff && rawShadow2 <= canopyCutoff)
+			if (rawDensity1 <= floorCutoff && rawDensity2 <= canopyCutoff)
 				continue;
 
 			const int dither = bayerRow[screenX & 3];
 			const int smoothLightIdx = std::clamp(((lFixed >> 8) + dither * 8) >> 8, 0, 14);
-			const uint8_t litCrest = gCrestByLight[smoothLightIdx];
+			const uint8_t litCrest = (cfg.warmEmberGlint && smoothLightIdx <= 5 && ((screenX ^ screenY) & 3) == 0)
+			    ? gEmberCrestByLight[smoothLightIdx]
+			    : gCrestByLight[smoothLightIdx];
 			const uint8_t litCore = gCoreByLight[smoothLightIdx];
 			const uint8_t litTrough = gTroughByLight[smoothLightIdx];
 			const uint8_t litLowerDome = gLowerDomeByLight[smoothLightIdx];
 
-			// Pass 1: Layer 1 (Low Ground-Hugging Mist Bed — smoky slate-gray)
+			// Pass 1: Layer 1 (Low Ground-Hugging Vapor Bed — strictly <= Blend19)
 			if (rawDensity1 > floorCutoff) {
 				const int norm1 = std::min(255, ((rawDensity1 - floorCutoff) * floorScaleRecip) >> 8);
 				const int smooth1 = (norm1 * (384 - norm1)) >> 8;
-				const int alpha1 = (((smooth1 * weight) >> 8) * 205 >> 8) + dither;
-				if (alpha1 > 8) {
-					const uint8_t shade1 = (norm1 + dither * 3 > 140) ? litCore : litTrough;
-					outPx = ApplySoftFogBlend(shade1, outPx, alpha1, false);
+				const int alpha1 = (((smooth1 * weight) >> 8) * 168 >> 8) + dither;
+				if (alpha1 > 18) {
+					const uint8_t shade1 = (norm1 + dither * 3 > 148) ? litCore : litTrough;
+					outPx = ApplyVaporFogBlend(shade1, outPx, alpha1, 0);
 				}
 			}
 
-			// Pass 2: Layer 2 Cast Drop-Shadow (blends Pure Black (0) onto bare floor & Layer 1 mist)
-			if (rawShadow2 > canopyCutoff && rawShadow2 > rawDensity2 - 18) {
-				const int normS = std::min(255, ((rawShadow2 - canopyCutoff) * canopyScaleRecip) >> 8);
-				const int shadowAlpha = ((normS * weight) >> 8) + dither;
-				uint8_t darkened = outPx;
-				if (shadowAlpha > 115) {
-					darkened = Blend19(0, outPx);
-				} else if (shadowAlpha > 64) {
-					darkened = Blend12(0, outPx);
-				} else if (shadowAlpha > 24) {
-					darkened = Blend6(0, outPx);
-				}
-				if (darkened != 0) {
-					outPx = darkened;
-				}
-			}
-
-			// Pass 3: Layer 2 (Elevated 3D Cloud Puffs — sculpted smoky silver-white crests & body)
+			// Pass 2: Layer 2 (Internal 3D Self-Shaded Vapor Billows — zero black blotches)
 			if (rawDensity2 > canopyCutoff) {
 				const int norm2 = std::min(255, ((rawDensity2 - canopyCutoff) * canopyScaleRecip) >> 8);
 				const int smooth2 = (norm2 * (384 - norm2)) >> 8;
-				const int alpha2 = ((((smooth2 * 230) >> 8) + 20) * weight >> 8) + dither;
-				if (alpha2 > 8) {
-					const int slope = (rawDensity2 - rawShadow2) >> 2;
+				const int alpha2 = ((((smooth2 * 196) >> 8) + 14) * weight >> 8) + dither;
+				if (alpha2 > 18) {
+					const int slope = (rawDensity2 - rawSlopeNeighbor2);
 					uint8_t shade2;
-					if (slope * 4 + dither > 22 || norm2 + dither * 3 > 145) {
+					if (slope + dither > 18 || norm2 + dither * 2 > 168) {
 						shade2 = litCrest;
-					} else if (slope * 4 + dither >= -28) {
+					} else if (slope + dither >= -22) {
 						shade2 = litCore;
 					} else {
 						shade2 = litLowerDome;
 					}
-					outPx = ApplySoftFogBlend(shade2, outPx, alpha2, cfg.allowHeavyBlend);
+					outPx = ApplyVaporFogBlend(shade2, outPx, alpha2, cfg.maxBlendTier);
 				}
 			}
 
@@ -1524,12 +1873,115 @@ void DrawGroundFogTileBase(const Surface &out, Point tilePosition, Point targetB
 	DrawGroundFogTileSpan(out, tilePosition, targetBufferPosition, lightIndex, 1, 31);
 }
 
-void DrawGroundFogEntitySubmersion(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex)
+void DrawGroundFogEntitySubmersion(
+    const Surface &out,
+    Point tilePosition,
+    Point targetBufferPosition,
+    int lightIndex,
+    Displacement spriteOffset)
 {
-	(void)out;
-	(void)tilePosition;
-	(void)targetBufferPosition;
-	(void)lightIndex;
+	if (!*sgOptions.Graphics.groundFog || !gLevelHasFog || leveltype == DTYPE_TOWN || setlevel)
+		return;
+	if (!InDungeonBounds(tilePosition) || lightIndex >= LightsMax)
+		return;
+
+	const int tx = tilePosition.x;
+	const int ty = tilePosition.y;
+	if (!gFogTilePassable[tx][ty])
+		return;
+
+	const int vis256 = LightIndexToVisibility256(lightIndex);
+	if (vis256 <= 16)
+		return;
+
+	const FogHalfCell &centerCell = gFogHalfGrid[std::clamp(tx * 2 + 1, 0, HalfGridW - 1)][std::clamp(ty * 2 + 1, 0, HalfGridH - 1)];
+	// When an entity is actively walking/attacking and parting a wake, let them step cleanly out of the mist
+	if (centerCell.density < 88)
+		return;
+
+	const LevelFogConfig cfg = GetLevelFogConfig();
+	if (!cfg.enabled)
+		return;
+
+	EnsureFogNoiseInitialized();
+	EnsureBiomeShadeTables(cfg);
+
+	const FogSheetSet &sheets = gFogSheets[gFrontSheetIdx];
+	constexpr int UvScale1A = 23;
+	constexpr int UvScale1BMain = 15;
+	constexpr int UvScale1BCross = 8;
+	const int worldU = (tx << 8) + 128;
+	const int worldV = (ty << 8) + 128;
+	const int u1A = ((worldU * UvScale1A + gFrameDriftX1A) >> 8) & 0xFF;
+	const int v1A = ((worldV * UvScale1A + gFrameDriftY1A) >> 8) & 0xFF;
+	const int u1B = ((worldU * UvScale1BMain + worldV * UvScale1BCross + gFrameDriftX1B) >> 8) & 0xFF;
+	const int v1B = ((worldV * UvScale1BMain - worldU * UvScale1BCross + gFrameDriftY1B) >> 8) & 0xFF;
+	const int localFloorRaw = gFogFloorCurveLut[std::min(255, sheets.floorA[v1A][u1A] + sheets.floorB[v1B][u1B])];
+	const int floorCutoff = static_cast<int>(cfg.intensityCutoff) + gCachedPulseOffset;
+	if (localFloorRaw <= floorCutoff + 4)
+		return;
+
+	const int clampedLight = std::clamp(lightIndex, 0, 14);
+	const uint8_t litCrest = gCrestByLight[clampedLight];
+	const uint8_t litCore = gCoreByLight[clampedLight];
+
+	// Soft 36x14 ankle/base ellipse nestled around grounded boots, barrels, chests, corpses & torches
+	constexpr int Rx = 18;
+	constexpr int Ry = 7;
+	constexpr int InvRxSq256 = (256 * 256) / (Rx * Rx);
+	constexpr int InvRySq256 = (256 * 256) / (Ry * Ry);
+
+	const int cx = targetBufferPosition.x + 32 + spriteOffset.deltaX;
+	const int cy = targetBufferPosition.y - 11 + spriteOffset.deltaY;
+	const int clipW = out.w();
+	const int clipH = out.h();
+
+	const int yMin = std::max(0, cy - Ry);
+	const int yMax = std::min(clipH - 1, cy + Ry);
+	const int xMin = std::max(0, cx - Rx);
+	const int xMax = std::min(clipW - 1, cx + Rx);
+	if (xMin > xMax || yMin > yMax)
+		return;
+
+	const int submersionWeight = (((static_cast<int>(centerCell.density) * vis256) >> 8)
+	                                 * std::min(255, (localFloorRaw - floorCutoff) * 2))
+	    >> 8;
+	if (submersionWeight <= 20)
+		return;
+
+	for (int py = yMin; py <= yMax; py++) {
+		const int dy = py - cy;
+		const int dyNorm256 = (dy * dy * InvRySq256) >> 8;
+		if (dyNorm256 >= 256)
+			continue;
+
+		// Stronger mist near grounded soles (dy > 0), feathering off smoothly by shin height (dy < 0)
+		const int verticalBias256 = 168 + ((dy * 88) / Ry);
+		const int8_t *bayerRow = Bayer4x4[py & 3];
+		uint8_t *dstRow = &out[{ 0, py }];
+
+		for (int px = xMin; px <= xMax; px++) {
+			const int dx = px - cx;
+			const int rNorm256 = ((dx * dx * InvRxSq256) >> 8) + dyNorm256;
+			if (rNorm256 >= 256)
+				continue;
+
+			uint8_t &dstPx = dstRow[px];
+			if (leveltype == DTYPE_CAVES && dstPx >= 1 && dstPx <= 31)
+				continue;
+
+			const int radialFalloff = 256 - rNorm256;
+			const int env256 = (((radialFalloff * verticalBias256) >> 8) * submersionWeight) >> 8;
+			const int alpha = env256 + bayerRow[px & 3];
+			if (alpha > 118) {
+				dstPx = Blend19(litCore, dstPx);
+			} else if (alpha > 62) {
+				dstPx = Blend12(litCore, dstPx);
+			} else if (alpha > 22) {
+				dstPx = Blend6(litCrest, dstPx);
+			}
+		}
+	}
 }
 
 } // namespace devilution

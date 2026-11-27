@@ -498,6 +498,9 @@ void DrawObject(const Surface &out, Point tilePosition, Point targetBufferPositi
 	} else {
 		ClxDraw(out, screenPosition, sprite);
 	}
+	if (!pre && objectToDraw.position == tilePosition) {
+		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
+	}
 }
 
 static void DrawDungeon(const Surface & /*out*/, Point /*tilePosition*/, Point /*targetBufferPosition*/);
@@ -739,6 +742,7 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 		ClxDrawOutlineSkipColorZero(out, 233, monsterRenderPosition, sprite);
 	}
 	DrawMonster(out, tilePosition, monsterRenderPosition, monster);
+	DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex, offset);
 }
 
 /**
@@ -758,6 +762,7 @@ void DrawPlayerHelper(const Surface &out, const Player &player, Point tilePositi
 	const Point playerRenderPosition { targetBufferPosition + offset };
 
 	DrawPlayer(out, player, tilePosition, playerRenderPosition);
+	DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex, offset);
 }
 
 /**
@@ -801,21 +806,21 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		} else {
 			ClxDrawLight(out, position, sprite);
 		}
+		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	DrawObject(out, tilePosition, targetBufferPosition, true);
 	DrawItem(out, tilePosition, targetBufferPosition, true);
 
 	if (TileContainsDeadPlayer(tilePosition)) {
 		DrawDeadPlayer(out, tilePosition, targetBufferPosition);
+		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	int8_t playerId = dPlayer[tilePosition.x][tilePosition.y];
 	if (static_cast<size_t>(playerId - 1) < Players.size()) {
 		DrawPlayerHelper(out, Players[playerId - 1], tilePosition, targetBufferPosition);
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	if (dMonster[tilePosition.x][tilePosition.y] != 0) {
 		DrawMonsterHelper(out, tilePosition, targetBufferPosition);
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	DrawMissile(out, tilePosition, targetBufferPosition, false);
 	DrawObject(out, tilePosition, targetBufferPosition, false);
@@ -1107,6 +1112,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	DunRenderStats.clear();
 #endif
 
+	UpdateGroundFogFrame();
 	DrawFloor(out, position, Point {} + offset, rows, columns);
 	UpdateWeatherState(out, position, offset);
 	DrawWeatherBackground(out, position, offset);
