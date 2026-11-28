@@ -677,6 +677,7 @@ bool InitMulti(GameData *gameData)
 					gameData->bRunInTown = *sgOptions.Gameplay.runInTown ? 1 : 0;
 					gameData->bTheoQuest = *sgOptions.Gameplay.theoQuest ? 1 : 0;
 					gameData->bCowQuest = *sgOptions.Gameplay.cowQuest ? 1 : 0;
+					gameData->fullQuests = 0;
 
 					GameData gameInitInfo = *gameData;
 					gameInitInfo.swapLE();
@@ -706,6 +707,7 @@ bool InitMulti(GameData *gameData)
 					gameData->bRunInTown = 1;
 					gameData->bTheoQuest = 1;
 					gameData->bCowQuest = 1;
+					gameData->fullQuests = 0;
 
 					std::string gameNameBuf = g.name;
 					std::string pwdBuf = password;
@@ -785,7 +787,7 @@ void InitGameInfo()
 	sgGameInitInfo.bTheoQuest = *sgOptions.Gameplay.theoQuest ? 1 : 0;
 	sgGameInitInfo.bCowQuest = *sgOptions.Gameplay.cowQuest ? 1 : 0;
 	sgGameInitInfo.bFriendlyFire = *sgOptions.Gameplay.friendlyFire ? 1 : 0;
-	sgGameInitInfo.fullQuests = (!gbIsMultiplayer || *sgOptions.Gameplay.multiplayerFullQuests) ? 1 : 0;
+	sgGameInitInfo.fullQuests = (!gbIsMultiplayer || (!gbIsClosedRealm && *sgOptions.Gameplay.multiplayerFullQuests)) ? 1 : 0;
 }
 
 void NetSendLoPri(int playerId, const byte *data, size_t size)

@@ -29,6 +29,7 @@
 #include "net/realm_client.h"
 #include "pfile.h"
 #include "plrmsg.h"
+#include "spells.h"
 #include "stores.h"
 #include "utils/format_int.hpp"
 #include "utils/language.h"
@@ -1292,6 +1293,7 @@ bool UseStashItem(uint16_t c)
 	if (!item->isUsable())
 		return false;
 
+	item->updateRequiredStatsCacheForPlayer(*MyPlayer);
 	if (!MyPlayer->CanUseItem(*item)) {
 		MyPlayer->Say(HeroSpeech::ICantUseThisYet);
 		return true;
@@ -1314,6 +1316,53 @@ bool UseStashItem(uint16_t c)
 	const SpellID spellId = item->_iSpell;
 	const int cursId = item->_iCurs;
 
+	// Pre-check Stat Elixir class attribute caps before removing from Stash.
+	if (IsAnyOf(miscId, IMISC_ELIXSTR, IMISC_ELIXMAG, IMISC_ELIXDEX, IMISC_ELIXVIT, IMISC_SPECELIX)) {
+		const Player &player = *MyPlayer;
+		bool canGainStat = false;
+		switch (miscId) {
+		case IMISC_ELIXSTR:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Strength) < player.GetMaximumAttributeValue(CharacterAttribute::Strength);
+			break;
+		case IMISC_ELIXMAG:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Magic) < player.GetMaximumAttributeValue(CharacterAttribute::Magic);
+			break;
+		case IMISC_ELIXDEX:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Dexterity) < player.GetMaximumAttributeValue(CharacterAttribute::Dexterity);
+			break;
+		case IMISC_ELIXVIT:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Vitality) < player.GetMaximumAttributeValue(CharacterAttribute::Vitality);
+			break;
+		case IMISC_SPECELIX:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Strength) < player.GetMaximumAttributeValue(CharacterAttribute::Strength)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Magic) < player.GetMaximumAttributeValue(CharacterAttribute::Magic)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Dexterity) < player.GetMaximumAttributeValue(CharacterAttribute::Dexterity)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Vitality) < player.GetMaximumAttributeValue(CharacterAttribute::Vitality);
+			break;
+		default:
+			break;
+		}
+		if (!canGainStat) {
+			MyPlayer->Say(HeroSpeech::ICantUseThisYet);
+			EventPlrMsg(_("That attribute is already at its class maximum."), UiFlags::ColorWhitegold);
+			return true;
+		}
+	}
+
+	// Pre-check Spellbook validity and max spell level before removing from Stash.
+	if (miscId == IMISC_BOOK) {
+		const size_t spellIdx = static_cast<size_t>(spellId);
+		if (!IsValidSpell(spellId) || spellId == SpellID::Null || GetSpellBookLevel(spellId) == -1 || spellIdx >= sizeof(MyPlayer->_pSplLvl)) {
+			MyPlayer->Say(HeroSpeech::ICantUseThisYet);
+			return true;
+		}
+		if (MyPlayer->_pSplLvl[spellIdx] >= MaxSpellLevel) {
+			MyPlayer->Say(HeroSpeech::ICantUseThisYet);
+			EventPlrMsg(_("That spell is already at maximum level."), UiFlags::ColorWhitegold);
+			return true;
+		}
+	}
+
 	if (gbIsClosedRealm && miscId != IMISC_MAPOFDOOM && miscId != IMISC_NOTE) {
 		ScopedStashTransferGuard transferGuard;
 		Player &player = *MyPlayer;
@@ -1334,6 +1383,8 @@ bool UseStashItem(uint16_t c)
 		const uint64_t memSpellsBefore = player._pMemSpells;
 		int8_t splLvlBefore[64];
 		std::copy(std::begin(player._pSplLvl), std::end(player._pSplLvl), std::begin(splLvlBefore));
+		const SpellID rSpellBefore = player._pRSpell;
+		const SpellType rSplTypeBefore = player._pRSplType;
 		const StashStruct stashBefore = Stash;
 		Stash.RemoveStashItem(c);
 		Stash.dirty = true;
@@ -1345,6 +1396,8 @@ bool UseStashItem(uint16_t c)
 			return true;
 		}
 		UseItem(MyPlayerId, miscId, spellId, -1);
+		CalcPlrInv(player, true);
+		GetRealmClient().SealLocalPlayerGuardStats();
 		if (!pfile_write_hero_sync(false)) {
 			// CLI-BLK-02: Zero silent swallow — roll back Hero and restore Stash cleanly on Hero save failure.
 			invBefore.Restore(player);
@@ -1363,8 +1416,13 @@ bool UseStashItem(uint16_t c)
 			player._pMaxManaBase = maxManaBaseBefore;
 			player._pMemSpells = memSpellsBefore;
 			std::copy(std::begin(splLvlBefore), std::end(splLvlBefore), std::begin(player._pSplLvl));
+			player._pRSpell = rSpellBefore;
+			player._pRSplType = rSplTypeBefore;
 			CalcPlrInv(player, true);
 			GetRealmClient().SealLocalPlayerGuardStats();
+			RedrawComponent(PanelDrawComponent::Health);
+			RedrawComponent(PanelDrawComponent::Mana);
+			RedrawComponent(PanelDrawComponent::Belt);
 			Stash = stashBefore;
 			Stash.dirty = true;
 			if (sfile_write_stash_sync(true)) {

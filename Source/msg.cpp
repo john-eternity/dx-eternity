@@ -2199,7 +2199,8 @@ size_t OnPlayerJoinLevel(const TCmd *pCmd, size_t pnum)
 	Player &player = Players[pnum];
 
 	player._pLvlChanging = false;
-	if (player._pName[0] != '\0' && !player.plractive) {
+	const bool peerBecameActive = (player._pName[0] != '\0' && !player.plractive);
+	if (peerBecameActive) {
 		ResetPlayerGFX(player);
 		player.plractive = true;
 		gbActivePlayers++;
@@ -2208,6 +2209,16 @@ size_t OnPlayerJoinLevel(const TCmd *pCmd, size_t pnum)
 			    static_cast<unsigned>(pnum), player._pName);
 		}
 		EventPlrMsg(fmt::format(fmt::runtime(_("Player '{:s}' (level {:d}) just joined the game")), player._pName, player._pLevel));
+	}
+
+	if (gbIsClosedRealm && &player != MyPlayer && (peerBecameActive || (!isSetLevel && playerLevel == 15))) {
+		for (auto &quest : Quests) {
+			if (QuestsData[quest._qidx].isSinglePlayerOnly)
+				continue;
+			if (quest._qactive == QUEST_DONE || (quest._qidx == Q_DIABLO && quest._qactive == QUEST_ACTIVE)) {
+				NetSendCmdQuest(true, quest);
+			}
+		}
 	}
 
 	if (player.plractive && &player != MyPlayer) {

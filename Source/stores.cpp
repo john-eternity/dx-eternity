@@ -200,7 +200,7 @@ bool ExecuteClosedRealmShopBuy(const Item &vendorItem, Item &outPurchasedItem)
 	}
 	const bool spentFromStash = DeductClosedRealmGold(*MyPlayer, static_cast<int>(goldCost));
 	if (spentFromStash)
-		sfile_write_stash();
+		sfile_write_stash_sync(true);
 	return true;
 }
 
@@ -1583,7 +1583,7 @@ void ExecuteSmithRepairEquipped()
 			std::string errMsg;
 			if (!GetRealmClient().RequestItemRepair(targetItem, true, repairedItem, goldCost, remainingGold, statusCode, errMsg)) {
 				if (anySpentFromStash)
-					sfile_write_stash();
+					sfile_write_stash_sync(true);
 				if (anyRepaired)
 					CalcPlrInv(myPlayer, false);
 				SetRealmShopErrorMessage(statusCode, errMsg, false, true);
@@ -1600,7 +1600,7 @@ void ExecuteSmithRepairEquipped()
 			anyRepaired = true;
 		}
 		if (anySpentFromStash)
-			sfile_write_stash();
+			sfile_write_stash_sync(true);
 		if (anyRepaired) {
 			PlaySFX(IS_REPAIR);
 			CalcPlrInv(myPlayer, false);
@@ -1941,7 +1941,7 @@ bool SmithRepairItem(int price)
 
 		const bool spentFromStash = DeductClosedRealmGold(myPlayer, static_cast<int>(goldCost));
 		if (spentFromStash)
-			sfile_write_stash();
+			sfile_write_stash_sync(true);
 		return true;
 	}
 
@@ -3106,7 +3106,7 @@ void TakePlrsMoney(int cost)
 {
 	if (gbIsClosedRealm) {
 		if (DeductClosedRealmGold(*MyPlayer, cost))
-			sfile_write_stash();
+			sfile_write_stash_sync(true);
 		return;
 	}
 

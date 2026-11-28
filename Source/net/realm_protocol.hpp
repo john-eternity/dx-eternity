@@ -503,6 +503,9 @@ struct StashDataHeader {
 	uint32_t stashGold;
 };
 static_assert(sizeof(StashDataHeader) == 8, "StashDataHeader must be 8 bytes");
+static_assert(offsetof(StashDataHeader, statusCode) == 0, "StashDataHeader.statusCode offset must be 0");
+static_assert(offsetof(StashDataHeader, itemCount) == 2, "StashDataHeader.itemCount offset must be 2");
+static_assert(offsetof(StashDataHeader, stashGold) == 4, "StashDataHeader.stashGold offset must be 4");
 
 struct StashSaveResponsePayload {
 	uint16_t statusCode;
@@ -510,6 +513,9 @@ struct StashSaveResponsePayload {
 	uint32_t stashGold;
 };
 static_assert(sizeof(StashSaveResponsePayload) == 8, "StashSaveResponsePayload must be 8 bytes");
+static_assert(offsetof(StashSaveResponsePayload, statusCode) == 0, "StashSaveResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(StashSaveResponsePayload, savedItemCount) == 2, "StashSaveResponsePayload.savedItemCount offset must be 2");
+static_assert(offsetof(StashSaveResponsePayload, stashGold) == 4, "StashSaveResponsePayload.stashGold offset must be 4");
 
 struct GameCreateRequestPayload {
 	uint64_t charId;
@@ -598,6 +604,12 @@ struct MonsterDropRequestPayload {
 	uint32_t combatDurationMs;
 };
 static_assert(sizeof(MonsterDropRequestPayload) == 28, "MonsterDropRequestPayload must be 28 bytes");
+static_assert(offsetof(MonsterDropRequestPayload, gameId) == 0, "MonsterDropRequestPayload.gameId offset must be 0");
+static_assert(offsetof(MonsterDropRequestPayload, currlevel) == 8, "MonsterDropRequestPayload.currlevel offset must be 8");
+static_assert(offsetof(MonsterDropRequestPayload, monsterIndex) == 12, "MonsterDropRequestPayload.monsterIndex offset must be 12");
+static_assert(offsetof(MonsterDropRequestPayload, totalDamageDealt) == 16, "MonsterDropRequestPayload.totalDamageDealt offset must be 16");
+static_assert(offsetof(MonsterDropRequestPayload, maxSingleHitDealt) == 20, "MonsterDropRequestPayload.maxSingleHitDealt offset must be 20");
+static_assert(offsetof(MonsterDropRequestPayload, combatDurationMs) == 24, "MonsterDropRequestPayload.combatDurationMs offset must be 24");
 
 enum class DungeonContainerType : uint8_t {
 	ChestStandard = 0,   // Standard / Small / Medium / Large Chests (uses chestQuality = 0..2)
@@ -620,6 +632,9 @@ struct ChestDropRequestPayload {
 	uint8_t reserved;
 };
 static_assert(sizeof(ChestDropRequestPayload) == 16, "ChestDropRequestPayload must be 16 bytes");
+static_assert(offsetof(ChestDropRequestPayload, gameId) == 0, "ChestDropRequestPayload.gameId offset must be 0");
+static_assert(offsetof(ChestDropRequestPayload, objectIndex) == 12, "ChestDropRequestPayload.objectIndex offset must be 12");
+static_assert(offsetof(ChestDropRequestPayload, containerType) == 14, "ChestDropRequestPayload.containerType offset must be 14");
 
 struct OracleDroppedItemEntry {
 	uint64_t itemUid;
@@ -628,6 +643,10 @@ struct OracleDroppedItemEntry {
 	uint8_t reserved;
 };
 static_assert(sizeof(OracleDroppedItemEntry) == 58, "OracleDroppedItemEntry must be 58 bytes");
+static_assert(offsetof(OracleDroppedItemEntry, itemUid) == 0, "OracleDroppedItemEntry.itemUid offset must be 0");
+static_assert(offsetof(OracleDroppedItemEntry, dropCmd) == 8, "OracleDroppedItemEntry.dropCmd offset must be 8");
+static_assert(offsetof(OracleDroppedItemEntry, packed) == 38, "OracleDroppedItemEntry.packed offset must be 38");
+static_assert(offsetof(OracleDroppedItemEntry, reserved) == 57, "OracleDroppedItemEntry.reserved offset must be 57");
 
 struct MonsterOrChestDropResponsePayload {
 	uint16_t statusCode;
@@ -637,6 +656,11 @@ struct MonsterOrChestDropResponsePayload {
 	OracleDroppedItemEntry drops[MaxDropsPerKill];
 };
 static_assert(sizeof(MonsterOrChestDropResponsePayload) == 8 + 58 * MaxDropsPerKill, "MonsterOrChestDropResponsePayload must be 240 bytes");
+static_assert(offsetof(MonsterOrChestDropResponsePayload, statusCode) == 0, "MonsterOrChestDropResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(MonsterOrChestDropResponsePayload, dropCount) == 2, "MonsterOrChestDropResponsePayload.dropCount offset must be 2");
+static_assert(offsetof(MonsterOrChestDropResponsePayload, currlevel) == 3, "MonsterOrChestDropResponsePayload.currlevel offset must be 3");
+static_assert(offsetof(MonsterOrChestDropResponsePayload, awardedExp) == 4, "MonsterOrChestDropResponsePayload.awardedExp offset must be 4");
+static_assert(offsetof(MonsterOrChestDropResponsePayload, drops) == 8, "MonsterOrChestDropResponsePayload.drops offset must be 8");
 
 struct ItemPickupRequestPayload {
 	uint64_t gameId;
@@ -650,6 +674,15 @@ struct ItemPickupRequestPayload {
 	uint16_t iCreateInfo;
 };
 static_assert(sizeof(ItemPickupRequestPayload) == 28, "ItemPickupRequestPayload must be 28 bytes");
+static_assert(offsetof(ItemPickupRequestPayload, gameId) == 0, "ItemPickupRequestPayload.gameId offset must be 0");
+static_assert(offsetof(ItemPickupRequestPayload, itemUid) == 8, "ItemPickupRequestPayload.itemUid offset must be 8");
+static_assert(offsetof(ItemPickupRequestPayload, currlevel) == 16, "ItemPickupRequestPayload.currlevel offset must be 16");
+static_assert(offsetof(ItemPickupRequestPayload, tileX) == 17, "ItemPickupRequestPayload.tileX offset must be 17");
+static_assert(offsetof(ItemPickupRequestPayload, tileY) == 18, "ItemPickupRequestPayload.tileY offset must be 18");
+static_assert(offsetof(ItemPickupRequestPayload, reserved) == 19, "ItemPickupRequestPayload.reserved offset must be 19");
+static_assert(offsetof(ItemPickupRequestPayload, iSeed) == 20, "ItemPickupRequestPayload.iSeed offset must be 20");
+static_assert(offsetof(ItemPickupRequestPayload, idx) == 24, "ItemPickupRequestPayload.idx offset must be 24");
+static_assert(offsetof(ItemPickupRequestPayload, iCreateInfo) == 26, "ItemPickupRequestPayload.iCreateInfo offset must be 26");
 
 struct ItemPickupResponsePayload {
 	uint16_t statusCode;
@@ -658,6 +691,10 @@ struct ItemPickupResponsePayload {
 	PkItemStruct item;
 };
 static_assert(sizeof(ItemPickupResponsePayload) == 31, "ItemPickupResponsePayload must be 31 bytes");
+static_assert(offsetof(ItemPickupResponsePayload, statusCode) == 0, "ItemPickupResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(ItemPickupResponsePayload, reserved) == 2, "ItemPickupResponsePayload.reserved offset must be 2");
+static_assert(offsetof(ItemPickupResponsePayload, itemUid) == 4, "ItemPickupResponsePayload.itemUid offset must be 4");
+static_assert(offsetof(ItemPickupResponsePayload, item) == 12, "ItemPickupResponsePayload.item offset must be 12");
 
 struct ItemDropRequestPayload {
 	uint64_t gameId;
@@ -668,6 +705,12 @@ struct ItemDropRequestPayload {
 	PkItemStruct item;
 };
 static_assert(sizeof(ItemDropRequestPayload) == 31, "ItemDropRequestPayload must be 31 bytes");
+static_assert(offsetof(ItemDropRequestPayload, gameId) == 0, "ItemDropRequestPayload.gameId offset must be 0");
+static_assert(offsetof(ItemDropRequestPayload, currlevel) == 8, "ItemDropRequestPayload.currlevel offset must be 8");
+static_assert(offsetof(ItemDropRequestPayload, tileX) == 9, "ItemDropRequestPayload.tileX offset must be 9");
+static_assert(offsetof(ItemDropRequestPayload, tileY) == 10, "ItemDropRequestPayload.tileY offset must be 10");
+static_assert(offsetof(ItemDropRequestPayload, reserved) == 11, "ItemDropRequestPayload.reserved offset must be 11");
+static_assert(offsetof(ItemDropRequestPayload, item) == 12, "ItemDropRequestPayload.item offset must be 12");
 
 struct ItemDropResponsePayload {
 	uint16_t statusCode;
@@ -675,6 +718,9 @@ struct ItemDropResponsePayload {
 	OracleDroppedItemEntry dropped;
 };
 static_assert(sizeof(ItemDropResponsePayload) == 62, "ItemDropResponsePayload must be 62 bytes");
+static_assert(offsetof(ItemDropResponsePayload, statusCode) == 0, "ItemDropResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(ItemDropResponsePayload, reserved) == 2, "ItemDropResponsePayload.reserved offset must be 2");
+static_assert(offsetof(ItemDropResponsePayload, dropped) == 4, "ItemDropResponsePayload.dropped offset must be 4");
 
 struct ChatMessageEntry {
 	uint64_t messageId;                  // [0..7]
@@ -800,6 +846,9 @@ struct ShopBuyRequestPayload {
 	uint8_t reserved;
 };
 static_assert(sizeof(ShopBuyRequestPayload) == 28, "ShopBuyRequestPayload must be 28 bytes");
+static_assert(offsetof(ShopBuyRequestPayload, gameId) == 0, "ShopBuyRequestPayload.gameId offset must be 0");
+static_assert(offsetof(ShopBuyRequestPayload, item) == 8, "ShopBuyRequestPayload.item offset must be 8");
+static_assert(offsetof(ShopBuyRequestPayload, reserved) == 27, "ShopBuyRequestPayload.reserved offset must be 27");
 
 struct ShopBuyResponsePayload {
 	uint16_t statusCode;   // RealmStatus::OK, ERR_SHOP_INSUFFICIENT_GOLD, ERR_SHOP_ITEM_INVALID, etc.
@@ -810,6 +859,12 @@ struct ShopBuyResponsePayload {
 	PkItemStruct item;     // Authoritative purchased item
 };
 static_assert(sizeof(ShopBuyResponsePayload) == 39, "ShopBuyResponsePayload must be 39 bytes");
+static_assert(offsetof(ShopBuyResponsePayload, statusCode) == 0, "ShopBuyResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(ShopBuyResponsePayload, reserved) == 2, "ShopBuyResponsePayload.reserved offset must be 2");
+static_assert(offsetof(ShopBuyResponsePayload, itemUid) == 4, "ShopBuyResponsePayload.itemUid offset must be 4");
+static_assert(offsetof(ShopBuyResponsePayload, goldCost) == 12, "ShopBuyResponsePayload.goldCost offset must be 12");
+static_assert(offsetof(ShopBuyResponsePayload, remainingGold) == 16, "ShopBuyResponsePayload.remainingGold offset must be 16");
+static_assert(offsetof(ShopBuyResponsePayload, item) == 20, "ShopBuyResponsePayload.item offset must be 20");
 
 struct ItemRepairRequestPayload {
 	uint64_t gameId;
@@ -817,6 +872,9 @@ struct ItemRepairRequestPayload {
 	uint8_t isEquippedSlot; // 1 = InvBody equipped slot, 0 = InvList inventory slot
 };
 static_assert(sizeof(ItemRepairRequestPayload) == 28, "ItemRepairRequestPayload must be 28 bytes");
+static_assert(offsetof(ItemRepairRequestPayload, gameId) == 0, "ItemRepairRequestPayload.gameId offset must be 0");
+static_assert(offsetof(ItemRepairRequestPayload, item) == 8, "ItemRepairRequestPayload.item offset must be 8");
+static_assert(offsetof(ItemRepairRequestPayload, isEquippedSlot) == 27, "ItemRepairRequestPayload.isEquippedSlot offset must be 27");
 
 struct ItemRepairResponsePayload {
 	uint16_t statusCode;               // RealmStatus::OK, ERR_SHOP_INSUFFICIENT_GOLD, ERR_SHOP_ITEM_INVALID, etc.
@@ -826,6 +884,11 @@ struct ItemRepairResponsePayload {
 	PkItemStruct repairedItem;         // Repaired item (bDur = bMDur)
 };
 static_assert(sizeof(ItemRepairResponsePayload) == 31, "ItemRepairResponsePayload must be 31 bytes");
+static_assert(offsetof(ItemRepairResponsePayload, statusCode) == 0, "ItemRepairResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(ItemRepairResponsePayload, repairMultiplierPermille) == 2, "ItemRepairResponsePayload.repairMultiplierPermille offset must be 2");
+static_assert(offsetof(ItemRepairResponsePayload, goldCost) == 4, "ItemRepairResponsePayload.goldCost offset must be 4");
+static_assert(offsetof(ItemRepairResponsePayload, remainingGold) == 8, "ItemRepairResponsePayload.remainingGold offset must be 8");
+static_assert(offsetof(ItemRepairResponsePayload, repairedItem) == 12, "ItemRepairResponsePayload.repairedItem offset must be 12");
 
 struct ShopSellRequestPayload {
 	uint64_t gameId;
@@ -833,15 +896,23 @@ struct ShopSellRequestPayload {
 	uint8_t reserved;
 };
 static_assert(sizeof(ShopSellRequestPayload) == 28, "ShopSellRequestPayload must be 28 bytes");
+static_assert(offsetof(ShopSellRequestPayload, gameId) == 0, "ShopSellRequestPayload.gameId offset must be 0");
+static_assert(offsetof(ShopSellRequestPayload, item) == 8, "ShopSellRequestPayload.item offset must be 8");
+static_assert(offsetof(ShopSellRequestPayload, reserved) == 27, "ShopSellRequestPayload.reserved offset must be 27");
 
 struct ShopSellResponsePayload {
 	uint16_t statusCode;   // RealmStatus::OK, ERR_SHOP_ITEM_INVALID, ERR_GAME_NOT_FOUND, ERR_UNAUTHORIZED
 	uint16_t reserved;     // 0
+	uint64_t retiredUid;   // Retired item_ledger item_uid (ConsumedOrSold)
 	uint32_t goldEarned;   // Authoritative gold proceeds: max(1, effectiveValue / 4)
 	int32_t remainingGold; // Updated combined verified Hero+Stash gold pool
-	uint64_t retiredUid;   // Retired item_ledger item_uid (ConsumedOrSold)
 };
 static_assert(sizeof(ShopSellResponsePayload) == 20, "ShopSellResponsePayload must be 20 bytes");
+static_assert(offsetof(ShopSellResponsePayload, statusCode) == 0, "ShopSellResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(ShopSellResponsePayload, reserved) == 2, "ShopSellResponsePayload.reserved offset must be 2");
+static_assert(offsetof(ShopSellResponsePayload, retiredUid) == 4, "ShopSellResponsePayload.retiredUid offset must be 4");
+static_assert(offsetof(ShopSellResponsePayload, goldEarned) == 12, "ShopSellResponsePayload.goldEarned offset must be 12");
+static_assert(offsetof(ShopSellResponsePayload, remainingGold) == 16, "ShopSellResponsePayload.remainingGold offset must be 16");
 
 struct GameRelaySendRequestHeader {
 	uint64_t gameId;        // offset 0..7  (8 bytes)

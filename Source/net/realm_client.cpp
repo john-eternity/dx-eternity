@@ -2407,6 +2407,7 @@ void RealmClient::Disconnect()
 	inGameGuardArmed_.store(false, std::memory_order_release);
 	lastGuardVerifyTickMs_ = 0;
 	guardCanaryViolationLogged_ = false;
+	lastSaveRejectWarnMs_ = 0;
 	StopNetworkThread();
 	WipeResumeToken();
 	activeCharId_ = 0;
@@ -3083,6 +3084,7 @@ void RealmClient::ClearActiveGameRelayState()
 	serverFloorSynced_ = false;
 	monsterCombatTrack_.fill({});
 	floorEnteredTimeMs_ = 0;
+	lastSaveRejectWarnMs_ = 0;
 }
 
 uint64_t RealmClient::GetPeerCharIdBySlot(uint8_t slot) const
@@ -4128,6 +4130,14 @@ void RealmClient::PumpAsyncRealmReplies()
 				    static_cast<unsigned>(reply.hdr.opcode),
 				    reply.payload.size(),
 				    reply.error.c_str());
+				if (static_cast<realm::RealmOpcode>(reply.hdr.opcode) == realm::RealmOpcode::OP_ERROR_RESPONSE
+				    && reply.payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+					realm::ErrorResponsePayload errResp {};
+					std::memcpy(&errResp, reply.payload.data(), sizeof(errResp));
+					if (errResp.statusCode != 0) {
+						NotifyInGameSaveRejected(errResp.statusCode);
+					}
+				}
 				break;
 			}
 			realm::HeroSaveResponsePayload resp {};
@@ -4139,6 +4149,7 @@ void RealmClient::PumpAsyncRealmReplies()
 			    static_cast<unsigned long long>(activeGameId_),
 			    static_cast<unsigned>(resp.statusCode));
 			if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK) {
+				lastSaveRejectWarnMs_ = 0;
 				if (reply.meta.hasSavePack) {
 					WriteLocalCharacterBackup(reply.meta.savePack);
 				}
@@ -4149,6 +4160,7 @@ void RealmClient::PumpAsyncRealmReplies()
 				    static_cast<unsigned>(resp.statusCode),
 				    stStr);
 				Log("Closed Realm async SaveHero status={}: {}", resp.statusCode, stStr);
+				NotifyInGameSaveRejected(resp.statusCode);
 			}
 			break;
 		}
@@ -4571,6 +4583,28 @@ void RealmClient::ApplyPrivateInboxFeed(const realm::ChatChannelFeedResponsePayl
 	if (feed.latestMessageId != 0) {
 		AdvanceSharedChatWatermark(feed.latestMessageId);
 	}
+}
+
+void RealmClient::NotifyInGameSaveRejected(uint16_t statusCode)
+{
+	if (statusCode == 0 || !gbIsClosedRealm || !gbRunGame || MyPlayer == nullptr
+	    || activeGameId_ == 0 || inGameDisconnectPending_) {
+		return;
+	}
+	const uint64_t nowMs = static_cast<uint64_t>(
+	    std::chrono::duration_cast<std::chrono::milliseconds>(
+	        std::chrono::steady_clock::now().time_since_epoch())
+	        .count());
+	constexpr uint64_t kSaveRejectWarnThrottleMs = 15000ULL;
+	if (lastSaveRejectWarnMs_ != 0 && nowMs >= lastSaveRejectWarnMs_
+	    && (nowMs - lastSaveRejectWarnMs_) < kSaveRejectWarnThrottleMs) {
+		return;
+	}
+	lastSaveRejectWarnMs_ = nowMs;
+	const std::string warning = fmt::format(
+	    "WARNING: Server rejected character save (code {}) - exit to Lobby to avoid losing progress.",
+	    static_cast<unsigned>(statusCode));
+	EventPlrMsg(warning, UiFlags::ColorRed);
 }
 
 bool RealmClient::PollInGamePrivateInboxNow()
@@ -5067,6 +5101,14 @@ bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string 
 		    static_cast<int>(currlevel), static_cast<unsigned>(req.pack.pExperience),
 		    static_cast<unsigned>(req.pack.pGold > 0 ? req.pack.pGold : 0),
 		    static_cast<unsigned long long>(activeGameId_), static_cast<unsigned>(hdr.opcode), outError.c_str());
+		if (static_cast<realm::RealmOpcode>(hdr.opcode) == realm::RealmOpcode::OP_ERROR_RESPONSE
+		    && payload.size() >= sizeof(realm::ErrorResponsePayload)) {
+			realm::ErrorResponsePayload errResp {};
+			std::memcpy(&errResp, payload.data(), sizeof(errResp));
+			if (errResp.statusCode != 0) {
+				NotifyInGameSaveRejected(errResp.statusCode);
+			}
+		}
 		return false;
 	}
 
@@ -5092,8 +5134,10 @@ bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string 
 		    static_cast<unsigned long long>(charId), static_cast<int>(req.pack.pGold),
 		    static_cast<int>(req.pack._pNumInv), static_cast<unsigned>(resp.statusCode), outError.c_str());
 		Log("Closed Realm SaveHero status={}: {}", resp.statusCode, outError);
+		NotifyInGameSaveRejected(resp.statusCode);
 		return false;
 	}
+	lastSaveRejectWarnMs_ = 0;
 	return true;
 }
 
@@ -6722,6 +6766,7 @@ bool DeductClosedRealmGold(Player &player, int goldCost)
 
 				remaining -= stack._ivalue;
 				Stash.RemoveStashItem(static_cast<StashStruct::StashCell>(i));
+				Stash.dirty = true;
 				--i;
 			}
 		};

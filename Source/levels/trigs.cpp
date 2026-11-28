@@ -263,16 +263,30 @@ void InitL4Triggers()
 		}
 	}
 
+	EnsureLevel15DiabloTrigger();
+	trigflag = false;
+}
+
+void EnsureLevel15DiabloTrigger()
+{
+	if (currlevel != 15 || setlevel || Quests[Q_BETRAYER]._qactive != QUEST_DONE)
+		return;
+
+	for (int j = 0; j < numtrigs; j++) {
+		if (trigs[j]._tmsg == WM_DIABNEXTLVL)
+			return;
+	}
+
 	for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
 		for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
-			if (dPiece[i][j] == 369 && Quests[Q_BETRAYER]._qactive == QUEST_DONE) {
+			if (dPiece[i][j] == 369 && numtrigs < MAXTRIGGERS) {
 				trigs[numtrigs].position = { i, j };
 				trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
 				numtrigs++;
+				return;
 			}
 		}
 	}
-	trigflag = false;
 }
 
 void InitHiveTriggers()
@@ -617,9 +631,14 @@ bool ForceL4Trig()
 	if (currlevel == 15) {
 		for (const uint16_t tileId : L4PentaList) {
 			if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-				InfoString = _("Down to Diablo");
+				if (Quests[Q_BETRAYER]._qactive != QUEST_DONE) {
+					InfoString = _("Sealed by Archbishop Lazarus");
+					return false;
+				}
+				EnsureLevel15DiabloTrigger();
 				for (int j = 0; j < numtrigs; j++) {
 					if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
+						InfoString = _("Down to Diablo");
 						cursPosition = trigs[j].position;
 						return true;
 					}

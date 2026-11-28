@@ -1713,6 +1713,8 @@ void Hex2bin(const char *src, int bytes, uint8_t *target)
 
 void SpawnRock()
 {
+	if (gbIsClosedRealm)
+		return;
 	if (ActiveItemCount >= MAXITEMS)
 		return;
 
@@ -4365,10 +4367,16 @@ void UseItem(size_t pnum, item_misc_id mid, SpellID spellID, int spellFrom)
 		}
 		break;
 	case IMISC_BOOK: {
-		uint8_t newSpellLevel = player._pSplLvl[static_cast<int8_t>(spellID)] + 1;
-		if (newSpellLevel <= MaxSpellLevel) {
-			player._pSplLvl[static_cast<int8_t>(spellID)] = newSpellLevel;
-			NetSendCmdParam2(true, CMD_CHANGE_SPELL_LEVEL, static_cast<uint16_t>(spellID), newSpellLevel);
+		const size_t spellIdx = static_cast<size_t>(spellID);
+		if (IsValidSpell(spellID) && spellID != SpellID::Null && spellIdx < sizeof(player._pSplLvl)) {
+			uint8_t newSpellLevel = player._pSplLvl[spellIdx] + 1;
+			if (newSpellLevel <= MaxSpellLevel) {
+				player._pMemSpells |= GetSpellBitmask(spellID);
+				player._pSplLvl[spellIdx] = newSpellLevel;
+				if (!gbIsClosedRealm) {
+					NetSendCmdParam2(true, CMD_CHANGE_SPELL_LEVEL, static_cast<uint16_t>(spellID), newSpellLevel);
+				}
+			}
 		}
 		if (HasNoneOf(player._pIFlags, ItemSpecialEffect::NoMana)) {
 			player._pMana += GetSpellData(spellID).sManaCost << 6;

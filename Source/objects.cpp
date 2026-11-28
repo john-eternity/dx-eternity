@@ -1985,8 +1985,11 @@ void OperateBook(Player &player, Object &book, bool sendmsg)
 		if (sendmsg) {
 			uint8_t newSpellLevel = player._pSplLvl[static_cast<int8_t>(SpellID::Guardian)] + 1;
 			if (newSpellLevel <= MaxSpellLevel) {
+				player._pMemSpells |= GetSpellBitmask(SpellID::Guardian);
 				player._pSplLvl[static_cast<int8_t>(SpellID::Guardian)] = newSpellLevel;
-				NetSendCmdParam2(true, CMD_CHANGE_SPELL_LEVEL, static_cast<uint16_t>(SpellID::Guardian), newSpellLevel);
+				if (!gbIsClosedRealm) {
+					NetSendCmdParam2(true, CMD_CHANGE_SPELL_LEVEL, static_cast<uint16_t>(SpellID::Guardian), newSpellLevel);
+				}
 			}
 
 			if (&player == MyPlayer) {

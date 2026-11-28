@@ -409,6 +409,7 @@ private:
 	    std::vector<uint8_t> &outPayload,
 	    std::string &outError);
 	void ApplyPrivateInboxFeed(const realm::ChatChannelFeedResponsePayload &feed);
+	void NotifyInGameSaveRejected(uint16_t statusCode);
 
 	void RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid, uint8_t level, Point tile);
 	uint64_t LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo, uint8_t level, Point tile) const;
@@ -460,6 +461,7 @@ private:
 	std::atomic<bool> inGameGuardArmed_ { false };
 	uint64_t lastGuardVerifyTickMs_ = 0;
 	bool guardCanaryViolationLogged_ = false;
+	uint64_t lastSaveRejectWarnMs_ = 0;
 
 	// Worker -> main disconnect handoff (protected by netMutex_)
 	bool workerDisconnectSignaled_ = false;
