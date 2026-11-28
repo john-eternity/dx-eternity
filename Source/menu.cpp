@@ -163,7 +163,7 @@ void mainmenu_loop()
 		_mainmenu_selections menu = MAINMENU_NONE;
 		if (demo::IsRunning()) {
 			menu = MAINMENU_SINGLE_PLAYER;
-		} else if (!sAutoSkippedToRealmOnce && *sgOptions.Gameplay.skipToRealm && *sgOptions.Gameplay.showRealmMenu) {
+		} else if (!sAutoSkippedToRealmOnce && ShouldSkipToRealm()) {
 			sAutoSkippedToRealmOnce = true;
 			menu = MAINMENU_CLOSED_REALM;
 		} else if (!UiMainMenuDialog(gszProductName, &menu, 30)) {

@@ -120,7 +120,8 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.9a";
+std::optional<bool> gbForceSkipToRealm;
+char gszProductName[64] = "DX-Eternity Beta v0.9a1";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +146,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.9a";
+char gszVersionNumber[64] = "Beta v0.9a1";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1107,6 +1108,7 @@ void PrintHelpOption(string_view flags, string_view description)
 	PrintHelpOption("--config-dir", _(/* TRANSLATORS: Commandline Option */ "Specify the location of diablo.ini"));
 	PrintHelpOption("--lang", _(/* TRANSLATORS: Commandline Option */ "Specify the language code (e.g. en or pt_BR)"));
 	PrintHelpOption("-n", _(/* TRANSLATORS: Commandline Option */ "Skip startup videos"));
+	PrintHelpOption("--skiptorealm", _(/* TRANSLATORS: Commandline Option */ "Skip intro and Main Menu into Closed Realm login (overrides diablo.ini)"));
 	PrintHelpOption("-f", _(/* TRANSLATORS: Commandline Option */ "Display frames per second"));
 	PrintHelpOption("--verbose", _(/* TRANSLATORS: Commandline Option */ "Enable verbose logging"));
 #ifndef DISABLE_DEMOMODE
@@ -1226,6 +1228,36 @@ void DiabloParseFlags(int argc, char **argv)
 			gbVanilla = true;
 		} else if (arg == "--verbose") {
 			SDL_LogSetAllPriority(SDL_LOG_PRIORITY_VERBOSE);
+		} else if (arg == "--skiptorealm" || (arg.size() > 14 && arg.substr(0, 14) == "--skiptorealm=")) {
+			auto parseBoolOverride = [](string_view val, bool &out) -> bool {
+				std::string lower(val.data(), val.size());
+				for (char &ch : lower)
+					ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+				if (lower == "1" || lower == "true" || lower == "on" || lower == "yes") {
+					out = true;
+					return true;
+				}
+				if (lower == "0" || lower == "false" || lower == "off" || lower == "no") {
+					out = false;
+					return true;
+				}
+				return false;
+			};
+			bool parsed = true;
+			if (arg.size() > 14) {
+				if (!parseBoolOverride(arg.substr(14), parsed)) {
+					printInConsole("invalid value for --skiptorealm");
+					printNewlineInConsole();
+					diablo_quit(64);
+				}
+			} else if (i + 1 < argc) {
+				bool nextParsed = true;
+				if (parseBoolOverride(argv[i + 1], nextParsed)) {
+					parsed = nextParsed;
+					++i;
+				}
+			}
+			gbForceSkipToRealm = parsed;
 #ifdef _DEBUG
 		} else if (arg == "-i") {
 			DebugDisableNetworkTimeout = true;
@@ -1272,8 +1304,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.9a") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.9a") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.9a1") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.9a1") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1364,7 +1396,7 @@ void DiabloInit()
 
 void DiabloSplash()
 {
-	if (!gbShowIntro || (*sgOptions.Gameplay.skipToRealm && *sgOptions.Gameplay.showRealmMenu))
+	if (!gbShowIntro || ShouldSkipToRealm())
 		return;
 
 	if (*sgOptions.StartUp.splash == StartUpSplash::LogoAndTitleDialog)

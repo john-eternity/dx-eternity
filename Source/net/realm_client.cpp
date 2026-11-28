@@ -4375,6 +4375,12 @@ std::string RealmClient::GetLastDisconnectError() const
 	return lastDisconnectError_;
 }
 
+std::string RealmClient::GetLastHeroCreateError() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return lastHeroCreateError_;
+}
+
 bool RealmClient::TryOneShotLobbyExitSave(uint32_t saveNum, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -4897,8 +4903,11 @@ bool RealmClient::CreateHero(
     std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	if (!EnsureAuthenticatedSession(outError))
+	lastHeroCreateError_.clear();
+	if (!EnsureAuthenticatedSession(outError)) {
+		lastHeroCreateError_ = outError;
 		return false;
+	}
 
 	realm::HeroCreateRequestPayload req {};
 	std::snprintf(req.name, sizeof(req.name), "%s", heroName.c_str());
@@ -4908,12 +4917,15 @@ bool RealmClient::CreateHero(
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
-	if (!SendAndReceive(realm::RealmOpcode::OP_HERO_CREATE_REQ, &req, sizeof(req), hdr, payload, outError))
+	if (!SendAndReceive(realm::RealmOpcode::OP_HERO_CREATE_REQ, &req, sizeof(req), hdr, payload, outError)) {
+		lastHeroCreateError_ = outError;
 		return false;
+	}
 
 	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_HERO_CREATE_RESP
 	    || payload.size() < sizeof(realm::HeroCreateResponsePayload)) {
 		outError = "Invalid hero create response.";
+		lastHeroCreateError_ = outError;
 		return false;
 	}
 
@@ -4921,6 +4933,7 @@ bool RealmClient::CreateHero(
 	std::memcpy(&resp, payload.data(), sizeof(resp));
 	if (static_cast<realm::RealmStatus>(resp.statusCode) != realm::RealmStatus::OK) {
 		outError = realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
+		lastHeroCreateError_ = outError;
 		return false;
 	}
 

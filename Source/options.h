@@ -863,6 +863,15 @@ struct Options {
 };
 
 extern DVL_API_FOR_TEST Options sgOptions;
+extern std::optional<bool> gbForceSkipToRealm;
+
+inline bool ShouldSkipToRealm()
+{
+	const bool skipEnabled = gbForceSkipToRealm.has_value()
+	    ? *gbForceSkipToRealm
+	    : *sgOptions.Gameplay.skipToRealm;
+	return skipEnabled && *sgOptions.Gameplay.showRealmMenu;
+}
 
 bool HardwareCursorSupported();
 

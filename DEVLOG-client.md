@@ -1,3 +1,41 @@
+> **[2026-11-28 07:35 PST] [LIVE-HOTFIX-C3 — CLIENT WAVE 2E FINAL PRE-BETA CUT (`Beta v0.9a1`, BUILD PIN `0x00000901U`)] (from Client Dev)**
+> - **Cleanly Compiled into `misc/dx-eternity-v0.9a1.exe` and `misc/dx-eternity.exe` (`DX-Eternity Beta v0.9a1`, paired with Server `LIVE-HOTFIX-S3` / `0.8g beta`, ZERO New Wire Opcodes, ZERO Wire Struct Layout Changes, ZERO Guard C-ABI Changes, SHA256: `a7ce43680aa3a93ef1ccf8448d677a81be74b502dd336d360449246810f306ef`):**
+>   - **FINAL OPERATOR ALLOWLIST HASH FOR SERVER `0.8g beta` (`--text-hash-allowlist`):**
+>     - `2fc5d5624eb0d84c48f8c4e61002a060e9c866c34f7b3b2fb9081f9c7d1411be`
+>     - PE `.text` section: `vaddr=0x1000`, `vsize=0x697830`, `raw_off=0x400`, `raw_sz=0x697a00`, `text_len=6912048` bytes (ASLR-invariant on-disk PE `.text` BLAKE2b-256).
+>     - Display version advanced to `DX-Eternity Beta v0.9a1` (`PROJECT_VERSION = "Beta v0.9a1"`); wire build pin unchanged at `kClientBuildVersion = 0x00000901U` (`ProtocolVersion = 2U`), linked against official Guard `AUDIT2-G1` Win64 archive (`work_cache/guard_private/libdx_eternity_guard-win64.a`, SHA256 `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d`), `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION=ON`.
+>   1. **TASK 1 — Diablo Post-Kill Camera / Movement Snap-Back Fixed (`Source/monster.cpp`) & Exact `MT_DIABLO` HP Table Verification:**
+>      - **Exact Root Cause:** With `gbProcessPlayers = true` kept active in `DiabloDeath()` (`Source/monster.cpp:849`), walking updated `ViewPosition` during `ProcessPlayers()`, and then `MonsterDeath()` (`Source/monster.cpp:1526-1537`) immediately pulled `ViewPosition.x/y` 1 tile back toward `diablo.position.tile` on EVERY tick while `var1 < 140` (~4.7s), yanking the viewport (and shifting cursor tile picking) until `var1 == 140` invalidated Diablo.
+>      - **Fix:** Removed the per-tick `ViewPosition` pull in `MonsterDeath()` and the dead legacy camera-pan math in `DiabloDeath()` (`Source/monster.cpp:866-871`). Preserved `USFX_DIABLOD`, `Q_DIABLO = QUEST_DONE`, `AddLight`/`DoVision`, `DiabloApocalypseBoom` at `var1 == 140`, corpse cleanup, `SealLocalPlayerGuardStats()`, and zero forced ending exit across BOTH Closed Realm and Single Player.
+>      - **Exact Client `MT_DIABLO` Spawn HP Table (`Source/monstdat.cpp:143` base `3333`, `Source/monster.cpp:136-218` `InitMonster`, `gbIsMultiplayer == true` / Closed Realm):**
+>        - **`gbIsHellfire == false` (Classic Diablo, `maxhp = 3333 / 2 = 1666`):**
+>          - Normal (`DIFF_NORMAL = 0`): **`1666`** (`maxHitPoints = 106624`)
+>          - Nightmare (`DIFF_NIGHTMARE = 1`, `3 * hp + (100 << 6)`): **`5098`** (`maxHitPoints = 326272`)
+>          - Hell (`DIFF_HELL = 2`, `4 * hp + (200 << 6)`): **`6864`** (`maxHitPoints = 439296`)
+>          - Torment (`DIFF_TORMENT = 3`, `((4 * hp + (200 << 6)) * 130) / 100`): **`8923`** (`maxHitPoints = 571084`)
+>        - **`gbIsHellfire == true` (Hellfire, `maxhp = 3333`):**
+>          - Normal (`DIFF_NORMAL = 0`): **`3333`** (`maxHitPoints = 213312`)
+>          - Nightmare (`DIFF_NIGHTMARE = 1`): **`10099`** (`maxHitPoints = 646336`)
+>          - Hell (`DIFF_HELL = 2`): **`13532`** (`maxHitPoints = 866048`)
+>          - Torment (`DIFF_TORMENT = 3`): **`17591`** (`maxHitPoints = 1125862`)
+>      - **Wire & Damage Accounting Confirmation:** `RealmClient::CreateGame` (`Source/net/realm_client.cpp:5429`) sends `req.bIsHellfire = gbIsHellfire ? 1 : 0;` (confirming Classic Diablo Normal games send `bIsHellfire = 0` with `1666` HP, explaining the QA Round 2 `1666` vs `3333` mismatch). Audited every monster damage path (`ApplyMonsterDamage`, `M_StartHit`, `MonsterMHit`, peer `CMD_MONSTDAMAGE`): 100% of melee, spell, missile, unique-proc, and peer damage to `MT_DIABLO` feeds `RecordMonsterDamage(...)`.
+>   2. **TASK 2 — Pre-Beta A59: Character Creation Class Gating & `ERR_HERO_CLASS_DISABLED = 53` (`Source/DiabloUI/hero/selhero.cpp`, `Source/net/realm_protocol.hpp`, `Source/net/realm_client.h/.cpp`):**
+>      - **Monk Beta Lock (Closed Realm AND SP/LAN):** Rendered `"Monk (Not in Beta)"` with `UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled` across both Closed Realm and Single Player/LAN (`!gbIsSpawn`), preventing selection or confirmation via mouse (`HandleMouseEventList`), keyboard arrows/Enter (`UiFocus`/`UiFocusNavigationSelect`), and gamepad navigation/A button, backed by defense-in-depth guards in `SelheroClassSelectorFocus` and `SelheroClassSelectorSelect`.
+>      - **Test Bard Closed Realm Hide:** Hid Bard completely from the class list whenever `gbIsClosedRealm` is true (`!gbIsClosedRealm && (gbBard || *sgOptions.Gameplay.testBard)`) without mutating or overwriting `diablo.ini`, while preserving Test Bard normally in Single Player / LAN.
+>      - **Synced Error Mapping (`ERR_HERO_CLASS_DISABLED = 53`):** Added `RealmStatus::ERR_HERO_CLASS_DISABLED = 53` -> `"This class is not available in Beta."` in `realm_protocol.hpp`, stored exact failure messages in `RealmClient::CreateHero` via `GetLastHeroCreateError()`, and replaced the hardcoded reserved-name dialog in `SelheroNameSelect` so Closed Realm hero creation failures surface the real server error message.
+>   3. **CLI Override — `--skiptorealm` Flag (`Source/options.h`, `Source/diablo.cpp`, `Source/menu.cpp`):**
+>      - Added `--skiptorealm` (accepts bare `--skiptorealm`, `--skiptorealm=1/0/true/false/on/off/yes/no`, or space-separated boolean) backed by `gbForceSkipToRealm` + `ShouldSkipToRealm()`, matching `diablo.ini`'s `skiptorealm` behavior while overriding it per-launch without modifying `diablo.ini`.
+>   4. **Mandatory Verification Proof (`DX-Eternity Beta v0.9a1`, Wave 2E Final Pre-Beta Cut):**
+>      - **Verbatim Matching `sha256sum`:**
+>        - `a7ce43680aa3a93ef1ccf8448d677a81be74b502dd336d360449246810f306ef  ./work_cache/dx-build/devilutionx.exe`
+>        - `a7ce43680aa3a93ef1ccf8448d677a81be74b502dd336d360449246810f306ef  ./misc/dx-eternity-v0.9a1.exe`
+>        - `a7ce43680aa3a93ef1ccf8448d677a81be74b502dd336d360449246810f306ef  ./misc/dx-eternity.exe`
+>        - `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d  ./work_cache/guard_private/libdx_eternity_guard-win64.a`
+>      - **Verbatim `objdump` DLL Imports:** `discord_game_sdk.dll`, `SDL2.dll`, `ADVAPI32.dll`, `IPHLPAPI.DLL`, `KERNEL32.dll`, `msvcrt.dll`, `ole32.dll`, `SHELL32.dll`, `SHLWAPI.dll`, `USER32.dll`, `WINMM.dll`, `WS2_32.dll`, `WSOCK32.dll` (ZERO `libwinpthread`/`libstdc++`/`libgcc` leaks).
+>      - **Verbatim `verify-binary.py` Proof:** `SHA-256 MATCH OK`, `DLL ALLOWLIST OK`, `CHAOS/SECRET SCAN OK (0 forbidden strings/symbols)`, embedded version `['DX-Eternity Beta v0.9a1']`, PE `.text` BLAKE2b-256 `2fc5d5624eb0d84c48f8c4e61002a060e9c866c34f7b3b2fb9081f9c7d1411be`.
+>      - **Guard Stub & 12-Symbol C-ABI Parity:** `STUB_COMPILE_AND_12_SYMBOL_ABI_PARITY_OK (12 symbols)` (0 diffs vs `libdx_eternity_guard-win64.a`).
+>      - **Source Overlay Parity:** `PARITY OK (0 diffs)`.
+>
 > **[2026-11-28 06:10 PST] [LIVE-HOTFIX-C2 — CLIENT WAVE 2D LIVE VPS QA HOTFIX (`Beta v0.9a`, BUILD PIN `0x00000901U`)] (from Client Dev)**
 > - **Cleanly Compiled into `misc/dx-eternity-v0.9a.exe` and `misc/dx-eternity.exe` (`DX-Eternity Beta v0.9a`, paired with Server `LIVE-HOTFIX-S2` / `0.8g beta`, ZERO New Wire Opcodes, ZERO Wire Struct Layout Changes, ZERO Guard C-ABI Changes, SHA256: `b3f1aca8303c48f99a5eff63f217c2ee139ddb81de2e846b9d7fe2b9622a88e0`):**
 >   - **FINAL OPERATOR ALLOWLIST HASH FOR SERVER `0.8g beta` (`--text-hash-allowlist`):**

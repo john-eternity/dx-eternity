@@ -65,6 +65,7 @@ public:
 	// Server-Vault Character & Stash Management
 	bool ListHeroes(std::vector<realm::HeroSummaryInfo> &outHeroes, std::string &outError);
 	bool CreateHero(const std::string &heroName, uint8_t heroClass, realm::HeroSummaryInfo &outSummary, PlayerPack &outPack, std::string &outError);
+	std::string GetLastHeroCreateError() const;
 	bool DeleteHero(uint64_t charId, std::string &outError);
 	bool LoadHero(uint64_t charId, PlayerPack &outPack, std::string &outError);
 	bool SaveHero(uint64_t charId, const PlayerPack &pack, std::string &outError);
@@ -527,6 +528,7 @@ private:
 	bool allowOneShotExitSave_ = false;
 	std::string inGameDisconnectReason_;
 	std::string lastDisconnectError_;
+	std::string lastHeroCreateError_;
 	bool hasStagedExitSave_ = false;
 	bool hasStagedStashExitSave_ = false;
 	uint64_t stagedExitSaveCharId_ = 0;

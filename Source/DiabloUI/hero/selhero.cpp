@@ -163,10 +163,13 @@ void SelheroListSelect(int value)
 		vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Warrior"), static_cast<int>(HeroClass::Warrior)));
 		vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Rogue"), static_cast<int>(HeroClass::Rogue)));
 		vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Sorcerer"), static_cast<int>(HeroClass::Sorcerer)));
-		if (gbIsHellfire) {
-			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Monk"), static_cast<int>(HeroClass::Monk)));
+		if (!gbIsSpawn) {
+			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(
+			    _("Monk (Not in Beta)"),
+			    static_cast<int>(HeroClass::Monk),
+			    UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled));
 		}
-		if (gbBard || *sgOptions.Gameplay.testBard) {
+		if (!gbIsClosedRealm && (gbBard || *sgOptions.Gameplay.testBard)) {
 			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Bard"), static_cast<int>(HeroClass::Bard)));
 		}
 		if (!gbIsSpawn) {
@@ -229,7 +232,14 @@ void SelheroListEsc()
 
 void SelheroClassSelectorFocus(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelHeroDlgItems.size())
+		return;
+	if (HasAnyOf(vecSelHeroDlgItems[value]->uiFlags, UiFlags::ElementDisabled))
+		return;
+
 	const auto heroClass = static_cast<HeroClass>(vecSelHeroDlgItems[value]->m_value);
+	if (heroClass == HeroClass::Monk || (gbIsClosedRealm && heroClass == HeroClass::Bard))
+		return;
 
 	_uidefaultstats defaults;
 	gfnHeroStats(static_cast<unsigned int>(heroClass), &defaults);
@@ -269,7 +279,14 @@ void AddSelHeroBackground()
 
 void SelheroClassSelectorSelect(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelHeroDlgItems.size())
+		return;
+	if (HasAnyOf(vecSelHeroDlgItems[value]->uiFlags, UiFlags::ElementDisabled))
+		return;
+
 	auto hClass = static_cast<HeroClass>(vecSelHeroDlgItems[value]->m_value);
+	if (hClass == HeroClass::Monk || (gbIsClosedRealm && hClass == HeroClass::Bard))
+		return;
 	if (gbIsSpawn && (hClass == HeroClass::Rogue || hClass == HeroClass::Sorcerer || (hClass == HeroClass::Bard && !gbBard))) {
 		RemoveSelHeroBackground();
 		UiSelOkDialog(nullptr, _("The Rogue and Sorcerer are only available in the full retail version of Diablo. Visit https://www.gog.com/game/diablo to purchase.").data(), false);
@@ -363,7 +380,11 @@ void SelheroNameSelect(int /*value*/)
 		}
 		if (gbIsClosedRealm) {
 			RemoveSelHeroBackground();
-			UiSelOkDialog(title, _("That character name is reserved or not allowed on Closed Realm.").data(), false);
+			const std::string realmErr = GetRealmClient().GetLastHeroCreateError();
+			const std::string displayErr = !realmErr.empty()
+			    ? realmErr
+			    : std::string(_("Unable to create character on Closed Realm."));
+			UiSelOkDialog(title, displayErr.c_str(), false);
 			AddSelHeroBackground();
 		} else {
 			UiErrorOkDialog(_(/* TRANSLATORS: Error Message */ "Unable to create character."), vecSelHeroDialog);
@@ -371,7 +392,15 @@ void SelheroNameSelect(int /*value*/)
 	}
 
 	memset(selhero_heroInfo.name, '\0', sizeof(selhero_heroInfo.name));
-	SelheroClassSelectorSelect(0);
+	int retryClassIndex = 0;
+	for (std::size_t i = 0; i < vecSelHeroDlgItems.size(); ++i) {
+		if (!HasAnyOf(vecSelHeroDlgItems[i]->uiFlags, UiFlags::ElementDisabled)
+		    && static_cast<HeroClass>(vecSelHeroDlgItems[i]->m_value) == selhero_heroInfo.heroclass) {
+			retryClassIndex = static_cast<int>(i);
+			break;
+		}
+	}
+	SelheroClassSelectorSelect(retryClassIndex);
 }
 
 void SelheroNameEsc()
