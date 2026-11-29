@@ -321,7 +321,7 @@ void OptionLanguageCodeChanged()
 
 void OptionGameModeChanged()
 {
-	gbIsHellfire = *sgOptions.GameMode.gameMode == StartUpGameMode::Hellfire;
+	gbIsHellfire = false;
 	discord_manager::UpdateMenu(true);
 }
 
@@ -369,10 +369,12 @@ void LoadOptions()
 		}
 	}
 
-	// Allow `showrealmmenu=0/1`, `showmpmenu=0/1`, and `skiptorealm=0/1` anywhere in diablo.ini (including [Eternity], [Game], or top/bottom of file)
+	// Always clamp GameMode to Vanilla Diablo (ignore stale Hellfire INI config).
+	sgOptions.GameMode.gameMode.SetValue(StartUpGameMode::Diablo);
+	gbIsHellfire = false;
+
+	// Allow `showmpmenu=0/1` and `skiptorealm=0/1` anywhere in diablo.ini (including [Eternity], [Game], or top/bottom of file)
 	{
-		bool foundRealmEnabled = false;
-		bool foundRealmExplicitAny = false;
 		bool foundMpEnabled = false;
 		bool foundMpExplicitAny = false;
 		bool foundSkipToRealmEnabled = false;
@@ -391,12 +393,7 @@ void LoadOptions()
 					if (ch >= 'A' && ch <= 'Z')
 						ch = static_cast<char>(ch - 'A' + 'a');
 				}
-				if (keyLower == "showrealmmenu" || keyLower == "show realm menu") {
-					foundRealmExplicitAny = true;
-					if (GetIni().GetBoolValue(sec.pItem, k.pItem, false)) {
-						foundRealmEnabled = true;
-					}
-				} else if (keyLower == "showmpmenu" || keyLower == "show mp menu") {
+				if (keyLower == "showmpmenu" || keyLower == "show mp menu") {
 					foundMpExplicitAny = true;
 					if (GetIni().GetBoolValue(sec.pItem, k.pItem, false)) {
 						foundMpEnabled = true;
@@ -433,21 +430,13 @@ void LoadOptions()
 						c = static_cast<char>(c - 'A' + 'a');
 					lower.push_back(c);
 				}
-				constexpr string_view kRealmPrefix1 = "showrealmmenu";
-				constexpr string_view kRealmPrefix2 = "show realm menu";
 				constexpr string_view kMpPrefix1 = "showmpmenu";
 				constexpr string_view kMpPrefix2 = "show mp menu";
 				constexpr string_view kSkipPrefix1 = "skiptorealm";
 				constexpr string_view kSkipPrefix2 = "skip to realm";
 				size_t valPos = std::string::npos;
-				int keyKind = 0; // 0 = showrealmmenu, 1 = showmpmenu, 2 = skiptorealm
-				if (lower.compare(0, kRealmPrefix1.size(), kRealmPrefix1.data()) == 0) {
-					valPos = kRealmPrefix1.size();
-					keyKind = 0;
-				} else if (lower.compare(0, kRealmPrefix2.size(), kRealmPrefix2.data()) == 0) {
-					valPos = kRealmPrefix2.size();
-					keyKind = 0;
-				} else if (lower.compare(0, kMpPrefix1.size(), kMpPrefix1.data()) == 0) {
+				int keyKind = 0; // 1 = showmpmenu, 2 = skiptorealm
+				if (lower.compare(0, kMpPrefix1.size(), kMpPrefix1.data()) == 0) {
 					valPos = kMpPrefix1.size();
 					keyKind = 1;
 				} else if (lower.compare(0, kMpPrefix2.size(), kMpPrefix2.data()) == 0) {
@@ -473,10 +462,6 @@ void LoadOptions()
 							foundSkipToRealmExplicitAny = true;
 							if (isTrue)
 								foundSkipToRealmEnabled = true;
-						} else {
-							foundRealmExplicitAny = true;
-							if (isTrue)
-								foundRealmEnabled = true;
 						}
 					}
 				}
@@ -490,9 +475,6 @@ void LoadOptions()
 		}
 		if (!paths::PrefPath().empty()) {
 			scanRawIniFile(paths::PrefPath() + std::string("diablo.ini"));
-		}
-		if (foundRealmExplicitAny) {
-			sgOptions.Gameplay.showRealmMenu.SetValue(foundRealmEnabled);
 		}
 		if (foundMpExplicitAny) {
 			sgOptions.Gameplay.showMpMenu.SetValue(foundMpEnabled);
@@ -535,7 +517,6 @@ void SaveOptions()
 	}
 
 	SetIniValue("Hellfire", "SItem", sgOptions.Hellfire.szItem);
-	SetIniValue("Eternity", "showrealmmenu", *sgOptions.Gameplay.showRealmMenu);
 	SetIniValue("Eternity", "showmpmenu", *sgOptions.Gameplay.showMpMenu);
 	SetIniValue("Eternity", "skiptorealm", *sgOptions.Gameplay.skipToRealm);
 
@@ -712,13 +693,11 @@ string_view OptionCategoryBase::GetDescription() const
 
 GameModeOptions::GameModeOptions()
     : OptionCategoryBase("GameMode", N_("Game Mode"), N_("Game Mode Settings"))
-    , gameMode("Game", OptionEntryFlags::NeedHellfireMpq | OptionEntryFlags::RecreateUI, N_("Game Mode"), N_("Play Diablo or Hellfire."), StartUpGameMode::Ask,
+    , gameMode("Game", OptionEntryFlags::Invisible | OptionEntryFlags::NeedHellfireMpq | OptionEntryFlags::RecreateUI, N_("Game Mode"), N_("Play Diablo."), StartUpGameMode::Diablo,
           {
               { StartUpGameMode::Diablo, N_("Diablo") },
-              // Ask is missing, cause we want to hide it from UI-Settings.
-              { StartUpGameMode::Hellfire, N_("Hellfire") },
           })
-    , shareware("Shareware", OptionEntryFlags::NeedDiabloMpq | OptionEntryFlags::RecreateUI, N_("Restrict to Shareware"), N_("Makes the game compatible with the demo. Enables multiplayer with friends who don't own a full copy of Diablo."), false)
+    , shareware("Shareware", OptionEntryFlags::Invisible | OptionEntryFlags::NeedDiabloMpq | OptionEntryFlags::RecreateUI, N_("Restrict to Shareware"), N_("Makes the game compatible with the demo. Enables multiplayer with friends who don't own a full copy of Diablo."), false)
 
 {
 	gameMode.SetValueChangedCallback(OptionGameModeChanged);
@@ -1288,7 +1267,6 @@ GameplayOptions::GameplayOptions()
               { FloatingNumbers::Random, N_("Random Angles") },
               { FloatingNumbers::Vertical, N_("Vertical Only") },
           })
-    , showRealmMenu("showrealmmenu", OptionEntryFlags::Invisible, "Show Realm Menu", "Enable DXE (Closed Realm) on the Main Menu.", false)
     , showMpMenu("showmpmenu", OptionEntryFlags::Invisible, "Show MP Menu", "Enable standard Multiplayer on the Main Menu.", false)
     , skipToRealm("skiptorealm", OptionEntryFlags::Invisible, "Skip To Realm", "Skip intro and Main Menu on launch and open DXE (Closed Realm) login directly.", false)
 {
@@ -1300,7 +1278,6 @@ std::vector<OptionEntryBase *> GameplayOptions::GetEntries()
 {
 	return {
 		&tickRate,
-		&showRealmMenu,
 		&showMpMenu,
 		&skipToRealm,
 		&friendlyFire,

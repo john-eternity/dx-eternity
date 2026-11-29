@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -53,10 +54,17 @@ constexpr std::size_t kMaxClosedRealmStashItems = 100;
 constexpr int kMaxClosedRealmGoldPile = 5000;
 constexpr int kMaxClosedRealmStashGold = 300000;
 
+struct PreCommittedGroundDrop {
+	uint32_t seed = 0;
+	_item_indexes idx = IDI_NONE;
+	uint16_t createInfo = 0;
+	bool isHeroDrop = false;
+};
+
 int InitialWithdrawGoldValue;
 bool gHoldItemFromStash = false;
 std::optional<StashStruct> gCommittedStashSnapshot;
-std::optional<std::tuple<uint32_t, _item_indexes, uint16_t>> gPreCommittedGroundDrop;
+std::deque<PreCommittedGroundDrop> gPreCommittedGroundDrops;
 
 unsigned GetClosedRealmMaxAccessiblePage()
 {
@@ -796,7 +804,7 @@ void RollbackStashAfterDestinationFailure(Player &player, const StashStruct &com
 	}
 }
 
-bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile)
+bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile, bool syncPutCmd)
 {
 	if (!gbIsClosedRealm || !IsHoldItemFromStash() || player.HoldItem.isEmpty())
 		return false;
@@ -830,8 +838,12 @@ bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile)
 	}
 
 	// Both Step 1 and Step 2 succeeded; record provenance so OnPutItem skips duplicate OP_ITEM_DROP_REQ.
-	gPreCommittedGroundDrop = std::make_tuple(itemToDrop._iSeed, itemToDrop.IDidx, itemToDrop._iCreateInfo);
-	NetSendCmdPItem(true, CMD_PUTITEM, itemTile, itemToDrop);
+	gPreCommittedGroundDrops.push_back(PreCommittedGroundDrop {
+	    static_cast<uint32_t>(itemToDrop._iSeed),
+	    itemToDrop.IDidx,
+	    itemToDrop._iCreateInfo,
+	    false });
+	NetSendCmdPItem(true, syncPutCmd ? CMD_SYNCPUTITEM : CMD_PUTITEM, itemTile, itemToDrop);
 	player.HoldItem.clear();
 	SetHoldItemFromStash(false);
 	if (&player == MyPlayer) {
@@ -840,14 +852,61 @@ bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile)
 	return true;
 }
 
-bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item)
+bool CommitClosedRealmHeroGroundDrop(Player &player, Point itemTile, bool syncPutCmd)
 {
-	if (!gPreCommittedGroundDrop)
+	if (!gbIsClosedRealm || player.HoldItem.isEmpty())
 		return false;
-	const auto &[seed, idx, createInfo] = *gPreCommittedGroundDrop;
-	if (item._iSeed == seed && item.IDidx == idx && item._iCreateInfo == createInfo) {
-		gPreCommittedGroundDrop.reset();
-		return true;
+
+	const Item itemToDrop = player.HoldItem;
+	if (itemToDrop._itype == ItemType::Gold && itemToDrop._ivalue <= 0) {
+		player.HoldItem.clear();
+		SetHoldItemFromStash(false);
+		if (&player == MyPlayer)
+			NewCursor(CURSOR_HAND);
+		return false;
+	}
+
+	// Authoritative Closed Realm drop: register OP_ITEM_DROP_REQ BEFORE broadcasting
+	// CMD_PUTITEM / CMD_SYNCPUTITEM so peers can never race ahead with OP_ITEM_PICKUP_REQ
+	// and failed/disconnected drops roll back cleanly with ZERO silent local fallback.
+	if (!GetRealmClient().NotifyItemDrop(itemToDrop, itemTile)) {
+		const bool restored = TryRestoreHoldItemToHero(player);
+		if (!restored) {
+			// Keep item/gold safely on cursor if inventory is completely full.
+			player.HoldItem = itemToDrop;
+			if (&player == MyPlayer)
+				NewCursor(player.HoldItem);
+			EventPlrMsg("Drop failed: realm rejected ground drop.", UiFlags::ColorRed);
+		} else {
+			EventPlrMsg("Drop failed: realm rejected ground drop. Returned to inventory.", UiFlags::ColorRed);
+		}
+		PlaySFX(IS_TITLEMOV);
+		return false;
+	}
+
+	gPreCommittedGroundDrops.push_back(PreCommittedGroundDrop {
+	    static_cast<uint32_t>(itemToDrop._iSeed),
+	    itemToDrop.IDidx,
+	    itemToDrop._iCreateInfo,
+	    true });
+	NetSendCmdPItem(true, syncPutCmd ? CMD_SYNCPUTITEM : CMD_PUTITEM, itemTile, itemToDrop);
+	player.HoldItem.clear();
+	SetHoldItemFromStash(false);
+	if (&player == MyPlayer) {
+		NewCursor(CURSOR_HAND);
+	}
+	return true;
+}
+
+bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHeroDrop)
+{
+	for (auto it = gPreCommittedGroundDrops.begin(); it != gPreCommittedGroundDrops.end(); ++it) {
+		if (static_cast<uint32_t>(item._iSeed) == it->seed && item.IDidx == it->idx && item._iCreateInfo == it->createInfo) {
+			if (outWasHeroDrop != nullptr)
+				*outWasHeroDrop = it->isHeroDrop;
+			gPreCommittedGroundDrops.erase(it);
+			return true;
+		}
 	}
 	return false;
 }
@@ -957,7 +1016,7 @@ void InitStash()
 	InitialWithdrawGoldValue = 0;
 	gHoldItemFromStash = false;
 	gCommittedStashSnapshot.reset();
-	gPreCommittedGroundDrop.reset();
+	gPreCommittedGroundDrops.clear();
 
 	if (!HeadlessMode) {
 		StashPanelArt = LoadClx("data\\stash.clx");

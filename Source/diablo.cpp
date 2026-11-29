@@ -10,7 +10,6 @@
 
 #include <config.h>
 
-#include "DiabloUI/selstart.h"
 #include "automap.h"
 #include "capture.h"
 #include "cursor.h"
@@ -121,7 +120,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v0.9a1";
+char gszProductName[64] = "DX-Eternity Beta v0.9a4";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -146,7 +145,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.9a1";
+char gszVersionNumber[64] = "Beta v0.9a4";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -430,8 +429,12 @@ void LeftMouseDown(uint16_t modState)
 					Point currentPosition = MyPlayer->position.tile;
 					std::optional<Point> itemTile = FindAdjacentPositionForItem(currentPosition, GetDirection(currentPosition, cursPosition));
 					if (itemTile) {
-						if (gbIsClosedRealm && IsHoldItemFromStash()) {
-							CommitClosedRealmStashGroundDrop(*MyPlayer, *itemTile);
+						if (gbIsClosedRealm) {
+							if (IsHoldItemFromStash()) {
+								CommitClosedRealmStashGroundDrop(*MyPlayer, *itemTile);
+							} else {
+								CommitClosedRealmHeroGroundDrop(*MyPlayer, *itemTile);
+							}
 						} else {
 							NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, MyPlayer->HoldItem);
 							MyPlayer->HoldItem.clear();
@@ -1121,9 +1124,6 @@ void PrintHelpOption(string_view flags, string_view description)
 	printNewlineInConsole();
 	PrintHelpOption("--spawn", _(/* TRANSLATORS: Commandline Option */ "Force Shareware mode"));
 	PrintHelpOption("--diablo", _(/* TRANSLATORS: Commandline Option */ "Force Diablo mode"));
-	PrintHelpOption("--hellfire", _(/* TRANSLATORS: Commandline Option */ "Force Hellfire mode"));
-	printInConsole(_(/* TRANSLATORS: Commandline Option */ "Hellfire options:"));
-	printNewlineInConsole();
 #ifdef _DEBUG
 	printNewlineInConsole();
 	printInConsole("Debug options:");
@@ -1223,7 +1223,11 @@ void DiabloParseFlags(int argc, char **argv)
 		} else if (arg == "--diablo") {
 			forceDiablo = true;
 		} else if (arg == "--hellfire") {
-			forceHellfire = true;
+			forceHellfire = false;
+			gbIsHellfire = false;
+			printInConsole("Hellfire mode is disabled in DX-Eternity; forcing Vanilla Diablo.");
+			printNewlineInConsole();
+			SDL_Log("Hellfire mode is disabled in DX-Eternity; forcing Vanilla Diablo.");
 		} else if (arg == "--vanilla") {
 			gbVanilla = true;
 		} else if (arg == "--verbose") {
@@ -1304,8 +1308,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.9a1") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.9a1") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.9a4") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.9a4") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1347,12 +1351,9 @@ void DiabloInit()
 {
 	if (forceSpawn || *sgOptions.GameMode.shareware)
 		gbIsSpawn = true;
-	if (forceDiablo || *sgOptions.GameMode.gameMode == StartUpGameMode::Diablo)
-		gbIsHellfire = false;
-	if (forceHellfire)
-		gbIsHellfire = true;
-
-	gbIsHellfireSaveGame = gbIsHellfire;
+	forceHellfire = false;
+	gbIsHellfire = false;
+	gbIsHellfireSaveGame = false;
 
 	for (size_t i = 0; i < QUICK_MESSAGE_OPTIONS; i++) {
 		auto &messages = sgOptions.Chat.szHotKeyMsgs[i];
@@ -1367,17 +1368,6 @@ void DiabloInit()
 
 	UiInitialize();
 	was_ui_init = true;
-
-	if (gbIsHellfire && !forceHellfire && *sgOptions.GameMode.gameMode == StartUpGameMode::Ask) {
-		UiSelStartUpGameOption();
-		if (!gbIsHellfire) {
-			// Reinitialize the UI Elements cause we changed the game
-			UnloadUiGFX();
-			UiInitialize();
-			if (IsHardwareCursor())
-				SetHardwareCursor(CursorInfo::UnknownCursor());
-		}
-	}
 
 	DiabloInitScreen();
 

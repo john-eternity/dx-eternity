@@ -1320,12 +1320,20 @@ bool RunClosedRealmAccountDialog()
 			if (RunTextPromptDialog(
 			        _("Closed Realm Server").data(),
 			        _("Enter Server IP").data(),
-			        _("Enter the IPv4 address or hostname of the DX:Eternity Closed Realm server (also saved in diablo.ini under [Network] Realm Host).").data(),
+			        _("Enter the IPv4 address or hostname (optional :port) of the DX:Eternity Closed Realm server (also saved in diablo.ini under [Network] Realm Host).").data(),
 			        hostBuf,
 			        128,
 			        false)) {
-				CopyUtf8(sgOptions.Network.szRealmHost, hostBuf, sizeof(sgOptions.Network.szRealmHost));
-				GetRealmClient().SetServerEndpoint(sgOptions.Network.szRealmHost, *sgOptions.Network.realmPort);
+				const uint16_t currentPort = *sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112;
+				std::string cleanHost;
+				uint16_t cleanPort = currentPort;
+				if (!RealmClient::ParseRealmHostPort(hostBuf, currentPort, cleanHost, cleanPort)) {
+					cleanHost = "127.0.0.1";
+					cleanPort = currentPort;
+				}
+				CopyUtf8(sgOptions.Network.szRealmHost, cleanHost, sizeof(sgOptions.Network.szRealmHost));
+				sgOptions.Network.realmPort.SetValue(cleanPort);
+				GetRealmClient().SetServerEndpoint(cleanHost, cleanPort);
 				SaveOptions();
 			}
 			continue;
@@ -1348,9 +1356,22 @@ bool RunClosedRealmAccountDialog()
 			continue;
 		}
 
-		GetRealmClient().SetServerEndpoint(
-		    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
-		    *sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112);
+		{
+			const uint16_t currentPort = *sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112;
+			std::string cleanHost;
+			uint16_t cleanPort = currentPort;
+			if (!RealmClient::ParseRealmHostPort(
+			        sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
+			        currentPort,
+			        cleanHost,
+			        cleanPort)) {
+				cleanHost = "127.0.0.1";
+				cleanPort = currentPort;
+			}
+			CopyUtf8(sgOptions.Network.szRealmHost, cleanHost, sizeof(sgOptions.Network.szRealmHost));
+			sgOptions.Network.realmPort.SetValue(cleanPort);
+			GetRealmClient().SetServerEndpoint(cleanHost, cleanPort);
+		}
 
 		std::string errMsg;
 		const bool ok = isRegister

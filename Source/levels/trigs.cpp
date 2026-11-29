@@ -14,6 +14,7 @@
 #include "cursor.h"
 #include "error.h"
 #include "init.h"
+#include "plrmsg.h"
 #include "utils/language.h"
 #include "utils/utf8.hpp"
 
@@ -924,6 +925,10 @@ void CheckTriggers()
 				NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, { myPlayer.position.tile.x, myPlayer.position.tile.y + 1 });
 				myPlayer.Say(HeroSpeech::NotAChance);
 				InitDiabloMsg(EMSG_NOT_IN_SHAREWARE);
+			} else if (!HasCryptHiveAssets(currlevel + 1)) {
+				NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, { myPlayer.position.tile.x, myPlayer.position.tile.y + 1 });
+				myPlayer.Say(HeroSpeech::ICantGetThereFromHere);
+				EventPlrMsg(_("Hellfire data files are required to enter the Crypt/Hive."), UiFlags::ColorWhitegold);
 			} else {
 				StartNewLvl(myPlayer, trigs[i]._tmsg, currlevel + 1);
 			}
@@ -935,6 +940,17 @@ void CheckTriggers()
 			StartNewLvl(myPlayer, trigs[i]._tmsg, GetMapReturnLevel());
 			break;
 		case WM_DIABTOWNWARP:
+			if (!HasCryptHiveAssets(trigs[i]._tlvl)) {
+				auto position = myPlayer.position.tile;
+				if (trigs[i]._tlvl == 17)
+					position.x += 1;
+				else
+					position.y += 1;
+				myPlayer.Say(HeroSpeech::ICantGetThereFromHere);
+				EventPlrMsg(_("Hellfire data files are required to enter the Crypt/Hive."), UiFlags::ColorWhitegold);
+				NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, position);
+				return;
+			}
 			if (gbIsMultiplayer) {
 				bool abort = false;
 				diablo_message abortflag;

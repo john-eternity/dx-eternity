@@ -1821,14 +1821,24 @@ void InvGetItem(Player &player, int ii)
 	if (dItem[item.position.x][item.position.y] == 0)
 		return;
 
-	item._iCreateInfo &= ~CF_PREGEN;
 	if (gbIsClosedRealm && &player == MyPlayer) {
+		const bool willNeedHand = (item._itype != ItemType::Gold) || (RoomForGold() < item._ivalue);
+		if (willNeedHand && !player.HoldItem.isEmpty()) {
+			const bool dropOk = IsHoldItemFromStash()
+			    ? CommitClosedRealmStashGroundDrop(player, player.position.tile, true)
+			    : CommitClosedRealmHeroGroundDrop(player, player.position.tile, true);
+			if (!dropOk) {
+				pcursitem = -1;
+				return;
+			}
+		}
 		if (!GetRealmClient().NotifyItemPickup(item)) {
 			CleanupItems(ii);
 			pcursitem = -1;
 			return;
 		}
 	}
+	item._iCreateInfo &= ~CF_PREGEN;
 	CheckQuestItem(player, item);
 	item.updateRequiredStatsCacheForPlayer(player);
 
@@ -1842,7 +1852,14 @@ void InvGetItem(Player &player, int ii)
 		// The item needs to go into the players hand
 		if (MyPlayer == &player && !player.HoldItem.isEmpty()) {
 			// drop whatever the player is currently holding
-			NetSendCmdPItem(true, CMD_SYNCPUTITEM, player.position.tile, player.HoldItem);
+			if (gbIsClosedRealm) {
+				if (IsHoldItemFromStash())
+					CommitClosedRealmStashGroundDrop(player, player.position.tile, true);
+				else
+					CommitClosedRealmHeroGroundDrop(player, player.position.tile, true);
+			} else {
+				NetSendCmdPItem(true, CMD_SYNCPUTITEM, player.position.tile, player.HoldItem);
+			}
 		}
 
 		// need to copy here instead of move so CleanupItems still has access to the position
@@ -1902,8 +1919,6 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 	if (dItem[item.position.x][item.position.y] == 0)
 		return;
 
-	item._iCreateInfo &= ~CF_PREGEN;
-	CheckQuestItem(player, item);
 	item.updateRequiredStatsCacheForPlayer(player);
 
 	if (gbIsClosedRealm && &player == MyPlayer) {
@@ -1918,7 +1933,6 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 		if (!canFit) {
 			player.Say(HeroSpeech::ICantCarryAnymore);
 			RespawnItem(item, true);
-			NetSendCmdPItem(true, CMD_SPAWNITEM, item.position, item);
 			return;
 		}
 		if (!GetRealmClient().NotifyItemPickup(item)) {
@@ -1927,6 +1941,9 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 			return;
 		}
 	}
+
+	item._iCreateInfo &= ~CF_PREGEN;
+	CheckQuestItem(player, item);
 
 	bool done;
 	bool autoEquipped = false;
@@ -1963,7 +1980,9 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 		player.Say(HeroSpeech::ICantCarryAnymore);
 	}
 	RespawnItem(item, true);
-	NetSendCmdPItem(true, CMD_SPAWNITEM, item.position, item);
+	if (!gbIsClosedRealm) {
+		NetSendCmdPItem(true, CMD_SPAWNITEM, item.position, item);
+	}
 }
 
 int FindGetItem(uint32_t iseed, _item_indexes idx, uint16_t createInfo)
@@ -2082,6 +2101,29 @@ int SyncDropItem(Point position, _item_indexes idx, uint16_t icreateinfo, int is
 		item._iMaxDam = ClampMaxDam(item, maxDam);
 	}
 	item.dwBuff = ibuff;
+	if (gbIsClosedRealm) {
+		if (item.IDidx != idx && idx >= 0 && idx <= IDI_LAST && AllItemsList[static_cast<size_t>(idx)].iName != nullptr) {
+			InitializeItem(item, idx);
+			if (id != 0)
+				item._iIdentified = true;
+			if (mdur > 0) {
+				item._iMaxDur = mdur;
+				item._iDurability = ClampDurability(item, dur);
+			}
+			if (mch > 0) {
+				item._iMaxCharges = mch;
+				item._iCharges = clamp<int>(ch, 0, item._iMaxCharges);
+			}
+		}
+		item.IDidx = idx;
+		item._iCreateInfo = icreateinfo;
+		item._iSeed = static_cast<uint32_t>(iseed);
+		item.dwBuff = ibuff;
+		if (idx == IDI_GOLD) {
+			item._ivalue = ivalue;
+			SetPlrHandGoldCurs(item);
+		}
+	}
 
 	return PlaceItemInWorld(std::move(item), position);
 }

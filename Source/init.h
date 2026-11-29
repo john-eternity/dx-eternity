@@ -69,12 +69,19 @@ inline bool HaveDiabdat()
 
 inline bool HaveHellfire()
 {
+	return false;
+}
+
+inline bool HaveHellfireAssets()
+{
 #ifdef UNPACKED_MPQS
 	return bool(hellfire_data_path);
 #else
 	return bool(hellfire_mpq);
 #endif
 }
+
+bool HasCryptHiveAssets(int targetLevel);
 
 inline bool HaveExtraFonts()
 {

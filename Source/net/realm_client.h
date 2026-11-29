@@ -42,6 +42,7 @@ public:
 	RealmClient(const RealmClient &) = delete;
 	RealmClient &operator=(const RealmClient &) = delete;
 
+	static bool ParseRealmHostPort(const std::string &input, uint16_t defaultPort, std::string &outHost, uint16_t &outPort);
 	void SetServerEndpoint(std::string host, uint16_t port = realm::DefaultRealmPort);
 	const std::string &GetHost() const { return serverHost_; }
 	uint16_t GetPort() const { return serverPort_; }

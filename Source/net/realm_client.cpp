@@ -1337,15 +1337,38 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 		return false;
 	}
 
+	std::string resolvedHost;
+	uint16_t resolvedPort = port != 0 ? port : realm::DefaultRealmPort;
+	if (!ParseRealmHostPort(host, resolvedPort, resolvedHost, resolvedPort)) {
+		outError = fmt::format("Cannot resolve realm host '{}:{}' (err=invalid host)", host, resolvedPort);
+		RealmTraceLog("[NET] getaddrinfo skipped: empty/invalid host input='%s' port=%u", host.c_str(), static_cast<unsigned>(resolvedPort));
+		return false;
+	}
+
 	addrinfo hints {};
 	hints.ai_family = AF_INET;
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_protocol = IPPROTO_TCP;
 
-	const std::string portStr = std::to_string(port);
+	const std::string portStr = std::to_string(resolvedPort);
 	addrinfo *res = nullptr;
-	if (::getaddrinfo(host.c_str(), portStr.c_str(), &hints, &res) != 0 || res == nullptr) {
-		outError = fmt::format("Cannot resolve Realm host {}:{}", host, port);
+	const int gaiRc = ::getaddrinfo(resolvedHost.c_str(), portStr.c_str(), &hints, &res);
+	if (gaiRc != 0 || res == nullptr) {
+#ifdef _WIN32
+		const int wsaErr = ::WSAGetLastError();
+		const int errCode = (gaiRc != 0) ? gaiRc : wsaErr;
+		const char *gaiMsg = ::gai_strerrorA(errCode);
+#else
+		const int errCode = gaiRc;
+		const char *gaiMsg = ::gai_strerror(gaiRc);
+#endif
+		const char *safeMsg = (gaiMsg != nullptr && gaiMsg[0] != '\0') ? gaiMsg : "host lookup failed";
+		RealmTraceLog("[NET] getaddrinfo failed host='%s' port=%u err=%d (%s)",
+		    resolvedHost.c_str(),
+		    static_cast<unsigned>(resolvedPort),
+		    errCode,
+		    safeMsg);
+		outError = fmt::format("Cannot resolve realm host '{}:{}' (err={}: {})", resolvedHost, resolvedPort, errCode, safeMsg);
 		return false;
 	}
 
@@ -1368,7 +1391,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	::freeaddrinfo(res);
 	if (connRc != 0 && connErr != WSAEWOULDBLOCK && connErr != WSAEINPROGRESS) {
 		::closesocket(s);
-		outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+		outError = fmt::format("Could not connect to Realm server at {}:{} (err={})", resolvedHost, resolvedPort, connErr);
 		return false;
 	}
 	if (connRc != 0) {
@@ -1378,7 +1401,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 			const auto now = std::chrono::steady_clock::now();
 			if (now >= connectDeadline) {
 				::closesocket(s);
-				outError = fmt::format("Timed out connecting to Realm server at {}:{}", host, port);
+				outError = fmt::format("Timed out connecting to Realm server at {}:{}", resolvedHost, resolvedPort);
 				return false;
 			}
 			const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(connectDeadline - now).count();
@@ -1410,7 +1433,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 				if (::WSAGetLastError() == WSAEINTR)
 					continue;
 				::closesocket(s);
-				outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+				outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
 				return false;
 			}
 			if (sel == 0)
@@ -1420,7 +1443,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 				int optLen = sizeof(soErr);
 				if (::getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&soErr), &optLen) != 0 || soErr != 0) {
 					::closesocket(s);
-					outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+					outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
 					return false;
 				}
 				established = true;
@@ -1444,7 +1467,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	::freeaddrinfo(res);
 	if (connRc != 0 && connErr != EINPROGRESS) {
 		::close(s);
-		outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+		outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
 		return false;
 	}
 	if (connRc != 0) {
@@ -1454,7 +1477,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 			const auto now = std::chrono::steady_clock::now();
 			if (now >= connectDeadline) {
 				::close(s);
-				outError = fmt::format("Timed out connecting to Realm server at {}:{}", host, port);
+				outError = fmt::format("Timed out connecting to Realm server at {}:{}", resolvedHost, resolvedPort);
 				return false;
 			}
 			const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(connectDeadline - now).count();
@@ -1491,7 +1514,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 				if (errno == EINTR)
 					continue;
 				::close(s);
-				outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+				outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
 				return false;
 			}
 			if (sel == 0)
@@ -1501,7 +1524,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 				socklen_t optLen = sizeof(soErr);
 				if (::getsockopt(s, SOL_SOCKET, SO_ERROR, &soErr, &optLen) != 0 || soErr != 0) {
 					::close(s);
-					outError = fmt::format("Could not connect to Realm server at {}:{}", host, port);
+					outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
 					return false;
 				}
 				established = true;
@@ -2379,20 +2402,64 @@ void RealmClient::CloseAndResetConnection() noexcept
 	}
 }
 
+bool RealmClient::ParseRealmHostPort(const std::string &input, uint16_t defaultPort, std::string &outHost, uint16_t &outPort)
+{
+	auto trimAscii = [](const std::string &s) -> std::string {
+		const auto first = s.find_first_not_of(" \t\r\n\v\f");
+		if (first == std::string::npos)
+			return {};
+		const auto last = s.find_last_not_of(" \t\r\n\v\f");
+		return s.substr(first, last - first + 1);
+	};
+
+	const uint16_t fallbackPort = defaultPort != 0 ? defaultPort : realm::DefaultRealmPort;
+	std::string trimmed = trimAscii(input);
+	outPort = fallbackPort;
+
+	if (trimmed.empty()) {
+		outHost.clear();
+		return false;
+	}
+
+	const auto firstColon = trimmed.find(':');
+	if (firstColon != std::string::npos && trimmed.rfind(':') == firstColon) {
+		const std::string hostPart = trimAscii(trimmed.substr(0, firstColon));
+		const std::string portPart = trimAscii(trimmed.substr(firstColon + 1));
+		if (!portPart.empty()) {
+			bool allDigits = true;
+			unsigned long parsed = 0;
+			for (char ch : portPart) {
+				if (ch < '0' || ch > '9') {
+					allDigits = false;
+					break;
+				}
+				parsed = parsed * 10UL + static_cast<unsigned long>(ch - '0');
+				if (parsed > 65535UL) {
+					allDigits = false;
+					break;
+				}
+			}
+			if (allDigits && parsed >= 1UL && parsed <= 65535UL) {
+				outPort = static_cast<uint16_t>(parsed);
+			}
+		}
+		trimmed = hostPart;
+	}
+
+	outHost = std::move(trimmed);
+	return !outHost.empty();
+}
+
 void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::string cleanHost;
 	uint16_t newPort = port != 0 ? port : realm::DefaultRealmPort;
-	const auto colonPos = host.find(':');
-	if (colonPos != std::string::npos) {
-		const std::string portPart = host.substr(colonPos + 1);
-		const int parsedPort = std::atoi(portPart.c_str());
-		if (parsedPort > 0 && parsedPort <= 65535)
-			newPort = static_cast<uint16_t>(parsedPort);
-		host = host.substr(0, colonPos);
+	if (!ParseRealmHostPort(host, newPort, cleanHost, newPort)) {
+		cleanHost = "127.0.0.1";
 	}
-	if (serverHost_ != host || serverPort_ != newPort) {
-		serverHost_ = std::move(host);
+	if (serverHost_ != cleanHost || serverPort_ != newPort) {
+		serverHost_ = std::move(cleanHost);
 		serverPort_ = newPort;
 		if (IsConnected() || hasResumeToken_) {
 			CloseAndResetConnection();
@@ -2481,17 +2548,12 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 	}
 
 	if (sgOptions.Network.szRealmHost[0] != '\0') {
-		std::string optHost = sgOptions.Network.szRealmHost;
+		std::string optHost;
 		uint16_t optPort = *sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : realm::DefaultRealmPort;
-		const auto colonPos = optHost.find(':');
-		if (colonPos != std::string::npos) {
-			const int parsedPort = std::atoi(optHost.substr(colonPos + 1).c_str());
-			if (parsedPort > 0 && parsedPort <= 65535)
-				optPort = static_cast<uint16_t>(parsedPort);
-			optHost = optHost.substr(0, colonPos);
+		if (ParseRealmHostPort(sgOptions.Network.szRealmHost, optPort, optHost, optPort)) {
+			serverHost_ = std::move(optHost);
+			serverPort_ = optPort;
 		}
-		serverHost_ = std::move(optHost);
-		serverPort_ = optPort;
 	}
 
 	EnsureNetworkThreadStarted();
@@ -5736,6 +5798,13 @@ bool RealmClient::EnsureServerFloorSynced(uint8_t expectedFloor, std::string *ou
 	return false;
 }
 
+namespace {
+uint16_t NormalizeGroundItemCreateInfo(uint16_t ci) noexcept
+{
+	return static_cast<uint16_t>(ci & ~static_cast<uint16_t>(CF_PREGEN));
+}
+} // namespace
+
 void RealmClient::RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid, uint8_t level, Point tile)
 {
 	if (itemUid == 0)
@@ -5745,7 +5814,7 @@ void RealmClient::RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_
 	entry.tileX = ClampRealmTileCoord(tile.x);
 	entry.tileY = ClampRealmTileCoord(tile.y);
 	entry.itemUid = itemUid;
-	auto &queue = floorItemUids_[{ packed.iSeed, packed.idx, packed.iCreateInfo }];
+	auto &queue = floorItemUids_[{ packed.iSeed, packed.idx, NormalizeGroundItemCreateInfo(packed.iCreateInfo) }];
 	for (auto &existing : queue) {
 		if (existing.itemUid == itemUid) {
 			existing = entry;
@@ -5757,7 +5826,7 @@ void RealmClient::RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_
 
 uint64_t RealmClient::LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo, uint8_t level, Point tile) const
 {
-	const auto it = floorItemUids_.find({ iSeed, idx, iCreateInfo });
+	const auto it = floorItemUids_.find({ iSeed, idx, NormalizeGroundItemCreateInfo(iCreateInfo) });
 	if (it == floorItemUids_.end() || it->second.empty())
 		return 0ULL;
 	const uint8_t tx = ClampRealmTileCoord(tile.x);
@@ -5775,7 +5844,7 @@ uint64_t RealmClient::LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t
 
 void RealmClient::ConsumeGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo, uint64_t itemUid, uint8_t level, Point tile)
 {
-	const auto it = floorItemUids_.find({ iSeed, idx, iCreateInfo });
+	const auto it = floorItemUids_.find({ iSeed, idx, NormalizeGroundItemCreateInfo(iCreateInfo) });
 	if (it == floorItemUids_.end())
 		return;
 	auto &queue = it->second;
@@ -5813,12 +5882,12 @@ void RealmClient::RecordOwnedItemUid(const realm::PkItemStruct &packed, uint64_t
 {
 	if (itemUid == 0)
 		return;
-	ownedItemUids_[{ packed.iSeed, packed.idx, packed.iCreateInfo }] = itemUid;
+	ownedItemUids_[{ packed.iSeed, packed.idx, NormalizeGroundItemCreateInfo(packed.iCreateInfo) }] = itemUid;
 }
 
 uint64_t RealmClient::LookupOwnedItemUidRaw(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo) const
 {
-	const auto it = ownedItemUids_.find({ iSeed, idx, iCreateInfo });
+	const auto it = ownedItemUids_.find({ iSeed, idx, NormalizeGroundItemCreateInfo(iCreateInfo) });
 	return it != ownedItemUids_.end() ? it->second : 0ULL;
 }
 
@@ -6103,6 +6172,24 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 	realm::ItemPickupResponsePayload resp {};
 	std::memcpy(&resp, payload.data(), sizeof(resp));
 	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
+	if (req.itemUid == 0 || st != realm::RealmStatus::OK) {
+		const char *itemName = item._iName[0] != '\0'
+		    ? item._iName
+		    : (item.IDidx >= 0 && item.IDidx <= IDI_LAST && AllItemsList[static_cast<size_t>(item.IDidx)].iName != nullptr
+		          ? AllItemsList[static_cast<size_t>(item.IDidx)].iName
+		          : "<unknown>");
+		RealmTraceLog("[PICKUP_DIAG] currlevel=%u IDidx=%u iName=\"%s\" iSeed=0x%08X iCreateInfo=0x%04X tileX=%u tileY=%u itemUid=%llu status=%u (%s)",
+		    static_cast<unsigned>(req.currlevel),
+		    static_cast<unsigned>(req.idx),
+		    itemName,
+		    static_cast<unsigned>(req.iSeed),
+		    static_cast<unsigned>(req.iCreateInfo),
+		    static_cast<unsigned>(req.tileX),
+		    static_cast<unsigned>(req.tileY),
+		    static_cast<unsigned long long>(req.itemUid),
+		    static_cast<unsigned>(resp.statusCode),
+		    realm::StatusToString(st));
+	}
 	if (st == realm::RealmStatus::OK) {
 		const uint64_t consumedUid = resp.itemUid != 0 ? resp.itemUid : req.itemUid;
 		ConsumeGroundItemUid(seed, idx, ci, consumedUid, currlevel, item.position);
@@ -6116,21 +6203,6 @@ bool RealmClient::NotifyItemPickup(const Item &item)
 		ConsumeGroundItemUid(seed, idx, ci, req.itemUid, currlevel, item.position);
 	}
 
-	// Only explicitly exempt Divine Shrine locally-spawned stock potions have no server ground_items entry.
-	const bool isExemptDivinePotion = (item._itype == ItemType::Misc
-	    && (item._iMiscId == IMISC_FULLMANA || item._iMiscId == IMISC_FULLHEAL || item._iMiscId == IMISC_FULLREJUV));
-	if (isExemptDivinePotion && st == realm::RealmStatus::ERR_ITEM_NOT_ON_GROUND) {
-		RealmTraceLog("[PICKUP] Allowing exempt Divine Shrine stock potion pickup idx=%u miscId=%d",
-		    static_cast<unsigned>(idx), static_cast<int>(item._iMiscId));
-		return true;
-	}
-
-	RealmTraceLog("[PICKUP] OP_ITEM_PICKUP_RESP rejected status=%u (%s) idx=%u seed=0x%08X uid=%llu",
-	    static_cast<unsigned>(resp.statusCode),
-	    realm::StatusToString(st),
-	    static_cast<unsigned>(idx),
-	    static_cast<unsigned>(seed),
-	    static_cast<unsigned long long>(req.itemUid));
 	return false;
 }
 
@@ -6174,6 +6246,12 @@ bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 		std::memcpy(&resp, payload.data(), sizeof(resp));
 		if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK) {
 			RecordGroundItemUid(resp.dropped.packed, resp.dropped.itemUid, currlevel, pos);
+			if (resp.dropped.itemUid != 0
+			    && (req.item.iSeed != resp.dropped.packed.iSeed
+			        || req.item.idx != resp.dropped.packed.idx
+			        || NormalizeGroundItemCreateInfo(req.item.iCreateInfo) != NormalizeGroundItemCreateInfo(resp.dropped.packed.iCreateInfo))) {
+				RecordGroundItemUid(req.item, resp.dropped.itemUid, currlevel, pos);
+			}
 			return true;
 		}
 		RealmTraceLog("[DROP] OP_ITEM_DROP_RESP rejected status=%u", static_cast<unsigned>(resp.statusCode));

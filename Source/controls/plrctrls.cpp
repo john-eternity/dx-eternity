@@ -2047,8 +2047,10 @@ bool TryDropItem()
 		return false;
 	}
 
-	if (gbIsClosedRealm && IsHoldItemFromStash()) {
-		return CommitClosedRealmStashGroundDrop(myPlayer, *itemTile);
+	if (gbIsClosedRealm) {
+		if (IsHoldItemFromStash())
+			return CommitClosedRealmStashGroundDrop(myPlayer, *itemTile);
+		return CommitClosedRealmHeroGroundDrop(myPlayer, *itemTile);
 	}
 
 	NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, myPlayer.HoldItem);

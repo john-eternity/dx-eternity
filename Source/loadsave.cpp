@@ -2225,14 +2225,14 @@ bool IsHeaderValid(uint32_t magicNumber)
 	if (magicNumber == LoadLE32("SHAR")) {
 		return true;
 	}
-	if (magicNumber == LoadLE32("SHLF")) {
+	if (gbIsHellfire && magicNumber == LoadLE32("SHLF")) {
 		gbIsHellfireSaveGame = true;
 		return true;
 	}
 	if (!gbIsSpawn && magicNumber == LoadLE32("RETL")) {
 		return true;
 	}
-	if (!gbIsSpawn && magicNumber == LoadLE32("HELF")) {
+	if (gbIsHellfire && !gbIsSpawn && magicNumber == LoadLE32("HELF")) {
 		gbIsHellfireSaveGame = true;
 		return true;
 	}

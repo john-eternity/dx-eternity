@@ -22,11 +22,13 @@
 #include "automap.h"
 #include "config.h"
 #include "control.h"
+#include "cursor.h"
 #include "dead.h"
 #include "engine/backbuffer_state.hpp"
 #include "engine/random.hpp"
 #include "engine/world_tile.hpp"
 #include "gamemenu.h"
+#include "inv.h"
 #include "levels/crypt.h"
 #include "levels/town.h"
 #include "levels/trigs.h"
@@ -1300,7 +1302,17 @@ size_t OnAutoGetItem(const TCmd *pCmd, size_t pnum)
 						if (ii != -1)
 							AutoGetItem(*MyPlayer, &Items[ii], ii);
 					} else {
-						AutoGetItem(*MyPlayer, &Items[message.bCursitem], message.bCursitem);
+						const uint32_t dwSeed = SDL_SwapLE32(message.def.dwSeed);
+						const uint16_t wCI = SDL_SwapLE16(message.def.wCI);
+						const _item_indexes wIndx = static_cast<_item_indexes>(SDL_SwapLE16(message.def.wIndx));
+						int ii = message.bCursitem;
+						if (ii >= MAXITEMS || dItem[Items[ii].position.x][Items[ii].position.y] == 0
+						    || !Items[ii].keyAttributesMatch(dwSeed, wIndx, wCI)) {
+							const int activeItemIndex = FindGetItem(dwSeed, wIndx, wCI);
+							ii = (activeItemIndex >= 0 && activeItemIndex < ActiveItemCount) ? ActiveItems[activeItemIndex] : -1;
+						}
+						if (ii != -1)
+							AutoGetItem(*MyPlayer, &Items[ii], ii);
 					}
 				} else {
 					SyncGetItem(position, SDL_SwapLE32(message.def.dwSeed), static_cast<_item_indexes>(SDL_SwapLE16(message.def.wIndx)), SDL_SwapLE16(message.def.wCI));
@@ -1331,6 +1343,37 @@ size_t OnItemExtra(const TCmd *pCmd, size_t pnum)
 	return sizeof(message);
 }
 
+void RemoveLocalWorldItem(int ii)
+{
+	const Point pos = Items[ii].position;
+	if (InDungeonBounds(pos) && dItem[pos.x][pos.y] == ii + 1)
+		dItem[pos.x][pos.y] = 0;
+	for (int i = 0; i < ActiveItemCount; i++) {
+		if (ActiveItems[i] == ii) {
+			DeleteItem(i);
+			break;
+		}
+	}
+}
+
+void RollbackRejectedClosedRealmGroundDrop(int ii)
+{
+	const Item rollbackItem = Items[ii];
+	RemoveLocalWorldItem(ii);
+	if (MyPlayer->HoldItem.isEmpty()) {
+		MyPlayer->HoldItem = rollbackItem;
+		if (!TryRestoreHoldItemToHero(*MyPlayer)) {
+			NewCursor(MyPlayer->HoldItem);
+		}
+	} else if (rollbackItem._itype == ItemType::Gold) {
+		AddGoldToInventory(*MyPlayer, rollbackItem._ivalue);
+	} else {
+		AutoPlaceItemInInventory(*MyPlayer, rollbackItem, true);
+	}
+	SetHoldItemFromStash(false);
+	EventPlrMsg("Drop failed: realm rejected ground drop.", UiFlags::ColorRed);
+}
+
 size_t OnPutItem(const TCmd *pCmd, size_t pnum)
 {
 	const auto &message = *reinterpret_cast<const TCmdPItem *>(pCmd);
@@ -1348,7 +1391,11 @@ size_t OnPutItem(const TCmd *pCmd, size_t pnum)
 		if (player.isOnActiveLevel()) {
 			int ii;
 			if (isSelf) {
-				std::optional<Point> itemTile = FindAdjacentPositionForItem(player.position.tile, GetDirection(player.position.tile, position));
+				std::optional<Point> itemTile;
+				if (gbIsClosedRealm && CanPut(position))
+					itemTile = position;
+				else
+					itemTile = FindAdjacentPositionForItem(player.position.tile, GetDirection(player.position.tile, position));
 				if (itemTile)
 					ii = PlaceItemInWorld(std::move(ItemLimbo), *itemTile);
 				else
@@ -1356,20 +1403,27 @@ size_t OnPutItem(const TCmd *pCmd, size_t pnum)
 			} else
 				ii = SyncDropItem(message);
 			if (ii != -1) {
-				PutItemRecord(dwSeed, wCI, wIndx);
-				DeltaPutItem(message, Items[ii].position, player);
-				if (isSelf) {
-					if (gbIsClosedRealm) {
-						if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii])) {
-							SetHoldItemFromStash(false);
-						} else {
-							GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position);
-							SetHoldItemFromStash(false);
+				if (isSelf && gbIsClosedRealm) {
+					bool wasHeroDrop = false;
+					if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii], &wasHeroDrop)) {
+						PutItemRecord(dwSeed, wCI, wIndx);
+						DeltaPutItem(message, Items[ii].position, player);
+						SetHoldItemFromStash(false);
+						if (wasHeroDrop)
 							pfile_update(true);
-						}
-					} else {
+					} else if (GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position)) {
+						PutItemRecord(dwSeed, wCI, wIndx);
+						DeltaPutItem(message, Items[ii].position, player);
+						SetHoldItemFromStash(false);
 						pfile_update(true);
+					} else {
+						RollbackRejectedClosedRealmGroundDrop(ii);
 					}
+				} else {
+					PutItemRecord(dwSeed, wCI, wIndx);
+					DeltaPutItem(message, Items[ii].position, player);
+					if (isSelf)
+						pfile_update(true);
 				}
 			}
 			return sizeof(message);
@@ -1399,20 +1453,27 @@ size_t OnSyncPutItem(const TCmd *pCmd, size_t pnum)
 		if (player.isOnActiveLevel()) {
 			int ii = SyncDropItem(message);
 			if (ii != -1) {
-				PutItemRecord(dwSeed, wCI, wIndx);
-				DeltaPutItem(message, Items[ii].position, player);
-				if (&player == MyPlayer) {
-					if (gbIsClosedRealm) {
-						if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii])) {
-							SetHoldItemFromStash(false);
-						} else {
-							GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position);
-							SetHoldItemFromStash(false);
+				if (&player == MyPlayer && gbIsClosedRealm) {
+					bool wasHeroDrop = false;
+					if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii], &wasHeroDrop)) {
+						PutItemRecord(dwSeed, wCI, wIndx);
+						DeltaPutItem(message, Items[ii].position, player);
+						SetHoldItemFromStash(false);
+						if (wasHeroDrop)
 							pfile_update(true);
-						}
-					} else {
+					} else if (GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position)) {
+						PutItemRecord(dwSeed, wCI, wIndx);
+						DeltaPutItem(message, Items[ii].position, player);
+						SetHoldItemFromStash(false);
 						pfile_update(true);
+					} else {
+						RollbackRejectedClosedRealmGroundDrop(ii);
 					}
+				} else {
+					PutItemRecord(dwSeed, wCI, wIndx);
+					DeltaPutItem(message, Items[ii].position, player);
+					if (&player == MyPlayer)
+						pfile_update(true);
 				}
 			}
 			return sizeof(message);
@@ -2221,6 +2282,21 @@ size_t OnPlayerJoinLevel(const TCmd *pCmd, size_t pnum)
 		}
 	}
 
+	if (gbIsClosedRealm && &player != MyPlayer && Portals[MyPlayerId].open) {
+		const bool peerEnteredTown = (!isSetLevel && playerLevel == 0);
+		const bool peerEnteredPortalFloor = (Portals[MyPlayerId].setlvl == isSetLevel)
+		    && (Portals[MyPlayerId].level == static_cast<int>(playerLevel));
+		if (peerBecameActive || peerEnteredTown || peerEnteredPortalFloor) {
+			NetSendCmdLocParam3(
+			    true,
+			    CMD_ACTIVATEPORTAL,
+			    Portals[MyPlayerId].position,
+			    Portals[MyPlayerId].level,
+			    Portals[MyPlayerId].ltype,
+			    Portals[MyPlayerId].setlvl ? 1 : 0);
+		}
+	}
+
 	if (player.plractive && &player != MyPlayer) {
 		player.position.tile = position;
 		SetPlayerOld(player);
@@ -2251,7 +2327,7 @@ size_t OnPlayerJoinLevel(const TCmd *pCmd, size_t pnum)
 size_t OnActivatePortal(const TCmd *pCmd, size_t pnum)
 {
 	const auto &message = *reinterpret_cast<const TCmdLocParam3 *>(pCmd);
-	if (gbIsClosedRealm) {
+	if (pnum >= MAX_PLRS) {
 		return sizeof(message);
 	}
 	const Point position { message.x, message.y };
@@ -2261,23 +2337,45 @@ size_t OnActivatePortal(const TCmd *pCmd, size_t pnum)
 
 	if (gbBufferMsgs == 1) {
 		SendPacket(pnum, &message, sizeof(message));
-	} else if (InDungeonBounds(position) && IsValidLevel(level, isSetLevel) && dungeonTypeIdx <= DTYPE_LAST) {
+	} else if (InDungeonBounds(position) && IsValidLevel(level, isSetLevel) && dungeonTypeIdx <= DTYPE_LAST
+	    && (!gbIsClosedRealm || isSetLevel || level != 0)) {
 		auto dungeonType = static_cast<dungeon_type>(dungeonTypeIdx);
 
 		ActivatePortal(pnum, position, level, dungeonType, isSetLevel);
 		Player &player = Players[pnum];
 		if (&player != MyPlayer) {
+			const bool portalOnCurrentDungeonFloor = (leveltype != DTYPE_TOWN)
+			    && Portals[pnum].open
+			    && (Portals[pnum].setlvl == setlevel)
+			    && (Portals[pnum].level == (setlevel ? static_cast<int>(setlvlnum) : static_cast<int>(currlevel)));
 			if (leveltype == DTYPE_TOWN) {
-				AddInTownPortal(pnum);
-			} else if (player.isOnActiveLevel()) {
-				bool addPortal = true;
-				for (auto &missile : Missiles) {
-					if (missile._mitype == MissileID::TownPortal && &Players[missile._misource] == &player) {
-						addPortal = false;
+				bool hasTownPortal = false;
+				for (const auto &missile : Missiles) {
+					if (missile._mitype == MissileID::TownPortal && missile._misource == static_cast<int>(pnum)) {
+						hasTownPortal = true;
 						break;
 					}
 				}
-				if (addPortal) {
+				if (!hasTownPortal) {
+					AddInTownPortal(pnum);
+				}
+			} else if (portalOnCurrentDungeonFloor) {
+				bool hasMatchingPortal = false;
+				bool hasMovedPortal = false;
+				for (const auto &missile : Missiles) {
+					if (missile._mitype == MissileID::TownPortal && missile._misource == static_cast<int>(pnum)) {
+						if (missile.position.tile == position) {
+							hasMatchingPortal = true;
+						} else {
+							hasMovedPortal = true;
+						}
+						break;
+					}
+				}
+				if (hasMovedPortal) {
+					RemovePortalMissile(pnum);
+				}
+				if (!hasMatchingPortal) {
 					AddWarpMissile(pnum, position, false);
 				}
 			} else {
@@ -2562,11 +2660,13 @@ void PrepareEarForNetwork(const Item &item, TEar &ear)
 
 void RecreateItem(const Player &player, const TItem &messageItem, Item &item)
 {
+	const auto idx = static_cast<_item_indexes>(SDL_SwapLE16(messageItem.wIndx));
+	const uint16_t ci = SDL_SwapLE16(messageItem.wCI);
+	const uint32_t seed = SDL_SwapLE32(messageItem.dwSeed);
+	const uint16_t val = SDL_SwapLE16(messageItem.wValue);
 	const uint32_t dwBuff = SDL_SwapLE32(messageItem.dwBuff);
 	item.dwBuff = dwBuff;
-	RecreateItem(player, item,
-	    static_cast<_item_indexes>(SDL_SwapLE16(messageItem.wIndx)), SDL_SwapLE16(messageItem.wCI),
-	    SDL_SwapLE32(messageItem.dwSeed), SDL_SwapLE16(messageItem.wValue), (dwBuff & CF_HELLFIRE) != 0);
+	RecreateItem(player, item, idx, ci, seed, val, (dwBuff & CF_HELLFIRE) != 0);
 	if (messageItem.bId != 0)
 		item._iIdentified = true;
 	item._iMaxDur = messageItem.bMDur;
@@ -2578,6 +2678,29 @@ void RecreateItem(const Player &player, const TItem &messageItem, Item &item)
 		item._iMaxDam = ClampMaxDam(item, SDL_SwapLE16(messageItem.wMaxDam));
 	}
 	item.dwBuff = dwBuff;
+	if (gbIsClosedRealm) {
+		if (item.IDidx != idx && idx >= 0 && idx <= IDI_LAST && AllItemsList[static_cast<size_t>(idx)].iName != nullptr) {
+			InitializeItem(item, idx);
+			if (messageItem.bId != 0)
+				item._iIdentified = true;
+			if (messageItem.bMDur > 0) {
+				item._iMaxDur = messageItem.bMDur;
+				item._iDurability = ClampDurability(item, messageItem.bDur);
+			}
+			if (messageItem.bMCh > 0) {
+				item._iMaxCharges = messageItem.bMCh;
+				item._iCharges = clamp<int>(messageItem.bCh, 0, item._iMaxCharges);
+			}
+		}
+		item.IDidx = idx;
+		item._iCreateInfo = ci;
+		item._iSeed = seed;
+		item.dwBuff = dwBuff;
+		if (idx == IDI_GOLD) {
+			item._ivalue = val;
+			SetPlrHandGoldCurs(item);
+		}
+	}
 }
 
 void ClearLastSentPlayerCmd()

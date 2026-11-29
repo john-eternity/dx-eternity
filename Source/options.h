@@ -624,8 +624,6 @@ struct GameplayOptions : OptionCategoryBase {
 	OptionEntryInt<int> numFullRejuPotionPickup;
 	/** @brief Enable floating numbers. */
 	OptionEntryEnum<FloatingNumbers> enableFloatingNumbers;
-	/** @brief Enable DXE (Closed Realm) on the Main Menu (showrealmmenu in [Eternity]/[Game]). */
-	OptionEntryBoolean showRealmMenu;
 	/** @brief Enable standard Multiplayer on the Main Menu (showmpmenu in [Eternity]/[Game]). */
 	OptionEntryBoolean showMpMenu;
 	/** @brief Skip intro and Main Menu on launch and enter DXE (Closed Realm) login directly (skiptorealm in [Eternity]/[Game]). */
@@ -846,7 +844,6 @@ struct Options {
 	{
 		return {
 			&Language,
-			&GameMode,
 			&StartUp,
 			&Graphics,
 			&Audio,
@@ -867,10 +864,9 @@ extern std::optional<bool> gbForceSkipToRealm;
 
 inline bool ShouldSkipToRealm()
 {
-	const bool skipEnabled = gbForceSkipToRealm.has_value()
+	return gbForceSkipToRealm.has_value()
 	    ? *gbForceSkipToRealm
 	    : *sgOptions.Gameplay.skipToRealm;
-	return skipEnabled && *sgOptions.Gameplay.showRealmMenu;
 }
 
 bool HardwareCursorSupported();

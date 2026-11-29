@@ -452,18 +452,31 @@ void AddInitItems()
 	int curlv = ItemsGetCurrlevel();
 	int rnd = GenerateRnd(3) + 3;
 	for (int j = 0; j < rnd; j++) {
+		Point position = GetRandomAvailableItemPosition();
+		const uint32_t seed = AdvanceRndSeed();
+		SetRndSeed(seed);
+		const _item_indexes potionIdx = PickRandomlyAmong({ IDI_MANA, IDI_HEAL });
+		if (gbIsClosedRealm) {
+			// Preserve deterministic LCG state for subsequent level generation (e.g., CreateThemeRooms)
+			// without spawning unregistered uid=0 floor potions on Closed Realm.
+			Item dummyItem {};
+			dummyItem._iSeed = seed;
+			GetItemAttrs(dummyItem, potionIdx, curlv);
+			dummyItem._iCreateInfo = curlv | CF_PREGEN;
+			SetupItem(dummyItem);
+			continue;
+		}
+
 		int ii = AllocateItem();
 		auto &item = Items[ii];
 
-		Point position = GetRandomAvailableItemPosition();
 		item.position = position;
 
 		dItem[position.x][position.y] = ii + 1;
 
-		item._iSeed = AdvanceRndSeed();
-		SetRndSeed(item._iSeed);
+		item._iSeed = seed;
 
-		GetItemAttrs(item, PickRandomlyAmong({ IDI_MANA, IDI_HEAL }), curlv);
+		GetItemAttrs(item, potionIdx, curlv);
 
 		item._iCreateInfo = curlv | CF_PREGEN;
 		SetupItem(item);
@@ -1630,7 +1643,7 @@ void SetupBaseItem(Point position, _item_indexes idx, bool onlygood, bool sendms
 {
 	if (ActiveItemCount >= MAXITEMS)
 		return;
-	if (gbIsClosedRealm && delta) {
+	if (gbIsClosedRealm) {
 		Item dummyItem {};
 		int curlv = ItemsGetCurrlevel();
 		SetupAllItems(*MyPlayer, dummyItem, idx, AdvanceRndSeed(), 2 * curlv, 1, onlygood, false, delta);
@@ -2289,6 +2302,8 @@ void RecreateTownItem(const Player &player, Item &item, _item_indexes idx, uint1
 
 void CreateMagicItem(Point position, int lvl, ItemType itemType, int imid, int icurs, bool sendmsg, bool delta, bool spawn = false)
 {
+	if (gbIsClosedRealm)
+		return;
 	if (ActiveItemCount >= MAXITEMS)
 		return;
 
@@ -3533,12 +3548,8 @@ void CreateRndUseful(Point position, bool sendmsg)
 
 void CreateTypeItem(Point position, bool onlygood, ItemType itemType, int imisc, bool sendmsg, bool delta, bool spawn)
 {
-	if (gbIsClosedRealm) {
-		const bool isExemptDivinePotion = (itemType == ItemType::Misc
-		    && (imisc == IMISC_FULLMANA || imisc == IMISC_FULLHEAL || imisc == IMISC_FULLREJUV));
-		if (!isExemptDivinePotion)
-			return;
-	}
+	if (gbIsClosedRealm)
+		return;
 	_item_indexes idx;
 
 	int curlv = ItemsGetCurrlevel();
@@ -4894,6 +4905,8 @@ void PutItemRecord(uint32_t nSeed, uint16_t wCI, int nIndex)
 std::mt19937 BetterRng;
 std::string DebugSpawnItem(std::string itemName)
 {
+	if (gbIsClosedRealm)
+		return "Disabled in Closed Realm!";
 	if (ActiveItemCount >= MAXITEMS)
 		return "No space to generate the item!";
 
@@ -4941,6 +4954,8 @@ std::string DebugSpawnItem(std::string itemName)
 
 std::string DebugSpawnUniqueItem(std::string itemName)
 {
+	if (gbIsClosedRealm)
+		return "Disabled in Closed Realm!";
 	if (ActiveItemCount >= MAXITEMS)
 		return "No space to generate the item!";
 
