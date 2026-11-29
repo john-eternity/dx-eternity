@@ -682,8 +682,9 @@ bool UnPackNetPlayer(const PlayerNetPack &packed, Player &player)
 	ValidateFields(player._pIFMaxDam, SDL_SwapLE32(packed.pIFMaxDam), player._pIFMaxDam == SDL_SwapLE32(packed.pIFMaxDam));
 	ValidateFields(player._pILMinDam, SDL_SwapLE32(packed.pILMinDam), player._pILMinDam == SDL_SwapLE32(packed.pILMinDam));
 	ValidateFields(player._pILMaxDam, SDL_SwapLE32(packed.pILMaxDam), player._pILMaxDam == SDL_SwapLE32(packed.pILMaxDam));
-	ValidateFields(player._pMaxHPBase, player.calculateBaseLife(), player._pMaxHPBase <= player.calculateBaseLife());
-	ValidateFields(player._pMaxManaBase, player.calculateBaseMana(), player._pMaxManaBase <= player.calculateBaseMana());
+	const int32_t realmBaseSlack = gbIsClosedRealm ? (20 << 6) : 0;
+	ValidateFields(player._pMaxHPBase, player.calculateBaseLife() + realmBaseSlack, player._pMaxHPBase <= player.calculateBaseLife() + realmBaseSlack);
+	ValidateFields(player._pMaxManaBase, player.calculateBaseMana() + realmBaseSlack, player._pMaxManaBase <= player.calculateBaseMana() + realmBaseSlack);
 
 	return true;
 }

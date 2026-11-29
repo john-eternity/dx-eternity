@@ -572,7 +572,9 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 	    ? static_cast<int8_t>(src.pClass)
 	    : static_cast<int8_t>(HeroClass::Warrior);
 	dst.pBaseStr = src.pBaseStr > 0 ? src.pBaseStr : 20;
-	dst.pBaseMag = src.pBaseMag > 0 ? src.pBaseMag : 10;
+	dst.pBaseMag = (dst.pClass == static_cast<int8_t>(HeroClass::Barbarian))
+	    ? std::max<int8_t>(src.pBaseMag, 0)
+	    : (src.pBaseMag > 0 ? src.pBaseMag : 10);
 	dst.pBaseDex = src.pBaseDex > 0 ? src.pBaseDex : 20;
 	dst.pBaseVit = src.pBaseVit > 0 ? src.pBaseVit : 20;
 	dst.pLevel = std::clamp<int8_t>(src.pLevel, 1, 50);
@@ -582,7 +584,8 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 	dst.pMaxHPBase = src.pMaxHPBase >= 64 ? src.pMaxHPBase : (static_cast<int32_t>(dst.pBaseVit) + 10) << 6;
 	dst.pHPBase = (src.pHPBase >= 64 && src.pHPBase <= dst.pMaxHPBase) ? src.pHPBase : dst.pMaxHPBase;
 	dst.pMaxManaBase = src.pMaxManaBase >= 0 ? src.pMaxManaBase : static_cast<int32_t>(dst.pBaseMag) << 6;
-	dst.pManaBase = (src.pManaBase >= 0 && src.pManaBase <= dst.pMaxManaBase) ? src.pManaBase : dst.pMaxManaBase;
+	constexpr int32_t kMaxNegativeGearManaBase = -(2000 << 6);
+	dst.pManaBase = (src.pManaBase >= kMaxNegativeGearManaBase && src.pManaBase <= dst.pMaxManaBase) ? src.pManaBase : dst.pMaxManaBase;
 	std::memcpy(dst.pSplLvl, src.pSplLvl, 37);
 	dst.pMemSpells = src.pMemSpells;
 	for (int i = 0; i < 7; ++i) {
@@ -5471,6 +5474,10 @@ bool RealmClient::CreateGame(
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	WaitForPendingAsyncHeroSave();
+	if (!oneShotExitSaveAttempted_ && (hasStagedExitSave_ || hasStagedStashExitSave_) && activeGameId_ == 0) {
+		std::string exitSaveErr;
+		TryOneShotLobbyExitSave(gSaveNumber, exitSaveErr);
+	}
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -5587,6 +5594,10 @@ bool RealmClient::JoinGame(
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	WaitForPendingAsyncHeroSave();
+	if (!oneShotExitSaveAttempted_ && (hasStagedExitSave_ || hasStagedStashExitSave_) && activeGameId_ == 0) {
+		std::string exitSaveErr;
+		TryOneShotLobbyExitSave(gSaveNumber, exitSaveErr);
+	}
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
 
@@ -5891,10 +5902,15 @@ uint64_t RealmClient::LookupOwnedItemUidRaw(uint32_t iSeed, uint16_t idx, uint16
 	return it != ownedItemUids_.end() ? it->second : 0ULL;
 }
 
+namespace {
+std::array<int64_t, MaxMonsters> sLocalMonsterDamageFixed {};
+} // namespace
+
 void RealmClient::ResetMonsterCombatTracking(bool resetFloorEnteredTime)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	monsterCombatTrack_.fill({});
+	sLocalMonsterDamageFixed.fill(0);
 	if (resetFloorEnteredTime) {
 		floorEnteredTimeMs_ = NowMonotonicMs();
 	}
@@ -5905,6 +5921,9 @@ void RealmClient::ResetMonsterCombatSlot(size_t monsterId)
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	if (monsterId < monsterCombatTrack_.size()) {
 		monsterCombatTrack_[monsterId] = {};
+	}
+	if (monsterId < sLocalMonsterDamageFixed.size()) {
+		sLocalMonsterDamageFixed[monsterId] = 0;
 	}
 }
 
@@ -5923,6 +5942,9 @@ void RealmClient::RecordMonsterDamage(const Monster &monster, int rawFixedPointD
 	}
 	if (recordMaxHit) {
 		track.localPlayerDamaged = true;
+		if (monsterId < sLocalMonsterDamageFixed.size()) {
+			sLocalMonsterDamageFixed[monsterId] += static_cast<int64_t>(rawFixedPointDamage);
+		}
 		const int32_t displayDamage = std::max<int32_t>(rawFixedPointDamage >> 6, 1);
 		if (displayDamage > track.maxSingleHitDealt) {
 			track.maxSingleHitDealt = displayDamage;
@@ -6005,6 +6027,9 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 	const MonsterCombatTrack track = (monsterId < monsterCombatTrack_.size())
 	    ? monsterCombatTrack_[monsterId]
 	    : MonsterCombatTrack {};
+	const int32_t localDamageDealt = (monsterId < sLocalMonsterDamageFixed.size() && sLocalMonsterDamageFixed[monsterId] > 0)
+	    ? static_cast<int32_t>(std::min<int64_t>(std::max<int64_t>(sLocalMonsterDamageFixed[monsterId] >> 6, 1), INT32_MAX))
+	    : 0;
 
 	std::string floorErr;
 	if (!EnsureServerFloorSynced(currlevel, &floorErr)) {
@@ -6025,7 +6050,9 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 	}
 
 	const int32_t monsterHp = std::max<int32_t>(monster.maxHitPoints >> 6, 1);
-	const int32_t maxSingleHitDealt = std::max<int32_t>(track.maxSingleHitDealt, 1);
+	const int32_t maxSingleHitDealt = (track.localPlayerDamaged && localDamageDealt > 0)
+	    ? std::max<int32_t>(track.maxSingleHitDealt, 1)
+	    : 0;
 
 	realm::MonsterDropRequestPayload req {};
 	req.gameId = activeGameId_;
@@ -6037,7 +6064,7 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 	req.monsterTypeOrUid = monster.isUnique()
 	    ? static_cast<int16_t>(monster.uniqueType)
 	    : static_cast<int16_t>(monster.type().type);
-	req.totalDamageDealt = monsterHp;
+	req.totalDamageDealt = std::max<int32_t>(monsterHp, localDamageDealt);
 	req.maxSingleHitDealt = maxSingleHitDealt;
 	req.combatDurationMs = combatMs;
 

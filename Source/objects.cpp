@@ -3169,7 +3169,10 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineReligious(player);
 		break;
 	case ShrineEnchanted:
-		OperateShrineEnchanted(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_ENCHANTED);
+		else
+			OperateShrineEnchanted(player);
 		break;
 	case ShrineThaumaturgic:
 		OperateShrineThaumaturgic(player);
@@ -3184,7 +3187,10 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineCryptic(player);
 		break;
 	case ShrineEldritch:
-		OperateShrineEldritch(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_ELDRITCH);
+		else
+			OperateShrineEldritch(player);
 		break;
 	case ShrineEerie:
 		if (gbIsClosedRealm)
