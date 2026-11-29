@@ -1596,8 +1596,10 @@ void ExecuteSmithRepairEquipped()
 			uint16_t statusCode = 0;
 			std::string errMsg;
 			if (!GetRealmClient().RequestItemRepair(targetItem, true, repairedItem, goldCost, remainingGold, statusCode, errMsg)) {
-				if (anySpentFromStash)
+				if (anySpentFromStash) {
+					pfile_write_hero_sync(false);
 					sfile_write_stash_sync(true);
+				}
 				if (anyRepaired)
 					CalcPlrInv(myPlayer, false);
 				SetRealmShopErrorMessage(statusCode, errMsg, false, true);
@@ -1613,8 +1615,10 @@ void ExecuteSmithRepairEquipped()
 				anySpentFromStash = true;
 			anyRepaired = true;
 		}
-		if (anySpentFromStash)
+		if (anySpentFromStash) {
+			pfile_write_hero_sync(false);
 			sfile_write_stash_sync(true);
+		}
 		if (anyRepaired) {
 			PlaySFX(IS_REPAIR);
 			CalcPlrInv(myPlayer, false);
