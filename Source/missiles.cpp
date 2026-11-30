@@ -2075,9 +2075,8 @@ void AddTownPortal(Missile &missile, AddMissileParameter &parameter)
 	}
 	PutMissile(missile);
 	if (missile.sourcePlayer() == MyPlayer && !missile._miDelFlag && leveltype != DTYPE_TOWN) {
-		if (gbIsClosedRealm) {
-			ActivatePortal(MyPlayerId, missile.position.tile, setlevel ? static_cast<int>(setlvlnum) : currlevel, leveltype, setlevel);
-		} else if (!setlevel) {
+		ActivatePortal(MyPlayerId, missile.position.tile, setlevel ? static_cast<int>(setlvlnum) : currlevel, leveltype, setlevel);
+		if (!setlevel) {
 			NetSendCmdLocParam3(true, CMD_ACTIVATEPORTAL, missile.position.tile, currlevel, leveltype, 0);
 		} else {
 			NetSendCmdLocParam3(true, CMD_ACTIVATEPORTAL, missile.position.tile, setlvlnum, leveltype, 1);

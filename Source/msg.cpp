@@ -2349,33 +2349,41 @@ size_t OnActivatePortal(const TCmd *pCmd, size_t pnum)
 			    && (Portals[pnum].setlvl == setlevel)
 			    && (Portals[pnum].level == (setlevel ? static_cast<int>(setlvlnum) : static_cast<int>(currlevel)));
 			if (leveltype == DTYPE_TOWN) {
-				bool hasTownPortal = false;
+				int activeTownPortals = 0;
+				bool hasStaleTownPortal = false;
 				for (const auto &missile : Missiles) {
-					if (missile._mitype == MissileID::TownPortal && missile._misource == static_cast<int>(pnum)) {
-						hasTownPortal = true;
-						break;
+					if (missile._mitype != MissileID::TownPortal || missile._misource != static_cast<int>(pnum))
+						continue;
+					if (missile._miDelFlag || missile._mirange == 0) {
+						hasStaleTownPortal = true;
+					} else {
+						activeTownPortals++;
 					}
 				}
-				if (!hasTownPortal) {
+				if (activeTownPortals != 1 || hasStaleTownPortal) {
+					RemovePortalMissile(pnum);
 					AddInTownPortal(pnum);
 				}
 			} else if (portalOnCurrentDungeonFloor) {
+				int activePortals = 0;
 				bool hasMatchingPortal = false;
-				bool hasMovedPortal = false;
+				bool hasMismatchedOrStalePortal = false;
 				for (const auto &missile : Missiles) {
-					if (missile._mitype == MissileID::TownPortal && missile._misource == static_cast<int>(pnum)) {
+					if (missile._mitype != MissileID::TownPortal || missile._misource != static_cast<int>(pnum))
+						continue;
+					if (missile._miDelFlag || missile._mirange == 0) {
+						hasMismatchedOrStalePortal = true;
+					} else {
+						activePortals++;
 						if (missile.position.tile == position) {
 							hasMatchingPortal = true;
 						} else {
-							hasMovedPortal = true;
+							hasMismatchedOrStalePortal = true;
 						}
-						break;
 					}
 				}
-				if (hasMovedPortal) {
+				if (activePortals != 1 || !hasMatchingPortal || hasMismatchedOrStalePortal) {
 					RemovePortalMissile(pnum);
-				}
-				if (!hasMatchingPortal) {
 					AddWarpMissile(pnum, position, false);
 				}
 			} else {
@@ -2390,10 +2398,17 @@ size_t OnActivatePortal(const TCmd *pCmd, size_t pnum)
 
 size_t OnDeactivatePortal(const TCmd *pCmd, size_t pnum)
 {
+	if (pnum >= MAX_PLRS) {
+		return sizeof(*pCmd);
+	}
 	if (gbBufferMsgs == 1) {
 		SendPacket(pnum, pCmd, sizeof(*pCmd));
 	} else {
-		if (PortalOnLevel(pnum))
+		const bool portalOnCurrentLevel = (leveltype == DTYPE_TOWN)
+		    || (Portals[pnum].open
+		        && Portals[pnum].setlvl == setlevel
+		        && Portals[pnum].level == (setlevel ? static_cast<int>(setlvlnum) : static_cast<int>(currlevel)));
+		if (portalOnCurrentLevel)
 			RemovePortalMissile(pnum);
 		DeactivatePortal(pnum);
 		delta_close_portal(pnum);
