@@ -13,14 +13,13 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, *
 ### Closed Realm Server (in development)
 A lightweight closed realm built to stop save editing, item duping, and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer, and checks for cheats in real time. <details> <summary><b>Details</b></summary>
 
-- No local save files: Characters are stored directly on the server to prevent save editing and trainers.
-- Shared account stash: Tracks gold and items across your inventory, stash, and alts in real time to block item duping.
-- Server-rolled loot: Monster and chest drops are rolled on the server so players can't spawn or fake items.
-- Server-verified shops: Vendor stock, item repairs, and 100k stat elixirs are all checked and processed by the server.
-- Smooth over unstable connections: Handles up to ~200ms of lag spikes and queues loot drops in the background so the game doesn't stutter.
-- Combat and progression checks: Flags impossible damage numbers, unrealistic boss kill speeds, and skipped dungeon levels.
+- No local save files: Characters are stored on the server to prevent save editing and trainers.
+- Shared account stash: Tracks gold and items across your inventory, stash and alts in real time to block item duping.
+- Server-rolled loot: Drops are rolled on the server so players can't spawn or fake items.
+- Server-verified shops: Vendor stock and item repairs are checked and processed by the server.
+- Smooth over unstable connections: Smooth gameplay up to ~200ms
+- Combat and progression checks: Flags impossible damage, unrealistic boss kill speeds and skipped dungeon levels.
 - Movement checks: Continuously tracks walking speed and position to catch teleport and desync hacks.
-- Live anti-cheat scans: Periodic server checks scan game memory for modified data, Cheat Engine hooks, and speedhacks.
 </details>
 
 ---
