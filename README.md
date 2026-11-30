@@ -24,7 +24,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 
 ---
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle">Tristram Weather
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Tristram Weather
 - Ambient rain, falling snow and drifting ash particles across town
 - Day & night cycle
   
@@ -34,7 +34,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 
 ---
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle">New Dungeon Color Palettes
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Dungeon Color Palettes
 - New color palettes for each dungeon level, randomized from a hand-crafted pool.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
@@ -46,7 +46,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 
 ---
 
-### Seamless Hive & Crypt
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Seamless Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
 - **The Hive:** Accessible via stairway down on **Caves Level 12**
 - **The Crypt:** Accessible via stairway up on **Hell Level 14**
@@ -54,12 +54,12 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 - Pure vanilla Diablo I drop and affix tables
 ---
 
-### Torment Difficulty & Superior Items
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
 - **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
 - **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items
 ---
 
-### The Slayer Class
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer Class
 The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0
 - Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons
@@ -71,7 +71,7 @@ The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-han
 
 ---
 
-### Reworked Class Skills (WiP)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills (WiP)
 Active cooldown skills with radial HUD timers. **Power and cooldown scale exponentially** with level, starting on a 10-minute cooldown and ramping past level 34 into endgame (20–25s cooldown at level 50, starting once the effect ends):
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
@@ -84,13 +84,13 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 ---
 
 
-### Modern Audio (via OpenAL + EFX)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Modern Audio (via OpenAL + EFX)
 - Surround sound with support for multichannel speakers and headphones (HRTF)
 - Custom reverb for every dungeon
 
 ---
 
-### New Uniques
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Uniques
 **Diablo** on Hell & Torment difficulties drops these new ~~legendary~~ unique weapons (to be balanced):
 
 | Item | Base | Stats & Mechanics |
@@ -103,7 +103,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 ---
 
 
-## Other Changes
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Other Changes
 
 - Restores randomized walking sound effects originally commented out in the 1996 Blizzard North source code
 - Silences the repetitive Defiler monologue pop-ups upon entering the Hive
