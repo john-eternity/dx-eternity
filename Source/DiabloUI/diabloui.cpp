@@ -6,6 +6,7 @@
 
 #include "DiabloUI/button.h"
 #include "DiabloUI/dialogs.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "DiabloUI/scrollbar.h"
 #include "controls/controller.h"
 #include "controls/devices/kbcontroller.h"
@@ -994,6 +995,7 @@ void UiInitialize()
 
 void UiDestroy()
 {
+	ClearRealmTransitionFadeOut();
 	UnloadFonts();
 	UnloadUiGFX();
 }

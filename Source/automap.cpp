@@ -791,7 +791,11 @@ void DrawAutomapText(const Surface &out)
 		break;
 	}
 
-	std::string difficultyString = fmt::format(fmt::runtime(_(/* TRANSLATORS: {:s} means: Game Difficulty. */ "Difficulty: {:s}")), difficulty);
+	const string_view speed = (sgGameInitInfo.nTickRate >= 25) ? _("Fast") : _("Normal");
+	std::string difficultyString = fmt::format(
+	    fmt::runtime(_(/* TRANSLATORS: First {:s} means: Game Difficulty, second {:s} means: Game Speed. */ "Difficulty: {:s}, Speed: {:s}")),
+	    difficulty,
+	    speed);
 	DrawString(out, difficultyString, linePosition);
 }
 

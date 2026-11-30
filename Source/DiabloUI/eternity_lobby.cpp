@@ -1420,8 +1420,12 @@ public:
 	    int vpW,
 	    int vpH,
 	    const std::string &baseText,
-	    unsigned dotCount)
+	    unsigned dotCount,
+	    uint8_t alpha = 255,
+	    const std::string &subtitleText = {})
 	{
+		if (alpha == 0)
+			return;
 		const int safeW = std::max(320, vpW);
 		const int safeH = std::max(240, vpH);
 		const int maxTextW = std::max(160, safeW - 64);
@@ -1431,9 +1435,10 @@ public:
 		label.append(clampedDots, '.');
 
 		// Classic Diablo crimson red foreground + explicit layered dark-crimson drop shadow visible over pure #000000 black
-		constexpr SDL_Color kShadowOuter { 38, 6, 6, 200 };
-		constexpr SDL_Color kShadowInner { 76, 12, 12, 255 };
-		constexpr SDL_Color kDiabloRed { 214, 38, 34, 255 };
+		const uint8_t outerAlpha = static_cast<uint8_t>((200u * static_cast<unsigned>(alpha)) / 255u);
+		const SDL_Color shadowOuter { 38, 6, 6, outerAlpha };
+		const SDL_Color shadowInner { 76, 12, 12, alpha };
+		const SDL_Color diabloRed { 214, 38, 34, alpha };
 
 		const SDL_Rect centerRect { 0, 0, safeW, safeH };
 		const SDL_Rect shadowOuterRect { 3, 3, safeW, safeH };
@@ -1446,21 +1451,33 @@ public:
 			}
 			const int fullW = exocetTtf_.MeasureText(px, fullRef, false);
 			const int textX = std::max(16, (safeW - fullW) / 2);
-			exocetTtf_.DrawTextVertCentered(px, textX + 3, shadowOuterRect, label, kShadowOuter, /*bold=*/false, /*dropShadow=*/false);
-			exocetTtf_.DrawTextVertCentered(px, textX + 2, shadowInnerRect, label, kShadowInner, /*bold=*/false, /*dropShadow=*/false);
-			exocetTtf_.DrawTextVertCentered(px, textX, centerRect, label, kDiabloRed, /*bold=*/false, /*dropShadow=*/false);
-			return;
+			exocetTtf_.DrawTextVertCentered(px, textX + 3, shadowOuterRect, label, shadowOuter, /*bold=*/false, /*dropShadow=*/false);
+			exocetTtf_.DrawTextVertCentered(px, textX + 2, shadowInnerRect, label, shadowInner, /*bold=*/false, /*dropShadow=*/false);
+			exocetTtf_.DrawTextVertCentered(px, textX, centerRect, label, diabloRed, /*bold=*/false, /*dropShadow=*/false);
+		} else {
+			// Clean fallback when Exocet.ttf is unavailable: large bold LobbyFontCache (fixed-anchor centered)
+			while (px > 22 && fallback.MeasureText(px, fullRef, true) > maxTextW) {
+				--px;
+			}
+			const int fullW = fallback.MeasureText(px, fullRef, true);
+			const int textX = std::max(16, (safeW - fullW) / 2);
+			fallback.DrawTextVertCentered(px, textX + 3, shadowOuterRect, label, shadowOuter, /*bold=*/true, /*dropShadow=*/false);
+			fallback.DrawTextVertCentered(px, textX + 2, shadowInnerRect, label, shadowInner, /*bold=*/true, /*dropShadow=*/false);
+			fallback.DrawTextVertCentered(px, textX, centerRect, label, diabloRed, /*bold=*/true, /*dropShadow=*/false);
 		}
 
-		// Clean fallback when Exocet.ttf is unavailable: large bold LobbyFontCache (fixed-anchor centered)
-		while (px > 22 && fallback.MeasureText(px, fullRef, true) > maxTextW) {
-			--px;
+		if (!subtitleText.empty()) {
+			const int subPx = ClampInt(ClampRound(static_cast<float>(px) * 0.42f, 14, 20), 13, 22);
+			const int subOffsetY = px + 26;
+			const SDL_Rect subRect { 0, subOffsetY, safeW, safeH };
+			const SDL_Rect subShadowRect { 1, subOffsetY + 1, safeW, safeH };
+			const SDL_Color subShadow { 16, 4, 4, static_cast<uint8_t>((190u * static_cast<unsigned>(alpha)) / 255u) };
+			const SDL_Color subColor { 168, 156, 140, static_cast<uint8_t>((210u * static_cast<unsigned>(alpha)) / 255u) };
+			const int subW = fallback.MeasureText(subPx, subtitleText, false);
+			const int subX = std::max(16, (safeW - subW) / 2);
+			fallback.DrawTextVertCentered(subPx, subX + 1, subShadowRect, subtitleText, subShadow, /*bold=*/false, /*dropShadow=*/false);
+			fallback.DrawTextVertCentered(subPx, subX, subRect, subtitleText, subColor, /*bold=*/false, /*dropShadow=*/false);
 		}
-		const int fullW = fallback.MeasureText(px, fullRef, true);
-		const int textX = std::max(16, (safeW - fullW) / 2);
-		fallback.DrawTextVertCentered(px, textX + 3, shadowOuterRect, label, kShadowOuter, /*bold=*/true, /*dropShadow=*/false);
-		fallback.DrawTextVertCentered(px, textX + 2, shadowInnerRect, label, kShadowInner, /*bold=*/true, /*dropShadow=*/false);
-		fallback.DrawTextVertCentered(px, textX, centerRect, label, kDiabloRed, /*bold=*/true, /*dropShadow=*/false);
 	}
 
 private:
@@ -6060,7 +6077,10 @@ void RenderLobbyFrame(
     LobbyHitRegions &hit,
     int mouseX,
     int mouseY,
-    uint8_t fadeOverlayAlpha = 0)
+    uint8_t fadeOverlayAlpha = 0,
+    const std::string &fadeTransitionText = {},
+    unsigned fadeTransitionDots = 3u,
+    uint8_t fadeTransitionAlpha = 0)
 {
 	hit.Reset();
 	SDL_RenderSetClipRect(r, nullptr);
@@ -6089,6 +6109,12 @@ void RenderLobbyFrame(
 		SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
 		SDL_SetRenderDrawColor(r, 0, 0, 0, fadeOverlayAlpha);
 		SDL_RenderFillRect(r, &layout.rootRect);
+	}
+
+	// Non-blocking transition status text fade-out carried seamlessly onto entering Lobby frame
+	if (fadeTransitionAlpha > 0 && !fadeTransitionText.empty()) {
+		SDL_RenderSetClipRect(r, nullptr);
+		diabloFonts.DrawTransitionStatus(fonts, layout.viewportW, layout.viewportH, fadeTransitionText, fadeTransitionDots, fadeTransitionAlpha);
 	}
 
 	SDL_RenderPresent(r);
@@ -7561,8 +7587,11 @@ LobbyExitReason RunEternityLobby(
 	LobbyLayout layout = ComputeLobbyLayout(vpW, vpH);
 	LobbyState state = CreateDefaultLobbyState(initialSelf, isClosedRealmLive);
 
+	ClearRealmTransitionFadeOut();
+
 	const uint32_t loadingStartTick = SDL_GetTicks();
-	auto renderTransitionFrame = [&](const std::string &baseStatus, uint32_t startTick, uint32_t nowTick) {
+	unsigned loadingFinalDotCount = 1u;
+	auto renderTransitionFrame = [&](const std::string &baseStatus, uint32_t startTick, uint32_t nowTick) -> unsigned {
 		const unsigned dotCount = ((nowTick - startTick) / 350U) % 3U + 1U;
 		SDL_SetRenderTarget(renderer, nullptr);
 		SDL_RenderSetClipRect(renderer, nullptr);
@@ -7570,9 +7599,10 @@ LobbyExitReason RunEternityLobby(
 		SDL_RenderClear(renderer);
 		diabloFonts.DrawTransitionStatus(fonts, vpW, vpH, baseStatus, dotCount);
 		SDL_RenderPresent(renderer);
+		return dotCount;
 	};
 	auto renderLoadingLobbyOverlay = [&](uint32_t nowTick) {
-		renderTransitionFrame("Loading Lobby", loadingStartTick, nowTick);
+		loadingFinalDotCount = renderTransitionFrame("Loading Lobby", loadingStartTick, nowTick);
 	};
 
 	struct LobbyAsyncPoller {
@@ -7923,7 +7953,7 @@ LobbyExitReason RunEternityLobby(
 			return;
 		asyncPoller.Pause();
 		const uint32_t transStart = SDL_GetTicks();
-		renderTransitionFrame(baseStatus, transStart, transStart);
+		unsigned lastDots = renderTransitionFrame(baseStatus, transStart, transStart);
 		std::atomic<bool> workDone { false };
 		bool sawQuit = false;
 		std::thread workThread([&]() {
@@ -7941,11 +7971,14 @@ LobbyExitReason RunEternityLobby(
 					layout = ComputeLobbyLayout(vpW, vpH);
 				}
 			}
-			renderTransitionFrame(baseStatus, transStart, SDL_GetTicks());
-			SDL_Delay(24);
+			lastDots = renderTransitionFrame(baseStatus, transStart, SDL_GetTicks());
+			SDL_Delay(16);
 		}
 		workThread.join();
 		asyncPoller.Resume();
+		if (!sawQuit && state.shouldExit) {
+			ArmRealmTransitionFadeOut(baseStatus, lastDots, 380u);
+		}
 		if (sawQuit) {
 			SDL_Event quitEv {};
 			quitEv.type = SDL_QUIT;
@@ -8026,15 +8059,20 @@ LobbyExitReason RunEternityLobby(
 	SDL_GetMouseState(&mouseX, &mouseY);
 	MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
 
-	// Classic Diablo menu fade-in from black (420ms), starting AFTER assets, fonts, network join & Frame 0 warmup!
+	// Classic Diablo menu fade-in from black (420ms) + smooth non-blocking transition text fade-out (255 -> 0),
+	// starting AFTER assets, fonts, network join & Frame 0 warmup — returns to 0-GPU idle once alpha reaches 0.
 	constexpr uint32_t kLobbyFadeInMs = 420u;
 	uint32_t lobbyFadeInStartMs = 0u;
 	bool fadeInActive = true;
 	uint8_t fadeOverlayAlpha = 255;
+	const std::string fadeTransitionStatus = "Loading Lobby";
+	uint8_t fadeTransitionAlpha = 255;
 
 	// Initial frame so hit regions are populated and GPU/swapchain warms up while fully black (alpha = 255)
 	state.lastRenderedServerTimeSec = ComputeDisplayServerSecOfDay(state);
-	RenderLobbyFrame(renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY, fadeOverlayAlpha);
+	RenderLobbyFrame(
+	    renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY,
+	    fadeOverlayAlpha, fadeTransitionStatus, loadingFinalDotCount, fadeTransitionAlpha);
 	int lastHoverTargetId = ComputeLobbyHoverTargetId(mouseX, mouseY, layout, state, hit);
 
 	uint32_t lastTick = SDL_GetTicks();
@@ -8401,18 +8439,24 @@ LobbyExitReason RunEternityLobby(
 			needsRedraw = true;
 		}
 
-		// Classic Diablo menu fade-in ramp (420ms from pure black -> 0, latched AFTER warmup, then 0-GPU idle)
+		// Classic Diablo menu fade-in ramp (420ms from pure black -> 0) + smooth quadratic ease-out text dissolve
+		// (strictly non-blocking, never stalls input, returns to 0-GPU idle once alpha reaches 0)
 		if (fadeInActive) {
 			if (lobbyFadeInStartMs == 0u) {
 				lobbyFadeInStartMs = frameStart;
 				fadeOverlayAlpha = 255;
+				fadeTransitionAlpha = 255;
 			} else {
 				const uint32_t fadeElapsed = frameStart - lobbyFadeInStartMs;
 				if (fadeElapsed >= kLobbyFadeInMs) {
 					fadeOverlayAlpha = 0;
+					fadeTransitionAlpha = 0;
 					fadeInActive = false;
 				} else {
+					const float t = static_cast<float>(fadeElapsed) / static_cast<float>(kLobbyFadeInMs);
+					const float rem = 1.0f - t;
 					fadeOverlayAlpha = static_cast<uint8_t>(255u - (fadeElapsed * 255u) / kLobbyFadeInMs);
+					fadeTransitionAlpha = static_cast<uint8_t>(ClampRound(255.0f * rem * rem, 0, 255));
 				}
 			}
 			needsRedraw = true;
@@ -8429,7 +8473,9 @@ LobbyExitReason RunEternityLobby(
 
 		if (needsRedraw && !windowMinimized && vpW > 0 && vpH > 0) {
 			state.lastRenderedServerTimeSec = ComputeDisplayServerSecOfDay(state);
-			RenderLobbyFrame(renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY, fadeOverlayAlpha);
+			RenderLobbyFrame(
+			    renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY,
+			    fadeOverlayAlpha, fadeTransitionStatus, loadingFinalDotCount, fadeTransitionAlpha);
 			lastHoverTargetId = ComputeLobbyHoverTargetId(mouseX, mouseY, layout, state, hit);
 			needsRedraw = false;
 			if (animatingDrawer || fadeInActive) {
@@ -8444,10 +8490,104 @@ LobbyExitReason RunEternityLobby(
 	return state.exitReason;
 }
 
+namespace {
+
+struct PendingTransitionFadeOutState {
+	bool active = false;
+	std::string baseText;
+	unsigned dotCount = 3u;
+	uint32_t startTick = 0u;
+	uint32_t durationMs = 400u;
+	SDL_Renderer *cachedRenderer = nullptr;
+	LobbyFontCache fallbackFonts;
+	DiabloFontCache diabloFonts;
+
+	void ReleaseFonts() noexcept
+	{
+		diabloFonts.Clear();
+		fallbackFonts.Clear();
+		cachedRenderer = nullptr;
+	}
+};
+
+PendingTransitionFadeOutState gPendingTransitionFade;
+
+} // namespace
+
+void ArmRealmTransitionFadeOut(const std::string &baseStatusText, unsigned dotCount, uint32_t durationMs)
+{
+	if (baseStatusText.empty() || durationMs == 0u) {
+		ClearRealmTransitionFadeOut();
+		return;
+	}
+	gPendingTransitionFade.active = true;
+	gPendingTransitionFade.baseText = baseStatusText;
+	gPendingTransitionFade.dotCount = static_cast<unsigned>(ClampInt(static_cast<int>(dotCount), 1, 3));
+	gPendingTransitionFade.startTick = SDL_GetTicks();
+	gPendingTransitionFade.durationMs = ClampInt(static_cast<int>(durationMs), 250, 600);
+}
+
+void ClearRealmTransitionFadeOut() noexcept
+{
+	gPendingTransitionFade.active = false;
+	gPendingTransitionFade.baseText.clear();
+	gPendingTransitionFade.ReleaseFonts();
+}
+
+void RenderRealmTransitionFadeOutOverlay(SDL_Renderer *r)
+{
+	if (!gPendingTransitionFade.active)
+		return;
+	if (r == nullptr) {
+		ClearRealmTransitionFadeOut();
+		return;
+	}
+
+	const uint32_t elapsed = SDL_GetTicks() - gPendingTransitionFade.startTick;
+	if (elapsed >= gPendingTransitionFade.durationMs) {
+		ClearRealmTransitionFadeOut();
+		return;
+	}
+
+	if (gPendingTransitionFade.cachedRenderer != r) {
+		gPendingTransitionFade.ReleaseFonts();
+		gPendingTransitionFade.fallbackFonts.Init(r);
+		gPendingTransitionFade.diabloFonts.Init(r);
+		gPendingTransitionFade.cachedRenderer = r;
+	}
+
+	const float t = static_cast<float>(elapsed) / static_cast<float>(gPendingTransitionFade.durationMs);
+	const float rem = 1.0f - t;
+	const uint8_t alpha = static_cast<uint8_t>(ClampRound(255.0f * rem * rem, 0, 255));
+	if (alpha == 0) {
+		ClearRealmTransitionFadeOut();
+		return;
+	}
+
+	int vpW = 1280;
+	int vpH = 720;
+	SDL_GetRendererOutputSize(r, &vpW, &vpH);
+
+	RendererStateGuard guard(r);
+	SDL_SetRenderTarget(r, nullptr);
+	SDL_RenderSetClipRect(r, nullptr);
+	gPendingTransitionFade.diabloFonts.DrawTransitionStatus(
+	    gPendingTransitionFade.fallbackFonts,
+	    vpW,
+	    vpH,
+	    gPendingTransitionFade.baseText,
+	    gPendingTransitionFade.dotCount,
+	    alpha);
+}
+
 bool RunRealmTransitionOverlay(
     const std::string &baseStatusText,
-    const std::function<void()> &workFn)
+    const std::function<void()> &workFn,
+    const std::function<void()> &onCancel,
+    const std::string &subtitleText,
+    bool fadeOutOnSuccess)
 {
+	ClearRealmTransitionFadeOut();
 	if (!workFn)
 		return true;
 
@@ -8469,13 +8609,18 @@ bool RunRealmTransitionOverlay(
 	SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
 
 	const uint32_t startTick = SDL_GetTicks();
+	unsigned lastDotCount = 1u;
+	bool cancelTriggered = false;
 	auto drawFrame = [&](uint32_t nowTick) {
 		const unsigned dotCount = ((nowTick - startTick) / 350U) % 3U + 1U;
+		lastDotCount = dotCount;
+		const std::string &shownStatus = cancelTriggered ? std::string("Cancelling") : baseStatusText;
+		const std::string &shownSub = cancelTriggered ? std::string() : subtitleText;
 		SDL_SetRenderTarget(renderer, nullptr);
 		SDL_RenderSetClipRect(renderer, nullptr);
 		SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
 		SDL_RenderClear(renderer);
-		diabloFonts.DrawTransitionStatus(fonts, vpW, vpH, baseStatusText, dotCount);
+		diabloFonts.DrawTransitionStatus(fonts, vpW, vpH, shownStatus, dotCount, 255, shownSub);
 		SDL_RenderPresent(renderer);
 	};
 
@@ -8493,13 +8638,27 @@ bool RunRealmTransitionOverlay(
 		while (SDL_PollEvent(&ev) != 0) {
 			if (ev.type == SDL_QUIT) {
 				quitRequested = true;
+				if (onCancel && !cancelTriggered) {
+					cancelTriggered = true;
+					onCancel();
+				}
+			} else if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE && ev.key.repeat == 0) {
+				if (onCancel && !cancelTriggered) {
+					cancelTriggered = true;
+					onCancel();
+				}
+			} else if (ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
+				if (onCancel && !cancelTriggered) {
+					cancelTriggered = true;
+					onCancel();
+				}
 			} else if (ev.type == SDL_WINDOWEVENT
 			    && (ev.window.event == SDL_WINDOWEVENT_RESIZED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {
 				SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
 			}
 		}
 		drawFrame(SDL_GetTicks());
-		SDL_Delay(24);
+		SDL_Delay(16);
 	}
 
 	worker.join();
@@ -8510,7 +8669,10 @@ bool RunRealmTransitionOverlay(
 		SDL_PushEvent(&quitEv);
 		return false;
 	}
-	return true;
+	if (!cancelTriggered && fadeOutOnSuccess) {
+		ArmRealmTransitionFadeOut(baseStatusText, lastDotCount, 400u);
+	}
+	return !cancelTriggered;
 }
 
 } // namespace devilution

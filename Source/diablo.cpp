@@ -18,6 +18,7 @@
 #include "debug.h"
 #endif
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "controls/devices/kbcontroller.h"
 #include "controls/plrctrls.h"
 #include "controls/remap_keyboard.h"
@@ -121,7 +122,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v0.9b6";
+char gszProductName[64] = "DX-Eternity Beta v0.9c";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -146,7 +147,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.9b6";
+char gszVersionNumber[64] = "Beta v0.9c";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1301,6 +1302,7 @@ void DiabloParseFlags(int argc, char **argv)
 
 void DiabloInitScreen()
 {
+	ClearRealmTransitionFadeOut();
 	MousePosition = { gnScreenWidth / 2, gnScreenHeight / 2 };
 	if (ControlMode == ControlTypes::KeyboardAndMouse)
 		SetCursorPos(MousePosition);
@@ -1310,8 +1312,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.9b6") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.9b6") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.9c") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.9c") = '\0';
 }
 
 void CheckArchivesUpToDate()

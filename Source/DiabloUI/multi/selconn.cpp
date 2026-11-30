@@ -1440,14 +1440,25 @@ bool RunClosedRealmAccountDialog()
 		ArtBackground = std::nullopt;
 		std::string errMsg;
 		bool ok = false;
+		bool cancelledByUser = false;
 		{
 			const std::string authUser(userBuf);
 			const std::string authPass(passBuf);
-			RunRealmTransitionOverlay("Authenticating", [&]() {
-				ok = isRegister
-				    ? GetRealmClient().RegisterAccount(authUser, authPass, errMsg)
-				    : GetRealmClient().LoginAccount(authUser, authPass, errMsg);
-			});
+			GetRealmClient().ClearCancelConnect();
+			RunRealmTransitionOverlay(
+			    "Connecting",
+			    [&]() {
+				    ok = isRegister
+				        ? GetRealmClient().RegisterAccount(authUser, authPass, errMsg)
+				        : GetRealmClient().LoginAccount(authUser, authPass, errMsg);
+			    },
+			    [&]() {
+				    cancelledByUser = true;
+				    GetRealmClient().RequestCancelConnect();
+			    },
+			    "Press Esc to Cancel",
+			    /*fadeOutOnSuccess=*/true);
+			GetRealmClient().ClearCancelConnect();
 		}
 
 		if (ok) {
@@ -1462,8 +1473,11 @@ bool RunClosedRealmAccountDialog()
 			return true;
 		}
 
-		if (errMsg.empty())
-			errMsg = "Authentication failed.";
+		ClearRealmTransitionFadeOut();
+		if (cancelledByUser && errMsg.empty())
+			errMsg = "Connection cancelled.";
+		else if (errMsg.empty())
+			errMsg = "Could not reach Eternal Realm server.";
 		UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
 	}
 }

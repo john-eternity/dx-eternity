@@ -443,8 +443,17 @@ LobbyExitReason RunEternityLobby(
 
 // Renders a clean pure-black transition screen with large centered Exocet.ttf status text
 // and fixed-anchor animated dots while workFn runs on a background thread.
+// Optional onCancel is invoked immediately when the user presses Esc (pumping SDL events non-blockingly).
 bool RunRealmTransitionOverlay(
     const std::string &baseStatusText,
-    const std::function<void()> &workFn);
+    const std::function<void()> &workFn,
+    const std::function<void()> &onCancel = nullptr,
+    const std::string &subtitleText = {},
+    bool fadeOutOnSuccess = true);
+
+// Non-blocking transition status text fade-out carried across screen handoffs (0 sleeps, 0 input delay).
+void ArmRealmTransitionFadeOut(const std::string &baseStatusText, unsigned dotCount, uint32_t durationMs = 400u);
+void ClearRealmTransitionFadeOut() noexcept;
+void RenderRealmTransitionFadeOutOverlay(SDL_Renderer *r);
 
 } // namespace devilution

@@ -59,6 +59,9 @@ public:
 	void VerifyLocalPlayerGuardCanaries();
 
 	void Disconnect();
+	void RequestCancelConnect() noexcept;
+	void ClearCancelConnect() noexcept;
+	bool IsConnectCancelRequested() const noexcept;
 
 	bool RegisterAccount(const std::string &username, const std::string &password, std::string &outError);
 	bool LoginAccount(const std::string &username, const std::string &password, std::string &outError);
@@ -464,6 +467,7 @@ private:
 	// Cross-thread atomic status flags
 	std::atomic<bool> connected_ { false };
 	std::atomic<bool> authenticated_ { false };
+	std::atomic<bool> connectCancelRequested_ { false };
 	std::atomic<bool> hasResumeTokenAtomic_ { false };
 	std::atomic<uint64_t> activeGameIdAtomic_ { 0 };
 	std::atomic<bool> inGameDisconnectPendingAtomic_ { false };

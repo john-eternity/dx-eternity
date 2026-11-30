@@ -16,6 +16,7 @@
 #include "utils/sdl_wrap.h"
 
 #ifndef USE_SDL1
+#include "DiabloUI/eternity_lobby.hpp"
 #include "controls/touch/renderers.h"
 #endif
 
@@ -249,6 +250,7 @@ void RenderPresent()
 		if (ControlMode == ControlTypes::VirtualGamepad) {
 			RenderVirtualGamepad(renderer);
 		}
+		RenderRealmTransitionFadeOutOverlay(renderer);
 		SDL_RenderPresent(renderer);
 
 		if (*sgOptions.Graphics.frameRateControl != FrameRateControl::VerticalSync) {

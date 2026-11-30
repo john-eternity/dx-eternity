@@ -875,6 +875,7 @@ void selgame_Password_Select(int /*value*/)
 				joinOk = GetRealmClient().JoinGame(selgame_Ip, gamePassword != nullptr ? gamePassword : "", joinResp, errMsg);
 			});
 			if (!joinOk) {
+				ClearRealmTransitionFadeOut();
 				InitGameInfo();
 				if (errMsg.empty())
 					errMsg = "Could not join Closed Realm game.";
@@ -938,6 +939,7 @@ void selgame_Password_Select(int /*value*/)
 			    reqSpeed);
 		});
 		if (!createOk) {
+			ClearRealmTransitionFadeOut();
 			if (errMsg.empty())
 				errMsg = "Failed to create game on Closed Realm.";
 			UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);

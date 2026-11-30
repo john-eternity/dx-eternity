@@ -1108,6 +1108,10 @@ bool RealmClient::WorkerFlushTxNonBlocking(std::string &outError)
 bool RealmClient::WorkerFlushTxBlockingDeadline(std::chrono::steady_clock::time_point deadline, std::string &outError)
 {
 	while (workerTxOffset_ < workerTxBuf_.size()) {
+		if (connectCancelRequested_.load(std::memory_order_acquire)) {
+			outError = "Connection cancelled.";
+			return false;
+		}
 		if (!WorkerFlushTxNonBlocking(outError))
 			return false;
 		if (workerTxOffset_ >= workerTxBuf_.size())
@@ -1115,11 +1119,11 @@ bool RealmClient::WorkerFlushTxBlockingDeadline(std::chrono::steady_clock::time_
 
 		const auto now = std::chrono::steady_clock::now();
 		if (now >= deadline) {
-			outError = "Timed out sending handshake packet to Realm server.";
+			outError = "Could not reach Eternal Realm server (handshake timed out).";
 			return false;
 		}
 		const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-		const auto waitUs = std::min<int64_t>(remUs, 50000);
+		const auto waitUs = std::min<int64_t>(remUs, 35000);
 
 		fd_set rfds;
 		fd_set wfds;
@@ -1151,6 +1155,20 @@ bool RealmClient::WorkerFlushTxBlockingDeadline(std::chrono::steady_clock::time_
 		}
 		const int sel = ::select(maxFd + 1, &rfds, &wfds, &efds, &tv);
 #endif
+		if (wakeRecvSock_ != ~uintptr_t(0)) {
+			DrainWakeSocket();
+		}
+		if (connectCancelRequested_.load(std::memory_order_acquire)) {
+			outError = "Connection cancelled.";
+			return false;
+		}
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			if (workerStopRequested_) {
+				outError = "Realm client shutting down.";
+				return false;
+			}
+		}
 		if (sel < 0) {
 #ifdef _WIN32
 			if (::WSAGetLastError() == WSAEINTR)
@@ -1161,14 +1179,6 @@ bool RealmClient::WorkerFlushTxBlockingDeadline(std::chrono::steady_clock::time_
 #endif
 			outError = "Socket error while sending handshake packet to Realm server.";
 			return false;
-		}
-		if (wakeRecvSock_ != ~uintptr_t(0)) {
-			DrainWakeSocket();
-			std::lock_guard<std::mutex> netLock(netMutex_);
-			if (workerStopRequested_) {
-				outError = "Realm client shutting down.";
-				return false;
-			}
 		}
 	}
 	return true;
@@ -1231,13 +1241,17 @@ bool RealmClient::WorkerRecvHandshakeFrame(
 			}
 		}
 
+		if (connectCancelRequested_.load(std::memory_order_acquire)) {
+			outError = "Connection cancelled.";
+			return false;
+		}
 		const auto now = std::chrono::steady_clock::now();
 		if (now >= deadline) {
-			outError = "Realm server handshake timed out.";
+			outError = "Could not reach Eternal Realm server (handshake timed out).";
 			return false;
 		}
 		const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-		const auto waitUs = std::min<int64_t>(remUs, 50000);
+		const auto waitUs = std::min<int64_t>(remUs, 35000);
 
 		fd_set rfds;
 		fd_set efds;
@@ -1266,6 +1280,20 @@ bool RealmClient::WorkerRecvHandshakeFrame(
 		}
 		const int sel = ::select(maxFd + 1, &rfds, nullptr, &efds, &tv);
 #endif
+		if (wakeRecvSock_ != ~uintptr_t(0)) {
+			DrainWakeSocket();
+		}
+		if (connectCancelRequested_.load(std::memory_order_acquire)) {
+			outError = "Connection cancelled.";
+			return false;
+		}
+		{
+			std::lock_guard<std::mutex> netLock(netMutex_);
+			if (workerStopRequested_) {
+				outError = "Realm client shutting down.";
+				return false;
+			}
+		}
 		if (sel < 0) {
 #ifdef _WIN32
 			if (::WSAGetLastError() == WSAEINTR)
@@ -1276,14 +1304,6 @@ bool RealmClient::WorkerRecvHandshakeFrame(
 #endif
 			outError = "Socket error during Realm handshake.";
 			return false;
-		}
-		if (wakeRecvSock_ != ~uintptr_t(0)) {
-			DrainWakeSocket();
-			std::lock_guard<std::mutex> netLock(netMutex_);
-			if (workerStopRequested_) {
-				outError = "Realm client shutting down.";
-				return false;
-			}
 		}
 		if (sel == 0)
 			continue;
@@ -1350,6 +1370,11 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 		return false;
 	}
 
+	if (connectCancelRequested_.load(std::memory_order_acquire)) {
+		outError = "Connection cancelled.";
+		return false;
+	}
+
 	addrinfo hints {};
 	hints.ai_family = AF_INET;
 	hints.ai_socktype = SOCK_STREAM;
@@ -1373,15 +1398,25 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 		    static_cast<unsigned>(resolvedPort),
 		    errCode,
 		    safeMsg);
-		outError = fmt::format("Cannot resolve realm host '{}:{}' (err={}: {})", resolvedHost, resolvedPort, errCode, safeMsg);
+		outError = "Could not reach Eternal Realm server (host lookup failed).";
 		return false;
 	}
+
+	if (connectCancelRequested_.load(std::memory_order_acquire)) {
+		::freeaddrinfo(res);
+		outError = "Connection cancelled.";
+		return false;
+	}
+
+	// A47: Hard 3.5s TCP connect timeout polled in 35ms non-blocking select() slices with instant Esc cancel wakeup.
+	constexpr auto kConnectTimeout = std::chrono::milliseconds(3500);
+	constexpr int64_t kConnectSliceUs = 35000;
 
 #ifdef _WIN32
 	SOCKET s = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
 	if (s == INVALID_SOCKET) {
 		::freeaddrinfo(res);
-		outError = "Failed to create TCP socket.";
+		outError = "Could not reach Eternal Realm server.";
 		return false;
 	}
 	BOOL noDelay = TRUE;
@@ -1396,21 +1431,30 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	::freeaddrinfo(res);
 	if (connRc != 0 && connErr != WSAEWOULDBLOCK && connErr != WSAEINPROGRESS) {
 		::closesocket(s);
-		outError = fmt::format("Could not connect to Realm server at {}:{} (err={})", resolvedHost, resolvedPort, connErr);
+		RealmTraceLog("[NET] immediate connect failed host='%s' port=%u wsaErr=%d", resolvedHost.c_str(), static_cast<unsigned>(resolvedPort), connErr);
+		outError = (connErr == WSAECONNREFUSED)
+		    ? "Could not reach Eternal Realm server (connection refused)."
+		    : "Could not reach Eternal Realm server.";
 		return false;
 	}
 	if (connRc != 0) {
-		const auto connectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		const auto connectDeadline = std::chrono::steady_clock::now() + kConnectTimeout;
 		bool established = false;
 		while (!established) {
+			if (connectCancelRequested_.load(std::memory_order_acquire)) {
+				::closesocket(s);
+				outError = "Connection cancelled.";
+				return false;
+			}
 			const auto now = std::chrono::steady_clock::now();
 			if (now >= connectDeadline) {
 				::closesocket(s);
-				outError = fmt::format("Timed out connecting to Realm server at {}:{}", resolvedHost, resolvedPort);
+				RealmTraceLog("[NET] connect timeout (3500ms) host='%s' port=%u", resolvedHost.c_str(), static_cast<unsigned>(resolvedPort));
+				outError = "Could not reach Eternal Realm server.";
 				return false;
 			}
 			const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(connectDeadline - now).count();
-			const auto waitUs = std::min<int64_t>(remUs, 50000);
+			const auto waitUs = std::min<int64_t>(remUs, kConnectSliceUs);
 			fd_set rfds;
 			fd_set wfds;
 			fd_set efds;
@@ -1427,6 +1471,13 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 			const int sel = ::select(0, &rfds, &wfds, &efds, &tv);
 			if (wakeRecvSock_ != ~uintptr_t(0)) {
 				DrainWakeSocket();
+			}
+			if (connectCancelRequested_.load(std::memory_order_acquire)) {
+				::closesocket(s);
+				outError = "Connection cancelled.";
+				return false;
+			}
+			{
 				std::lock_guard<std::mutex> netLock(netMutex_);
 				if (workerStopRequested_) {
 					::closesocket(s);
@@ -1438,7 +1489,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 				if (::WSAGetLastError() == WSAEINTR)
 					continue;
 				::closesocket(s);
-				outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
+				outError = "Could not reach Eternal Realm server.";
 				return false;
 			}
 			if (sel == 0)
@@ -1448,21 +1499,31 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 				int optLen = sizeof(soErr);
 				if (::getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&soErr), &optLen) != 0 || soErr != 0) {
 					::closesocket(s);
-					outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
+					RealmTraceLog("[NET] async connect failed host='%s' port=%u soErr=%d", resolvedHost.c_str(), static_cast<unsigned>(resolvedPort), soErr);
+					outError = (soErr == WSAECONNREFUSED)
+					    ? "Could not reach Eternal Realm server (connection refused)."
+					    : "Could not reach Eternal Realm server.";
 					return false;
 				}
 				established = true;
 			}
 		}
 	}
+	if (connectCancelRequested_.load(std::memory_order_acquire)) {
+		::closesocket(s);
+		outError = "Connection cancelled.";
+		return false;
+	}
 	sock_ = rawHandle;
 #else
 	int s = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
 	if (s < 0) {
 		::freeaddrinfo(res);
-		outError = "Failed to create TCP socket.";
+		outError = "Could not reach Eternal Realm server.";
 		return false;
 	}
+	int noDelay = 1;
+	::setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
 	int keepAlive = 1;
 	::setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &keepAlive, sizeof(keepAlive));
 	const uintptr_t rawHandle = static_cast<uintptr_t>(s);
@@ -1472,21 +1533,30 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	::freeaddrinfo(res);
 	if (connRc != 0 && connErr != EINPROGRESS) {
 		::close(s);
-		outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
+		RealmTraceLog("[NET] immediate connect failed host='%s' port=%u errno=%d", resolvedHost.c_str(), static_cast<unsigned>(resolvedPort), connErr);
+		outError = (connErr == ECONNREFUSED)
+		    ? "Could not reach Eternal Realm server (connection refused)."
+		    : "Could not reach Eternal Realm server.";
 		return false;
 	}
 	if (connRc != 0) {
-		const auto connectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		const auto connectDeadline = std::chrono::steady_clock::now() + kConnectTimeout;
 		bool established = false;
 		while (!established) {
+			if (connectCancelRequested_.load(std::memory_order_acquire)) {
+				::close(s);
+				outError = "Connection cancelled.";
+				return false;
+			}
 			const auto now = std::chrono::steady_clock::now();
 			if (now >= connectDeadline) {
 				::close(s);
-				outError = fmt::format("Timed out connecting to Realm server at {}:{}", resolvedHost, resolvedPort);
+				RealmTraceLog("[NET] connect timeout (3500ms) host='%s' port=%u", resolvedHost.c_str(), static_cast<unsigned>(resolvedPort));
+				outError = "Could not reach Eternal Realm server.";
 				return false;
 			}
 			const auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(connectDeadline - now).count();
-			const auto waitUs = std::min<int64_t>(remUs, 50000);
+			const auto waitUs = std::min<int64_t>(remUs, kConnectSliceUs);
 			fd_set rfds;
 			fd_set wfds;
 			fd_set efds;
@@ -1508,6 +1578,13 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 			const int sel = ::select(maxFd + 1, &rfds, &wfds, &efds, &tv);
 			if (wakeRecvSock_ != ~uintptr_t(0)) {
 				DrainWakeSocket();
+			}
+			if (connectCancelRequested_.load(std::memory_order_acquire)) {
+				::close(s);
+				outError = "Connection cancelled.";
+				return false;
+			}
+			{
 				std::lock_guard<std::mutex> netLock(netMutex_);
 				if (workerStopRequested_) {
 					::close(s);
@@ -1519,7 +1596,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 				if (errno == EINTR)
 					continue;
 				::close(s);
-				outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
+				outError = "Could not reach Eternal Realm server.";
 				return false;
 			}
 			if (sel == 0)
@@ -1529,17 +1606,25 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 				socklen_t optLen = sizeof(soErr);
 				if (::getsockopt(s, SOL_SOCKET, SO_ERROR, &soErr, &optLen) != 0 || soErr != 0) {
 					::close(s);
-					outError = fmt::format("Could not connect to Realm server at {}:{}", resolvedHost, resolvedPort);
+					RealmTraceLog("[NET] async connect failed host='%s' port=%u soErr=%d", resolvedHost.c_str(), static_cast<unsigned>(resolvedPort), soErr);
+					outError = (soErr == ECONNREFUSED)
+					    ? "Could not reach Eternal Realm server (connection refused)."
+					    : "Could not reach Eternal Realm server.";
 					return false;
 				}
 				established = true;
 			}
 		}
 	}
+	if (connectCancelRequested_.load(std::memory_order_acquire)) {
+		::close(s);
+		outError = "Connection cancelled.";
+		return false;
+	}
 	sock_ = rawHandle;
 #endif
 
-	const auto handshakeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	const auto handshakeDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
 
 	// Step 1 (seq = 1): Request server challenge nonce + ephemeral X25519 public key (0-byte payload)
 	if (!WorkerEncodeAndQueueFrame(realm::RealmOpcode::OP_AUTH_CHALLENGE_REQ, nullptr, 0, outError)
@@ -2474,9 +2559,28 @@ void RealmClient::SetServerEndpoint(std::string host, uint16_t port)
 	}
 }
 
+void RealmClient::RequestCancelConnect() noexcept
+{
+	connectCancelRequested_.store(true, std::memory_order_release);
+	std::lock_guard<std::mutex> netLock(netMutex_);
+	WakeWorker();
+	netCv_.notify_all();
+}
+
+void RealmClient::ClearCancelConnect() noexcept
+{
+	connectCancelRequested_.store(false, std::memory_order_release);
+}
+
+bool RealmClient::IsConnectCancelRequested() const noexcept
+{
+	return connectCancelRequested_.load(std::memory_order_acquire);
+}
+
 void RealmClient::Disconnect()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	connectCancelRequested_.store(false, std::memory_order_release);
 	inGameGuardArmed_.store(false, std::memory_order_release);
 	lastGuardVerifyTickMs_ = 0;
 	guardCanaryViolationLogged_ = false;
@@ -2549,6 +2653,11 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 
+	if (connectCancelRequested_.load(std::memory_order_acquire)) {
+		outError = "Connection cancelled.";
+		return false;
+	}
+
 	if (!IsGuardInitialized() && !InitializeGuard()) {
 		WipeResumeToken();
 		outError = "Official signed DX:Eternity release binary is required for Closed Realm.";
@@ -2580,11 +2689,11 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 
 	{
 		std::unique_lock<std::mutex> netLock(netMutex_);
-		const bool finished = netCv_.wait_for(netLock, std::chrono::seconds(18), [&]() {
+		const bool finished = netCv_.wait_for(netLock, std::chrono::seconds(12), [&]() {
 			return connRes->done || workerStopRequested_;
 		});
 		if (!finished) {
-			outError = "Timed out waiting for Realm network thread handshake.";
+			outError = "Could not reach Eternal Realm server.";
 			return false;
 		}
 	}
@@ -2593,7 +2702,7 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 		WipeResumeToken();
 	}
 	if (!connRes->ok) {
-		outError = connRes->error.empty() ? "Failed to connect to Realm server." : connRes->error;
+		outError = connRes->error.empty() ? "Could not reach Eternal Realm server." : connRes->error;
 		return false;
 	}
 	return true;
@@ -4100,12 +4209,27 @@ bool RealmClient::SendAndReceive(
 		WakeWorker();
 	}
 
+	if (authInFlight_ && connectCancelRequested_.load(std::memory_order_acquire)) {
+		outError = "Connection cancelled.";
+		CloseAndResetConnection();
+		return false;
+	}
+
 	bool finished = false;
 	{
 		std::unique_lock<std::mutex> netLock(netMutex_);
 		finished = netCv_.wait_for(netLock, std::chrono::seconds(10), [&]() {
-			return res->done || !workerRunning_ || workerStopRequested_;
+			return res->done
+			    || !workerRunning_
+			    || workerStopRequested_
+			    || (authInFlight_ && connectCancelRequested_.load(std::memory_order_acquire));
 		});
+	}
+
+	if (authInFlight_ && connectCancelRequested_.load(std::memory_order_acquire)) {
+		outError = "Connection cancelled.";
+		CloseAndResetConnection();
+		return false;
 	}
 
 	if (!finished || !res->done) {
