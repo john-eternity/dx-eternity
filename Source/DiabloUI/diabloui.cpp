@@ -753,6 +753,83 @@ OptionalOwnedClxSpriteList ArtOnlineFocus;
 AnimatedGifAsset ArtOnlineFocusGif;
 bool ArtOnlineFocusLoaded = false;
 
+AnimatedGifAsset MenuLogoGif;
+
+struct PendingGifLogoOverlay {
+	AnimatedGifAsset *gif = nullptr;
+	int slotOffsetY = 0;
+	int maxWidth = 0;
+	int slotHeight = 0;
+};
+std::optional<PendingGifLogoOverlay> PendingGifLogo;
+bool SoftwareMouseDrawnThisFrame = false;
+
+void CompositeSoftwareCursorOverRect(SDL_Surface *outSurface, const SDL_Rect &logoRect)
+{
+	if (!SoftwareMouseDrawnThisFrame || !ArtCursor || outSurface == nullptr || outSurface->pixels == nullptr || outSurface->format == nullptr)
+		return;
+
+	const ClxSprite cursorSprite = (*ArtCursor)[0];
+	const int cw = cursorSprite.width();
+	const int ch = cursorSprite.height();
+	if (cw <= 0 || ch <= 0)
+		return;
+
+	const SDL_Rect cursorRect { MousePosition.x, MousePosition.y, cw, ch };
+	SDL_Rect overlap {};
+	if (SDL_IntersectRect(&cursorRect, &logoRect, &overlap) != SDL_TRUE)
+		return;
+
+	const SDL_Rect screenBounds { 0, 0, outSurface->w, outSurface->h };
+	if (SDL_IntersectRect(&overlap, &screenBounds, &overlap) != SDL_TRUE)
+		return;
+
+	const int bpp = outSurface->format->BytesPerPixel;
+	if (bpp < 2 || bpp > 4)
+		return;
+
+	OwnedSurface cursorBuf(cw, ch);
+	SDL_FillRect(cursorBuf.surface, nullptr, 0);
+	RenderClxSprite(cursorBuf, cursorSprite, { 0, 0 });
+
+	if (SDL_MUSTLOCK(outSurface))
+		SDL_LockSurface(outSurface);
+
+	auto *dstBase = static_cast<uint8_t *>(outSurface->pixels);
+	for (int sy = overlap.y; sy < overlap.y + overlap.h; ++sy) {
+		const int cy = sy - MousePosition.y;
+		uint8_t *dstRow = dstBase + static_cast<std::size_t>(sy) * static_cast<std::size_t>(outSurface->pitch);
+		for (int sx = overlap.x; sx < overlap.x + overlap.w; ++sx) {
+			const int cx = sx - MousePosition.x;
+			const uint8_t palIdx = cursorBuf[{ cx, cy }];
+			if (palIdx == 0)
+				continue;
+			const SDL_Color col = system_palette[palIdx];
+			const uint32_t mapped = SDL_MapRGB(outSurface->format, col.r, col.g, col.b);
+			uint8_t *p = dstRow + sx * bpp;
+			if (bpp == 4) {
+				std::memcpy(p, &mapped, sizeof(mapped));
+			} else if (bpp == 2) {
+				const auto v16 = static_cast<uint16_t>(mapped);
+				std::memcpy(p, &v16, sizeof(v16));
+			} else if (bpp == 3) {
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+				p[0] = static_cast<uint8_t>((mapped >> 16) & 0xFFu);
+				p[1] = static_cast<uint8_t>((mapped >> 8) & 0xFFu);
+				p[2] = static_cast<uint8_t>(mapped & 0xFFu);
+#else
+				p[0] = static_cast<uint8_t>(mapped & 0xFFu);
+				p[1] = static_cast<uint8_t>((mapped >> 8) & 0xFFu);
+				p[2] = static_cast<uint8_t>((mapped >> 16) & 0xFFu);
+#endif
+			}
+		}
+	}
+
+	if (SDL_MUSTLOCK(outSurface))
+		SDL_UnlockSurface(outSurface);
+}
+
 OptionalOwnedClxSpriteList LoadCustomFocusPNG(const char *mpqBackslashPath, const char *slashPath, int maxTargetHeight)
 {
 	auto openValidRw = [](const char *path) -> SDL_RWops * {
@@ -899,6 +976,7 @@ void UnloadUiGFX()
 	ArtOnlineFocus = std::nullopt;
 	ArtOnlineFocusGif.Clear();
 	ArtOnlineFocusLoaded = false;
+	UiFreeMenuLogoOverride();
 	ArtLogo = std::nullopt;
 	DifficultyIndicator = std::nullopt;
 }
@@ -1017,6 +1095,56 @@ void UiAddLogo(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int y)
 	    *ArtLogo, MakeSdlRect(0, y, 0, 0), UiFlags::AlignCenter));
 }
 
+bool UiLoadMenuLogoOverride()
+{
+	UiFreeMenuLogoOverride();
+
+	static constexpr const char *kRelSlashCandidates[] = {
+		"ui_art/logo.gif",
+		"logo.gif",
+	};
+	static constexpr const char *kMpqCandidates[] = {
+		"ui_art\\logo.gif",
+		"ui_art/logo.gif",
+		"logo.gif",
+	};
+
+	if (!MenuLogoGif.LoadFromOverridePaths(
+	        kRelSlashCandidates,
+	        sizeof(kRelSlashCandidates) / sizeof(kRelSlashCandidates[0]),
+	        kMpqCandidates,
+	        sizeof(kMpqCandidates) / sizeof(kMpqCandidates[0]))) {
+		return false;
+	}
+
+	MenuLogoGif.ResetPlayback(SDL_GetTicks());
+	return true;
+}
+
+void UiFreeMenuLogoOverride()
+{
+	PendingGifLogo = std::nullopt;
+	SoftwareMouseDrawnThisFrame = false;
+	MenuLogoGif.Clear();
+}
+
+void UiAddMainMenuLogo(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int slotHeight)
+{
+	if (MenuLogoGif.IsLoaded()) {
+		vecDialog->push_back(std::make_unique<UiImageAnimatedGif>(&MenuLogoGif, /*slotOffsetY=*/0, /*maxWidth=*/640, slotHeight));
+		return;
+	}
+	UiAddLogo(vecDialog);
+}
+
+bool UiAddTitleLogoOverride(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int slotOffsetY, int slotHeight)
+{
+	if (!MenuLogoGif.IsLoaded())
+		return false;
+	vecDialog->push_back(std::make_unique<UiImageAnimatedGif>(&MenuLogoGif, slotOffsetY, /*maxWidth=*/640, slotHeight));
+	return true;
+}
+
 void UiFadeIn()
 {
 	if (fadeValue < 256) {
@@ -1036,6 +1164,22 @@ void UiFadeIn()
 
 	if (DiabloUiSurface() == PalSurface)
 		BltFast(nullptr, nullptr);
+
+	if (PendingGifLogo && PendingGifLogo->gif != nullptr && !HeadlessMode) {
+		SDL_Surface *outSurface = GetOutputSurface();
+		const int slotTopY = GetUIRectangle().position.y + PendingGifLogo->slotOffsetY;
+		const SDL_Rect drawnRect = PendingGifLogo->gif->CompositeCurrentFrameToSurface(
+		    outSurface,
+		    slotTopY,
+		    PendingGifLogo->maxWidth,
+		    PendingGifLogo->slotHeight,
+		    static_cast<uint16_t>(std::clamp(fadeValue, 0, 256)));
+		if (drawnRect.w > 0 && drawnRect.h > 0)
+			CompositeSoftwareCursorOverRect(outSurface, drawnRect);
+	}
+	PendingGifLogo = std::nullopt;
+	SoftwareMouseDrawnThisFrame = false;
+
 	RenderPresent();
 }
 
@@ -1160,6 +1304,20 @@ void Render(const UiImageAnimatedClx &uiImage)
 		x += GetCenterOffset(sprite.width(), uiImage.m_rect.w);
 	}
 	RenderClxSprite(Surface(DiabloUiSurface()), sprite, { x, uiImage.m_rect.y });
+}
+
+void Render(const UiImageAnimatedGif &uiGif)
+{
+	AnimatedGifAsset *gif = uiGif.gif();
+	if (gif == nullptr || !gif->IsLoaded())
+		return;
+	gif->Update(SDL_GetTicks());
+	PendingGifLogo = PendingGifLogoOverlay {
+		gif,
+		uiGif.slotOffsetY(),
+		uiGif.maxWidth(),
+		uiGif.slotHeight(),
+	};
 }
 
 void Render(const UiArtTextButton &uiButton)
@@ -1382,6 +1540,9 @@ void UiRenderItem(const UiItemBase &item)
 	case UiType::ImageAnimatedClx:
 		Render(static_cast<const UiImageAnimatedClx &>(item));
 		break;
+	case UiType::ImageAnimatedGif:
+		Render(static_cast<const UiImageAnimatedGif &>(item));
+		break;
 	case UiType::ArtTextButton:
 		Render(static_cast<const UiArtTextButton &>(item));
 		break;
@@ -1488,8 +1649,10 @@ bool UiItemMouseEvents(SDL_Event *event, const std::vector<std::unique_ptr<UiIte
 
 void DrawMouse()
 {
+	SoftwareMouseDrawnThisFrame = false;
 	if (ControlDevice != ControlTypes::KeyboardAndMouse || IsHardwareCursor() || !ArtCursor)
 		return;
 	RenderClxSprite(Surface(DiabloUiSurface()), (*ArtCursor)[0], MousePosition);
+	SoftwareMouseDrawnThisFrame = true;
 }
 } // namespace devilution
