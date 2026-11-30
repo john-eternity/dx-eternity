@@ -28,8 +28,9 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 - Ambient rain, falling snow and drifting ash particles across town
 - Day & night cycle
   
-
-><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"><img src="assets/ss-twn-snw.png" width="24%" alt="Tristram Rain">
+<center> 
+<img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"><img src="assets/ss-twn-snw.png" width="24%" alt="Tristram Rain">
+</center> 
 ---
 
 ### New Dungeon Color Palettes
