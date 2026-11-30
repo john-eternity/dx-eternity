@@ -14,18 +14,18 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, *
 A lightweight closed realm built to stop save editing, item duping, and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer, and checks for cheats in real time. <details> <summary><b>Details</b></summary>
 
 - Characters are stored on the server
-- Tracks gold and items across your inventory, stash and alts in real time to block item duping.
-- Drops are rolled on the server so players can't spawn or fake items.
-- Vendor stock and item repairs are checked and processed by the server.
-- Smooth gameplay up to ~200ms ping.
-- Flags impossible damage, unrealistic boss kill speeds and skipped dungeon levels.
-- Continuously tracks walking speed and position to catch teleport and desync hacks.
+- Tracks gold and items across your inventory, stash and alts in real time to block item duping
+- Drops are rolled on the server so players can't spawn or fake items
+- Vendor stock and item repairs are checked and processed by the server
+- Smooth gameplay up to ~200ms ping
+- Flags impossible damage, unrealistic boss kill speeds and skipped dungeon levels
+- Continuously tracks walking speed and position to catch teleport and desync hacks
 </details>
 
 ---
 
 ###  Tristram Weather
-- Ambient rain, falling snow and drifting ash particles across town.
+- Ambient rain, falling snow and drifting ash particles across town
 - Day & night cycle
   
 
@@ -47,23 +47,23 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 
 ### Seamless Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
-- **The Hive:** Accessible via stairway down on **Caves Level 12**.
-- **The Crypt:** Accessible via stairway up on **Hell Level 14**.
-- Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells.
-- Pure vanilla Diablo I drop and affix tables.
+- **The Hive:** Accessible via stairway down on **Caves Level 12**
+- **The Crypt:** Accessible via stairway up on **Hell Level 14**
+- Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells
+- Pure vanilla Diablo I drop and affix tables
 ---
 
 ### Torment Difficulty & Superior Items
 - **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
-- **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items.
+- **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items
 ---
 
 ### The Slayer Class
 The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
-- High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0.
-- Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons.
-- Gains passive +1 AC per level, +1% all res every 4 levels, and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`).
-- Active Skill - **Adrenaline** (replaces Rage, details below).
+- High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0
+- Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons
+- Gains passive +1 AC per level, +1% all res every 4 levels, and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`)
+- Active Skill - **Adrenaline** (replaces Rage, details below)
 
 ---
 
@@ -81,8 +81,8 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 
 
 ### Modern Audio (via OpenAL + EFX)
-- Surround sound with support for multichannel speakers and headphones (HRTF).
-- Custom reverb for every dungeon.
+- Surround sound with support for multichannel speakers and headphones (HRTF)
+- Custom reverb for every dungeon
 
 ---
 
@@ -101,7 +101,7 @@ Active cooldown skills with radial HUD timers. **Power and cooldown scale expone
 
 ## Other Changes
 
-- Restores randomized walking sound effects originally commented out in the 1996 Blizzard North source code.
-- Silences the repetitive Defiler monologue pop-ups upon entering the Hive.
-- Killing Diablo in single player drops full boss loot and leaves the game open.
-- Town shortcuts to all dungeons are unlocked from the start of a single player campaign on Nightmare and Hell.
+- Restores randomized walking sound effects originally commented out in the 1996 Blizzard North source code
+- Silences the repetitive Defiler monologue pop-ups upon entering the Hive
+- Killing Diablo in single player drops full boss loot and leaves the game open
+- Town shortcuts to all dungeons are unlocked from the start of a single player campaign on Nightmare and Hell
