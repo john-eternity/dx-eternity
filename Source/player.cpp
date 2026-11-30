@@ -2256,7 +2256,7 @@ void LoadPlrGFX(Player &player, player_graphic graphic)
 	const uint16_t animationWidth = GetPlayerSpriteWidth(cls, graphic, animWeaponId);
 	animationData.sprites = LoadCl2Sheet(pszName, animationWidth);
 	if (std::optional<SplitClassTRN> splitTrn = GetSplitClassTRN(player, graphic == player_graphic::Death)) {
-		ClxApplySplitHeadTrans(*animationData.sprites, splitTrn->head.data(), splitTrn->body.data(), splitTrn->headHeight, splitTrn->isHeavyTier);
+		ClxApplySlayerTrans(*animationData.sprites, splitTrn->head.data(), splitTrn->body.data(), splitTrn->headHeight, splitTrn->armorTier, splitTrn->isDeath);
 	} else if (std::optional<std::array<uint8_t, 256>> trn = GetClassTRN(player)) {
 		ClxApplyTrans(*animationData.sprites, trn->data());
 	}
