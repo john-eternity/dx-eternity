@@ -67,6 +67,7 @@ The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-han
 - Active Skill - **Adrenaline** (replaces Rage, details below)
 <div align="center">
 <img src="assets/ss-slayer.png" width="24%" alt="Slayer">
+</div>
 
 ---
 
