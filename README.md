@@ -24,7 +24,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 
 ---
 
-###  Tristram Weather
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle">Tristram Weather
 - Ambient rain, falling snow and drifting ash particles across town
 - Day & night cycle
   
@@ -34,7 +34,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 
 ---
 
-### New Dungeon Color Palettes
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle">New Dungeon Color Palettes
 - New color palettes for each dungeon level, randomized from a hand-crafted pool.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
