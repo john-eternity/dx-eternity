@@ -19,6 +19,7 @@
 #include "discord/discord.h"
 #include "engine/demomode.h"
 #include "engine/palette.h"
+#include "engine/render/day_night.h"
 #include "engine/sound_defs.hpp"
 #include "hwcursor.hpp"
 #include "levels/gendung.h"
@@ -1175,7 +1176,10 @@ GraphicsOptions::GraphicsOptions()
 #endif
     , showFPS("Show FPS", OptionEntryFlags::None, N_("Show FPS"), N_("Displays the FPS in the upper left corner of the screen."), false)
     , randomizePalette("Randomize Level Palettes", OptionEntryFlags::None, N_("Randomize Level Palettes"), N_("Randomizes dungeon level color palettes."), true)
-    , groundFog("Ground Fog", OptionEntryFlags::None, N_("Ground Fog"), N_("Enables 3D isometric volumetric ground fog that parts and swirls around moving characters and monsters."), false)
+    , groundFog("Ground Fog", OptionEntryFlags::None, N_("Dungeon Fog"), N_("Enables 3D isometric volumetric dungeon ground fog that parts and swirls around moving characters and monsters."), true)
+    , weatherEffects("Tristram Weather", OptionEntryFlags::None, N_("Tristram Weather"), N_("Enables Tristram rain, snow, volcanic ash storms, wet puddles, and lightning."), true)
+    , townFog("Tristram Fog", OptionEntryFlags::None, N_("Tristram Fog"), N_("Enables 3D isometric river and valley mist, rising steam wisps, and drifting storm clouds in Tristram."), true)
+    , dayNightCycle("Tristram Day & Night", OptionEntryFlags::None, N_("Tristram Day & Night"), N_("Enables the 24-minute Tristram Day & Night cycle with warm town lanterns and moonlit shadows."), true)
 {
 	resolution.SetValueChangedCallback(ResizeWindow);
 	fullscreen.SetValueChangedCallback(SetFullscreenMode);
@@ -1189,6 +1193,10 @@ GraphicsOptions::GraphicsOptions()
 #endif
 	showFPS.SetValueChangedCallback(OptionShowFPSChanged);
 	randomizePalette.SetValueChangedCallback(OptionRandomizePaletteChanged);
+	groundFog.SetValueChangedCallback(RedrawEverything);
+	weatherEffects.SetValueChangedCallback(OnDayNightOptionChanged);
+	townFog.SetValueChangedCallback(OnDayNightOptionChanged);
+	dayNightCycle.SetValueChangedCallback(OnDayNightOptionChanged);
 }
 std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 {
@@ -1212,6 +1220,9 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 		&showFPS,
 		&colorCycling,
 		&groundFog,
+		&weatherEffects,
+		&townFog,
+		&dayNightCycle,
 		&alternateNestArt,
 		&randomizePalette,
 #if SDL_VERSION_ATLEAST(2, 0, 0)

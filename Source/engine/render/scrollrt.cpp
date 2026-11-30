@@ -5,6 +5,7 @@
  */
 #include "engine/render/scrollrt.h"
 
+#include <algorithm>
 #include <cstdint>
 
 #include "DiabloUI/ui_flags.hpp"
@@ -17,6 +18,7 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/dx.h"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/day_night.h"
 #include "engine/render/dun_render.hpp"
 #include "engine/render/ground_fog.h"
 #include "engine/render/text_render.hpp"
@@ -498,6 +500,9 @@ void DrawObject(const Surface &out, Point tilePosition, Point targetBufferPositi
 	} else {
 		ClxDraw(out, screenPosition, sprite);
 	}
+	if (!pre && objectToDraw.position == tilePosition) {
+		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
+	}
 }
 
 static void DrawDungeon(const Surface & /*out*/, Point /*tilePosition*/, Point /*targetBufferPosition*/);
@@ -625,7 +630,9 @@ void DrawCell(const Surface &out, Point tilePosition, Point targetBufferPosition
  */
 void DrawFloor(const Surface &out, Point tilePosition, Point targetBufferPosition)
 {
-	LightTableIndex = dLight[tilePosition.x][tilePosition.y];
+	LightTableIndex = (leveltype == DTYPE_TOWN && !setlevel)
+	    ? GetTownTileLight(tilePosition)
+	    : dLight[tilePosition.x][tilePosition.y];
 
 	const uint8_t *tbl = LightTables[LightTableIndex].data();
 #ifdef _DEBUG
@@ -701,7 +708,10 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 		if (mi == pcursmonst) {
 			ClxDrawOutlineSkipColorZero(out, 166, position, sprite);
 		}
-		ClxDraw(out, position, sprite);
+		int savedLight = LightTableIndex;
+		LightTableIndex = std::max(0, LightTableIndex - 2);
+		ClxDrawLight(out, position, sprite);
+		LightTableIndex = savedLight;
 		return;
 	}
 
@@ -739,6 +749,7 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 		ClxDrawOutlineSkipColorZero(out, 233, monsterRenderPosition, sprite);
 	}
 	DrawMonster(out, tilePosition, monsterRenderPosition, monster);
+	DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex, offset);
 }
 
 /**
@@ -758,6 +769,7 @@ void DrawPlayerHelper(const Surface &out, const Player &player, Point tilePositi
 	const Point playerRenderPosition { targetBufferPosition + offset };
 
 	DrawPlayer(out, player, tilePosition, playerRenderPosition);
+	DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex, offset);
 }
 
 /**
@@ -774,7 +786,9 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		return;
 	dRendered.set(tilePosition.x, tilePosition.y);
 
-	LightTableIndex = dLight[tilePosition.x][tilePosition.y];
+	LightTableIndex = (leveltype == DTYPE_TOWN && !setlevel)
+	    ? GetTownTileLight(tilePosition)
+	    : dLight[tilePosition.x][tilePosition.y];
 
 	DrawCell(out, tilePosition, targetBufferPosition);
 
@@ -801,21 +815,21 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		} else {
 			ClxDrawLight(out, position, sprite);
 		}
+		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	DrawObject(out, tilePosition, targetBufferPosition, true);
 	DrawItem(out, tilePosition, targetBufferPosition, true);
 
 	if (TileContainsDeadPlayer(tilePosition)) {
 		DrawDeadPlayer(out, tilePosition, targetBufferPosition);
+		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	int8_t playerId = dPlayer[tilePosition.x][tilePosition.y];
 	if (static_cast<size_t>(playerId - 1) < Players.size()) {
 		DrawPlayerHelper(out, Players[playerId - 1], tilePosition, targetBufferPosition);
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	if (dMonster[tilePosition.x][tilePosition.y] != 0) {
 		DrawMonsterHelper(out, tilePosition, targetBufferPosition);
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	DrawMissile(out, tilePosition, targetBufferPosition, false);
 	DrawObject(out, tilePosition, targetBufferPosition, false);
@@ -845,7 +859,12 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		if (tilePosition.x > 0 && tilePosition.y > 0 && targetBufferPosition.y > TILE_HEIGHT) {
 			char bArch = dSpecial[tilePosition.x - 1][tilePosition.y - 1];
 			if (bArch != 0) {
-				ClxDraw(out, targetBufferPosition + Displacement { 0, -TILE_HEIGHT }, (*pSpecialCels)[bArch - 1]);
+				int savedLight = LightTableIndex;
+				if (!setlevel) {
+					LightTableIndex = GetTownTileLight({ tilePosition.x - 1, tilePosition.y - 1 });
+				}
+				ClxDrawLight(out, targetBufferPosition + Displacement { 0, -TILE_HEIGHT }, (*pSpecialCels)[bArch - 1]);
+				LightTableIndex = savedLight;
 			}
 		}
 	}
@@ -1107,8 +1126,10 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	DunRenderStats.clear();
 #endif
 
-	DrawFloor(out, position, Point {} + offset, rows, columns);
+	UpdateGroundFogFrame();
 	UpdateWeatherState(out, position, offset);
+	UpdateDayNightFrame();
+	DrawFloor(out, position, Point {} + offset, rows, columns);
 	DrawWeatherBackground(out, position, offset);
 	DrawTileContent(out, position, Point {} + offset, rows, columns);
 	DrawWeatherAir(out, position, offset);

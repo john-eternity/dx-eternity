@@ -115,6 +115,7 @@ set(libdevilutionx_SRCS
   engine/render/animated_gif.cpp
   engine/render/automap_render.cpp
   engine/render/clx_render.cpp
+  engine/render/day_night.cpp
   engine/render/dun_render.cpp
   engine/render/ground_fog.cpp
   engine/render/scrollrt.cpp

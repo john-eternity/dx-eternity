@@ -34,6 +34,7 @@
 #include "engine/load_cel.hpp"
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
+#include "engine/render/day_night.h"
 #include "engine/render/ground_fog.h"
 #include "engine/render/weather.h"
 #include "engine/sound.h"
@@ -170,6 +171,7 @@ void StartGame(interface_mode uMsg)
 #endif
 	assert(HeadlessMode || ghMainWnd);
 	OnWeatherNewGame();
+	OnDayNightNewGame();
 	sound_stop();
 	music_stop();
 	InitMonsterHealthBar();
@@ -2952,6 +2954,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	_music_id neededTrack = GetLevelMusic(leveltype);
 	ClearFloatingNumbers();
 	OnWeatherLevelLoad(firstflag, leveltype);
+	OnDayNightLevelEnter(firstflag, leveltype);
 	if (gbIsClosedRealm)
 		GetRealmClient().ResetMonsterCombatTracking(true);
 
@@ -3207,6 +3210,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 		ChangeLightXY(Players[MyPlayerId].lightId, Players[MyPlayerId].position.tile); // forces player light refresh
 		ProcessLightList();
 		ProcessVisionList();
+	} else {
+		OnDayNightLevelReady();
 	}
 
 	if (leveltype == DTYPE_CRYPT) {
