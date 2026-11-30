@@ -225,6 +225,12 @@ public:
 	    std::string_view text,
 	    realm::ChatSendResponsePayload &outResp,
 	    std::string &outError);
+	bool SubmitFeedback(
+	    std::string_view category,
+	    std::string_view message,
+	    std::string &outError,
+	    uint16_t *outStatusCode = nullptr,
+	    uint8_t channelId = realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY);
 	bool PollChatMessages(
 	    uint8_t channelId,
 	    uint64_t afterMessageId,

@@ -127,11 +127,20 @@ public:
 	[[nodiscard]] virtual string_view GetValueDescription() const = 0;
 	virtual void LoadFromIni(string_view category) = 0;
 	virtual void SaveToIni(string_view category) const = 0;
+	void SetIniCategory(string_view iniCategory)
+	{
+		iniCategoryOverride = iniCategory;
+	}
+	[[nodiscard]] string_view GetIniCategory(string_view fallback) const
+	{
+		return iniCategoryOverride.empty() ? fallback : iniCategoryOverride;
+	}
 
 	OptionEntryFlags flags;
 
 protected:
 	string_view key;
+	string_view iniCategoryOverride;
 	const char *name;
 	const char *description;
 	void NotifyValueChanged();
@@ -550,6 +559,15 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean dayNightCycle;
 };
 
+struct EternalOptions : OptionCategoryBase {
+	EternalOptions(GraphicsOptions &graphics, AudioOptions &audio);
+	std::vector<OptionEntryBase *> GetEntries() override;
+
+private:
+	GraphicsOptions &graphics;
+	AudioOptions &audio;
+};
+
 struct GameplayOptions : OptionCategoryBase {
 	GameplayOptions();
 	std::vector<OptionEntryBase *> GetEntries() override;
@@ -843,6 +861,7 @@ struct Options {
 	AudioOptions Audio;
 	GameplayOptions Gameplay;
 	GraphicsOptions Graphics;
+	EternalOptions Eternal { Graphics, Audio };
 	ControllerOptions Controller;
 	NetworkOptions Network;
 	ChatOptions Chat;
@@ -853,6 +872,7 @@ struct Options {
 	[[nodiscard]] std::vector<OptionCategoryBase *> GetCategories()
 	{
 		return {
+			&Eternal,
 			&Language,
 			&StartUp,
 			&Graphics,

@@ -367,7 +367,7 @@ void LoadOptions()
 {
 	for (OptionCategoryBase *pCategory : sgOptions.GetCategories()) {
 		for (OptionEntryBase *pEntry : pCategory->GetEntries()) {
-			pEntry->LoadFromIni(pCategory->GetKey());
+			pEntry->LoadFromIni(pEntry->GetIniCategory(pCategory->GetKey()));
 		}
 	}
 
@@ -517,7 +517,7 @@ void SaveOptions()
 
 	for (OptionCategoryBase *pCategory : sgOptions.GetCategories()) {
 		for (OptionEntryBase *pEntry : pCategory->GetEntries()) {
-			pEntry->SaveToIni(pCategory->GetKey());
+			pEntry->SaveToIni(pEntry->GetIniCategory(pCategory->GetKey()));
 		}
 	}
 
@@ -799,6 +799,8 @@ AudioOptions::AudioOptions()
 {
 	efxReverb.SetValueChangedCallback(ApplyOpenAlReverbOption);
 	hrtf.SetValueChangedCallback(ApplyOpenAlHrtfOption);
+	efxReverb.SetIniCategory("Audio");
+	hrtf.SetIniCategory("Audio");
 	sampleRate.SetValueChangedCallback(OptionAudioChanged);
 	channels.SetValueChangedCallback(OptionAudioChanged);
 	bufferSize.SetValueChangedCallback(OptionAudioChanged);
@@ -812,8 +814,6 @@ std::vector<OptionEntryBase *> AudioOptions::GetEntries()
 	return {
 		&soundVolume,
 		&musicVolume,
-		&efxReverb,
-		&hrtf,
 		&walkingSound,
 		&autoEquipSound,
 		&itemPickupSound,
@@ -1202,6 +1202,10 @@ GraphicsOptions::GraphicsOptions()
 	groundFog.SetValueChangedCallback(RedrawEverything);
 	weatherEffects.SetValueChangedCallback(OnDayNightOptionChanged);
 	dayNightCycle.SetValueChangedCallback(OnDayNightOptionChanged);
+	randomizePalette.SetIniCategory("Graphics");
+	groundFog.SetIniCategory("Graphics");
+	weatherEffects.SetIniCategory("Graphics");
+	dayNightCycle.SetIniCategory("Graphics");
 }
 std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 {
@@ -1224,11 +1228,7 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 		&zoom,
 		&showFPS,
 		&colorCycling,
-		&groundFog,
-		&weatherEffects,
-		&dayNightCycle,
 		&alternateNestArt,
-		&randomizePalette,
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 		&hardwareCursor,
 		&hardwareCursorForItems,
@@ -1236,6 +1236,24 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 #endif
 	};
 	// clang-format on
+}
+
+EternalOptions::EternalOptions(GraphicsOptions &graphics, AudioOptions &audio)
+    : OptionCategoryBase("Eternity", N_("Eternal"), N_("DX:Eternity Settings"))
+    , graphics(graphics)
+    , audio(audio)
+{
+}
+std::vector<OptionEntryBase *> EternalOptions::GetEntries()
+{
+	return {
+		&graphics.weatherEffects,
+		&graphics.dayNightCycle,
+		&graphics.groundFog,
+		&graphics.randomizePalette,
+		&audio.efxReverb,
+		&audio.hrtf,
+	};
 }
 
 GameplayOptions::GameplayOptions()

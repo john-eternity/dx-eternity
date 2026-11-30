@@ -456,4 +456,7 @@ void ArmRealmTransitionFadeOut(const std::string &baseStatusText, unsigned dotCo
 void ClearRealmTransitionFadeOut() noexcept;
 void RenderRealmTransitionFadeOutOverlay(SDL_Renderer *r);
 
+// Task A29: In-game Closed Realm Send Feedback modal dialog.
+bool ShowInGameFeedbackDialog();
+
 } // namespace devilution

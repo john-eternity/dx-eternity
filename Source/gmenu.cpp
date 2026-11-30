@@ -108,7 +108,7 @@ void GmenuLeftRight(bool isRight)
 		return;
 	if (!sgpCurrItem->isSlider()) {
 		if (sgCurrentMenuIdx > 5 && sgpCurrItem != &sgpCurrentMenu[sgCurrentMenuIdx - 1]) {
-			sgpCurrItem->fnMenu(true);
+			sgpCurrItem->fnMenu(false);
 		}
 		return;
 	}

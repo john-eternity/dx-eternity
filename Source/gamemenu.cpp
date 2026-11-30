@@ -5,15 +5,23 @@
  */
 #include "gamemenu.h"
 
+#include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
+#include "DiabloUI/settingsmenu.h"
+#include "controls/plrctrls.h"
 #include "cursor.h"
 #include "engine/backbuffer_state.hpp"
 #include "engine/events.hpp"
+#include "engine/palette.h"
+#include "engine/render/day_night.h"
 #include "engine/sound.h"
 #include "engine/sound_defs.hpp"
 #include "error.h"
 #include "gmenu.h"
+#include "hwcursor.hpp"
 #include "init.h"
 #include "loadsave.h"
+#include "multi.h"
 #include "net/realm_client.h"
 #include "options.h"
 #include "pfile.h"
@@ -28,6 +36,8 @@ void GamemenuPrevious(bool bActivate);
 void GamemenuNewGame(bool bActivate);
 void GamemenuRestartTown(bool bActivate);
 void GamemenuOptions(bool bActivate);
+void GamemenuSendFeedback(bool bActivate);
+void GamemenuGameSettings(bool bActivate);
 void GamemenuMusicVolume(bool bActivate);
 void GamemenuSoundVolume(bool bActivate);
 void GamemenuReverb(bool bActivate);
@@ -47,7 +57,7 @@ TMenuItem sgSingleMenu[] = {
 	{ GMENU_ENABLED, nullptr,         nullptr             }
 	// clang-format on
 };
-/** Contains the game menu items of the multi player menu. */
+/** Contains the game menu items of the non-Realm multi player menu. */
 TMenuItem sgMultiMenu[] = {
 	// clang-format off
 	// dwFlags,      pszStr,                fnMenu
@@ -58,17 +68,30 @@ TMenuItem sgMultiMenu[] = {
 	{ GMENU_ENABLED, nullptr,               nullptr              },
 	// clang-format on
 };
+/** Contains the game menu items of the Closed Realm multi player menu. */
+TMenuItem sgRealmMenu[] = {
+	// clang-format off
+	// dwFlags,      pszStr,                fnMenu
+	{ GMENU_ENABLED, N_("Options"),         &GamemenuOptions      },
+	{ GMENU_ENABLED, N_("Return to Lobby"), &GamemenuNewGame      },
+	{ GMENU_ENABLED, N_("Restart In Town"), &GamemenuRestartTown  },
+	{ GMENU_ENABLED, N_("Send Feedback"),   &GamemenuSendFeedback },
+	{ GMENU_ENABLED, N_("Quit Game"),       &gamemenu_quit_game   },
+	{ GMENU_ENABLED, nullptr,               nullptr               },
+	// clang-format on
+};
 TMenuItem sgOptionsMenu[] = {
 	// clang-format off
 	// dwFlags,                     pszStr,              fnMenu
-	{ GMENU_ENABLED | GMENU_SLIDER, nullptr,             &GamemenuMusicVolume },
-	{ GMENU_ENABLED | GMENU_SLIDER, nullptr,             &GamemenuSoundVolume },
-	{ GMENU_ENABLED               , nullptr,             &GamemenuReverb      },
-	{ GMENU_ENABLED               , nullptr,             &GamemenuHrtf        },
-	{ GMENU_ENABLED | GMENU_SLIDER, N_("Gamma"),         &GamemenuGamma       },
-	{ GMENU_ENABLED | GMENU_SLIDER, N_("Speed"),         &GamemenuSpeed       },
-	{ GMENU_ENABLED               , N_("Previous Menu"), &GamemenuPrevious    },
-	{ GMENU_ENABLED               , nullptr,             nullptr              },
+	{ GMENU_ENABLED | GMENU_SLIDER, nullptr,             &GamemenuMusicVolume  },
+	{ GMENU_ENABLED | GMENU_SLIDER, nullptr,             &GamemenuSoundVolume  },
+	{ GMENU_ENABLED               , nullptr,             &GamemenuReverb       },
+	{ GMENU_ENABLED               , nullptr,             &GamemenuHrtf         },
+	{ GMENU_ENABLED | GMENU_SLIDER, N_("Gamma"),         &GamemenuGamma        },
+	{ GMENU_ENABLED | GMENU_SLIDER, N_("Speed"),         &GamemenuSpeed        },
+	{ GMENU_ENABLED               , N_("Game Settings"), &GamemenuGameSettings },
+	{ GMENU_ENABLED               , N_("Previous Menu"), &GamemenuPrevious     },
+	{ GMENU_ENABLED               , nullptr,             nullptr               },
 	// clang-format on
 };
 /** Specifies the menu names for music enabled and disabled. */
@@ -102,8 +125,12 @@ void GamemenuUpdateSingle()
 
 void GamemenuUpdateMulti()
 {
-	sgMultiMenu[1].pszStr = gbIsClosedRealm ? N_("Return to Lobby") : N_("New Game");
 	sgMultiMenu[2].setEnabled(MyPlayerIsDead);
+}
+
+void GamemenuUpdateRealm()
+{
+	sgRealmMenu[2].setEnabled(MyPlayerIsDead);
 }
 
 void GamemenuPrevious(bool /*bActivate*/)
@@ -221,6 +248,100 @@ void GamemenuOptions(bool /*bActivate*/)
 	GamemenuGetGamma();
 	GamemenuGetSpeed();
 	gmenu_set_items(sgOptionsMenu, nullptr);
+}
+
+void DrainModalResidualEvents()
+{
+	bool sawQuit = false;
+	SDL_Event ev {};
+	while (SDL_PollEvent(&ev) != 0) {
+		if (ev.type == SDL_QUIT)
+			sawQuit = true;
+	}
+	if (sawQuit) {
+		SDL_Event quitEv {};
+		quitEv.type = SDL_QUIT;
+		SDL_PushEvent(&quitEv);
+	}
+}
+
+void RestoreInGameCursorAfterModal()
+{
+	if (ControlDevice != ControlTypes::KeyboardAndMouse)
+		return;
+	if (IsHardwareCursorEnabled() && pcurs != CURSOR_NONE) {
+		SetHardwareCursor(CursorInfo::GameCursor(pcurs));
+		SetHardwareCursorVisible(true);
+	} else {
+		SDL_ShowCursor(SDL_DISABLE);
+	}
+}
+
+void GamemenuSendFeedback(bool bActivate)
+{
+	if (!bActivate || !gbIsClosedRealm)
+		return;
+
+	const auto savedOrigPalette = orig_palette;
+	const auto savedLogicalPalette = logical_palette;
+	const auto savedSystemPalette = system_palette;
+	EventHandler saveProc = SetEventHandler(DisableInputEventHandler);
+
+	ShowInGameFeedbackDialog();
+
+	orig_palette = savedOrigPalette;
+	logical_palette = savedLogicalPalette;
+	system_palette = savedSystemPalette;
+	palette_update();
+	if (leveltype == DTYPE_TOWN && !setlevel) {
+		OnDayNightOptionChanged();
+	}
+
+	DrainModalResidualEvents();
+	SetEventHandler(saveProc);
+	RestoreInGameCursorAfterModal();
+	RedrawEverything();
+}
+
+void GamemenuGameSettings(bool bActivate)
+{
+	if (!bActivate)
+		return;
+
+	const auto savedOrigPalette = orig_palette;
+	const auto savedLogicalPalette = logical_palette;
+	const auto savedSystemPalette = system_palette;
+	EventHandler saveProc = SetEventHandler(DisableInputEventHandler);
+
+	const bool loadedUiGfx = !ArtFocus[0];
+	if (loadedUiGfx)
+		UiInitialize();
+
+	UiSettingsMenu();
+
+	if (loadedUiGfx)
+		UnloadUiGFX();
+
+	orig_palette = savedOrigPalette;
+	logical_palette = savedLogicalPalette;
+	system_palette = savedSystemPalette;
+	ApplyGamma(system_palette, logical_palette, 256);
+	palette_update();
+	if (leveltype == DTYPE_TOWN && !setlevel) {
+		OnDayNightOptionChanged();
+	}
+
+	GamemenuGetMusic();
+	GamemenuGetSound();
+	GamemenuGetReverb();
+	GamemenuGetHrtf();
+	GamemenuGetGamma();
+	GamemenuGetSpeed();
+
+	DrainModalResidualEvents();
+	SetEventHandler(saveProc);
+	RestoreInGameCursorAfterModal();
+	RedrawEverything();
 }
 
 void GamemenuMusicVolume(bool bActivate)
@@ -409,6 +530,11 @@ void gamemenu_on()
 {
 	if (!gbIsMultiplayer) {
 		gmenu_set_items(sgSingleMenu, GamemenuUpdateSingle);
+	} else if (gbIsClosedRealm) {
+		gmenu_set_items(sgRealmMenu, GamemenuUpdateRealm);
+		if (MyPlayerIsDead) {
+			gmenu_select_item(&sgRealmMenu[2]);
+		}
 	} else {
 		gmenu_set_items(sgMultiMenu, GamemenuUpdateMulti);
 		if (MyPlayerIsDead) {

@@ -35,6 +35,7 @@
 #include "menu.h"
 #include "net/realm_client.h"
 #include "options.h"
+#include "plrmsg.h"
 #include "utils/class_color_spans.hpp"
 #include "utils/display.h"
 #include "utils/paths.h"
@@ -877,6 +878,43 @@ public:
 		return static_cast<int>(std::ceil(endX)) - x;
 	}
 
+	int GetAscent(int pixelSize, bool bold = false)
+	{
+		const PackedFont *pf = GetFont(pixelSize, bold);
+		return (pf != nullptr) ? pf->ascent : static_cast<int>(std::ceil(static_cast<float>(pixelSize) * 0.80f));
+	}
+
+	int GetDescent(int pixelSize, bool bold = false)
+	{
+		const PackedFont *pf = GetFont(pixelSize, bold);
+		return (pf != nullptr) ? pf->descent : -static_cast<int>(std::ceil(static_cast<float>(pixelSize) * 0.20f));
+	}
+
+	float GetDigitVisualHeight(int pixelSize, bool bold = false)
+	{
+		const PackedFont *pf = GetFont(pixelSize, bold);
+		if (pf == nullptr)
+			return static_cast<float>(pixelSize) * 0.72f;
+		float maxH = 0.0f;
+		for (unsigned char ch = '0'; ch <= '9'; ++ch) {
+			if (ch < kFirstChar || ch >= kFirstChar + kCharCount)
+				continue;
+			const stbtt_packedchar &g = pf->glyphs[ch - kFirstChar];
+			const float h = g.yoff2 - g.yoff;
+			if (h > maxH)
+				maxH = h;
+		}
+		if (maxH <= 0.5f)
+			return static_cast<float>(pf->ascent);
+		return maxH;
+	}
+
+	int DrawTextAtBaseline(int pixelSize, int x, int baselineY, const std::string &text, SDL_Color color, bool bold = false, bool dropShadow = false)
+	{
+		const int topY = baselineY - GetAscent(pixelSize, bold);
+		return DrawText(pixelSize, x, topY, text, color, bold, dropShadow);
+	}
+
 	void DrawTextCentered(int pixelSize, const SDL_Rect &rect, const std::string &text, SDL_Color color, bool bold = false, bool dropShadow = false)
 	{
 		const PackedFont *pf = GetFont(pixelSize, bold);
@@ -1059,7 +1097,7 @@ public:
 		Clear();
 	}
 
-	void Init(SDL_Renderer *sdlRenderer)
+	void Init(SDL_Renderer *sdlRenderer, bool allowPaletteMutation = true)
 	{
 		Clear();
 		renderer_ = sdlRenderer;
@@ -1110,15 +1148,18 @@ public:
 		exocetTtf_.InitFromCustomPaths(sdlRenderer, mpqCandidates, diskCandidates);
 
 		// Ensure orig_palette has a valid bright UI palette for PCX fallback luminance extraction
-		bool paletteBright = false;
-		for (int i = 192; i < 256; ++i) {
-			if (orig_palette[i].r > 80 || orig_palette[i].g > 80 || orig_palette[i].b > 80) {
-				paletteBright = true;
-				break;
+		// when running inside DiabloUI/Lobby (NEVER mutate the live 8-bit gameplay palette in-game).
+		if (allowPaletteMutation) {
+			bool paletteBright = false;
+			for (int i = 192; i < 256; ++i) {
+				if (orig_palette[i].r > 80 || orig_palette[i].g > 80 || orig_palette[i].b > 80) {
+					paletteBright = true;
+					break;
+				}
 			}
-		}
-		if (!paletteBright) {
-			UiLoadDefaultPalette();
+			if (!paletteBright) {
+				UiLoadDefaultPalette();
+			}
 		}
 	}
 
@@ -1350,32 +1391,55 @@ public:
 	    const std::string &versionPrefix = {},
 	    SDL_Color versionTint = LobbyPalette::TextMuted)
 	{
-		LobbyFontCache &font = exocetTtf_.IsLoaded() ? exocetTtf_ : fallback;
-		const bool useBold = !exocetTtf_.IsLoaded();
+		LobbyFontCache &clockFont = exocetTtf_.IsLoaded() ? exocetTtf_ : fallback;
+		const bool clockBold = !exocetTtf_.IsLoaded();
+		LobbyFontCache &versionFont = fallback;
+		constexpr bool versionBold = false;
 		const int rightPad = 4;
 		const int leftPad = 2;
 		const int safeMaxW = std::max(40, rect.w - rightPad - leftPad);
 		const bool hasVersion = !versionPrefix.empty();
 		const std::string sepText = "  |  ";
+		const int maxVerPx = std::max(10, rect.h - 4);
 
 		int px = exocetTtf_.IsLoaded()
 		    ? ClampInt(std::min(ClampRound(static_cast<float>(targetHeight) * 1.20f, 14, 48), std::max(14, rect.h - 4)), 11, 48)
 		    : ClampInt(std::min(targetHeight, std::max(12, rect.h - 4)), 10, 48);
 
-		auto computeFixedLayout = [&](int sizePx, int &outVerW, int &outSepW, int &outLabelW, int &outGapW, int &outDigitW, int &outColonW, int &outClockW) {
-			outVerW = hasVersion ? font.MeasureText(sizePx, versionPrefix, useBold) : 0;
-			outSepW = hasVersion ? font.MeasureText(sizePx, sepText, useBold) : 0;
-			outLabelW = font.MeasureText(sizePx, label, useBold);
-			outGapW = std::max(6, font.MeasureText(sizePx, " ", useBold) + 2);
+		auto matchVersionPixelSize = [&](int clockPx) -> int {
+			if (!hasVersion)
+				return clockPx;
+			const float targetDigitH = clockFont.GetDigitVisualHeight(clockPx, clockBold);
+			const float probeDigitH = std::max(1.0f, versionFont.GetDigitVisualHeight(clockPx, versionBold));
+			int bestPx = ClampInt(ClampRound(static_cast<float>(clockPx) * (targetDigitH / probeDigitH), 10, maxVerPx), 10, maxVerPx);
+			float bestErr = std::fabs(versionFont.GetDigitVisualHeight(bestPx, versionBold) - targetDigitH);
+			for (int delta = -2; delta <= 2; ++delta) {
+				const int cand = ClampInt(bestPx + delta, 10, maxVerPx);
+				const float err = std::fabs(versionFont.GetDigitVisualHeight(cand, versionBold) - targetDigitH);
+				if (err < bestErr) {
+					bestErr = err;
+					bestPx = cand;
+				}
+			}
+			return bestPx;
+		};
+
+		auto computeFixedLayout = [&](int sizePx, int &outVerPx, int &outVerW, int &outSepW, int &outLabelW, int &outGapW, int &outDigitW, int &outColonW, int &outClockW) {
+			outVerPx = matchVersionPixelSize(sizePx);
+			outVerW = hasVersion ? versionFont.MeasureText(outVerPx, versionPrefix, versionBold) : 0;
+			outSepW = hasVersion ? versionFont.MeasureText(outVerPx, sepText, versionBold) : 0;
+			outLabelW = clockFont.MeasureText(sizePx, label, clockBold);
+			outGapW = std::max(6, clockFont.MeasureText(sizePx, " ", clockBold) + 2);
 			outDigitW = 1;
 			for (char d = '0'; d <= '9'; ++d) {
 				const std::string s(1, d);
-				outDigitW = std::max(outDigitW, font.MeasureText(sizePx, s, useBold));
+				outDigitW = std::max(outDigitW, clockFont.MeasureText(sizePx, s, clockBold));
 			}
-			outColonW = std::max(3, font.MeasureText(sizePx, ":", useBold));
+			outColonW = std::max(3, clockFont.MeasureText(sizePx, ":", clockBold));
 			outClockW = 6 * outDigitW + 2 * outColonW;
 		};
 
+		int verPx = px;
 		int verW = 0;
 		int sepW = 0;
 		int labelW = 0;
@@ -1383,13 +1447,19 @@ public:
 		int digitW = 0;
 		int colonW = 0;
 		int clockW = 0;
-		computeFixedLayout(px, verW, sepW, labelW, gapW, digitW, colonW, clockW);
+		computeFixedLayout(px, verPx, verW, sepW, labelW, gapW, digitW, colonW, clockW);
 		while (px > 10 && (verW + sepW + labelW + gapW + clockW) > safeMaxW) {
 			--px;
-			computeFixedLayout(px, verW, sepW, labelW, gapW, digitW, colonW, clockW);
+			computeFixedLayout(px, verPx, verW, sepW, labelW, gapW, digitW, colonW, clockW);
 		}
 
-		// Decoupled static version + label anchor + fixed-width right-aligned tabular HH:MM:SS box
+		// Shared exact pixel baseline anchored on the vertically centered clock digits
+		const int clockAscent = clockFont.GetAscent(px, clockBold);
+		const int clockDescent = clockFont.GetDescent(px, clockBold);
+		const int clockTopY = rect.y + (rect.h - (clockAscent - clockDescent)) / 2;
+		const int sharedBaselineY = clockTopY + clockAscent;
+
+		// Decoupled static lobby.ttf version + Exocet label anchor + fixed-width right-aligned tabular HH:MM:SS box
 		const int rightX = rect.x + rect.w - rightPad;
 		const int prefixTotalW = verW + sepW + labelW + gapW;
 		const int clockStartX = std::max(rect.x + leftPad + prefixTotalW, rightX - clockW);
@@ -1398,19 +1468,19 @@ public:
 		if (hasVersion) {
 			const int sepX = std::max(rect.x + leftPad + verW, labelX - sepW);
 			const int verX = std::max(rect.x + leftPad, sepX - verW);
-			font.DrawTextVertCentered(px, verX, rect, versionPrefix, versionTint, useBold, dropShadow);
-			font.DrawTextVertCentered(px, sepX, rect, sepText, LobbyPalette::TextDim, useBold, dropShadow);
+			versionFont.DrawTextAtBaseline(verPx, verX, sharedBaselineY, versionPrefix, versionTint, versionBold, dropShadow);
+			versionFont.DrawTextAtBaseline(verPx, sepX, sharedBaselineY, sepText, LobbyPalette::TextDim, versionBold, dropShadow);
 		}
-		font.DrawTextVertCentered(px, labelX, rect, label, labelTint, useBold, dropShadow);
+		clockFont.DrawTextAtBaseline(px, labelX, sharedBaselineY, label, labelTint, clockBold, dropShadow);
 
 		int slotX = clockStartX;
 		for (size_t i = 0; i < hhmmss.size(); ++i) {
 			const char ch = hhmmss[i];
 			const std::string glyph(1, ch);
 			const int slotW = (ch == ':') ? colonW : digitW;
-			const int glyphW = font.MeasureText(px, glyph, useBold);
+			const int glyphW = clockFont.MeasureText(px, glyph, clockBold);
 			const int glyphX = slotX + (slotW - glyphW) / 2;
-			font.DrawTextVertCentered(px, glyphX, rect, glyph, clockTint, useBold, dropShadow);
+			clockFont.DrawTextAtBaseline(px, glyphX, sharedBaselineY, glyph, clockTint, clockBold, dropShadow);
 			slotX += slotW;
 		}
 	}
@@ -3653,18 +3723,10 @@ void SubmitFeedback(LobbyState &state, const LobbyCallbacks &callbacks)
 		    ? chIt->second.channelId
 		    : static_cast<uint8_t>(realm::RealmChatChannel::General);
 
-		std::string wireCmd = "/bug [" + cat + "] " + msg;
-		if (wireCmd.size() >= realm::MaxChatMessageLength)
-			wireCmd.resize(realm::MaxChatMessageLength - 1U);
-
-		realm::ChatSendResponsePayload resp {};
+		uint16_t statusCode = 0;
 		std::string err;
-		if (!GetRealmClient().SendChatMessage(activeChId, wireCmd, resp, err)) {
-			if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_CHAT_RATE_LIMITED)) {
-				state.feedbackError = "Rate limited — please wait a few seconds and try again.";
-			} else {
-				state.feedbackError = err.empty() ? "Failed to send feedback to realm." : err;
-			}
+		if (!GetRealmClient().SubmitFeedback(cat, msg, err, &statusCode, activeChId)) {
+			state.feedbackError = err.empty() ? "Failed to send feedback to realm." : err;
 			return;
 		}
 
@@ -7253,6 +7315,9 @@ struct RendererStateGuard {
 	SDL_Renderer *r = nullptr;
 	int prevLogW = 0;
 	int prevLogH = 0;
+	float prevScaleX = 1.0f;
+	float prevScaleY = 1.0f;
+	SDL_Rect prevViewport { 0, 0, 0, 0 };
 	SDL_bool prevIntScale = SDL_FALSE;
 	int prevCursor = SDL_DISABLE;
 	bool active = false;
@@ -7263,6 +7328,8 @@ struct RendererStateGuard {
 		prevCursor = SDL_ShowCursor(SDL_QUERY);
 		if (r != nullptr) {
 			SDL_RenderGetLogicalSize(r, &prevLogW, &prevLogH);
+			SDL_RenderGetScale(r, &prevScaleX, &prevScaleY);
+			SDL_RenderGetViewport(r, &prevViewport);
 			prevIntScale = SDL_RenderGetIntegerScale(r);
 		}
 		Resume();
@@ -7279,8 +7346,17 @@ struct RendererStateGuard {
 			SDL_RenderSetViewport(r, nullptr);
 			if (prevLogW > 0 && prevLogH > 0) {
 				SDL_RenderSetLogicalSize(r, prevLogW, prevLogH);
+				SDL_RenderSetIntegerScale(r, prevIntScale);
+			} else {
+				SDL_RenderSetLogicalSize(r, 0, 0);
+				SDL_RenderSetIntegerScale(r, prevIntScale);
+				if (prevScaleX > 0.0f && prevScaleY > 0.0f) {
+					SDL_RenderSetScale(r, prevScaleX, prevScaleY);
+				}
+				if (prevViewport.w > 0 && prevViewport.h > 0) {
+					SDL_RenderSetViewport(r, &prevViewport);
+				}
 			}
-			SDL_RenderSetIntegerScale(r, prevIntScale);
 		}
 		SDL_ShowCursor(prevCursor);
 	}
@@ -8673,6 +8749,689 @@ bool RunRealmTransitionOverlay(
 		ArmRealmTransitionFadeOut(baseStatusText, lastDotCount, 400u);
 	}
 	return !cancelTriggered;
+}
+
+bool ShowInGameFeedbackDialog()
+{
+	if (!gbIsClosedRealm || (renderer == nullptr && ghMainWnd == nullptr))
+		return false;
+
+	ClearRealmTransitionFadeOut();
+
+	// Guard hardware renderer state (and cursor/text input). NEVER call EnsureLobbyUiCursor()
+	// or UiLoadDefaultPalette() here — mutating orig_palette/logical_palette/system_palette
+	// during live gameplay corrupts the 8-bit Tristram/dungeon palette on close.
+	RendererStateGuard guard(renderer);
+
+	struct SoftwareModalSurfaceGuard {
+		SDL_Surface *surface = nullptr;
+		SDL_Renderer *swRenderer = nullptr;
+
+		bool Recreate(int w, int h)
+		{
+			Reset();
+			const int safeW = std::max(320, w);
+			const int safeH = std::max(240, h);
+			surface = SDL_CreateRGBSurfaceWithFormat(0, safeW, safeH, 32, SDL_PIXELFORMAT_ARGB8888);
+			if (surface == nullptr)
+				return false;
+			swRenderer = SDL_CreateSoftwareRenderer(surface);
+			if (swRenderer == nullptr) {
+				SDL_FreeSurface(surface);
+				surface = nullptr;
+				return false;
+			}
+			return true;
+		}
+
+		void Reset()
+		{
+			if (swRenderer != nullptr) {
+				SDL_DestroyRenderer(swRenderer);
+				swRenderer = nullptr;
+			}
+			if (surface != nullptr) {
+				SDL_FreeSurface(surface);
+				surface = nullptr;
+			}
+		}
+
+		~SoftwareModalSurfaceGuard()
+		{
+			Reset();
+		}
+	} swGuard;
+
+	int vpW = 1280;
+	int vpH = 720;
+	SDL_Renderer *activeRenderer = renderer;
+	if (activeRenderer != nullptr) {
+		SDL_GetRendererOutputSize(activeRenderer, &vpW, &vpH);
+	} else {
+		SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+		if (winSurf != nullptr && winSurf->w > 0 && winSurf->h > 0) {
+			vpW = winSurf->w;
+			vpH = winSurf->h;
+		} else {
+			SDL_GetWindowSize(ghMainWnd, &vpW, &vpH);
+		}
+		if (!swGuard.Recreate(vpW, vpH))
+			return false;
+		activeRenderer = swGuard.swRenderer;
+	}
+
+	// Declared AFTER swGuard so SDL textures are destroyed before swRenderer on exit.
+	LobbyFontCache fonts;
+	fonts.Init(activeRenderer);
+
+	DiabloFontCache diabloFonts;
+	diabloFonts.Init(activeRenderer, /*allowPaletteMutation=*/false);
+
+	auto presentModal = [&]() {
+		if (renderer != nullptr) {
+			SDL_RenderPresent(activeRenderer);
+		} else if (ghMainWnd != nullptr && swGuard.surface != nullptr) {
+			SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+			if (winSurf != nullptr) {
+				SDL_BlitScaled(swGuard.surface, nullptr, winSurf, nullptr);
+				SDL_UpdateWindowSurface(ghMainWnd);
+			}
+		}
+	};
+
+	static constexpr std::array<const char *, 4> kCats = { "Bug", "Balance", "Suggestion", "Other" };
+	static constexpr size_t kMaxFeedbackChars = 140U;
+
+	enum class ModalFocus : uint8_t {
+		Cat0 = 0,
+		Cat1 = 1,
+		Cat2 = 2,
+		Cat3 = 3,
+		TextInput = 4,
+		CancelBtn = 5,
+		SubmitBtn = 6,
+		Count = 7,
+	};
+
+	struct WrappedSpan {
+		size_t start = 0;
+		size_t len = 0;
+		std::string str;
+	};
+
+	auto wrapSpans = [&](int fontSize, const std::string &src, int maxWidth) -> std::vector<WrappedSpan> {
+		std::vector<WrappedSpan> out;
+		if (src.empty() || maxWidth <= 8) {
+			out.push_back(WrappedSpan { 0, 0, "" });
+			return out;
+		}
+		size_t pos = 0;
+		while (pos < src.size()) {
+			size_t end = pos;
+			size_t lastSpace = std::string::npos;
+			while (end < src.size()) {
+				const size_t nextEnd = end + 1;
+				const std::string cand = src.substr(pos, nextEnd - pos);
+				if (fonts.MeasureText(fontSize, cand) > maxWidth && end > pos)
+					break;
+				if (src[end] == ' ')
+					lastSpace = end;
+				end = nextEnd;
+			}
+			if (end < src.size() && lastSpace != std::string::npos && lastSpace > pos) {
+				end = lastSpace + 1;
+			}
+			if (end == pos)
+				end = pos + 1;
+			out.push_back(WrappedSpan { pos, end - pos, src.substr(pos, end - pos) });
+			pos = end;
+		}
+		if (out.empty())
+			out.push_back(WrappedSpan { 0, 0, "" });
+		return out;
+	};
+
+	size_t catIdx = 0;
+	std::string text;
+	size_t caret = 0;
+	size_t selAnchor = 0;
+	std::string errorMsg;
+	ModalFocus focus = ModalFocus::TextInput;
+	uint32_t caretResetTick = SDL_GetTicks();
+	bool sendingNow = false;
+	bool done = false;
+	bool submitted = false;
+	bool quitRequested = false;
+
+	int mouseX = 0;
+	int mouseY = 0;
+	SDL_GetMouseState(&mouseX, &mouseY);
+	MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
+
+	auto hasSelection = [&]() -> bool {
+		return caret != selAnchor;
+	};
+	auto deleteSelection = [&]() {
+		const size_t lo = std::min(caret, selAnchor);
+		const size_t hi = std::max(caret, selAnchor);
+		if (hi > lo && hi <= text.size()) {
+			text.erase(lo, hi - lo);
+		}
+		caret = lo;
+		selAnchor = lo;
+	};
+	auto insertSanitized = [&](const char *raw) {
+		if (raw == nullptr || raw[0] == '\0')
+			return;
+		if (hasSelection())
+			deleteSelection();
+		std::string clean;
+		for (const unsigned char *p = reinterpret_cast<const unsigned char *>(raw); *p != '\0'; ++p) {
+			const unsigned char ch = *p;
+			if (ch == '\r' || ch == '\n' || ch == '\t') {
+				clean.push_back(' ');
+			} else if (ch >= 0x20U && ch != 0x7FU) {
+				clean.push_back(static_cast<char>(ch));
+			}
+		}
+		if (clean.empty() || text.size() >= kMaxFeedbackChars)
+			return;
+		const size_t avail = kMaxFeedbackChars - text.size();
+		if (clean.size() > avail)
+			clean.resize(avail);
+		caret = std::min(caret, text.size());
+		text.insert(caret, clean);
+		caret += clean.size();
+		selAnchor = caret;
+		errorMsg.clear();
+		caretResetTick = SDL_GetTicks();
+	};
+
+	// Layout rects populated on every render for exact hit-testing
+	SDL_Rect modalRect {};
+	std::array<SDL_Rect, 4> catBtns {};
+	SDL_Rect inputRect {};
+	SDL_Rect inputInnerRect {};
+	SDL_Rect cancelBtnRect {};
+	SDL_Rect submitBtnRect {};
+	int cachedFsUi = 16;
+	int cachedLineH = 22;
+
+	auto renderModal = [&]() {
+		SDL_SetRenderTarget(activeRenderer, nullptr);
+		SDL_RenderSetClipRect(activeRenderer, nullptr);
+		SDL_SetRenderDrawBlendMode(activeRenderer, SDL_BLENDMODE_BLEND);
+		SDL_SetRenderDrawColor(activeRenderer, 6, 5, 7, 255);
+		SDL_RenderClear(activeRenderer);
+
+		const int fsTitle = ClampRound(static_cast<float>(vpH) * 0.030f, 18, 28);
+		const int fsHeader = ClampRound(static_cast<float>(vpH) * 0.022f, 14, 20);
+		const int fsUi = ClampRound(static_cast<float>(vpH) * 0.022f, 14, 19);
+		const int fsSmall = ClampRound(static_cast<float>(vpH) * 0.018f, 12, 15);
+		cachedFsUi = fsUi;
+		cachedLineH = static_cast<int>(std::ceil(static_cast<float>(fonts.GetLineHeight(fsUi)) * 1.25f));
+
+		const int maxW = std::max(320, vpW - 32);
+		const int maxH = std::max(300, vpH - 32);
+		const int modalW = std::min(maxW, ClampRound(static_cast<float>(vpW) * 0.48f, 440, 620));
+		const int modalH = std::min(maxH, ClampRound(static_cast<float>(vpH) * 0.56f, 340, 440));
+		modalRect = SDL_Rect { (vpW - modalW) / 2, (vpH - modalH) / 2, modalW, modalH };
+
+		FillRect(activeRenderer, modalRect, LobbyPalette::BgChrome);
+		DrawRectBorder(activeRenderer, modalRect, LobbyPalette::BorderGold, 2);
+
+		const int padX = 20;
+		const int contentX = modalRect.x + padX;
+		const int contentW = modalRect.w - padX * 2;
+		const int headerH = ClampRound(static_cast<float>(modalH) * 0.14f, 44, 56);
+		const int footerH = ClampRound(static_cast<float>(modalH) * 0.16f, 52, 62);
+
+		SDL_Rect headerRect { modalRect.x + 2, modalRect.y + 2, modalRect.w - 4, headerH };
+		FillRect(activeRenderer, headerRect, LobbyPalette::BgApp);
+		FillRect(activeRenderer, SDL_Rect { headerRect.x, headerRect.y + headerRect.h - 2, headerRect.w, 2 }, LobbyPalette::BorderIron);
+		diabloFonts.DrawCentered(fonts, headerRect, fsTitle, "Send Feedback", LobbyPalette::TextGold, /*dropShadow=*/true);
+
+		int curY = modalRect.y + headerH + 14;
+		fonts.DrawText(fsSmall, contentX, curY, "CATEGORY", LobbyPalette::TextMuted, true);
+		curY += fonts.GetLineHeight(fsSmall) + 6;
+
+		const int catH = ClampRound(static_cast<float>(modalH) * 0.10f, 32, 40);
+		const int catGap = 8;
+		const int catBtnW = (contentW - catGap * 3) / 4;
+		for (size_t i = 0; i < 4; ++i) {
+			const int bx = contentX + static_cast<int>(i) * (catBtnW + catGap);
+			const int bw = (i == 3) ? (contentX + contentW - bx) : catBtnW;
+			catBtns[i] = SDL_Rect { bx, curY, bw, catH };
+			const bool selected = (catIdx == i);
+			const bool hovered = !sendingNow && PointInRect(mouseX, mouseY, catBtns[i]);
+			FillRect(activeRenderer, catBtns[i],
+			    selected ? LobbyPalette::BgSurfaceActive : (hovered ? LobbyPalette::BgSurfaceHover : LobbyPalette::BgSurface));
+			DrawRectBorder(activeRenderer, catBtns[i], selected ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, selected ? 2 : 1);
+			diabloFonts.DrawCentered(fonts, catBtns[i], fsSmall + 1, kCats[i],
+			    selected ? LobbyPalette::TextGold : (hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), /*dropShadow=*/true);
+			if (focus == static_cast<ModalFocus>(i))
+				DrawKeyboardFocusRing(activeRenderer, catBtns[i]);
+		}
+		curY += catH + 14;
+
+		fonts.DrawText(fsSmall, contentX, curY, "FEEDBACK MESSAGE *", LobbyPalette::TextMuted, true);
+		const std::string countStr = std::to_string(text.size()) + "/" + std::to_string(kMaxFeedbackChars);
+		const int countW = fonts.MeasureText(fsSmall, countStr);
+		fonts.DrawText(fsSmall, contentX + contentW - countW, curY, countStr, LobbyPalette::TextDim, false);
+		curY += fonts.GetLineHeight(fsSmall) + 6;
+
+		const int footerY = modalRect.y + modalRect.h - footerH - 2;
+		const int errH = fonts.GetLineHeight(fsSmall) + 8;
+		const int inputH = std::max(84, (footerY - errH - 8) - curY);
+		inputRect = SDL_Rect { contentX, curY, contentW, inputH };
+		const bool inputFocused = (focus == ModalFocus::TextInput);
+		FillRect(activeRenderer, inputRect, LobbyPalette::BgWell);
+		if (inputFocused)
+			DrawRectBorder(activeRenderer, inputRect, LobbyPalette::BorderGold, 2);
+		else
+			DrawBevelIn(activeRenderer, inputRect);
+
+		inputInnerRect = SDL_Rect { inputRect.x + 12, inputRect.y + 10, std::max(20, inputRect.w - 24), std::max(20, inputRect.h - 20) };
+		SDL_RenderSetClipRect(activeRenderer, &inputInnerRect);
+
+		const bool caretBlinkOn = (((SDL_GetTicks() - caretResetTick) / 530U) % 2U) == 0U;
+		if (text.empty()) {
+			const auto phLines = fonts.WrapText(fsUi, "Describe a bug, balance note, or suggestion for the Eternal Realm...", inputInnerRect.w);
+			for (size_t i = 0; i < phLines.size(); ++i) {
+				fonts.DrawText(fsUi, inputInnerRect.x, inputInnerRect.y + static_cast<int>(i) * cachedLineH, phLines[i], LobbyPalette::TextDim, false);
+			}
+			if (inputFocused && !sendingNow && caretBlinkOn) {
+				FillRect(activeRenderer, SDL_Rect { inputInnerRect.x, inputInnerRect.y, 2, fsUi + 2 }, LobbyPalette::TextGold);
+			}
+		} else {
+			const auto lines = wrapSpans(fsUi, text, inputInnerRect.w);
+			const size_t selLo = std::min(caret, selAnchor);
+			const size_t selHi = std::max(caret, selAnchor);
+			bool caretDrawn = false;
+			for (size_t i = 0; i < lines.size(); ++i) {
+				const auto &ln = lines[i];
+				const int ly = inputInnerRect.y + static_cast<int>(i) * cachedLineH;
+				const size_t lnEnd = ln.start + ln.len;
+
+				if (inputFocused && selHi > selLo && selHi > ln.start && selLo < lnEnd) {
+					const size_t hiLo = std::max(selLo, ln.start) - ln.start;
+					const size_t hiHi = std::min(selHi, lnEnd) - ln.start;
+					const int sx = inputInnerRect.x + fonts.MeasureText(fsUi, ln.str.substr(0, hiLo));
+					const int sw = std::max(4, fonts.MeasureText(fsUi, ln.str.substr(hiLo, hiHi - hiLo)));
+					FillRect(activeRenderer, SDL_Rect { sx - 1, ly - 1, sw + 2, cachedLineH }, SDL_Color { 0x4A, 0x3D, 0x22, 0xFF });
+				}
+
+				fonts.DrawText(fsUi, inputInnerRect.x, ly, ln.str, LobbyPalette::TextPrimary, false);
+
+				if (inputFocused && !sendingNow && caretBlinkOn && !caretDrawn) {
+					const bool isLast = (i + 1 == lines.size());
+					if ((caret >= ln.start && caret < lnEnd) || (isLast && caret == lnEnd)) {
+						const size_t rel = std::min(caret - ln.start, ln.str.size());
+						const int cx = inputInnerRect.x + fonts.MeasureText(fsUi, ln.str.substr(0, rel));
+						FillRect(activeRenderer, SDL_Rect { cx, ly, 2, fsUi + 2 }, LobbyPalette::TextGold);
+						caretDrawn = true;
+					}
+				}
+			}
+		}
+		SDL_RenderSetClipRect(activeRenderer, nullptr);
+
+		if (sendingNow) {
+			fonts.DrawText(fsSmall, contentX, inputRect.y + inputRect.h + 6,
+			    "Sending feedback to Eternal Realm...", LobbyPalette::TextGold, false);
+		} else if (!errorMsg.empty()) {
+			fonts.DrawText(fsSmall, contentX, inputRect.y + inputRect.h + 6,
+			    fonts.Ellipsize(fsSmall, errorMsg, contentW), LobbyPalette::ChatError, false);
+		} else {
+			fonts.DrawText(fsSmall, contentX, inputRect.y + inputRect.h + 6,
+			    "Tab: Navigate   |   Enter: Send   |   Esc: Cancel", LobbyPalette::TextDim, false);
+		}
+
+		SDL_Rect footerRect { modalRect.x + 2, footerY, modalRect.w - 4, footerH };
+		FillRect(activeRenderer, footerRect, LobbyPalette::BgApp);
+		FillRect(activeRenderer, SDL_Rect { footerRect.x, footerRect.y, footerRect.w, 2 }, LobbyPalette::BorderIron);
+
+		const int btnH = ClampRound(static_cast<float>(footerH) * 0.68f, 34, 42);
+		const int btnY = footerRect.y + (footerRect.h - btnH) / 2;
+		const int submitW = std::min(190, contentW / 2);
+		const int cancelW = std::min(114, contentW / 3);
+		submitBtnRect = SDL_Rect { footerRect.x + footerRect.w - padX - submitW, btnY, submitW, btnH };
+		cancelBtnRect = SDL_Rect { submitBtnRect.x - 10 - cancelW, btnY, cancelW, btnH };
+
+		RenderFlatButton(activeRenderer, fonts, &diabloFonts, cancelBtnRect, "Cancel", fsHeader, FlatBtnStyle::Standard,
+		    !sendingNow && PointInRect(mouseX, mouseY, cancelBtnRect), false, !sendingNow);
+		if (focus == ModalFocus::CancelBtn)
+			DrawKeyboardFocusRing(activeRenderer, cancelBtnRect);
+
+		RenderFlatButton(activeRenderer, fonts, &diabloFonts, submitBtnRect, sendingNow ? "Sending..." : "Send Feedback", fsHeader, FlatBtnStyle::Gold,
+		    !sendingNow && PointInRect(mouseX, mouseY, submitBtnRect), false, !sendingNow);
+		if (focus == ModalFocus::SubmitBtn)
+			DrawKeyboardFocusRing(activeRenderer, submitBtnRect);
+
+		presentModal();
+	};
+
+	auto attemptSubmit = [&]() {
+		if (sendingNow)
+			return;
+		const std::string trimmed = TrimAscii(text);
+		if (trimmed.empty()) {
+			errorMsg = "Please enter a feedback message before submitting.";
+			focus = ModalFocus::TextInput;
+			caretResetTick = SDL_GetTicks();
+			return;
+		}
+		if (!GetRealmClient().IsConnected() || !GetRealmClient().IsAuthenticated()) {
+			errorMsg = "Not connected to the Eternal Realm server.";
+			focus = ModalFocus::TextInput;
+			caretResetTick = SDL_GetTicks();
+			return;
+		}
+		sendingNow = true;
+		errorMsg.clear();
+		renderModal();
+
+		uint16_t statusCode = 0;
+		std::string err;
+		const bool ok = GetRealmClient().SubmitFeedback(kCats[catIdx], trimmed, err, &statusCode);
+		sendingNow = false;
+		if (!ok) {
+			errorMsg = err.empty() ? "Failed to send feedback to realm." : err;
+			focus = ModalFocus::TextInput;
+			caretResetTick = SDL_GetTicks();
+			return;
+		}
+
+		GetRealmClient().PollInGamePrivateInboxNow();
+		EventPlrMsg(std::string("Feedback submitted [") + kCats[catIdx] + "]. Thank you for helping improve Eternity!", UiFlags::ColorGold);
+		submitted = true;
+		done = true;
+	};
+
+	auto placeCaretFromClick = [&](int clickX, int clickY) {
+		if (text.empty()) {
+			caret = 0;
+			selAnchor = 0;
+			return;
+		}
+		const auto lines = wrapSpans(cachedFsUi, text, inputInnerRect.w);
+		int rowIdx = (clickY - inputInnerRect.y) / std::max(1, cachedLineH);
+		rowIdx = std::clamp(rowIdx, 0, static_cast<int>(lines.size()) - 1);
+		const auto &ln = lines[static_cast<size_t>(rowIdx)];
+		const int relX = std::max(0, clickX - inputInnerRect.x);
+		size_t bestCol = ln.str.size();
+		int prevW = 0;
+		for (size_t c = 1; c <= ln.str.size(); ++c) {
+			const int w = fonts.MeasureText(cachedFsUi, ln.str.substr(0, c));
+			if (relX < (prevW + w) / 2) {
+				bestCol = c - 1;
+				break;
+			}
+			prevW = w;
+		}
+		caret = std::min(text.size(), ln.start + bestCol);
+		selAnchor = caret;
+		caretResetTick = SDL_GetTicks();
+	};
+
+	renderModal();
+
+	while (!done) {
+		SDL_Event ev {};
+		while (SDL_PollEvent(&ev) != 0) {
+			if (ev.type == SDL_QUIT) {
+				quitRequested = true;
+				done = true;
+				break;
+			}
+			if (ev.type == SDL_WINDOWEVENT
+			    && (ev.window.event == SDL_WINDOWEVENT_RESIZED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {
+				if (renderer != nullptr) {
+					SDL_GetRendererOutputSize(activeRenderer, &vpW, &vpH);
+				} else if (ghMainWnd != nullptr) {
+					int newW = vpW;
+					int newH = vpH;
+					SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+					if (winSurf != nullptr && winSurf->w > 0 && winSurf->h > 0) {
+						newW = winSurf->w;
+						newH = winSurf->h;
+					} else {
+						SDL_GetWindowSize(ghMainWnd, &newW, &newH);
+					}
+					if (newW > 0 && newH > 0 && (newW != vpW || newH != vpH)) {
+						fonts.Clear();
+						diabloFonts.Clear();
+						if (swGuard.Recreate(newW, newH)) {
+							vpW = newW;
+							vpH = newH;
+							activeRenderer = swGuard.swRenderer;
+							fonts.Init(activeRenderer);
+							diabloFonts.Init(activeRenderer, /*allowPaletteMutation=*/false);
+						} else {
+							done = true;
+							break;
+						}
+					}
+				}
+				continue;
+			}
+			if (ev.type == SDL_MOUSEMOTION) {
+				mouseX = ev.motion.x;
+				mouseY = ev.motion.y;
+				MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
+				continue;
+			}
+			if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
+				mouseX = ev.button.x;
+				mouseY = ev.button.y;
+				MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
+				if (!PointInRect(mouseX, mouseY, modalRect)) {
+					done = true;
+					break;
+				}
+				bool handled = false;
+				for (size_t i = 0; i < 4; ++i) {
+					if (PointInRect(mouseX, mouseY, catBtns[i])) {
+						catIdx = i;
+						focus = ModalFocus::TextInput;
+						errorMsg.clear();
+						caretResetTick = SDL_GetTicks();
+						handled = true;
+						break;
+					}
+				}
+				if (handled)
+					continue;
+				if (PointInRect(mouseX, mouseY, inputRect)) {
+					focus = ModalFocus::TextInput;
+					if (ev.button.clicks >= 2 && !text.empty()) {
+						selAnchor = 0;
+						caret = text.size();
+					} else {
+						placeCaretFromClick(mouseX, mouseY);
+					}
+					caretResetTick = SDL_GetTicks();
+				} else if (PointInRect(mouseX, mouseY, cancelBtnRect)) {
+					done = true;
+					break;
+				} else if (PointInRect(mouseX, mouseY, submitBtnRect)) {
+					attemptSubmit();
+				}
+				continue;
+			}
+			if (ev.type == SDL_TEXTINPUT && focus == ModalFocus::TextInput) {
+				insertSanitized(ev.text.text);
+				continue;
+			}
+			if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+				if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
+					done = true;
+					break;
+				}
+				if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) {
+					catIdx = (catIdx + 3U) % 4U;
+				} else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
+					catIdx = (catIdx + 1U) % 4U;
+				} else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) {
+					if (focus == ModalFocus::CancelBtn) {
+						done = true;
+						break;
+					}
+					if (focus == ModalFocus::SubmitBtn) {
+						attemptSubmit();
+					}
+				}
+				continue;
+			}
+			if (ev.type == SDL_KEYDOWN) {
+				const SDL_Keycode sym = ev.key.keysym.sym;
+				const SDL_Keymod mod = static_cast<SDL_Keymod>(ev.key.keysym.mod);
+				const bool ctrl = (mod & (KMOD_CTRL | KMOD_GUI)) != 0;
+				const bool shift = (mod & KMOD_SHIFT) != 0;
+
+				if (sym == SDLK_ESCAPE) {
+					done = true;
+					break;
+				}
+				if (sym == SDLK_TAB) {
+					const int count = static_cast<int>(ModalFocus::Count);
+					int next = static_cast<int>(focus) + (shift ? (count - 1) : 1);
+					focus = static_cast<ModalFocus>(next % count);
+					caretResetTick = SDL_GetTicks();
+					continue;
+				}
+				if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+					if (focus == ModalFocus::CancelBtn) {
+						done = true;
+						break;
+					}
+					if (focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+						catIdx = static_cast<size_t>(focus);
+						focus = ModalFocus::TextInput;
+						caretResetTick = SDL_GetTicks();
+					} else {
+						attemptSubmit();
+					}
+					continue;
+				}
+				if (focus != ModalFocus::TextInput) {
+					if (sym == SDLK_SPACE) {
+						if (focus == ModalFocus::CancelBtn) {
+							done = true;
+							break;
+						}
+						if (focus == ModalFocus::SubmitBtn) {
+							attemptSubmit();
+						} else if (focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+							catIdx = static_cast<size_t>(focus);
+							focus = ModalFocus::TextInput;
+						}
+					} else if (sym == SDLK_LEFT && focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+						const size_t idx = (static_cast<size_t>(focus) + 3U) % 4U;
+						catIdx = idx;
+						focus = static_cast<ModalFocus>(idx);
+					} else if (sym == SDLK_RIGHT && focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+						const size_t idx = (static_cast<size_t>(focus) + 1U) % 4U;
+						catIdx = idx;
+						focus = static_cast<ModalFocus>(idx);
+					}
+					continue;
+				}
+
+				if (ctrl && sym == SDLK_a) {
+					selAnchor = 0;
+					caret = text.size();
+					caretResetTick = SDL_GetTicks();
+				} else if (ctrl && sym == SDLK_c) {
+					if (hasSelection()) {
+						const size_t lo = std::min(caret, selAnchor);
+						const size_t hi = std::max(caret, selAnchor);
+						SDL_SetClipboardText(text.substr(lo, hi - lo).c_str());
+					}
+				} else if (ctrl && sym == SDLK_x) {
+					if (hasSelection()) {
+						const size_t lo = std::min(caret, selAnchor);
+						const size_t hi = std::max(caret, selAnchor);
+						SDL_SetClipboardText(text.substr(lo, hi - lo).c_str());
+						deleteSelection();
+						caretResetTick = SDL_GetTicks();
+					}
+				} else if (ctrl && sym == SDLK_v) {
+					char *clip = SDL_GetClipboardText();
+					if (clip != nullptr) {
+						insertSanitized(clip);
+						SDL_free(clip);
+					}
+				} else if (sym == SDLK_BACKSPACE) {
+					if (hasSelection()) {
+						deleteSelection();
+					} else if (caret > 0 && caret <= text.size()) {
+						text.erase(caret - 1, 1);
+						--caret;
+						selAnchor = caret;
+					}
+					errorMsg.clear();
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_DELETE) {
+					if (hasSelection()) {
+						deleteSelection();
+					} else if (caret < text.size()) {
+						text.erase(caret, 1);
+						selAnchor = caret;
+					}
+					errorMsg.clear();
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_LEFT) {
+					if (!shift && hasSelection()) {
+						caret = std::min(caret, selAnchor);
+						selAnchor = caret;
+					} else if (caret > 0) {
+						--caret;
+						if (!shift)
+							selAnchor = caret;
+					}
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_RIGHT) {
+					if (!shift && hasSelection()) {
+						caret = std::max(caret, selAnchor);
+						selAnchor = caret;
+					} else if (caret < text.size()) {
+						++caret;
+						if (!shift)
+							selAnchor = caret;
+					}
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_HOME) {
+					caret = 0;
+					if (!shift)
+						selAnchor = caret;
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_END) {
+					caret = text.size();
+					if (!shift)
+						selAnchor = caret;
+					caretResetTick = SDL_GetTicks();
+				}
+			}
+		}
+
+		if (done)
+			break;
+		renderModal();
+		SDL_Delay(16);
+	}
+
+	SDL_Event drain {};
+	while (SDL_PollEvent(&drain) != 0) {
+		if (drain.type == SDL_QUIT)
+			quitRequested = true;
+	}
+	if (quitRequested) {
+		SDL_Event quitEv {};
+		quitEv.type = SDL_QUIT;
+		SDL_PushEvent(&quitEv);
+	}
+	return submitted;
 }
 
 } // namespace devilution

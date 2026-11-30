@@ -755,6 +755,7 @@ AnimatedGifAsset ArtOnlineFocusGif;
 bool ArtOnlineFocusLoaded = false;
 
 AnimatedGifAsset MenuLogoGif;
+AnimatedGifAsset SubMenuLogoGif;
 
 struct PendingGifLogoOverlay {
 	AnimatedGifAsset *gif = nullptr;
@@ -942,6 +943,23 @@ void LoadHeros()
 
 void LoadUiGFX()
 {
+	static constexpr const char *kSubMenuLogoRelCandidates[] = {
+		"ui_art/smlogo.gif",
+		"smlogo.gif",
+	};
+	static constexpr const char *kSubMenuLogoMpqCandidates[] = {
+		"ui_art\\smlogo.gif",
+		"ui_art/smlogo.gif",
+		"smlogo.gif",
+	};
+	if (SubMenuLogoGif.LoadFromOverridePaths(
+	        kSubMenuLogoRelCandidates,
+	        sizeof(kSubMenuLogoRelCandidates) / sizeof(kSubMenuLogoRelCandidates[0]),
+	        kSubMenuLogoMpqCandidates,
+	        sizeof(kSubMenuLogoMpqCandidates) / sizeof(kSubMenuLogoMpqCandidates[0]))) {
+		SubMenuLogoGif.ResetPlayback(SDL_GetTicks());
+	}
+
 	if (gbIsHellfire) {
 		ArtLogo = LoadPcxSpriteList("ui_art\\hf_logo2", /*numFrames=*/16, /*transparentColor=*/0);
 	} else {
@@ -978,6 +996,7 @@ void UnloadUiGFX()
 	ArtOnlineFocusGif.Clear();
 	ArtOnlineFocusLoaded = false;
 	UiFreeMenuLogoOverride();
+	SubMenuLogoGif.Clear();
 	ArtLogo = std::nullopt;
 	DifficultyIndicator = std::nullopt;
 }
@@ -1091,6 +1110,11 @@ void UiAddBackground(std::vector<std::unique_ptr<UiItemBase>> *vecDialog)
 
 void UiAddLogo(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int y)
 {
+	if (SubMenuLogoGif.IsLoaded()) {
+		vecDialog->push_back(std::make_unique<UiImageAnimatedGif>(
+		    &SubMenuLogoGif, y - GetUIRectangle().position.y, /*maxWidth=*/640, /*slotHeight=*/154));
+		return;
+	}
 	if (!ArtLogo)
 		return;
 	vecDialog->push_back(std::make_unique<UiImageAnimatedClx>(

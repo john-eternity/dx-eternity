@@ -3710,6 +3710,57 @@ bool RealmClient::SendChatMessage(
 	return true;
 }
 
+bool RealmClient::SubmitFeedback(
+    std::string_view category,
+    std::string_view message,
+    std::string &outError,
+    uint16_t *outStatusCode,
+    uint8_t channelId)
+{
+	if (outStatusCode != nullptr)
+		*outStatusCode = 0;
+
+	const auto trimSv = [](std::string_view sv) -> std::string_view {
+		size_t b = 0;
+		while (b < sv.size() && (sv[b] == ' ' || sv[b] == '\t' || sv[b] == '\r' || sv[b] == '\n'))
+			++b;
+		size_t e = sv.size();
+		while (e > b && (sv[e - 1] == ' ' || sv[e - 1] == '\t' || sv[e - 1] == '\r' || sv[e - 1] == '\n'))
+			--e;
+		return sv.substr(b, e - b);
+	};
+
+	const std::string_view trimmedMsg = trimSv(message);
+	if (trimmedMsg.empty()) {
+		outError = "Please enter a feedback message.";
+		return false;
+	}
+
+	const std::string_view trimmedCat = trimSv(category);
+	const std::string safeCat = trimmedCat.empty() ? std::string("Other") : std::string(trimmedCat);
+
+	std::string wireCmd = "/bug [" + safeCat + "] " + std::string(trimmedMsg);
+	if (wireCmd.size() >= realm::MaxChatMessageLength)
+		wireCmd.resize(realm::MaxChatMessageLength - 1U);
+
+	realm::ChatSendResponsePayload resp {};
+	std::string err;
+	if (!SendChatMessage(channelId, wireCmd, resp, err)) {
+		if (outStatusCode != nullptr)
+			*outStatusCode = resp.statusCode;
+		if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_CHAT_RATE_LIMITED)) {
+			outError = "Rate limited — please wait a few seconds and try again.";
+		} else {
+			outError = err.empty() ? "Failed to send feedback to realm." : err;
+		}
+		return false;
+	}
+
+	if (outStatusCode != nullptr)
+		*outStatusCode = resp.statusCode;
+	return true;
+}
+
 bool RealmClient::PollChatMessages(
     uint8_t channelId,
     uint64_t afterMessageId,
