@@ -363,13 +363,51 @@ bool IsReservedClosedRealmHeroName(string_view name)
 	return false;
 }
 
+bool IsValidClosedRealmHeroName(string_view name)
+{
+	if (name.size() < 2 || name.size() > PlayerNameLength)
+		return false;
+
+	if (name.front() == ' ' || name.back() == ' ')
+		return false;
+
+	int spaceCount = 0;
+	for (char raw : name) {
+		const unsigned char c = static_cast<unsigned char>(raw);
+		if (c == ' ') {
+			if (++spaceCount > 1)
+				return false;
+			continue;
+		}
+		const bool isAlphaNum = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+		if (!isAlphaNum && c != '_' && c != '-')
+			return false;
+	}
+
+	// Reject banned profanity substrings even if split by an interior space
+	std::string compacted;
+	compacted.reserve(name.size());
+	for (char raw : name) {
+		if (raw != ' ')
+			compacted.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw))));
+	}
+	if (!UiValidPlayerName(compacted))
+		return false;
+
+	return true;
+}
+
 void SelheroNameSelect(int /*value*/)
 {
 	if (gbIsClosedRealm && IsReservedClosedRealmHeroName(selhero_heroInfo.name)) {
 		RemoveSelHeroBackground();
 		UiSelOkDialog(title, _("That character name is reserved or not allowed on Closed Realm.").data(), false);
 		AddSelHeroBackground();
-	} else if (selhero_isMultiPlayer && !UiValidPlayerName(selhero_heroInfo.name)) {
+	} else if (gbIsClosedRealm && !IsValidClosedRealmHeroName(selhero_heroInfo.name)) {
+		RemoveSelHeroBackground();
+		UiSelOkDialog(title, _("Invalid character name. Use 2-15 letters, numbers, '-', '_', or at most one space between words.").data(), false);
+		AddSelHeroBackground();
+	} else if (!gbIsClosedRealm && selhero_isMultiPlayer && !UiValidPlayerName(selhero_heroInfo.name)) {
 		RemoveSelHeroBackground();
 		UiSelOkDialog(title, _("Invalid name. A name cannot contain spaces, reserved characters, or reserved words.\n").data(), false);
 		AddSelHeroBackground();

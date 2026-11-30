@@ -90,6 +90,7 @@ public:
 	uint8_t GetActivePlayerSlot() const { return activePlayerSlot_; }
 	uint8_t GetActiveGameDifficulty() const { return activeGameDifficulty_; }
 	uint8_t GetActiveGameTickRate() const { return activeGameTickRate_; }
+	uint8_t GetActiveGameSpeed() const { return activeGameSpeed_; }
 	uint8_t GetActiveGameMaxPlayers() const { return activeGameMaxPlayers_; }
 	bool GetActiveGameIsHellfire() const { return activeGameIsHellfire_; }
 	void WriteLocalCharacterBackup(const PlayerPack &pack);
@@ -99,7 +100,15 @@ public:
 	    std::vector<realm::GameLobbyInfo> &outGames,
 	    std::string &outError,
 	    const realm::GameListFilterRequestPayload *filter = nullptr);
-	bool CreateGame(const std::string &gameName, const std::string &gamePassword, uint8_t difficulty, uint8_t tickRate, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
+	bool CreateGame(
+	    const std::string &gameName,
+	    const std::string &gamePassword,
+	    uint8_t difficulty,
+	    uint8_t tickRate,
+	    realm::GameCreateOrJoinResponsePayload &outResp,
+	    std::string &outError,
+	    uint8_t maxPlayers = static_cast<uint8_t>(realm::MaxPlayersPerGame),
+	    uint8_t gameSpeed = realm::GameSpeedFast);
 	bool JoinGame(const std::string &gameName, const std::string &gamePassword, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
 
 	bool NotifyFloorTransition(uint8_t targetFloor, Point pos);
@@ -223,6 +232,9 @@ public:
 	bool GetRealmStats(realm::RealmStatsResponsePayload &outStats, std::string *errorOut = nullptr);
 	bool GetChatRosterPings(uint8_t channelId, realm::ChatRosterPingsResponsePayload &outResp, std::string *errorOut = nullptr);
 	bool GetServerTime(realm::ServerTimeResponsePayload &outResp, std::string *errorOut = nullptr);
+	bool GetServerInfo(realm::ServerInfoResponsePayload &outResp, std::string *errorOut = nullptr);
+	std::string GetCachedServerVersion() const;
+	void ClearCachedServerVersion();
 
 	// Task A41: Anonymous Server Polls (0x040C..0x040F)
 	bool GetActivePoll(realm::PollActiveResponsePayload &outPoll, std::string *errorOut = nullptr);
@@ -486,8 +498,10 @@ private:
 	uint8_t activePlayerSlot_ = 0;
 	uint8_t activeGameDifficulty_ = 0;
 	uint8_t activeGameTickRate_ = realm::DefaultClosedRealmTickRate;
+	uint8_t activeGameSpeed_ = realm::GameSpeedFast;
 	uint8_t activeGameMaxPlayers_ = static_cast<uint8_t>(realm::MaxPlayersPerGame);
 	bool activeGameIsHellfire_ = false;
+	std::string cachedServerVersion_;
 	uint8_t currentServerFloor_ = 0;
 	bool serverFloorSynced_ = false;
 	struct MonsterCombatTrack {

@@ -666,6 +666,12 @@ struct NetworkOptions : OptionCategoryBase {
 	OptionEntryInt<uint16_t> port;
 	/** @brief What Closed Realm TCP port to use. */
 	OptionEntryInt<uint16_t> realmPort;
+	/** @brief Last selected Create Game difficulty (0=Normal, 1=Nightmare, 2=Hell, 3=Torment). */
+	int lastCreateGameDifficulty = 0;
+	/** @brief Last selected Create Game max players (2..4). */
+	int lastCreateGameMaxPlayers = 4;
+	/** @brief Last selected Create Game speed (0=Normal 20Hz, 1=Fast 1.25x 25Hz). */
+	int lastCreateGameSpeed = 1;
 };
 
 struct ChatOptions : OptionCategoryBase {

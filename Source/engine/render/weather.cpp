@@ -325,8 +325,18 @@ bool IsOutdoorWalkableGround(Point tile)
 	const int piece = dPiece[tile.x][tile.y];
 	if (piece <= 0)
 		return false;
-	if (TileHasAny(piece, TileProperties::Solid))
+	if (TileHasAny(piece, TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile))
 		return false;
+	if (dSpecial[tile.x][tile.y] != 0)
+		return false;
+	if (dObject[tile.x][tile.y] != 0)
+		return false;
+	// Strictly require open floor-only tiles (no wall/roof/fence/overhang microtiles in mt[2..15]).
+	const MICROS &micros = DPieceMicros[piece];
+	for (int i = 2; i < MicroTileLen; ++i) {
+		if (micros.mt[i] != 0)
+			return false;
+	}
 	return true;
 }
 
@@ -1387,8 +1397,8 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 
 	const bool isSnow = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAsh = (gRenderWeatherKind == TownWeatherKind::AshStorm);
-	// On river/pond water tiles, allow Rain ripples only (never settling snowflakes or skittering ash)
-	if (isWalkableGround || gRenderWeatherKind == TownWeatherKind::Rain) {
+	// Strictly walkable unobstructed Town ground ONLY — never on buildings, roofs, walls, fences, trees, barrels, or water/props.
+	if (isWalkableGround) {
 		const int maxSlots = isAsh ? 7 : (isSnow ? 5 : 2);
 		const float baseSpawnThresholdF = isAsh
 		    ? (216.0F + 486.0F * gHeavyBlend)
@@ -1415,14 +1425,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 				targetBufferPosition.y + localY
 			};
 
-			uint32_t thresholdPermille = baseThresholdPermille;
-			if (gRenderWeatherKind == TownWeatherKind::Rain) {
-				if (isWaterOrLowSolid) {
-					thresholdPermille = std::min<uint32_t>(950U, (thresholdPermille * 9U) / 5U);
-				}
-			}
-
-			if ((cycleRoll % 1000U) >= thresholdPermille)
+			if ((cycleRoll % 1000U) >= baseThresholdPermille)
 				continue;
 
 			const uint32_t elapsedInCycle = (nowTick + (slotSeed % cycleDurationMs)) % cycleDurationMs;

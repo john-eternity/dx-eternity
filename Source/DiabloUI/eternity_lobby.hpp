@@ -111,6 +111,59 @@ enum class LobbyFocusField : uint8_t {
 	FriendsAddInput,
 };
 
+enum class LobbyKbFocus : uint8_t {
+	None,
+	// Main workspace (activeDrawer == None)
+	ChatInput,
+	BtnSend,
+	BtnFriends,
+	RailChannels,
+	RailCreate,
+	RailJoin,
+	RailFeedback,
+	RailSettings,
+	RailQuit,
+	// Channels drawer
+	ChCustomInput,
+	ChJoinBtn,
+	ChPresetList,
+	// Create Game drawer
+	CgNameInput,
+	CgRandomBtn,
+	CgPassInput,
+	CgDiff0,
+	CgDiff1,
+	CgDiff2,
+	CgDiff3,
+	CgMaxPlr0,
+	CgMaxPlr1,
+	CgMaxPlr2,
+	CgSpeed0,
+	CgSpeed1,
+	CgCancelBtn,
+	CgSubmitBtn,
+	// Join Game drawer
+	JoinFilterInput,
+	JoinRefreshBtn,
+	JoinGameList,
+	JoinPassInput,
+	JoinSubmitBtn,
+	// Feedback drawer
+	FbCat0,
+	FbCat1,
+	FbCat2,
+	FbCat3,
+	FbTextInput,
+	FbCancelBtn,
+	FbSubmitBtn,
+	// Friends drawer
+	FriendsAddInput,
+	FriendsAddBtn,
+	FriendsList,
+	// Common drawer close button
+	DrawerCloseBtn,
+};
+
 enum class LobbyExitReason : uint8_t {
 	CharacterSelect,
 	EnteredGame,
@@ -162,6 +215,7 @@ struct LobbyGame {
 	int ping = 24;
 	bool locked = false;
 	std::string password;
+	uint8_t gameSpeed = 1; // 0=Normal (20Hz), 1=Fast 1.25x (25Hz)
 };
 
 struct LobbyActivePoll {
@@ -300,6 +354,7 @@ struct LobbyState {
 	std::string selectedGameId;
 	std::string createDifficulty = "Normal";
 	int createMaxPlayers = 4;
+	uint8_t createGameSpeed = 1; // 0=Normal (20Hz), 1=Fast 1.25x (25Hz)
 
 	// Text Input Buffers
 	LobbyFocusField focus = LobbyFocusField::ChatInput;
@@ -355,6 +410,10 @@ struct LobbyState {
 	bool serverTimeFetchedInitial = false;
 	int64_t lastRenderedServerTimeSec = -1;
 
+	// Task A53: Connected Server Version (OP_SERVER_INFO_REQ / OP_SERVER_INFO_RESP, queried once per session)
+	std::string connectedServerVersion;
+	bool serverInfoFetchedInitial = false;
+
 	// Caret, Selection, Double-click & Double-ESC tracking
 	uint32_t caretResetTick = 0;
 	bool inputAllSelected = false;
@@ -368,6 +427,11 @@ struct LobbyState {
 	uint32_t lastEscTick = 0;
 	uint32_t lastRosterClickTick = 0;
 	std::string lastRosterClickName;
+
+	// A61 Keyboard menu navigation (TAB / Shift+TAB focus cycling)
+	LobbyKbFocus kbFocus = LobbyKbFocus::None;
+	int kbPresetIdx = 0;
+	int kbFriendIdx = 0;
 };
 
 LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH);
@@ -376,5 +440,11 @@ LobbyExitReason RunEternityLobby(
     const LobbyCallbacks &callbacks = {},
     const LobbyPlayer *initialSelf = nullptr,
     bool isClosedRealmLive = false);
+
+// Renders a clean pure-black transition screen with large centered Exocet.ttf status text
+// and fixed-anchor animated dots while workFn runs on a background thread.
+bool RunRealmTransitionOverlay(
+    const std::string &baseStatusText,
+    const std::function<void()> &workFn);
 
 } // namespace devilution

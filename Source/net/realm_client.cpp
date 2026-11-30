@@ -363,6 +363,8 @@ realm::RealmOpcode GetExpectedResponseOpcode(realm::RealmOpcode reqOpcode)
 		return realm::RealmOpcode::OP_CHAT_ROSTER_PINGS_RESP;
 	case realm::RealmOpcode::OP_SERVER_TIME_REQ:
 		return realm::RealmOpcode::OP_SERVER_TIME_RESP;
+	case realm::RealmOpcode::OP_SERVER_INFO_REQ:
+		return realm::RealmOpcode::OP_SERVER_INFO_RESP;
 	default:
 		return static_cast<realm::RealmOpcode>(static_cast<uint16_t>(reqOpcode) + 1U);
 	}
@@ -2384,6 +2386,7 @@ void RealmClient::CloseAndResetConnection() noexcept
 {
 	connected_.store(false, std::memory_order_release);
 	authenticated_.store(false, std::memory_order_release);
+	cachedServerVersion_.clear();
 
 	std::shared_ptr<SyncBarrier> barrier;
 	{
@@ -2487,8 +2490,10 @@ void RealmClient::Disconnect()
 	activePlayerSlot_ = 0;
 	activeGameDifficulty_ = 0;
 	activeGameTickRate_ = realm::DefaultClosedRealmTickRate;
+	activeGameSpeed_ = realm::GameSpeedFast;
 	activeGameMaxPlayers_ = static_cast<uint8_t>(realm::MaxPlayersPerGame);
 	activeGameIsHellfire_ = false;
+	cachedServerVersion_.clear();
 	currentServerFloor_ = 0;
 	serverFloorSynced_ = false;
 	monsterCombatTrack_.fill({});
@@ -3763,6 +3768,61 @@ bool RealmClient::GetServerTime(realm::ServerTimeResponsePayload &outResp, std::
 	return true;
 }
 
+bool RealmClient::GetServerInfo(realm::ServerInfoResponsePayload &outResp, std::string *errorOut)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	std::memset(&outResp, 0, sizeof(outResp));
+	if (!IsConnected() || !IsAuthenticated()) {
+		if (errorOut != nullptr)
+			*errorOut = "Not connected to Realm server.";
+		return false;
+	}
+
+	realm::RealmPacketHeader hdr {};
+	std::vector<uint8_t> payload;
+	std::string err;
+	if (!SendAndReceive(realm::RealmOpcode::OP_SERVER_INFO_REQ, nullptr, 0, hdr, payload, err)) {
+		if (errorOut != nullptr)
+			*errorOut = err;
+		return false;
+	}
+	if (static_cast<realm::RealmOpcode>(hdr.opcode) != realm::RealmOpcode::OP_SERVER_INFO_RESP
+	    || payload.size() != sizeof(realm::ServerInfoResponsePayload)) {
+		if (errorOut != nullptr)
+			*errorOut = "Unexpected server info response.";
+		return false;
+	}
+
+	std::memcpy(&outResp, payload.data(), sizeof(outResp));
+	outResp.serverVersion[sizeof(outResp.serverVersion) - 1] = '\0';
+	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
+		if (errorOut != nullptr)
+			*errorOut = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
+		return false;
+	}
+	std::string ver(outResp.serverVersion);
+	size_t b = 0;
+	while (b < ver.size() && std::isspace(static_cast<unsigned char>(ver[b])))
+		++b;
+	size_t e = ver.size();
+	while (e > b && std::isspace(static_cast<unsigned char>(ver[e - 1])))
+		--e;
+	cachedServerVersion_ = ver.substr(b, e - b);
+	return true;
+}
+
+std::string RealmClient::GetCachedServerVersion() const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return cachedServerVersion_;
+}
+
+void RealmClient::ClearCachedServerVersion()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	cachedServerVersion_.clear();
+}
+
 bool RealmClient::ConsumePendingTradeIncoming(realm::TradeIncomingNotifyPayload &outNotify)
 {
 	std::lock_guard<std::mutex> netLock(netMutex_);
@@ -4758,12 +4818,22 @@ bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
 
 	std::string wireCmd;
 	if (cmd == "/w" || cmd == "/whisper" || cmd == "/msg" || cmd == "/m") {
-		const size_t targetEnd = rest.find(' ');
-		const std::string_view msgPart = (targetEnd == std::string_view::npos)
-		    ? std::string_view {}
-		    : TrimAsciiView(rest.substr(targetEnd + 1));
-		if (rest.empty() || targetEnd == std::string_view::npos || msgPart.empty()) {
-			EventPlrMsg("Usage: /w <player> <message>", UiFlags::ColorGold);
+		bool validWhisper = false;
+		if (!rest.empty() && rest.front() == '"') {
+			const size_t closeQuote = rest.find('"', 1);
+			if (closeQuote != std::string_view::npos && closeQuote > 1) {
+				const std::string_view msgPart = TrimAsciiView(rest.substr(closeQuote + 1));
+				validWhisper = !msgPart.empty();
+			}
+		} else {
+			const size_t targetEnd = rest.find(' ');
+			const std::string_view msgPart = (targetEnd == std::string_view::npos)
+			    ? std::string_view {}
+			    : TrimAsciiView(rest.substr(targetEnd + 1));
+			validWhisper = (!rest.empty() && targetEnd != std::string_view::npos && !msgPart.empty());
+		}
+		if (!validWhisper) {
+			EventPlrMsg("Usage: /w <player> <message> (use quotes for spaced names)", UiFlags::ColorGold);
 			return true;
 		}
 		wireCmd = std::string(trimmed);
@@ -4777,7 +4847,11 @@ bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
 			EventPlrMsg("No one has whispered you yet.", UiFlags::ColorGold);
 			return true;
 		}
-		wireCmd = "/w " + replyTarget + " " + std::string(rest);
+		if (replyTarget.find(' ') != std::string::npos) {
+			wireCmd = "/w \"" + replyTarget + "\" " + std::string(rest);
+		} else {
+			wireCmd = "/w " + replyTarget + " " + std::string(rest);
+		}
 	} else if (cmd == "/who") {
 		wireCmd = std::string(trimmed);
 	} else {
@@ -5470,7 +5544,9 @@ bool RealmClient::CreateGame(
     uint8_t difficulty,
     uint8_t tickRate,
     realm::GameCreateOrJoinResponsePayload &outResp,
-    std::string &outError)
+    std::string &outError,
+    uint8_t maxPlayers,
+    uint8_t gameSpeed)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	WaitForPendingAsyncHeroSave();
@@ -5502,16 +5578,22 @@ bool RealmClient::CreateGame(
 	if (cleanName.size() > 28)
 		cleanName.resize(28);
 
+	const uint8_t clampedSpeed = (gameSpeed <= realm::GameSpeedMaxValid)
+	    ? gameSpeed
+	    : ((tickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast);
+	const uint8_t resolvedTickRate = (clampedSpeed == realm::GameSpeedFast)
+	    ? realm::MaxClosedRealmTickRate
+	    : realm::MinClosedRealmTickRate;
+
 	realm::GameCreateRequestPayload req {};
 	req.charId = activeCharId_;
 	std::snprintf(req.gameName, sizeof(req.gameName), "%s", cleanName.c_str());
 	std::snprintf(req.password, sizeof(req.password), "%s", gamePassword.c_str());
 	req.difficulty = std::min<uint8_t>(difficulty, DIFF_TORMENT);
-	req.maxPlayers = 4;
+	req.maxPlayers = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(maxPlayers), 2, static_cast<int>(realm::MaxPlayersPerGame)));
 	req.bIsHellfire = gbIsHellfire ? 1 : 0;
-	req.tickRate = (tickRate >= realm::MinClosedRealmTickRate && tickRate <= realm::MaxClosedRealmTickRate)
-	    ? tickRate
-	    : realm::DefaultClosedRealmTickRate;
+	req.tickRate = resolvedTickRate;
+	req.gameSpeed = clampedSpeed;
 
 	{
 		std::lock_guard<std::mutex> netLock(netMutex_);
@@ -5527,8 +5609,8 @@ bool RealmClient::CreateGame(
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
-	RealmTraceLog("[1] CreateGame sending OP_GAME_CREATE_REQ name='%s' charId=%llu diff=%u tickRate=%u",
-	    req.gameName, static_cast<unsigned long long>(req.charId), req.difficulty, req.tickRate);
+	RealmTraceLog("[1] CreateGame sending OP_GAME_CREATE_REQ name='%s' charId=%llu diff=%u maxPlr=%u tickRate=%u speed=%u",
+	    req.gameName, static_cast<unsigned long long>(req.charId), req.difficulty, req.maxPlayers, req.tickRate, req.gameSpeed);
 	if (!SendAndReceive(realm::RealmOpcode::OP_GAME_CREATE_REQ, &req, sizeof(req), hdr, payload, outError)) {
 		RealmTraceLog("[2] CreateGame OP_GAME_CREATE_REQ failed: %s", outError.c_str());
 		RealmClientLog("WARN", "GAME_CREATE", "OP_GAME_CREATE_REQ send/recv failed for name='%s' charId=%llu: %s",
@@ -5548,21 +5630,29 @@ bool RealmClient::CreateGame(
 	if (static_cast<realm::RealmStatus>(outResp.statusCode) != realm::RealmStatus::OK) {
 		outError = realm::StatusToString(static_cast<realm::RealmStatus>(outResp.statusCode));
 		RealmTraceLog("[2] CreateGame rejected status=%u (%s)", outResp.statusCode, outError.c_str());
-		RealmClientLog("WARN", "GAME_CREATE", "OP_GAME_CREATE_RESP rejected status=%u (%s) name='%s' charId=%llu diff=%u tickRate=%u",
+		RealmClientLog("WARN", "GAME_CREATE", "OP_GAME_CREATE_RESP rejected status=%u (%s) name='%s' charId=%llu diff=%u tickRate=%u speed=%u",
 		    outResp.statusCode, outError.c_str(), req.gameName, static_cast<unsigned long long>(req.charId),
-		    req.difficulty, req.tickRate);
+		    req.difficulty, req.tickRate, req.gameSpeed);
 		return false;
 	}
+
+	const uint8_t authSpeed = (outResp.gameSpeed <= realm::GameSpeedMaxValid)
+	    ? outResp.gameSpeed
+	    : ((outResp.tickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast);
+	const uint8_t authTickRate = (authSpeed == realm::GameSpeedFast)
+	    ? realm::MaxClosedRealmTickRate
+	    : realm::MinClosedRealmTickRate;
+	outResp.gameSpeed = authSpeed;
+	outResp.tickRate = authTickRate;
 
 	activeGameId_ = outResp.gameId;
 	activeGameIdAtomic_.store(activeGameId_, std::memory_order_release);
 	activeGameSeed_ = outResp.terrainInitSeed;
 	activePlayerSlot_ = outResp.playerSlot < realm::MaxPlayersPerGame ? outResp.playerSlot : 0;
 	activeGameDifficulty_ = outResp.difficulty;
-	activeGameTickRate_ = (outResp.tickRate >= realm::MinClosedRealmTickRate && outResp.tickRate <= realm::MaxClosedRealmTickRate)
-	    ? outResp.tickRate
-	    : req.tickRate;
-	activeGameMaxPlayers_ = outResp.maxPlayers > 0 ? outResp.maxPlayers : static_cast<uint8_t>(realm::MaxPlayersPerGame);
+	activeGameSpeed_ = authSpeed;
+	activeGameTickRate_ = authTickRate;
+	activeGameMaxPlayers_ = outResp.maxPlayers > 0 ? outResp.maxPlayers : req.maxPlayers;
 	activeGameIsHellfire_ = outResp.bIsHellfire != 0;
 	currentServerFloor_ = 0;
 	serverFloorSynced_ = true;
@@ -5577,12 +5667,12 @@ bool RealmClient::CreateGame(
 	hasStagedStashExitSave_ = false;
 	stagedExitSaveCharId_ = 0;
 	oneShotExitSaveAttempted_ = false;
-	RealmTraceLog("[2] CreateGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
+	RealmTraceLog("[2] CreateGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u speed=%u",
 	    static_cast<unsigned long long>(outResp.gameId), outResp.playerSlot,
-	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate);
-	RealmClientLog("INFO", "GAME_CREATE", "Created gameId=%llu name='%s' seed=0x%08X diff=%u tickRate=%u",
+	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate, outResp.gameSpeed);
+	RealmClientLog("INFO", "GAME_CREATE", "Created gameId=%llu name='%s' seed=0x%08X diff=%u tickRate=%u speed=%u",
 	    static_cast<unsigned long long>(outResp.gameId), req.gameName, outResp.terrainInitSeed,
-	    outResp.difficulty, outResp.tickRate);
+	    outResp.difficulty, outResp.tickRate, outResp.gameSpeed);
 	return true;
 }
 
@@ -5665,14 +5755,22 @@ bool RealmClient::JoinGame(
 		return false;
 	}
 
+	const uint8_t authSpeed = (outResp.gameSpeed <= realm::GameSpeedMaxValid)
+	    ? outResp.gameSpeed
+	    : ((outResp.tickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast);
+	const uint8_t authTickRate = (authSpeed == realm::GameSpeedFast)
+	    ? realm::MaxClosedRealmTickRate
+	    : realm::MinClosedRealmTickRate;
+	outResp.gameSpeed = authSpeed;
+	outResp.tickRate = authTickRate;
+
 	activeGameId_ = outResp.gameId;
 	activeGameIdAtomic_.store(activeGameId_, std::memory_order_release);
 	activeGameSeed_ = outResp.terrainInitSeed;
 	activePlayerSlot_ = outResp.playerSlot < realm::MaxPlayersPerGame ? outResp.playerSlot : 0;
 	activeGameDifficulty_ = outResp.difficulty;
-	activeGameTickRate_ = (outResp.tickRate >= realm::MinClosedRealmTickRate && outResp.tickRate <= realm::MaxClosedRealmTickRate)
-	    ? outResp.tickRate
-	    : realm::DefaultClosedRealmTickRate;
+	activeGameSpeed_ = authSpeed;
+	activeGameTickRate_ = authTickRate;
 	activeGameMaxPlayers_ = outResp.maxPlayers > 0 ? outResp.maxPlayers : static_cast<uint8_t>(realm::MaxPlayersPerGame);
 	activeGameIsHellfire_ = outResp.bIsHellfire != 0;
 	currentServerFloor_ = 0;
@@ -5688,12 +5786,12 @@ bool RealmClient::JoinGame(
 	hasStagedStashExitSave_ = false;
 	stagedExitSaveCharId_ = 0;
 	oneShotExitSaveAttempted_ = false;
-	RealmTraceLog("[2] JoinGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u",
+	RealmTraceLog("[2] JoinGame OK: gameId=%llu slot=%u seed=0x%08X diff=%u tickRate=%u speed=%u",
 	    static_cast<unsigned long long>(outResp.gameId), outResp.playerSlot,
-	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate);
-	RealmClientLog("INFO", "GAME_JOIN", "Joined gameId=%llu name='%s' slot=%u seed=0x%08X diff=%u tickRate=%u",
+	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate, outResp.gameSpeed);
+	RealmClientLog("INFO", "GAME_JOIN", "Joined gameId=%llu name='%s' slot=%u seed=0x%08X diff=%u tickRate=%u speed=%u",
 	    static_cast<unsigned long long>(outResp.gameId), req.gameName, outResp.playerSlot,
-	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate);
+	    outResp.terrainInitSeed, outResp.difficulty, outResp.tickRate, outResp.gameSpeed);
 	return true;
 }
 

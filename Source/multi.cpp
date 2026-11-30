@@ -645,6 +645,7 @@ bool InitMulti(GameData *gameData)
 						lg.maxPlayers = rg.maxPlayers > 0 ? static_cast<int>(rg.maxPlayers) : 4;
 						lg.ping = 28;
 						lg.locked = rg.passwordProtected != 0;
+						lg.gameSpeed = (rg.gameSpeed <= realm::GameSpeedMaxValid) ? rg.gameSpeed : realm::GameSpeedFast;
 						outGames.push_back(std::move(lg));
 					}
 				};
@@ -658,22 +659,27 @@ bool InitMulti(GameData *gameData)
 					else if (g.difficulty == "Torment")
 						diffVal = static_cast<uint8_t>(DIFF_TORMENT);
 
-					const uint8_t desiredTickRate = (*sgOptions.Gameplay.tickRate >= realm::MinClosedRealmTickRate && *sgOptions.Gameplay.tickRate <= realm::MaxClosedRealmTickRate)
-					    ? static_cast<uint8_t>(*sgOptions.Gameplay.tickRate)
-					    : realm::DefaultClosedRealmTickRate;
+					const uint8_t reqSpeed = (g.gameSpeed <= realm::GameSpeedMaxValid) ? g.gameSpeed : realm::GameSpeedFast;
+					const uint8_t desiredTickRate = (reqSpeed == realm::GameSpeedFast)
+					    ? realm::MaxClosedRealmTickRate
+					    : realm::MinClosedRealmTickRate;
+					const uint8_t reqMaxPlayers = static_cast<uint8_t>(std::clamp(g.maxPlayers, 2, static_cast<int>(realm::MaxPlayersPerGame)));
 
 					realm::GameCreateOrJoinResponsePayload createResp {};
-					if (!GetRealmClient().CreateGame(g.name, g.password, diffVal, desiredTickRate, createResp, outError)) {
+					if (!GetRealmClient().CreateGame(g.name, g.password, diffVal, desiredTickRate, createResp, outError, reqMaxPlayers, reqSpeed)) {
 						if (outError.empty())
 							outError = "Failed to create game on Closed Realm.";
 						return false;
 					}
 
+					const uint8_t authSpeed = (createResp.gameSpeed <= realm::GameSpeedMaxValid)
+					    ? createResp.gameSpeed
+					    : ((createResp.tickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast);
 					gameData->dwSeed = createResp.terrainInitSeed;
 					gameData->nDifficulty = static_cast<_difficulty>(diffVal);
-					gameData->nTickRate = (createResp.tickRate >= realm::MinClosedRealmTickRate && createResp.tickRate <= realm::MaxClosedRealmTickRate)
-					    ? createResp.tickRate
-					    : desiredTickRate;
+					gameData->nTickRate = (authSpeed == realm::GameSpeedFast)
+					    ? realm::MaxClosedRealmTickRate
+					    : realm::MinClosedRealmTickRate;
 					gameData->bRunInTown = *sgOptions.Gameplay.runInTown ? 1 : 0;
 					gameData->bTheoQuest = *sgOptions.Gameplay.theoQuest ? 1 : 0;
 					gameData->bCowQuest = *sgOptions.Gameplay.cowQuest ? 1 : 0;
@@ -699,11 +705,14 @@ bool InitMulti(GameData *gameData)
 						return false;
 					}
 
+					const uint8_t authSpeed = (joinResp.gameSpeed <= realm::GameSpeedMaxValid)
+					    ? joinResp.gameSpeed
+					    : ((joinResp.tickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast);
 					gameData->dwSeed = joinResp.terrainInitSeed;
 					gameData->nDifficulty = static_cast<_difficulty>(joinResp.difficulty);
-					gameData->nTickRate = (joinResp.tickRate >= realm::MinClosedRealmTickRate && joinResp.tickRate <= realm::MaxClosedRealmTickRate)
-					    ? joinResp.tickRate
-					    : realm::DefaultClosedRealmTickRate;
+					gameData->nTickRate = (authSpeed == realm::GameSpeedFast)
+					    ? realm::MaxClosedRealmTickRate
+					    : realm::MinClosedRealmTickRate;
 					gameData->bRunInTown = 1;
 					gameData->bTheoQuest = 1;
 					gameData->bCowQuest = 1;

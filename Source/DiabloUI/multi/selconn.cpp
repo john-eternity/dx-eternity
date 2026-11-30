@@ -14,6 +14,7 @@
 #include <fmt/format.h>
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "DiabloUI/selok.h"
 #include "controls/input.h"
 #include "controls/menu_controls.h"
@@ -574,7 +575,8 @@ bool RunRealmCredentialsDialog(
 	const uint8_t colInnerLine = FindNearestUiPaletteIndex(48, 38, 26);
 	const uint8_t colDangerHover = FindNearestUiPaletteIndex(132, 26, 22);
 
-	int activeField = (userBuf[0] != '\0' && passBuf[0] == '\0') ? 1 : 0; // 0 = Account Name, 1 = Password
+	int activeField = (userBuf[0] != '\0' && passBuf[0] == '\0') ? 1 : 0; // 0 = Account Name, 1 = Password, -1 = Button focused
+	int focusControl = activeField; // 0 = Account Name, 1 = Password, 2 = Show/Hide Password, 3 = OK, 4 = CANCEL
 	std::size_t fieldCaret[2] = { std::strlen(userBuf), std::strlen(passBuf) };
 	std::size_t fieldSelAnchor[2] = { fieldCaret[0], fieldCaret[1] };
 	bool draggingFieldSel = false;
@@ -798,30 +800,47 @@ bool RunRealmCredentialsDialog(
 		// Show/Hide Password button
 		{
 			const bool hovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectShowPassBtn);
-			FillSurfaceRect(out, rectShowPassBtn, hovered ? colBgHover : colBgPanel);
-			DrawSurfaceBorder(out, rectShowPassBtn, hovered ? colBorderActive : colBorderIdle);
+			const bool kbFocused = !dropdownOpen && (focusControl == 2);
+			FillSurfaceRect(out, rectShowPassBtn, (hovered || kbFocused) ? colBgHover : colBgPanel);
+			DrawSurfaceBorder(out, rectShowPassBtn, (hovered || kbFocused) ? colBorderActive : colBorderIdle);
+			if (kbFocused) {
+				SDL_Rect inner = { (Sint16)(rectShowPassBtn.x + 1), (Sint16)(rectShowPassBtn.y + 1), (Uint16)(rectShowPassBtn.w - 2), (Uint16)(rectShowPassBtn.h - 2) };
+				DrawSurfaceBorder(out, inner, colCaret);
+			}
 			DrawString(
 			    out,
 			    maskPassword ? _("Show Password") : _("Hide Password"),
 			    MakeRectangle(rectShowPassBtn),
-			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize12 | (hovered ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver));
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize12 | ((hovered || kbFocused) ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver));
 		}
 
 		// OK & CANCEL buttons
 		{
 			const bool okHovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectOkBtn);
 			const bool cancelHovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectCancelBtn);
+			const bool okFocused = !dropdownOpen && (focusControl == 3);
+			const bool cancelFocused = !dropdownOpen && (focusControl == 4);
 			const bool canSubmit = (userBuf[0] != '\0' && passBuf[0] != '\0');
+			if (okFocused) {
+				DrawSurfaceBorder(out, rectOkBtn, colBorderActive);
+				SDL_Rect inner = { (Sint16)(rectOkBtn.x + 1), (Sint16)(rectOkBtn.y + 1), (Uint16)(rectOkBtn.w - 2), (Uint16)(rectOkBtn.h - 2) };
+				DrawSurfaceBorder(out, inner, colCaret);
+			}
+			if (cancelFocused) {
+				DrawSurfaceBorder(out, rectCancelBtn, colBorderActive);
+				SDL_Rect inner = { (Sint16)(rectCancelBtn.x + 1), (Sint16)(rectCancelBtn.y + 1), (Uint16)(rectCancelBtn.w - 2), (Uint16)(rectCancelBtn.h - 2) };
+				DrawSurfaceBorder(out, inner, colCaret);
+			}
 			DrawString(
 			    out,
 			    _("OK"),
 			    MakeRectangle(rectOkBtn),
-			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | (canSubmit ? (okHovered ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark) : UiFlags::ColorUiSilverDark));
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | (canSubmit ? ((okHovered || okFocused) ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark) : UiFlags::ColorUiSilverDark));
 			DrawString(
 			    out,
 			    _("CANCEL"),
 			    MakeRectangle(rectCancelBtn),
-			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | (cancelHovered ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark));
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | ((cancelHovered || cancelFocused) ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark));
 		}
 
 		// Open Saved Accounts dropdown list (rendered last before mouse cursor)
@@ -878,7 +897,7 @@ bool RunRealmCredentialsDialog(
 			};
 
 			if (event.type == SDL_TEXTINPUT) {
-				if (dropdownOpen)
+				if (dropdownOpen || activeField < 0 || activeField > 1)
 					return true;
 				insertTextIntoField(activeField, event.text.text);
 				return true;
@@ -889,6 +908,28 @@ bool RunRealmCredentialsDialog(
 				const Uint16 mod = event.key.keysym.mod;
 				const bool ctrlHeld = (mod & (KMOD_CTRL | KMOD_GUI)) != 0;
 				const bool shiftHeld = (mod & KMOD_SHIFT) != 0;
+
+				auto activateFocusedButton = [&]() {
+					if (focusControl == 2) {
+						maskPassword = !maskPassword;
+						effects_play_sound(IS_TITLEMOV);
+					} else if (focusControl == 3) {
+						if (userBuf[0] != '\0' && passBuf[0] != '\0') {
+							accepted = true;
+							done = true;
+							effects_play_sound(IS_TITLSLCT);
+						} else {
+							focusControl = (userBuf[0] == '\0') ? 0 : 1;
+							activeField = focusControl;
+							setFieldCaret(activeField, std::strlen(getFieldBuf(activeField)), false);
+							effects_play_sound(IS_TITLEMOV);
+						}
+					} else if (focusControl == 4) {
+						accepted = false;
+						done = true;
+						effects_play_sound(IS_TITLEMOV);
+					}
+				};
 
 				if (sym == SDLK_ESCAPE) {
 					if (dropdownOpen) {
@@ -911,8 +952,11 @@ bool RunRealmCredentialsDialog(
 				if (sym == SDLK_TAB) {
 					dropdownOpen = false;
 					draggingFieldSel = false;
-					activeField = 1 - activeField;
-					setFieldCaret(activeField, std::strlen(getFieldBuf(activeField)), false);
+					focusControl = shiftHeld ? ((focusControl + 4) % 5) : ((focusControl + 1) % 5);
+					activeField = (focusControl <= 1) ? focusControl : -1;
+					if (activeField >= 0) {
+						setFieldCaret(activeField, std::strlen(getFieldBuf(activeField)), false);
+					}
 					effects_play_sound(IS_TITLEMOV);
 					return true;
 				}
@@ -933,6 +977,33 @@ bool RunRealmCredentialsDialog(
 						return true;
 					}
 					return true;
+				}
+
+				if (sym == SDLK_SPACE && activeField < 0) {
+					activateFocusedButton();
+					return true;
+				}
+
+				if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+					if (activeField < 0) {
+						activateFocusedButton();
+						return true;
+					}
+					if (activeField == 0 && passBuf[0] == '\0') {
+						activeField = 1;
+						focusControl = 1;
+						setFieldCaret(1, std::strlen(passBuf), false);
+						effects_play_sound(IS_TITLEMOV);
+					} else if (userBuf[0] != '\0' && passBuf[0] != '\0') {
+						accepted = true;
+						done = true;
+						effects_play_sound(IS_TITLSLCT);
+					}
+					return true;
+				}
+
+				if (activeField < 0 || activeField > 1) {
+					return false;
 				}
 
 				if (sym == SDLK_a && ctrlHeld) {
@@ -1020,23 +1091,10 @@ bool RunRealmCredentialsDialog(
 					}
 					return true;
 				}
-
-				if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
-					if (activeField == 0 && passBuf[0] == '\0') {
-						activeField = 1;
-						setFieldCaret(1, std::strlen(passBuf), false);
-						effects_play_sound(IS_TITLEMOV);
-					} else if (userBuf[0] != '\0' && passBuf[0] != '\0') {
-						accepted = true;
-						done = true;
-						effects_play_sound(IS_TITLSLCT);
-					}
-					return true;
-				}
 				return false;
 			}
 
-			if (event.type == SDL_MOUSEMOTION && draggingFieldSel) {
+			if (event.type == SDL_MOUSEMOTION && draggingFieldSel && activeField >= 0 && activeField <= 1) {
 				const std::size_t idx = hitTestFieldIndex(activeField, event.motion.x);
 				setFieldCaret(activeField, idx, true);
 				return true;
@@ -1095,6 +1153,7 @@ bool RunRealmCredentialsDialog(
 					lastFieldClickTick = nowTick;
 
 					activeField = clickedField;
+					focusControl = clickedField;
 					if (isDoubleClick && getFieldBuf(clickedField)[0] != '\0') {
 						selectAllField(clickedField);
 						draggingFieldSel = false;
@@ -1181,7 +1240,8 @@ bool RunRealmCredentialsDialog(
 							dropdownSelected = (dropdownSelected + static_cast<int>(savedAccounts.size()) - 1) % static_cast<int>(savedAccounts.size());
 							effects_play_sound(IS_TITLEMOV);
 						} else {
-							activeField = 1 - activeField;
+							focusControl = (focusControl + 4) % 5;
+							activeField = (focusControl <= 1) ? focusControl : -1;
 							effects_play_sound(IS_TITLEMOV);
 						}
 						return true;
@@ -1190,7 +1250,8 @@ bool RunRealmCredentialsDialog(
 							dropdownSelected = (dropdownSelected + 1) % static_cast<int>(savedAccounts.size());
 							effects_play_sound(IS_TITLEMOV);
 						} else {
-							activeField = 1 - activeField;
+							focusControl = (focusControl + 1) % 5;
+							activeField = (focusControl <= 1) ? focusControl : -1;
 							effects_play_sound(IS_TITLEMOV);
 						}
 						return true;
@@ -1375,50 +1436,18 @@ bool RunClosedRealmAccountDialog()
 			GetRealmClient().SetServerEndpoint(cleanHost, cleanPort);
 		}
 
+		UiInitList_clear();
+		ArtBackground = std::nullopt;
 		std::string errMsg;
 		bool ok = false;
 		{
 			const std::string authUser(userBuf);
 			const std::string authPass(passBuf);
-			std::atomic<bool> authDone { false };
-
-			std::vector<std::unique_ptr<UiItemBase>> authDlg;
-			LoadBackgroundArt("ui_art\\selgame");
-			UiAddBackground(&authDlg);
-			UiAddLogo(&authDlg);
-
-			const Point uiPos = GetUIRectangle().position;
-			const int fullTextW = GetLineWidth("Authenticating...", GameFont24, 1);
-			const SDL_Rect statusRect = {
-				static_cast<Sint16>(uiPos.x + (640 - fullTextW) / 2),
-				static_cast<Sint16>(uiPos.y + 290),
-				static_cast<Uint16>(fullTextW + 24),
-				36
-			};
-			const Uint32 authStartTick = SDL_GetTicks();
-
-			std::thread authThread([&]() {
+			RunRealmTransitionOverlay("Authenticating", [&]() {
 				ok = isRegister
 				    ? GetRealmClient().RegisterAccount(authUser, authPass, errMsg)
 				    : GetRealmClient().LoginAccount(authUser, authPass, errMsg);
-				authDone.store(true, std::memory_order_release);
 			});
-
-			while (!authDone.load(std::memory_order_acquire)) {
-				const unsigned dotCount = ((SDL_GetTicks() - authStartTick) / 350U) % 3U + 1U;
-				std::string authStatus = "Authenticating";
-				authStatus.append(dotCount, '.');
-
-				UiClearScreen();
-				UiRenderItems(authDlg);
-				const Surface out(DiabloUiSurface());
-				DrawString(out, authStatus, MakeRectangle(statusRect), UiFlags::FontSize24 | UiFlags::ColorUiGold);
-				UiPollAndRender([](SDL_Event & /*event*/) -> bool { return true; });
-				SDL_Delay(16);
-			}
-
-			authThread.join();
-			ArtBackground = std::nullopt;
 		}
 
 		if (ok) {

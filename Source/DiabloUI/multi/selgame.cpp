@@ -10,6 +10,7 @@
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/dialogs.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "DiabloUI/hero/selhero.h"
 #include "DiabloUI/scrollbar.h"
 #include "DiabloUI/selok.h"
@@ -868,9 +869,13 @@ void selgame_Password_Select(int /*value*/)
 			RealmTraceLog("[JoinGame] Attempting JoinGame name='%s'", selgame_Ip);
 			realm::GameCreateOrJoinResponsePayload joinResp {};
 			std::string errMsg;
-			if (!GetRealmClient().JoinGame(selgame_Ip, gamePassword != nullptr ? gamePassword : "", joinResp, errMsg)) {
+			bool joinOk = false;
+			selgame_Free();
+			RunRealmTransitionOverlay("Joining Game", [&]() {
+				joinOk = GetRealmClient().JoinGame(selgame_Ip, gamePassword != nullptr ? gamePassword : "", joinResp, errMsg);
+			});
+			if (!joinOk) {
 				InitGameInfo();
-				selgame_Free();
 				if (errMsg.empty())
 					errMsg = "Could not join Closed Realm game.";
 				UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
@@ -880,9 +885,12 @@ void selgame_Password_Select(int /*value*/)
 			}
 			m_game_data->dwSeed = joinResp.terrainInitSeed;
 			m_game_data->nDifficulty = static_cast<_difficulty>(joinResp.difficulty);
-			m_game_data->nTickRate = (joinResp.tickRate >= realm::MinClosedRealmTickRate && joinResp.tickRate <= realm::MaxClosedRealmTickRate)
-			    ? joinResp.tickRate
-			    : realm::DefaultClosedRealmTickRate;
+			const uint8_t joinAuthSpeed = (joinResp.gameSpeed <= realm::GameSpeedMaxValid)
+			    ? joinResp.gameSpeed
+			    : ((joinResp.tickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast);
+			m_game_data->nTickRate = (joinAuthSpeed == realm::GameSpeedFast)
+			    ? realm::MaxClosedRealmTickRate
+			    : realm::MinClosedRealmTickRate;
 			m_game_data->bRunInTown = 1;
 			m_game_data->bTheoQuest = 1;
 			m_game_data->bCowQuest = 1;
@@ -910,18 +918,26 @@ void selgame_Password_Select(int /*value*/)
 			return;
 		}
 
-		RealmTraceLog("[CreateGame] Attempting CreateGame name='%s' diff=%d tickRate=%d",
-		    selgame_Ip, static_cast<int>(nDifficulty), nTickRate);
+		const uint8_t reqSpeed = (nTickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast;
+		const uint8_t reqTick = (reqSpeed == realm::GameSpeedFast) ? realm::MaxClosedRealmTickRate : realm::MinClosedRealmTickRate;
+		RealmTraceLog("[CreateGame] Attempting CreateGame name='%s' diff=%d tickRate=%u speed=%u",
+		    selgame_Ip, static_cast<int>(nDifficulty), reqTick, reqSpeed);
 		realm::GameCreateOrJoinResponsePayload createResp {};
 		std::string errMsg;
-		if (!GetRealmClient().CreateGame(
-		        selgame_Ip,
-		        gamePassword != nullptr ? gamePassword : "",
-		        static_cast<uint8_t>(nDifficulty),
-		        static_cast<uint8_t>(nTickRate),
-		        createResp,
-		        errMsg)) {
-			selgame_Free();
+		bool createOk = false;
+		selgame_Free();
+		RunRealmTransitionOverlay("Creating Game", [&]() {
+			createOk = GetRealmClient().CreateGame(
+			    selgame_Ip,
+			    gamePassword != nullptr ? gamePassword : "",
+			    static_cast<uint8_t>(nDifficulty),
+			    reqTick,
+			    createResp,
+			    errMsg,
+			    static_cast<uint8_t>(realm::MaxPlayersPerGame),
+			    reqSpeed);
+		});
+		if (!createOk) {
 			if (errMsg.empty())
 				errMsg = "Failed to create game on Closed Realm.";
 			UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
@@ -932,9 +948,12 @@ void selgame_Password_Select(int /*value*/)
 
 		m_game_data->dwSeed = createResp.terrainInitSeed;
 		m_game_data->nDifficulty = nDifficulty;
-		m_game_data->nTickRate = (createResp.tickRate >= realm::MinClosedRealmTickRate && createResp.tickRate <= realm::MaxClosedRealmTickRate)
-		    ? createResp.tickRate
-		    : ((nTickRate >= realm::MinClosedRealmTickRate && nTickRate <= realm::MaxClosedRealmTickRate) ? nTickRate : realm::DefaultClosedRealmTickRate);
+		const uint8_t createAuthSpeed = (createResp.gameSpeed <= realm::GameSpeedMaxValid)
+		    ? createResp.gameSpeed
+		    : reqSpeed;
+		m_game_data->nTickRate = (createAuthSpeed == realm::GameSpeedFast)
+		    ? realm::MaxClosedRealmTickRate
+		    : realm::MinClosedRealmTickRate;
 		m_game_data->bRunInTown = *sgOptions.Gameplay.runInTown ? 1 : 0;
 		m_game_data->bTheoQuest = *sgOptions.Gameplay.theoQuest ? 1 : 0;
 		m_game_data->bCowQuest = *sgOptions.Gameplay.cowQuest ? 1 : 0;

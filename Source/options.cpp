@@ -493,6 +493,9 @@ void LoadOptions()
 	GetIniValue("Network", "Previous Host", sgOptions.Network.szPreviousHost, sizeof(sgOptions.Network.szPreviousHost), "");
 	GetIniValue("Network", "Realm Host", sgOptions.Network.szRealmHost, sizeof(sgOptions.Network.szRealmHost), "127.0.0.1");
 	GetIniValue("Network", "Realm Username", sgOptions.Network.szRealmUsername, sizeof(sgOptions.Network.szRealmUsername), "");
+	sgOptions.Network.lastCreateGameDifficulty = std::clamp(GetIniInt("Eternity", "create_game_difficulty", 0), 0, 3);
+	sgOptions.Network.lastCreateGameMaxPlayers = std::clamp(GetIniInt("Eternity", "create_game_max_players", 4), 2, 4);
+	sgOptions.Network.lastCreateGameSpeed = std::clamp(GetIniInt("Eternity", "create_game_speed", 1), 0, 1);
 
 	for (size_t i = 0; i < QUICK_MESSAGE_OPTIONS; i++)
 		GetIniStringVector("NetMsg", QuickMessages[i].key, sgOptions.Chat.szHotKeyMsgs[i]);
@@ -521,6 +524,9 @@ void SaveOptions()
 	SetIniValue("Hellfire", "SItem", sgOptions.Hellfire.szItem);
 	SetIniValue("Eternity", "showmpmenu", *sgOptions.Gameplay.showMpMenu);
 	SetIniValue("Eternity", "skiptorealm", *sgOptions.Gameplay.skipToRealm);
+	SetIniValue("Eternity", "create_game_difficulty", std::clamp(sgOptions.Network.lastCreateGameDifficulty, 0, 3));
+	SetIniValue("Eternity", "create_game_max_players", std::clamp(sgOptions.Network.lastCreateGameMaxPlayers, 2, 4));
+	SetIniValue("Eternity", "create_game_speed", std::clamp(sgOptions.Network.lastCreateGameSpeed, 0, 1));
 
 	SetIniValue("Network", "Bind Address", sgOptions.Network.szBindAddress);
 	SetIniValue("Network", "Previous Game ID", sgOptions.Network.szPreviousZTGame);
