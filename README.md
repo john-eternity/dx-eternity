@@ -13,14 +13,14 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, *
 ### Closed Realm Server (in development)
 A lightweight closed realm built to stop save editing, item duping, and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer, and checks for cheats in real time. <details> <summary><b>Details</b></summary>
 
-- Zero local save files. Characters persist directly into SQLite3 WAL storage, eliminating trainer and client memory modifications.
-- Account stash backed by real-time gold ledgers and atomic cross-container anti-dupe checks across inventory, stash, and alternate characters.
-- Server-Authoritative Drops: Monster and chest loot rolls are executed server-side via a protected RealmSecretSalt, making drop injection and spoofing impossible.
-- Authoritative Shop RPCs: Vendor inventories, item repairs, and 100k stat elixirs are minted and deducted via server-side RPC validation.
-- Absorbs ~200ms network jitter alongside non-blocking async drop queues to eliminate hitching over unstable internet connections.
-- Server enforces strict single-hit ceilings, sustained DPS caps, boss Time-To-Kill (TTK) floors, and topological dungeon progression gates.
-- Tile-Velocity Cadence Checks: Continuous movement verification audits packet timestamps against legal grid-traversal limits, instantly neutralizing teleportation and desync exploits.
-- Runtime Memory Attestation: Periodic server pushes scan client RAM slices for modified core tables, hardware breakpoints, Cheat Engine hooks, and clock-skew speedhacks (>1.20x).
+- No local save files: Characters are stored directly on the server to prevent save editing and trainers.
+- Shared account stash: Tracks gold and items across your inventory, stash, and alts in real time to block item duping.
+- Server-rolled loot: Monster and chest drops are rolled on the server so players can't spawn or fake items.
+- Server-verified shops: Vendor stock, item repairs, and 100k stat elixirs are all checked and processed by the server.
+- Smooth over unstable connections: Handles up to ~200ms of lag spikes and queues loot drops in the background so the game doesn't stutter.
+- Combat and progression checks: Flags impossible damage numbers, unrealistic boss kill speeds, and skipped dungeon levels.
+- Movement checks: Continuously tracks walking speed and position to catch teleport and desync hacks.
+- Live anti-cheat scans: Periodic server checks scan game memory for modified data, Cheat Engine hooks, and speedhacks.
 </details>
 
 ---
