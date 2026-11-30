@@ -10,7 +10,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, *
 ## Key Features
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon"> Closed Realm Server (in development)
+### ## <img src="assets/penta.png" alt="Pentagram Icon" height="24" align="absmiddle"> Closed Realm Server Closed Realm Server (in development)
 A lightweight closed realm built to stop save editing, item duping, and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer, and checks for cheats in real time. <details> <summary><b>Details</b></summary>
 
 - Characters are stored on the server
