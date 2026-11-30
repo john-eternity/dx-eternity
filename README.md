@@ -31,6 +31,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 <div align="center">
 <img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"><img src="assets/ss-twn-snw.png" width="24%" alt="Tristram Snow">
 </div> 
+
 ---
 
 ### New Dungeon Color Palettes
