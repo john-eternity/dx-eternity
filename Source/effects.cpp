@@ -5,6 +5,7 @@
  */
 #include "effects.h"
 
+#include <cmath>
 #include <cstdint>
 
 #include "diablo.h"
@@ -1046,9 +1047,9 @@ void PlaySfxPriv(TSFX *pSFX, bool loc, Point position)
 	const Displacement delta = (loc && gbRunGame && MyPlayer != nullptr) ? (position - playerPos) : Displacement { 0, 0 };
 	const bool isUiOrInvSound = (pSFX->bFlags & sfx_UI) != 0 || (pSFX >= &sgSFX[IS_IANVL] && pSFX <= &sgSFX[IS_ISWORD]);
 	const bool applyReverb = gbRunGame && !isUiOrInvSound;
-	const int tileDist = std::max(std::abs(delta.deltaX), std::abs(delta.deltaY));
+	const float tileDist = std::hypot(static_cast<float>(delta.deltaX), static_cast<float>(delta.deltaY));
 	const bool isOccluded = loc && gbRunGame && currlevel != 0 && leveltype != DTYPE_TOWN && MyPlayer != nullptr
-	    && tileDist > 4
+	    && tileDist > 4.0F
 	    && IsAudioLineOccluded(playerPos, position);
 
 	const int worldX = loc ? position.x : 0;
@@ -1213,6 +1214,24 @@ void PlayLoopingSFX(_sfx_id psfx, int lVolume)
 	}
 }
 
+void SetLoopingSfxDirectLowPass(int sfxId, bool enabled, float gain, float gainHf)
+{
+#ifndef NOSOUND
+	if (!gbSndInited || sfxId < 0 || static_cast<size_t>(sfxId) >= (sizeof(sgSFX) / sizeof(sgSFX[0]))) {
+		return;
+	}
+	TSFX &sfx = sgSFX[sfxId];
+	if (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded()) {
+		sfx.pSnd->DSB.SetDirectLowPassFilter(enabled, gain, gainHf);
+	}
+#else
+	(void)sfxId;
+	(void)enabled;
+	(void)gain;
+	(void)gainHf;
+#endif
+}
+
 void StopSFX(_sfx_id psfx)
 {
 	if (!gbSndInited || psfx < 0) {
@@ -1220,6 +1239,7 @@ void StopSFX(_sfx_id psfx)
 	}
 	TSFX &sfx = sgSFX[psfx];
 	if (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded()) {
+		sfx.pSnd->DSB.SetDirectLowPassFilter(false, 1.0F, 1.0F);
 		sfx.pSnd->DSB.Stop();
 	}
 }
@@ -1289,6 +1309,7 @@ void sound_update()
 		StopSFX(LS_LAVABUBBLES);
 	}
 
+	PumpOpenAlStreams();
 	sound_update_spatial();
 	StreamUpdate();
 }
