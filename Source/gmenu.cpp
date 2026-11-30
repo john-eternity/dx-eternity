@@ -254,6 +254,18 @@ void gmenu_set_items(TMenuItem *pItem, void (*gmFunc)())
 		SaveOptions();
 }
 
+void gmenu_select_item(TMenuItem *pItem)
+{
+	if (sgpCurrentMenu == nullptr || pItem == nullptr || sgCurrentMenuIdx <= 0)
+		return;
+	if (pItem < sgpCurrentMenu || pItem >= &sgpCurrentMenu[sgCurrentMenuIdx])
+		return;
+	if (!pItem->enabled())
+		return;
+	isDraggingSlider = false;
+	sgpCurrItem = pItem;
+}
+
 void gmenu_draw(const Surface &out)
 {
 	if (sgpCurrentMenu != nullptr) {

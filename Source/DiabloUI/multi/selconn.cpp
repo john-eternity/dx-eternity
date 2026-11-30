@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -6,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <SDL.h>
@@ -1374,9 +1376,50 @@ bool RunClosedRealmAccountDialog()
 		}
 
 		std::string errMsg;
-		const bool ok = isRegister
-		    ? GetRealmClient().RegisterAccount(userBuf, passBuf, errMsg)
-		    : GetRealmClient().LoginAccount(userBuf, passBuf, errMsg);
+		bool ok = false;
+		{
+			const std::string authUser(userBuf);
+			const std::string authPass(passBuf);
+			std::atomic<bool> authDone { false };
+
+			std::vector<std::unique_ptr<UiItemBase>> authDlg;
+			LoadBackgroundArt("ui_art\\selgame");
+			UiAddBackground(&authDlg);
+			UiAddLogo(&authDlg);
+
+			const Point uiPos = GetUIRectangle().position;
+			const int fullTextW = GetLineWidth("Authenticating...", GameFont24, 1);
+			const SDL_Rect statusRect = {
+				static_cast<Sint16>(uiPos.x + (640 - fullTextW) / 2),
+				static_cast<Sint16>(uiPos.y + 290),
+				static_cast<Uint16>(fullTextW + 24),
+				36
+			};
+			const Uint32 authStartTick = SDL_GetTicks();
+
+			std::thread authThread([&]() {
+				ok = isRegister
+				    ? GetRealmClient().RegisterAccount(authUser, authPass, errMsg)
+				    : GetRealmClient().LoginAccount(authUser, authPass, errMsg);
+				authDone.store(true, std::memory_order_release);
+			});
+
+			while (!authDone.load(std::memory_order_acquire)) {
+				const unsigned dotCount = ((SDL_GetTicks() - authStartTick) / 350U) % 3U + 1U;
+				std::string authStatus = "Authenticating";
+				authStatus.append(dotCount, '.');
+
+				UiClearScreen();
+				UiRenderItems(authDlg);
+				const Surface out(DiabloUiSurface());
+				DrawString(out, authStatus, MakeRectangle(statusRect), UiFlags::FontSize24 | UiFlags::ColorUiGold);
+				UiPollAndRender([](SDL_Event & /*event*/) -> bool { return true; });
+				SDL_Delay(16);
+			}
+
+			authThread.join();
+			ArtBackground = std::nullopt;
+		}
 
 		if (ok) {
 			CopyUtf8(sgOptions.Network.szRealmUsername, userBuf, sizeof(sgOptions.Network.szRealmUsername));

@@ -102,6 +102,7 @@ void GamemenuUpdateSingle()
 
 void GamemenuUpdateMulti()
 {
+	sgMultiMenu[1].pszStr = gbIsClosedRealm ? N_("Return to Lobby") : N_("New Game");
 	sgMultiMenu[2].setEnabled(MyPlayerIsDead);
 }
 
@@ -410,6 +411,9 @@ void gamemenu_on()
 		gmenu_set_items(sgSingleMenu, GamemenuUpdateSingle);
 	} else {
 		gmenu_set_items(sgMultiMenu, GamemenuUpdateMulti);
+		if (MyPlayerIsDead) {
+			gmenu_select_item(&sgMultiMenu[2]);
+		}
 	}
 	PressEscKey();
 }

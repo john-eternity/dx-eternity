@@ -23,6 +23,7 @@
 
 #include "control.h"
 #include "diablo.h"
+#include "engine/backbuffer_state.hpp"
 #include "engine/palette.h"
 #include "engine/render/cosmetic_rng.hpp"
 #include "engine/render/scrollrt.h"
@@ -33,6 +34,7 @@
 #include "lighting.h"
 #include "missiles.h"
 #include "multi.h"
+#include "net/realm_client.h"
 #include "objects.h"
 #include "options.h"
 #include "player.h"
@@ -55,10 +57,10 @@ struct DayNightEval {
 	float rainOvercast = 0.0F;
 	float ashOvercast = 0.0F;
 	float snowOvercast = 0.0F;
-	int timeAmbientShade = 0;      // 0..11 from time-of-day
-	int stormAmbientShade = 0;     // 0..5 from rain/ash/blizzard cloud cover
-	int baseAmbientShade = 0;      // 0..12 combined before lightning lift
-	int effectiveAmbientShade = 0; // 0..12 after lightning shadow-fill lift
+	int timeAmbientShade = 0;      // 0..5 from time-of-day
+	int stormAmbientShade = 0;     // 0..3 from rain/ash/blizzard cloud cover
+	int baseAmbientShade = 0;      // 0..6 combined before lightning lift
+	int effectiveAmbientShade = 0; // 0..6 after lightning shadow-fill lift
 	uint8_t lightningStrength = 0;
 };
 
@@ -197,9 +199,9 @@ DayNightEval EvaluateCurrentTownState(uint32_t nowTick, bool isPaused)
 
 		// Cycle layout across [0.0, 1.0) = 24 real-time minutes:
 		// [0.000, 0.290): Full Day (shade 0)
-		// [0.290, 0.435): Golden Hour -> Sanctuary Crimson-Amber Sunset -> Dusk (shade 0 -> 9)
-		// [0.435, 0.855): Moonlit Sanctuary Night (shade 9 -> 11 at midnight -> 9)
-		// [0.855, 1.000): Pre-Dawn Indigo -> Rose-Gold Dawn -> Morning (shade 9 -> 0)
+		// [0.290, 0.435): Golden Hour -> Sanctuary Crimson-Amber Sunset -> Dusk (shade 0 -> 4)
+		// [0.435, 0.855): Moonlit Sanctuary Night (shade 4 -> 5 at midnight -> 4)
+		// [0.855, 1.000): Pre-Dawn Indigo -> Rose-Gold Dawn -> Morning (shade 4 -> 0)
 		ev.duskWeight = BellCurve01(phase, 0.275F, 0.365F, 0.460F);
 		ev.dawnWeight = BellCurve01(phase, 0.840F, 0.930F, 1.000F);
 
@@ -209,19 +211,19 @@ DayNightEval EvaluateCurrentTownState(uint32_t nowTick, bool isPaused)
 			ev.nightWeight = 0.0F;
 		} else if (phase < 0.435F) {
 			const float u = SmoothStep01((phase - 0.290F) / (0.435F - 0.290F));
-			rawTimeShade = 9.0F * u;
+			rawTimeShade = 4.0F * u;
 			ev.nightWeight = SmoothStep01((phase - 0.355F) / (0.435F - 0.355F));
 		} else if (phase < 0.855F) {
 			const float midArch = std::sin(((phase - 0.435F) / (0.855F - 0.435F)) * 3.14159265F);
-			rawTimeShade = 9.0F + 2.0F * midArch; // 9 at early/late night, 11 around midnight
+			rawTimeShade = 4.0F + 1.0F * midArch; // 4 at early/late night, 5 around midnight
 			ev.nightWeight = 1.0F;
 		} else {
 			const float u = SmoothStep01((phase - 0.855F) / (1.000F - 0.855F));
-			rawTimeShade = 9.0F * (1.0F - u);
+			rawTimeShade = 4.0F * (1.0F - u);
 			ev.nightWeight = 1.0F - SmoothStep01((phase - 0.855F) / (0.935F - 0.855F));
 		}
 
-		ev.timeAmbientShade = std::clamp(static_cast<int>(std::lround(rawTimeShade)), 0, 11);
+		ev.timeAmbientShade = std::clamp(static_cast<int>(std::lround(rawTimeShade)), 0, 5);
 	}
 
 	TownWeatherKind weatherKind = TownWeatherKind::Clear;
@@ -233,29 +235,26 @@ DayNightEval EvaluateCurrentTownState(uint32_t nowTick, bool isPaused)
 
 	if (weatherVis > 0.01F) {
 		if (weatherKind == TownWeatherKind::Rain) {
-			// Light Rain -> gentle overcast (shade 2); Heavy Rain -> brooding storm gloom (shade 5)
+			// Light Rain -> gentle overcast (shade 1); Heavy Rain -> brooding storm gloom (shade 3)
 			ev.rainOvercast = std::clamp(weatherVis * (0.38F + 0.62F * heavyBlend), 0.0F, 1.0F);
-			ev.stormAmbientShade = std::clamp(static_cast<int>(std::lround(weatherVis * (2.0F + 3.0F * heavyBlend))), 0, 5);
+			ev.stormAmbientShade = std::clamp(static_cast<int>(std::lround(weatherVis * (1.0F + 2.0F * heavyBlend))), 0, 3);
 		} else if (weatherKind == TownWeatherKind::AshStorm) {
 			ev.ashOvercast = std::clamp(weatherVis * (0.35F + 0.65F * heavyBlend), 0.0F, 1.0F);
-			ev.stormAmbientShade = std::clamp(static_cast<int>(std::lround(weatherVis * (1.0F + 2.0F * heavyBlend))), 0, 3);
+			ev.stormAmbientShade = std::clamp(static_cast<int>(std::lround(weatherVis * (1.0F + 1.0F * heavyBlend))), 0, 2);
 		} else if (weatherKind == TownWeatherKind::Snow) {
 			ev.snowOvercast = std::clamp(weatherVis * (0.25F + 0.75F * heavyBlend), 0.0F, 1.0F);
-			ev.stormAmbientShade = std::clamp(static_cast<int>(std::lround(weatherVis * (0.4F + 1.6F * heavyBlend))), 0, 2);
+			ev.stormAmbientShade = std::clamp(static_cast<int>(std::lround(weatherVis * (0.35F + 0.65F * heavyBlend))), 0, 1);
 		}
 	}
 
-	// Non-linearly combine time-of-day shade and storm-overcast shade so:
-	// - Daytime Heavy Rain reaches shade 5 (switching on warm Tavern/Smithy/Cottage lanterns!)
-	// - Midnight Heavy Rain reaches shade 12 (never clipping into pitch-black LightsMax = 15)
+	// Combine time-of-day shade (0..5) and storm-overcast shade (0..3) cleanly within 0..6:
 	const int hiShade = std::max(ev.timeAmbientShade, ev.stormAmbientShade);
 	const int loShade = std::min(ev.timeAmbientShade, ev.stormAmbientShade);
-	ev.baseAmbientShade = std::clamp(hiShade + ((loShade > 0) ? ((loShade + 2) / 4) : 0), 0, 12);
+	ev.baseAmbientShade = std::clamp(hiShade + ((loShade > 0) ? ((loShade + 1) / 2) : 0), 0, 6);
 
-	// Lightning strikes briefly lift ambient Town shadow depth so dark outer trees, graves,
-	// and slate roofs leap out of the gloom in sync with the sky flash!
-	const int lightningLift = (lightningStrength > 0) ? ((static_cast<int>(lightningStrength) * 7) / 160) : 0;
-	ev.effectiveAmbientShade = std::clamp(ev.baseAmbientShade - lightningLift, 0, 12);
+	// Lightning strikes briefly lift ambient Town shadow depth within [0..6]
+	const int lightningLift = (lightningStrength > 0) ? ((static_cast<int>(lightningStrength) * 4) / 150) : 0;
+	ev.effectiveAmbientShade = std::clamp(ev.baseAmbientShade - lightningLift, 0, 6);
 
 	return ev;
 }
@@ -303,8 +302,9 @@ void GradeTownWorldPalette(const DayNightEval &ev)
 		return;
 	}
 
-	// Preserve warm lantern cores at deep night even during rain
+	// Preserve warm lantern/doorway cores while applying smooth 24-bit RGB night & storm exposure
 	const float dayRainFactor = ev.rainOvercast * (1.0F - 0.55F * ev.nightWeight);
+	const float exposure = std::clamp(1.0F - 0.36F * ev.nightWeight - 0.16F * dayRainFactor, 0.50F, 1.00F);
 	const float desat = std::clamp(
 	    dayRainFactor * 0.24F + ev.ashOvercast * 0.16F + ev.snowOvercast * 0.14F,
 	    0.0F,
@@ -357,11 +357,23 @@ void GradeTownWorldPalette(const DayNightEval &ev)
 			b *= (1.0F - 0.18F * ev.duskWeight);
 		}
 
-		// 5. Night warm golden hearth/lantern base (displayed in shade 0..2 lantern cores!)
-		if (ev.nightWeight > 0.001F) {
-			r = r * (1.0F + 0.07F * ev.nightWeight) + 4.0F * ev.nightWeight * lumaGate;
-			g = g * (1.0F + 0.00F * ev.nightWeight) + 0.8F * ev.nightWeight * lumaGate;
-			b *= (1.0F - 0.13F * ev.nightWeight);
+		// 5. Smooth 24-bit RGB night/storm exposure with subtle cool moonlit tint on non-warm entries
+		//    and slight warm preservation/boost on lantern & doorway entries.
+		const bool isWarmLantern = (static_cast<int>(base.r) > static_cast<int>(base.b) + 28 && base.r > 90);
+		if (isWarmLantern) {
+			const float warmExposure = exposure + (1.0F - exposure) * 0.65F;
+			r = r * warmExposure * (1.0F + 0.08F * ev.nightWeight) + 3.5F * ev.nightWeight * lumaGate;
+			g = g * warmExposure * (1.0F + 0.03F * ev.nightWeight) + 1.0F * ev.nightWeight * lumaGate;
+			b = b * warmExposure * (1.0F - 0.08F * ev.nightWeight);
+		} else {
+			r *= exposure;
+			g *= exposure;
+			b *= exposure;
+			if (ev.nightWeight > 0.001F) {
+				r *= (1.0F - 0.09F * ev.nightWeight);
+				g *= (1.0F - 0.02F * ev.nightWeight);
+				b = b * (1.0F + 0.12F * ev.nightWeight) + 2.5F * ev.nightWeight * lumaGate;
+			}
 		}
 
 		orig_palette[i].r = static_cast<Uint8>(std::clamp(static_cast<int>(std::lround(r)), 0, 255));
@@ -374,11 +386,11 @@ void GradeTownWorldPalette(const DayNightEval &ev)
 }
 
 /**
- * Builds colorimetric Town LightTables[0..15]:
+ * Builds purely monotonic colorimetric Town LightTables[0..15]:
  * - LightTables[0]: exact identity [0..255] (preserves dun_render.cpp FullyLit fast path!)
- * - LightTables[1..14]: Purkinje cool-moonlit / storm-slate shadow falloff across [1..254],
- *   retaining warm lantern colors near shade 1..2 and shifting smoothly into cool indigo-slate
- *   moonlight in unlit areas while keeping black outlines crisp (0 -> 0, 255 -> 255).
+ * - LightTables[1..14]: gentle linear falloff (~4% per step) with minimal +/-8% cool tint
+ *   across [1..254], eliminating tile-boundary LightTable quantization steps while keeping
+ *   black outlines crisp (0 -> 0, 255 -> 255).
  * - LightTables[15]: 0 (LightsMax black).
  */
 void BuildTownLightTables(const DayNightEval &ev)
@@ -392,32 +404,25 @@ void BuildTownLightTables(const DayNightEval &ev)
 	    std::max(ev.nightWeight, 0.55F * ev.duskWeight + 0.45F * ev.dawnWeight)
 	        + 0.45F * std::max(ev.rainOvercast, ev.snowOvercast),
 	    0.0F,
-	    1.15F);
+	    1.0F);
 
 	for (int s = 1; s <= 14; ++s) {
 		LightTables[s][0] = 0;
 		LightTables[s][255] = 255;
 
 		const float u = static_cast<float>(s) / 14.0F;
-		// Retain warm lantern core glow on shades 1..2, then transition into cool moonlit shadows
-		const float outerShadow = SmoothStep01((static_cast<float>(s) - 1.5F) / 10.5F);
-		// At shade 11 (clear midnight), att ~ 0.33 so dark Tristram silhouettes remain crisp & readable
-		const float att = 1.0F - 0.85F * std::pow(u, 0.94F);
+		const float att = 1.0F - 0.60F * u;
 
-		const float attR = att * (1.0F - 0.25F * outerShadow * coolSky);
-		const float attG = att * (1.0F - 0.08F * outerShadow * coolSky);
-		const float attB = att * (1.0F + 0.22F * outerShadow * coolSky);
-		const float moonBlueLift = 8.5F * outerShadow * ev.nightWeight;
+		const float attR = att * (1.0F - 0.08F * u * coolSky);
+		const float attG = att;
+		const float attB = att * (1.0F + 0.08F * u * coolSky);
 
 		for (int c = 1; c <= 254; ++c) {
 			const SDL_Color &src = orig_palette[c];
-			const int srcMax = std::max({ static_cast<int>(src.r), static_cast<int>(src.g), static_cast<int>(src.b) });
-			// Gate additive blue lift on very dark pixels (srcMax < 24) so black outlines stay charcoal
-			const float darkGate = std::min(1.0F, static_cast<float>(srcMax) / 24.0F);
 
 			const int tr = std::clamp(static_cast<int>(std::lround(static_cast<float>(src.r) * attR)), 0, 255);
 			const int tg = std::clamp(static_cast<int>(std::lround(static_cast<float>(src.g) * attG)), 0, 255);
-			const int tb = std::clamp(static_cast<int>(std::lround(static_cast<float>(src.b) * attB + moonBlueLift * darkGate)), 0, 255);
+			const int tb = std::clamp(static_cast<int>(std::lround(static_cast<float>(src.b) * attB)), 0, 255);
 
 			uint8_t bestIdx = 1;
 			uint32_t bestDist = 0xFFFFFFFFU;
@@ -475,8 +480,7 @@ void StampLightPool(uint8_t (&grid)[MAXDUNX][MAXDUNY], float centerX, float cent
 			if (dist >= radiusTiles)
 				continue;
 
-			const float norm = dist * invRadius;
-			const float falloff = SmoothStep01(norm);
+			const float falloff = std::clamp(dist * invRadius, 0.0F, 1.0F);
 			const int shade = std::clamp(
 			    static_cast<int>(std::lround(static_cast<float>(coreShade) + shadeSpan * falloff)),
 			    coreShade,
@@ -510,20 +514,20 @@ void EnsureStaticTownLightMap(int ambientShade)
 	if (ambientShade < 2)
 		return;
 
-	// 1. Iconic Tristram architectural landmarks & braziers
-	StampLightPool(gTownStaticLight, 63.0F, 53.0F, 7.2F, 1, ambientShade); // Town Square fountain centerpiece
-	StampLightPool(gTownStaticLight, 55.0F, 62.0F, 8.2F, 0, ambientShade); // Ogden's Rising Sun Tavern porch & windows
-	StampLightPool(gTownStaticLight, 52.0F, 60.0F, 6.0F, 1, ambientShade); // Tavern warm upper windows
-	StampLightPool(gTownStaticLight, 62.0F, 63.0F, 8.2F, 0, ambientShade); // Griswold's Blacksmith forge & anvil
-	StampLightPool(gTownStaticLight, 72.0F, 66.0F, 5.2F, 2, ambientShade); // North river bridge post
-	StampLightPool(gTownStaticLight, 75.0F, 71.0F, 5.2F, 2, ambientShade); // South river bridge post
-	StampLightPool(gTownStaticLight, 25.0F, 29.0F, 7.0F, 1, ambientShade); // Cathedral ruined entrance braziers
+	// 1. Iconic Tristram architectural landmarks & braziers (broad 10.0-13.5 tile linear pools)
+	StampLightPool(gTownStaticLight, 63.0F, 53.0F, 12.0F, 1, ambientShade); // Town Square fountain centerpiece
+	StampLightPool(gTownStaticLight, 55.0F, 62.0F, 13.5F, 0, ambientShade); // Ogden's Rising Sun Tavern porch & windows
+	StampLightPool(gTownStaticLight, 52.0F, 60.0F, 10.5F, 1, ambientShade); // Tavern warm upper windows
+	StampLightPool(gTownStaticLight, 62.0F, 63.0F, 13.5F, 0, ambientShade); // Griswold's Blacksmith forge & anvil
+	StampLightPool(gTownStaticLight, 72.0F, 66.0F, 10.0F, 2, ambientShade); // North river bridge post
+	StampLightPool(gTownStaticLight, 75.0F, 71.0F, 10.0F, 2, ambientShade); // South river bridge post
+	StampLightPool(gTownStaticLight, 25.0F, 29.0F, 11.5F, 1, ambientShade); // Cathedral ruined entrance braziers
 
 	// 2. Every active Town NPC (Cain, Pepin, Gillian, Adria, Farnham, Wirt, Lester, Celia, etc.)
 	for (int i = 0; i < 16; ++i) {
 		const Point pos = Towners[i].position;
 		if (InDungeonBounds(pos) && pos != Point { 0, 0 } && dMonster[pos.x][pos.y] > 0) {
-			StampLightPool(gTownStaticLight, static_cast<float>(pos.x), static_cast<float>(pos.y), 6.4F, 1, ambientShade);
+			StampLightPool(gTownStaticLight, static_cast<float>(pos.x), static_cast<float>(pos.y), 10.5F, 1, ambientShade);
 		}
 	}
 
@@ -533,22 +537,22 @@ void EnsureStaticTownLightMap(int ambientShade)
 		if (objIdx >= 0 && objIdx < MAXOBJECTS) {
 			const Point pos = Objects[objIdx].position;
 			if (InDungeonBounds(pos)) {
-				StampLightPool(gTownStaticLight, static_cast<float>(pos.x), static_cast<float>(pos.y), 5.6F, 1, ambientShade);
+				StampLightPool(gTownStaticLight, static_cast<float>(pos.x), static_cast<float>(pos.y), 10.0F, 1, ambientShade);
 			}
 		}
 	}
 
 	// 4. Open Dungeon Town Warps
 	if ((warpMask & (1U << 0U)) != 0U)
-		StampLightPool(gTownStaticLight, 49.0F, 21.0F, 5.2F, 2, ambientShade); // Catacombs cellar stairs
+		StampLightPool(gTownStaticLight, 49.0F, 21.0F, 10.0F, 2, ambientShade); // Catacombs cellar stairs
 	if ((warpMask & (1U << 1U)) != 0U)
-		StampLightPool(gTownStaticLight, 17.0F, 69.0F, 5.5F, 2, ambientShade); // Caves fissure glow
+		StampLightPool(gTownStaticLight, 17.0F, 69.0F, 10.0F, 2, ambientShade); // Caves fissure glow
 	if ((warpMask & (1U << 2U)) != 0U)
-		StampLightPool(gTownStaticLight, 41.0F, 80.0F, 7.2F, 1, ambientShade); // Hell abyssal fissure glow
+		StampLightPool(gTownStaticLight, 41.0F, 80.0F, 12.0F, 1, ambientShade); // Hell abyssal fissure glow
 	if ((warpMask & (1U << 3U)) != 0U)
-		StampLightPool(gTownStaticLight, 80.0F, 62.0F, 5.0F, 2, ambientShade); // Hive entrance
+		StampLightPool(gTownStaticLight, 80.0F, 62.0F, 10.0F, 2, ambientShade); // Hive entrance
 	if ((warpMask & (1U << 4U)) != 0U)
-		StampLightPool(gTownStaticLight, 36.0F, 24.0F, 5.4F, 2, ambientShade); // Crypt crypt-torch glow
+		StampLightPool(gTownStaticLight, 36.0F, 24.0F, 10.0F, 2, ambientShade); // Crypt crypt-torch glow
 }
 
 void UpdateDynamicTownLightMap(int ambientShade, uint32_t nowTick, bool isPaused)
@@ -577,16 +581,16 @@ void UpdateDynamicTownLightMap(int ambientShade, uint32_t nowTick, bool isPaused
 	}
 
 	if (ambientShade >= 3) {
-		StampLightPool(gTownLight, 62.0F, 63.0F, 8.3F + gForgeFlickerDelta, 0, ambientShade);
-		StampLightPool(gTownLight, 55.0F, 62.0F, 8.2F + gTavernFlickerDelta, 0, ambientShade);
+		StampLightPool(gTownLight, 62.0F, 63.0F, 13.5F + gForgeFlickerDelta, 0, ambientShade);
+		StampLightPool(gTownLight, 55.0F, 62.0F, 13.5F + gTavernFlickerDelta, 0, ambientShade);
 		if (IsWarpOpen(DTYPE_HELL)) {
-			StampLightPool(gTownLight, 41.0F, 80.0F, 7.3F + gCauldronFlickerDelta, 1, ambientShade);
+			StampLightPool(gTownLight, 41.0F, 80.0F, 12.0F + gCauldronFlickerDelta, 1, ambientShade);
 		}
 		// Adria's cauldron/shack fire across the east bridge
 		for (int i = 0; i < 16; ++i) {
 			const Point pos = Towners[i].position;
 			if (InDungeonBounds(pos) && pos.x >= 74 && dMonster[pos.x][pos.y] > 0) {
-				StampLightPool(gTownLight, static_cast<float>(pos.x), static_cast<float>(pos.y), 6.6F + gCauldronFlickerDelta, 1, ambientShade);
+				StampLightPool(gTownLight, static_cast<float>(pos.x), static_cast<float>(pos.y), 10.5F + gCauldronFlickerDelta, 1, ambientShade);
 				break;
 			}
 		}
@@ -612,7 +616,7 @@ void UpdateDynamicTownLightMap(int ambientShade, uint32_t nowTick, bool isPaused
 			fy += (static_cast<float>(walkPx.deltaY) / 32.0F) - (static_cast<float>(walkPx.deltaX) / 64.0F);
 		}
 
-		StampLightPool(gTownLight, fx, fy, 8.5F, 0, ambientShade);
+		StampLightPool(gTownLight, fx, fy, 13.0F, 0, ambientShade);
 	}
 
 	// 3. Active Town Portals & Lazarus Red Portals (100% read-only on Missiles)
@@ -622,14 +626,14 @@ void UpdateDynamicTownLightMap(int ambientShade, uint32_t nowTick, bool isPaused
 		if (missile._mitype == MissileID::TownPortal || missile._mitype == MissileID::RedPortal) {
 			const Point pos = missile.position.tile;
 			if (InDungeonBounds(pos)) {
-				const float portalRadius = (missile._mitype == MissileID::RedPortal) ? 6.8F : 6.4F;
+				const float portalRadius = (missile._mitype == MissileID::RedPortal) ? 10.5F : 10.0F;
 				StampLightPool(gTownLight, static_cast<float>(pos.x), static_cast<float>(pos.y), portalRadius, 1, ambientShade);
 			}
 		}
 	}
 }
 
-void RefreshTownDayNightInternal(bool forcePaletteRebuild)
+void RefreshTownDayNightInternal(bool forcePaletteRebuild, bool applySystemPalette)
 {
 	if (leveltype != DTYPE_TOWN || setlevel) {
 		gCurrentEffectiveAmbientShade = 0;
@@ -654,14 +658,14 @@ void RefreshTownDayNightInternal(bool forcePaletteRebuild)
 	if (forcePaletteRebuild || stateKey != gAppliedPaletteStateKey) {
 		gAppliedPaletteStateKey = stateKey;
 		GradeTownWorldPalette(ev);
-		if (IsPaletteFadedIn()) {
+		if (applySystemPalette && IsPaletteFadedIn()) {
 			logical_palette = orig_palette;
 		}
 		BuildTownLightTables(ev);
 		paletteGradedChanged = true;
 	}
 
-	if (IsPaletteFadedIn()) {
+	if (applySystemPalette && IsPaletteFadedIn()) {
 		if (paletteGradedChanged
 		    || !gHasComposedSystemPalette
 		    || gLastSeenGamma != curGamma
@@ -743,7 +747,12 @@ void OnDayNightLevelReady()
 	gBaseTownPaletteCaptured = true;
 	gAppliedPaletteStateKey = 0xFFFFFFFFU;
 	gCachedStaticAmbientShade = -1;
-	RefreshTownDayNightInternal(/*forcePaletteRebuild=*/true);
+	gHasComposedSystemPalette = false;
+	// LoadGameLevel() runs while ShowProgress() displays cuttt.pal (IsPaletteFadedIn() == true).
+	// Grade orig_palette[1..127] and build LightTables/light map only; leave logical/system
+	// palettes untouched so ShowProgress() fades cuttt.pal out cleanly and PaletteFadeIn()
+	// fades Town directly into the graded palette on frame 1.
+	RefreshTownDayNightInternal(/*forcePaletteRebuild=*/true, /*applySystemPalette=*/false);
 }
 
 void UpdateDayNightFrame()
@@ -753,7 +762,7 @@ void UpdateDayNightFrame()
 		return;
 	}
 
-	RefreshTownDayNightInternal(/*forcePaletteRebuild=*/false);
+	RefreshTownDayNightInternal(/*forcePaletteRebuild=*/false, /*applySystemPalette=*/true);
 }
 
 int GetTownTileLight(Point tilePosition)
@@ -831,7 +840,7 @@ void OnDayNightOptionChanged()
 
 	gAppliedPaletteStateKey = 0xFFFFFFFFU;
 	gCachedStaticAmbientShade = -1;
-	RefreshTownDayNightInternal(/*forcePaletteRebuild=*/true);
+	RefreshTownDayNightInternal(/*forcePaletteRebuild=*/true, /*applySystemPalette=*/true);
 	RedrawEverything();
 }
 

@@ -2,9 +2,9 @@
  * @file weather.h
  *
  * Interface of Tristram weather & environmental particle effects (Light/Heavy Rain,
- * outdoor wet ground & glossy puddle reflections, localized semi-transparent ground
- * puddle splashes, non-overlapping precipitation/steam fog banks, curling ground-evaporation
- * wisps, distant lightning palette flashes with delayed thunder audio, and ambient rain loops).
+ * localized semi-transparent ground/water rain splashes & ripples, 2-deck isometric
+ * river mist & overhead storm clouds, curling ground-evaporation wisps, distant
+ * lightning palette flashes with delayed thunder audio, and ambient rain loops).
  */
 #pragma once
 
@@ -48,18 +48,18 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType);
 void OnWeatherGameTick();
 
 /**
- * @brief Updates the weather simulation (raindrops, precipitation/steam fog banks,
- * wet ground shimmer, puddle splashes, lightning flashes, delayed thunder claps,
- * and ambient rain audio loops) once per rendered frame in Town.
+ * @brief Updates the weather simulation (raindrops, river mist & storm cloud drift,
+ * lightning flashes, delayed thunder claps, and ambient rain audio loops) once per
+ * rendered frame in Town.
  */
 void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacement offset);
 
 /**
- * @brief Renders outdoor wet/glossy ground reflections, localized puddle splash animations,
- * and rising ground-steam wisps on a single walkable outdoor ground tile.
+ * @brief Renders Deck 1 isometric river mist & storm cloud shadows, localized rain
+ * splashes/water ripples, and rising ground-steam wisps on an outdoor ground or water tile.
  * Called in DrawCell() immediately after floor microtiles mt[0..1] and before upper
  * microtiles mt[2..15] so overhanging roofs/trees, objects, players, and NPCs naturally
- * occlude the wet ground.
+ * occlude ground effects.
  */
 void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetBufferPosition);
 

@@ -4757,7 +4757,7 @@ bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
 	    : TrimAsciiView(trimmed.substr(firstSpace + 1));
 
 	std::string wireCmd;
-	if (cmd == "/w" || cmd == "/whisper" || cmd == "/msg") {
+	if (cmd == "/w" || cmd == "/whisper" || cmd == "/msg" || cmd == "/m") {
 		const size_t targetEnd = rest.find(' ');
 		const std::string_view msgPart = (targetEnd == std::string_view::npos)
 		    ? std::string_view {}
@@ -4767,7 +4767,7 @@ bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
 			return true;
 		}
 		wireCmd = std::string(trimmed);
-	} else if (cmd == "/r") {
+	} else if (cmd == "/r" || cmd == "/reply") {
 		if (rest.empty()) {
 			EventPlrMsg("Usage: /r <message>", UiFlags::ColorGold);
 			return true;

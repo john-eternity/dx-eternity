@@ -71,6 +71,11 @@ struct CosmeticPrng {
 			return 0;
 		return static_cast<int>(nextU32() % static_cast<uint32_t>(maxExclusive));
 	}
+
+	constexpr float nextFloat01() noexcept
+	{
+		return static_cast<float>(nextU32() >> 8) * (1.0F / 16777216.0F);
+	}
 };
 
 /**

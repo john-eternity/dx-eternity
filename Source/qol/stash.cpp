@@ -85,6 +85,11 @@ unsigned GetClosedRealmMaxAccessiblePage()
 	return maxPage;
 }
 
+bool ShouldShowClosedRealmStashPageArrows()
+{
+	return GetClosedRealmMaxAccessiblePage() > 0U || Stash.GetPage() > 0U;
+}
+
 struct PlayerInventorySnapshot {
 	std::array<Item, NUM_INVLOC> invBody {};
 	std::array<Item, InventoryGridCells> invList {};
@@ -1129,18 +1134,20 @@ int StashButtonPressed = -1;
 void CheckStashButtonRelease(Point mousePosition)
 {
 	if (gbIsClosedRealm) {
-		const unsigned maxOverflowPage = GetClosedRealmMaxAccessiblePage();
-		if (maxOverflowPage == 0 || StashButtonPressed == -1) {
+		if (!ShouldShowClosedRealmStashPageArrows() || StashButtonPressed == -1) {
 			StashButtonPressed = -1;
 			return;
 		}
 		Rectangle stashButton = StashButtonRect[StashButtonPressed];
 		stashButton.position = GetPanelPosition(UiPanels::Stash, stashButton.position);
 		if (stashButton.contains(mousePosition)) {
-			if (StashButtonPressed == 1)
+			if (StashButtonPressed == 1) {
 				Stash.PreviousPage();
-			else if (StashButtonPressed == 3)
-				Stash.NextPage();
+			} else if (StashButtonPressed == 3) {
+				const unsigned maxOverflowPage = GetClosedRealmMaxAccessiblePage();
+				if (Stash.GetPage() < maxOverflowPage)
+					Stash.NextPage();
+			}
 		}
 		StashButtonPressed = -1;
 		return;
@@ -1176,8 +1183,7 @@ void CheckStashButtonRelease(Point mousePosition)
 void CheckStashButtonPress(Point mousePosition)
 {
 	if (gbIsClosedRealm) {
-		const unsigned maxOverflowPage = GetClosedRealmMaxAccessiblePage();
-		if (maxOverflowPage == 0) {
+		if (!ShouldShowClosedRealmStashPageArrows()) {
 			StashButtonPressed = -1;
 			return;
 		}
@@ -1209,25 +1215,41 @@ void CheckStashButtonPress(Point mousePosition)
 
 void DrawStash(const Surface &out)
 {
-	const unsigned maxClosedRealmPage = gbIsClosedRealm ? GetClosedRealmMaxAccessiblePage() : 0U;
-	if (gbIsClosedRealm && Stash.GetPage() > maxClosedRealmPage) {
-		Stash.SetPage(maxClosedRealmPage);
+	if (gbIsClosedRealm && Stash.GetPage() > LastStashPage) {
+		Stash.SetPage(LastStashPage);
 	}
+	const bool showClosedRealmPageArrows = gbIsClosedRealm && ShouldShowClosedRealmStashPageArrows();
+	const Point panelPos = GetPanelPosition(UiPanels::Stash);
 
-	RenderClxSprite(out, (*StashPanelArt)[0], GetPanelPosition(UiPanels::Stash));
+	RenderClxSprite(out, (*StashPanelArt)[0], panelPos);
 
-	if (StashButtonPressed != -1 && (!gbIsClosedRealm || (maxClosedRealmPage > 0 && (StashButtonPressed == 1 || StashButtonPressed == 3)))) {
+	if (StashButtonPressed != -1 && (!gbIsClosedRealm || (showClosedRealmPageArrows && (StashButtonPressed == 1 || StashButtonPressed == 3)))) {
 		Point stashButton = GetPanelPosition(UiPanels::Stash, StashButtonRect[StashButtonPressed].position);
 		RenderClxSprite(out, (*StashNavButtonArt)[StashButtonPressed], stashButton);
 	}
 	if (gbIsClosedRealm) {
-		// Visually mask/disable unused navigation arrows and virtual gold withdraw button in Closed Realm
+		// Completely hide unused navigation arrows and virtual gold withdraw button in Closed Realm
+		// by overpainting their rects with clean adjacent stone header pixels from the panel itself.
+		// When overflow pages exist (maxPopulatedPage > 0 || currentPage > 0), keep < (1) and > (3) visible.
+		static constexpr int kCleanHeaderSampleOffsetX[5] = { 48, 48, 85, 271, 271 };
+		const int surfW = out.w();
+		const int surfH = out.h();
 		for (int i = 0; i < 5; ++i) {
-			if (maxClosedRealmPage > 0 && (i == 1 || i == 3))
+			if (showClosedRealmPageArrows && (i == 1 || i == 3))
 				continue;
 			const Rectangle &btnRect = StashButtonRect[i];
-			Point btnPos = GetPanelPosition(UiPanels::Stash, btnRect.position);
-			DrawHalfTransparentRectTo(out, btnPos.x, btnPos.y - ButtonSize.height + 1, ButtonSize.width, ButtonSize.height);
+			const Point btnPos = GetPanelPosition(UiPanels::Stash, btnRect.position);
+			const int x0 = std::max(0, btnPos.x - 1);
+			const int y0 = std::max(0, btnPos.y - 1);
+			const int x1 = std::min(surfW, btnPos.x + ButtonSize.width + 1);
+			const int y1 = std::min(surfH, btnPos.y + ButtonSize.height + 1);
+			const int sampleBaseX = panelPos.x + kCleanHeaderSampleOffsetX[i];
+			for (int y = y0; y < y1; ++y) {
+				for (int x = x0; x < x1; ++x) {
+					const int srcX = std::clamp(sampleBaseX + ((x - x0) & 3), 0, surfW - 1);
+					out[{ x, y }] = out[{ srcX, y }];
+				}
+			}
 		}
 	}
 
@@ -1266,10 +1288,10 @@ void DrawStash(const Surface &out)
 		DrawItem(item, out, position, sprite);
 	}
 
-	Point position = GetPanelPosition(UiPanels::Stash);
+	Point position = panelPos;
 	UiFlags style = UiFlags::VerticalCenter | UiFlags::ColorWhite;
 
-	const unsigned displayedPage = gbIsClosedRealm ? 1U : (Stash.GetPage() + 1U);
+	const unsigned displayedPage = Stash.GetPage() + 1U;
 	const int displayedGold = gbIsClosedRealm ? GetPhysicalStashGoldTotal() : Stash.gold;
 	DrawString(out, StrCat(displayedPage), { position + Displacement { 132, 0 }, { 57, 11 } }, UiFlags::AlignCenter | style);
 	DrawString(out, FormatInteger(displayedGold), { position + Displacement { 122, 19 }, { 107, 13 } }, UiFlags::AlignRight | style);

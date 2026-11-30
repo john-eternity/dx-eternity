@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <climits>
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <random>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 
 #include "DiabloUI/diabloui.h"
@@ -1324,7 +1326,8 @@ public:
 	    int targetHeight,
 	    const std::string &label,
 	    const std::string &hhmmss,
-	    SDL_Color tint,
+	    SDL_Color labelTint,
+	    SDL_Color clockTint,
 	    bool dropShadow = true)
 	{
 		LobbyFontCache &font = exocetTtf_.IsLoaded() ? exocetTtf_ : fallback;
@@ -1365,7 +1368,7 @@ public:
 		const int clockStartX = std::max(rect.x + leftPad + labelW + gapW, rightX - clockW);
 		const int labelX = std::max(rect.x + leftPad, clockStartX - gapW - labelW);
 
-		font.DrawTextVertCentered(px, labelX, rect, label, tint, useBold, dropShadow);
+		font.DrawTextVertCentered(px, labelX, rect, label, labelTint, useBold, dropShadow);
 
 		int slotX = clockStartX;
 		for (size_t i = 0; i < hhmmss.size(); ++i) {
@@ -1374,7 +1377,7 @@ public:
 			const int slotW = (ch == ':') ? colonW : digitW;
 			const int glyphW = font.MeasureText(px, glyph, useBold);
 			const int glyphX = slotX + (slotW - glyphW) / 2;
-			font.DrawTextVertCentered(px, glyphX, rect, glyph, tint, useBold, dropShadow);
+			font.DrawTextVertCentered(px, glyphX, rect, glyph, clockTint, useBold, dropShadow);
 			slotX += slotW;
 		}
 	}
@@ -2956,17 +2959,41 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 			return;
 		const std::string cmd = ToLowerAscii(parts[0]);
 
+		auto isRecognizedClosedRealmLobbyCommand = [](const std::string &c) -> bool {
+			static constexpr std::array<const char *, 44> kKnownCommands = {
+				// Whispers & replies
+				"/w", "/whisper", "/msg", "/m", "/r", "/reply",
+				// Channels
+				"/j", "/join", "/channel", "/ch",
+				// Info, roster & stats
+				"/who", "/whois", "/users", "/games", "/stats", "/online", "/uptime", "/ping", "/time", "/version",
+				// Friends & presence
+				"/f", "/friend", "/friends", "/dnd", "/away",
+				// Feedback, bug reports & polls
+				"/bug", "/report", "/feedback", "/poll",
+				// Admin & moderation
+				"/admin", "/announce", "/broadcast", "/motd", "/kick", "/ban", "/unban", "/mute", "/unmute", "/op", "/deop", "/gm", "/mod",
+				// Local utility
+				"/help", "/clear"
+			};
+			for (const char *known : kKnownCommands) {
+				if (c == known)
+					return true;
+			}
+			return false;
+		};
+
 		if (cmd == "/help") {
 			if (state.isClosedRealmLive) {
 				AppendMessage(state, state.activeChannel, LobbyMessageType::System,
 				    "Commands: /w <player> <msg> | /r <msg> | /who | /games | /join <ch> | /channel <ch> | /f | /bug <msg> | /report <msg> | /clear | /help");
 			} else {
 				AppendMessage(state, state.activeChannel, LobbyMessageType::System,
-				    "Commands: /w <player> <msg> | /join <channel> | /me <action> | /clear | /help");
+				    "Commands: /w <player> <msg> | /join <channel> | /clear | /help");
 			}
 			return;
 		}
-		if (state.isClosedRealmLive && cmd == "/r") {
+		if (state.isClosedRealmLive && (cmd == "/r" || cmd == "/reply")) {
 			const size_t spPos = raw.find(' ');
 			const std::string replyBody = (spPos == std::string::npos) ? std::string {} : TrimAscii(raw.substr(spPos + 1));
 			if (replyBody.empty()) {
@@ -3008,7 +3035,12 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 			return;
 		}
 
-		if (!state.isClosedRealmLive) {
+		if (state.isClosedRealmLive) {
+			if (!isRecognizedClosedRealmLobbyCommand(cmd)) {
+				AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "No such command");
+				return;
+			}
+		} else {
 			if (cmd == "/join" || cmd == "/j") {
 				const std::string arg = (parts.size() >= 2) ? parts[1] : "";
 				const auto [ok, err] = JoinOrCreateChannel(state, arg);
@@ -3017,7 +3049,7 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 				}
 				return;
 			}
-			if (cmd == "/w" || cmd == "/whisper") {
+			if (cmd == "/w" || cmd == "/whisper" || cmd == "/msg" || cmd == "/m") {
 				if (parts.size() < 3) {
 					AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "Usage: /w <player> <message>");
 					return;
@@ -3034,22 +3066,8 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 					callbacks.OnSendChat(state.activeChannel, raw);
 				return;
 			}
-			if (cmd == "/me") {
-				if (parts.size() >= 2) {
-					std::string action;
-					for (size_t i = 1; i < parts.size(); ++i) {
-						if (i > 1)
-							action.push_back(' ');
-						action += parts[i];
-					}
-					AppendMessage(state, state.activeChannel, LobbyMessageType::Emote, "* " + state.selfPlayer.name + " " + action);
-					if (callbacks.OnSendChat)
-						callbacks.OnSendChat(state.activeChannel, raw);
-				}
-				return;
-			}
 
-			AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "Unknown command: " + cmd + ". Type /help.");
+			AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "No such command");
 			return;
 		}
 	}
@@ -4318,7 +4336,7 @@ void RenderServerTimeClock(
 	const int targetH = std::max(layout.fsHeader, 16);
 
 	SDL_RenderSetClipRect(r, &layout.serverTimeRect);
-	diabloFonts.DrawLabeledTabularClock(fonts, layout.serverTimeRect, targetH, "SERVER TIME", timeStr, LobbyPalette::PingGood, /*dropShadow=*/true);
+	diabloFonts.DrawLabeledTabularClock(fonts, layout.serverTimeRect, targetH, "REALM TIME", timeStr, LobbyPalette::TextGold, LobbyPalette::PingGood, /*dropShadow=*/true);
 	SDL_RenderSetClipRect(r, nullptr);
 }
 
@@ -4679,7 +4697,7 @@ void RenderBottomBar(
     int mouseY,
     bool inputBlocked)
 {
-	const std::string placeholder = "Message #" + state.activeChannel + " - or /w <player> <msg>, /me, /clear, /help";
+	const std::string placeholder = "Message #" + state.activeChannel + " - or /w <player> <msg>, /clear, /help";
 	const std::string whisperPrefix = GetChatInputPrefix(state);
 	const SDL_Color chatInputColor = (!whisperPrefix.empty() || IsWhisperChatInput(state.chatInputText))
 	    ? LobbyPalette::ChatWhisper
@@ -6674,11 +6692,31 @@ LobbyExitReason RunEternityLobby(
 	LobbyLayout layout = ComputeLobbyLayout(vpW, vpH);
 	LobbyState state = CreateDefaultLobbyState(initialSelf, isClosedRealmLive);
 
+	const uint32_t loadingStartTick = SDL_GetTicks();
+	auto renderLoadingLobbyOverlay = [&](uint32_t nowTick) {
+		const unsigned dotCount = ((nowTick - loadingStartTick) / 350U) % 3U + 1U;
+		std::string label = "Loading Lobby";
+		label.append(dotCount, '.');
+
+		SDL_SetRenderTarget(renderer, nullptr);
+		SDL_RenderSetClipRect(renderer, nullptr);
+		SDL_SetRenderDrawColor(renderer, LobbyPalette::BgApp.r, LobbyPalette::BgApp.g, LobbyPalette::BgApp.b, 255);
+		SDL_RenderClear(renderer);
+
+		const int fs = ClampInt(vpH / 24, 22, 34);
+		const int fullW = fonts.MeasureText(fs, "Loading Lobby...", true);
+		const SDL_Rect centerRect { 0, 0, vpW, vpH };
+		const int textX = std::max(16, (vpW - fullW) / 2);
+		fonts.DrawTextVertCentered(fs, textX, centerRect, label, LobbyPalette::TextGold, true, true);
+		SDL_RenderPresent(renderer);
+	};
+
+	renderLoadingLobbyOverlay(loadingStartTick);
+
 	LobbyAssets assets;
 	assets.Load(renderer, state.selfPlayer.cls);
-	if (callbacks.OnRefreshGames) {
-		RefreshLobbyGames(state, callbacks);
-	}
+	renderLoadingLobbyOverlay(SDL_GetTicks());
+
 	auto syncLivePingToState = [&]() -> bool {
 		const std::optional<uint32_t> pingOpt = GetRealmClient().GetPingMs();
 		const bool newHas = pingOpt.has_value();
@@ -6691,16 +6729,41 @@ LobbyExitReason RunEternityLobby(
 		return false;
 	};
 
-	if (isClosedRealmLive) {
-		GetRealmClient().TickKeepalive();
-		syncLivePingToState();
-		SyncJoinLiveChannel(state, static_cast<uint8_t>(realm::RealmChatChannel::General));
-		PollLiveActiveChannel(state);
-		PollLiveRealmStats(state);
-		std::string pendingNotice;
-		if (GetRealmClient().ConsumePendingLobbyNotice(pendingNotice) && !pendingNotice.empty()) {
-			AppendMessage(state, state.activeChannel, LobbyMessageType::System, pendingNotice);
+	bool quitRequestedDuringWarmup = false;
+	{
+		std::atomic<bool> warmupDone { false };
+		std::thread warmupThread([&]() {
+			if (callbacks.OnRefreshGames) {
+				RefreshLobbyGames(state, callbacks);
+			}
+			if (isClosedRealmLive) {
+				GetRealmClient().TickKeepalive();
+				syncLivePingToState();
+				SyncJoinLiveChannel(state, static_cast<uint8_t>(realm::RealmChatChannel::General));
+				PollLiveActiveChannel(state);
+				PollLiveRealmStats(state);
+				std::string pendingNotice;
+				if (GetRealmClient().ConsumePendingLobbyNotice(pendingNotice) && !pendingNotice.empty()) {
+					AppendMessage(state, state.activeChannel, LobbyMessageType::System, pendingNotice);
+				}
+			}
+			warmupDone.store(true, std::memory_order_release);
+		});
+
+		while (!warmupDone.load(std::memory_order_acquire)) {
+			SDL_Event ev;
+			while (SDL_PollEvent(&ev) != 0) {
+				if (ev.type == SDL_QUIT) {
+					quitRequestedDuringWarmup = true;
+				}
+			}
+			renderLoadingLobbyOverlay(SDL_GetTicks());
+			SDL_Delay(33);
 		}
+		warmupThread.join();
+	}
+	if (quitRequestedDuringWarmup) {
+		return LobbyExitReason::QuitApp;
 	}
 	LobbyHitRegions hit;
 

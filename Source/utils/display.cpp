@@ -28,6 +28,7 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/dx.h"
 #include "options.h"
+#include "utils/eternity_icon_data.hpp"
 #include "utils/log.hpp"
 #include "utils/sdl_geometry.h"
 #include "utils/sdl_wrap.h"
@@ -77,6 +78,23 @@ const Rectangle &GetUIRectangle()
 namespace {
 
 #ifndef USE_SDL1
+void ApplyMainWindowIcon(SDL_Window *window)
+{
+	if (window == nullptr)
+		return;
+	SDL_Surface *iconSurface = SDL_CreateRGBSurfaceWithFormatFrom(
+	    const_cast<uint8_t *>(kEternityWindowIconRgba),
+	    kEternityWindowIconWidth,
+	    kEternityWindowIconHeight,
+	    32,
+	    kEternityWindowIconWidth * 4,
+	    SDL_PIXELFORMAT_RGBA32);
+	if (iconSurface != nullptr) {
+		SDL_SetWindowIcon(window, iconSurface);
+		SDL_FreeSurface(iconSurface);
+	}
+}
+
 void CalculatePreferredWindowSize(int &width, int &height)
 {
 	SDL_DisplayMode mode;
@@ -153,6 +171,7 @@ void FreeRenderer()
 		    dimensions.size.width,
 		    dimensions.size.height,
 		    flags);
+		ApplyMainWindowIcon(ghMainWnd);
 	}
 #endif
 }
@@ -371,6 +390,7 @@ bool SpawnWindow(const char *lpWindowName)
 	}
 
 	ghMainWnd = SDL_CreateWindow(lpWindowName, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, windowSize.width, windowSize.height, flags);
+	ApplyMainWindowIcon(ghMainWnd);
 
 	// Note: https://github.com/libsdl-org/SDL/issues/962
 	// This is a solution to a problem related to SDL mouse grab.

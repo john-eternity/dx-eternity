@@ -53,8 +53,8 @@ void UpdateDayNightFrame();
 int GetTownTileLight(Point tilePosition);
 
 /**
- * @brief Returns the current effective ambient Town darkness shade [0..12] so weather
- * particles, puddles, river mist, and storm clouds can respond to Dusk and Night.
+ * @brief Returns the current effective ambient Town darkness shade [0..6] so weather
+ * particles, river mist, and storm clouds can respond to Dusk and Night.
  */
 int GetTownAmbientShade();
 

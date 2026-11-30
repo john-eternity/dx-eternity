@@ -621,7 +621,11 @@ bool CheckTextCommand(const string_view text)
 
 	auto textCmdIterator = std::find_if(TextCmdList.begin(), TextCmdList.end(), [&](const TextCmdItem &elem) { return text.find(elem.text) == 0 && (text.length() == elem.text.length() || text[elem.text.length()] == ' '); });
 	if (textCmdIterator == TextCmdList.end()) {
-		InitDiabloMsg(StrCat(_("Command \""), text, "\" is unknown."));
+		if (gbIsClosedRealm) {
+			EventPlrMsg("No such command", UiFlags::ColorRed);
+		} else {
+			InitDiabloMsg("No such command");
+		}
 		return true;
 	}
 
