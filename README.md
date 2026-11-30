@@ -25,9 +25,10 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 
 ---
 
-###  Weather & Environmental Effects
-- **Tristram**: Ambient rain, falling snow and drifting ash particles across town.
-- **Interactive Ground Fog**: Volumetric mist that reacts to movement (WiP).
+###  Tristram Weather
+- Ambient rain, falling snow and drifting ash particles across town.
+- Day & night cycle
+  
 
 <p align="center"><img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"></p>
 
