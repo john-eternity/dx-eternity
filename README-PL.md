@@ -61,9 +61,9 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
 Wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy, przerobiony na wojowniczkę walczącą bronią dwuręczną:
-- Wysokie limity Siły (STR) i Witalności (VIT), umiarkowana Zręczność (DEX) oraz bazowy limit Magii wynoszący 0
-- **Zyskuje `+VIT/2` do Klasy Pancerza (AC) oraz `+STR/5` do Celności (To-Hit) przy użyciu broni dwuręcznej**
-- Zyskuje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
+- Wysokie limity Siły i Witalności, umiarkowana Zręczność oraz bazowy limit Magii wynoszący 0
+- Zyskuje `+VIT/2` do Klasy Pancerza (AC) oraz `+STR/5` do Celności (To-Hit) przy użyciu broni dwuręcznej
+- Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
 - Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej)
 
 Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
