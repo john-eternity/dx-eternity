@@ -39,6 +39,7 @@ constexpr int PlayerNameLength = 32;
 
 constexpr size_t NumHotkeys = 12;
 constexpr int BaseHitChance = 50;
+constexpr uint16_t kTeleportCooldownTicks = 20; // 1.0s at 20 Hz
 
 /** Walking directions */
 enum {
@@ -379,6 +380,7 @@ struct Player {
 	ItemSpecialEffectHf pDamAcFlags;
 	uint16_t adrenalineActiveTicks = 0;
 	uint16_t adrenalineCooldownTicks = 0;
+	uint16_t teleportCooldownTicks = 0;
 	uint8_t acidPoolProcCooldown = 0;
 	uint8_t apocProcCooldown = 0;
 	uint8_t stoneNovaCooldown = 0;

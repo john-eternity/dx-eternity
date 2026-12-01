@@ -599,6 +599,7 @@ void LoadPlayer(LoadHelper &file, Player &player)
 	file.Skip(20); // Available bytes
 	player.adrenalineActiveTicks = 0;
 	player.adrenalineCooldownTicks = 0;
+	player.teleportCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;

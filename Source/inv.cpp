@@ -2401,6 +2401,10 @@ bool UseInvItem(int cii)
 		return true;
 	}
 
+	if (item->isScroll() && item->_iSpell == SpellID::Teleport && player.teleportCooldownTicks > 0) {
+		return true;
+	}
+
 	if (item->_iMiscId > IMISC_RUNEFIRST && item->_iMiscId < IMISC_RUNELAST && leveltype == DTYPE_TOWN) {
 		return true;
 	}

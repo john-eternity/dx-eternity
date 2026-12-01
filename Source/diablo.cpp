@@ -2547,6 +2547,10 @@ void SetCursorPos(Point position)
 
 void FreeGameMem()
 {
+	for (auto &player : Players) {
+		player.teleportCooldownTicks = 0;
+	}
+
 	pDungeonCels = nullptr;
 	pMegaTiles = nullptr;
 	pSpecialCels = std::nullopt;
@@ -2744,6 +2748,10 @@ bool TryIconCurs()
 
 	if (pcurs == CURSOR_TELEPORT) {
 		const SpellID spellID = myPlayer.inventorySpell;
+		if (spellID == SpellID::Teleport && myPlayer.teleportCooldownTicks > 0) {
+			NewCursor(CURSOR_HAND);
+			return true;
+		}
 		const SpellType spellType = SpellType::Scroll;
 		const int spellFrom = myPlayer.spellFrom;
 		if (IsWallSpell(spellID)) {

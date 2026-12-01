@@ -208,12 +208,20 @@ SpellCheckResult CheckSpell(const Player &player, SpellID sn, SpellType st, bool
 		return SpellCheckResult::Fail_NoMana;
 	}
 
+	if (sn == SpellID::Teleport && player.teleportCooldownTicks > 0) {
+		return SpellCheckResult::Fail_Busy;
+	}
+
 	return SpellCheckResult::Success;
 }
 
 void CastSpell(int id, SpellID spl, int sx, int sy, int dx, int dy, int spllvl)
 {
 	Player &player = Players[id];
+
+	if (spl == SpellID::Teleport && player.teleportCooldownTicks > 0) {
+		return;
+	}
 
 	if (spl == SpellID::Rage) {
 		if (player.adrenalineActiveTicks > 0 || player.adrenalineCooldownTicks > 0) {
@@ -249,6 +257,12 @@ void CastSpell(int id, SpellID spl, int sx, int sy, int dx, int dy, int spllvl)
 	}
 	if (!fizzled) {
 		ConsumeSpell(player, spl);
+		if (spl == SpellID::Teleport) {
+			player.teleportCooldownTicks = kTeleportCooldownTicks;
+			if (&player == MyPlayer) {
+				RedrawComponent(PanelDrawComponent::Mana);
+			}
+		}
 	}
 }
 
@@ -273,6 +287,7 @@ void DoResurrect(size_t pnum, Player &target)
 	ClrPlrPath(target);
 	target.destAction = ACTION_NONE;
 	target._pInvincible = false;
+	target.teleportCooldownTicks = 0;
 	SyncInitPlrPos(target);
 
 	int hp = 10 << 6;

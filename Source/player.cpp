@@ -311,6 +311,10 @@ void StartSpell(Player &player, Direction d, WorldTileCoord cx, WorldTileCoord c
 		return;
 	}
 
+	if (player.queuedSpell.spellId == SpellID::Teleport && player.teleportCooldownTicks > 0) {
+		return;
+	}
+
 	// Checks conditions for spell again, cause initial check was done when spell was queued and the parameters could be changed meanwhile
 	bool isValid = true;
 	switch (player.queuedSpell.spellType) {
@@ -445,6 +449,7 @@ void InitLevelChange(Player &player)
 	RemovePlrMissiles(player);
 	player.pManaShield = false;
 	player.wReflections = 0;
+	player.teleportCooldownTicks = 0;
 	if (&player != MyPlayer) {
 		// share info about your manashield when another player joins the level
 		if (myPlayer.pManaShield)
@@ -2045,6 +2050,8 @@ void Player::UpdatePreviewCelSprite(_cmd_id cmdId, Point point, uint16_t wParam1
 		break;
 	}
 	case _cmd_id::CMD_SPELLID: {
+		if (static_cast<SpellID>(wParam2) == SpellID::Teleport && teleportCooldownTicks > 0)
+			return;
 		auto &monster = Monsters[wParam1];
 		dir = GetDirection(position.future, monster.position.future);
 		graphic = GetPlayerGraphicForSpell(static_cast<SpellID>(wParam2));
@@ -2067,6 +2074,8 @@ void Player::UpdatePreviewCelSprite(_cmd_id cmdId, Point point, uint16_t wParam1
 		break;
 	}
 	case _cmd_id::CMD_SPELLPID: {
+		if (static_cast<SpellID>(wParam2) == SpellID::Teleport && teleportCooldownTicks > 0)
+			return;
 		Player &targetPlayer = Players[wParam1];
 		dir = GetDirection(position.future, targetPlayer.position.future);
 		graphic = GetPlayerGraphicForSpell(static_cast<SpellID>(wParam2));
@@ -2093,10 +2102,14 @@ void Player::UpdatePreviewCelSprite(_cmd_id cmdId, Point point, uint16_t wParam1
 	case _cmd_id::CMD_SPELLXY:
 		if (static_cast<SpellID>(wParam1) == SpellID::Rage)
 			return;
+		if (static_cast<SpellID>(wParam1) == SpellID::Teleport && teleportCooldownTicks > 0)
+			return;
 		dir = GetDirection(position.tile, point);
 		graphic = GetPlayerGraphicForSpell(static_cast<SpellID>(wParam1));
 		break;
 	case _cmd_id::CMD_SPELLXYD:
+		if (static_cast<SpellID>(wParam1) == SpellID::Teleport && teleportCooldownTicks > 0)
+			return;
 		dir = static_cast<Direction>(wParam2);
 		graphic = GetPlayerGraphicForSpell(static_cast<SpellID>(wParam1));
 		break;
@@ -2628,6 +2641,7 @@ void InitPlayer(Player &player, bool firstTime)
 	const bool hadAdrenaline = player.adrenalineActiveTicks > 0;
 	player.adrenalineActiveTicks = 0;
 	player.adrenalineCooldownTicks = 0;
+	player.teleportCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
@@ -2885,6 +2899,7 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 	const bool hadAdrenaline = player.adrenalineActiveTicks > 0;
 	player.adrenalineActiveTicks = 0;
 	player.adrenalineCooldownTicks = 0;
+	player.teleportCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
@@ -3235,6 +3250,19 @@ void ProcessPlayers()
 				}
 			}
 
+			if (player.teleportCooldownTicks > 0) {
+				player.teleportCooldownTicks--;
+				if (player.teleportCooldownTicks == 0) {
+					if (IsAnyOf(player.destAction, ACTION_SPELL, ACTION_SPELLMON, ACTION_SPELLPLR, ACTION_SPELLWALL)
+					    && player.queuedSpell.spellId == SpellID::Teleport) {
+						player.destAction = ACTION_NONE;
+					}
+					if (&player == MyPlayer) {
+						RedrawEverything();
+					}
+				}
+			}
+
 			if (player.acidPoolProcCooldown > 0) {
 				player.acidPoolProcCooldown--;
 			}
@@ -3410,6 +3438,10 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 
 	if (leveltype == DTYPE_TOWN && !GetSpellData(spellID).isAllowedInTown()) {
 		myPlayer.Say(HeroSpeech::ICantCastThatHere);
+		return;
+	}
+
+	if (spellID == SpellID::Teleport && myPlayer.teleportCooldownTicks > 0) {
 		return;
 	}
 

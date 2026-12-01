@@ -1186,6 +1186,7 @@ void InitMissiles()
 	const bool hadAdrenaline = myPlayer.adrenalineActiveTicks > 0 || HasAnyOf(myPlayer._pSpellFlags, SpellFlag::RageActive | SpellFlag::RageCooldown);
 	myPlayer.adrenalineActiveTicks = 0;
 	myPlayer.adrenalineCooldownTicks = 0;
+	myPlayer.teleportCooldownTicks = 0;
 	myPlayer.acidPoolProcCooldown = 0;
 	myPlayer.apocProcCooldown = 0;
 	myPlayer.stoneNovaCooldown = 0;

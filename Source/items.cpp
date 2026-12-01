@@ -4366,6 +4366,8 @@ void UseItem(size_t pnum, item_misc_id mid, SpellID spellID, int spellFrom)
 		break;
 	case IMISC_SCROLL:
 	case IMISC_SCROLLT:
+		if (spellID == SpellID::Teleport && player.teleportCooldownTicks > 0)
+			break;
 		if (ControlMode == ControlTypes::KeyboardAndMouse && GetSpellData(spellID).isTargeted()) {
 			prepareSpellID = spellID;
 		} else {
