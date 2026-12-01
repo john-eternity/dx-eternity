@@ -15,7 +15,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, *
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm Server (in development)
-A lightweight closed realm built to stop save editing, item duping, and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer, and checks for cheats in real time. <details> <summary><b>Details</b></summary>
+A lightweight closed realm built to stop save editing,  duping and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer and checks for cheats in real time. <details> <summary><b>Details</b></summary>
 
 - Characters are stored on the server
 - Tracks gold and items across your inventory, stash and alts in real time to block item duping
@@ -67,7 +67,7 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0
 - Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons
-- Gains passive +1 AC per level, +1% all res every 4 levels, and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`)
+- Gains passive +1 AC per level, +1% all res every 4 levels and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`)
 - Active Skill - **Adrenaline** (replaces Rage, details below)
 
 <div align="center">
