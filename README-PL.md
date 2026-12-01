@@ -94,7 +94,7 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowe przedmioty unikatowe
-**Diablo** na poziomach trudności Piekło i Udręka upuszcza nowe ~~legendarne~~ unikatowe bronie (do zbalansowania):
+**Diablo** na trudności Piekło i Udręka upuszcza nowe ~~legendarne~~ unikatowe bronie (do zbalansowania):
 
 | Przedmiot | Baza | Statystyki i mechaniki |
 | :--- | :--- | :--- |
