@@ -11,6 +11,7 @@
 #include "engine/random.hpp"
 #include "engine/sound.h"
 #include "engine/sound_defs.hpp"
+#include "engine/bow_sfx.hpp"
 #include "engine/sound_position.hpp"
 #include "init.h"
 #include "monster.h"
@@ -982,8 +983,71 @@ TSFX sgSFX[] = {
 /*IS_CROPEN*/     { sfx_MISC | sfx_HELLFIRE,   "sfx\\items\\cropen.wav",      nullptr },
 /*IS_CRCLOS*/     { sfx_MISC | sfx_HELLFIRE,   "sfx\\items\\crclos.wav",      nullptr },
 /*IS_CAST5*/      { sfx_MISC,                  "sfx\\misc\\cast5.wav",        nullptr },
+/*PS_BFIRE1*/     { sfx_MISC,                  "sfx\\misc\\Bow01.mp3",        nullptr },
+/*PS_BFIRE2*/     { sfx_MISC,                  "sfx\\misc\\Bow02.mp3",        nullptr },
+/*PS_BFIRE3*/     { sfx_MISC,                  "sfx\\misc\\Bow03.mp3",        nullptr },
+/*PS_BFIRE4*/     { sfx_MISC,                  "sfx\\misc\\Bow04.mp3",        nullptr },
+/*PS_BFIRE5*/     { sfx_MISC,                  "sfx\\misc\\Bow05.mp3",        nullptr },
 	// clang-format on
 };
+
+BowSfxSelector gBowSfxSelector;
+MonsterBowVolleyThrottle gMonsterBowVolleyThrottle;
+bool gBowVariantsProbed = false;
+
+void LoadBowVariantFallbackPaths()
+{
+	if (!gbSndInited) {
+		return;
+	}
+	for (std::size_t i = 0; i < kBowSfxVariantCount; ++i) {
+		TSFX &sfx = sgSFX[PS_BFIRE1 + i];
+		if (sfx.pSnd == nullptr) {
+			sfx.pSnd = sound_file_load(kBowSfxPathsBackslash[i]);
+		}
+		if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
+			auto slashSnd = sound_file_load(kBowSfxPathsSlash[i]);
+			if (slashSnd != nullptr && slashSnd->DSB.IsLoaded()) {
+				sfx.pSnd = std::move(slashSnd);
+			}
+		}
+	}
+	gBowVariantsProbed = true;
+}
+
+void EnsureBowVariantsLoaded()
+{
+	if (!gBowVariantsProbed) {
+		LoadBowVariantFallbackPaths();
+	}
+}
+
+std::array<bool, kBowSfxVariantCount> CollectLoadedBowVariants()
+{
+	std::array<bool, kBowSfxVariantCount> available {};
+	for (std::size_t i = 0; i < kBowSfxVariantCount; ++i) {
+		const TSFX &sfx = sgSFX[PS_BFIRE1 + i];
+		available[i] = (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded());
+	}
+	return available;
+}
+
+TSFX *PickPlayerBowVariantSfx(std::uint32_t nowTickMs)
+{
+	EnsureBowVariantsLoaded();
+	const auto available = CollectLoadedBowVariants();
+	std::array<bool, kBowSfxVariantCount> preferred {};
+	for (std::size_t i = 0; i < kBowSfxVariantCount; ++i) {
+		if (available[i]) {
+			preferred[i] = (nowTickMs - sgSFX[PS_BFIRE1 + i].pSnd->start_tc) >= kBowSfxDebounceMs;
+		}
+	}
+	const int idx = gBowSfxSelector.PickNext(available, &preferred);
+	if (idx < 0) {
+		return nullptr;
+	}
+	return &sgSFX[PS_BFIRE1 + idx];
+}
 
 void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 0, bool isPositional = false, bool applyReverb = false, bool isOccluded = false, int worldX = 0, int worldY = 0)
 {
@@ -1059,6 +1123,12 @@ void PlaySfxPriv(TSFX *pSFX, bool loc, Point position)
 		return;
 	}
 
+	if (pSFX == &sgSFX[PS_BFIRE]) {
+		if (TSFX *bowVariant = PickPlayerBowVariantSfx(SDL_GetTicks())) {
+			pSFX = bowVariant;
+		}
+	}
+
 	if (pSFX->pSnd == nullptr)
 		pSFX->pSnd = sound_file_load(pSFX->pszName);
 
@@ -1126,6 +1196,10 @@ void PrivSoundInit(uint8_t bLoadMask)
 		}
 
 		sfx.pSnd = sound_file_load(sfx.pszName);
+	}
+
+	if ((bLoadMask & sfx_MISC) != 0) {
+		LoadBowVariantFallbackPaths();
 	}
 }
 
@@ -1299,6 +1373,10 @@ void effects_cleanup_sfx()
 
 	for (auto &sfx : sgSFX)
 		sfx.pSnd = nullptr;
+
+	gBowVariantsProbed = false;
+	gBowSfxSelector.Reset();
+	gMonsterBowVolleyThrottle.Reset();
 }
 
 void sound_init()
@@ -1369,6 +1447,54 @@ int GetSFXLength(int nSFX)
 		sgSFX[nSFX].pSnd = sound_file_load(sgSFX[nSFX].pszName,
 		    /*stream=*/AllowStreaming && (sgSFX[nSFX].bFlags & sfx_STREAM) != 0);
 	return sgSFX[nSFX].pSnd->DSB.GetLength();
+}
+
+TSnd *TryAcquireMonsterBowSfx(int &lVolume, bool &throttled)
+{
+	throttled = false;
+	if (!gbSndInited || !gbSoundOn) {
+		return nullptr;
+	}
+
+	EnsureBowVariantsLoaded();
+	const auto available = CollectLoadedBowVariants();
+	bool anyLoaded = false;
+	for (const bool loaded : available) {
+		if (loaded) {
+			anyLoaded = true;
+			break;
+		}
+	}
+	if (!anyLoaded) {
+		return nullptr;
+	}
+
+	const int trimmedVolume = lVolume + kMonsterBowVolumeTrim;
+	if (trimmedVolume <= ATTENUATION_MIN) {
+		throttled = true;
+		return nullptr;
+	}
+
+	const std::uint32_t nowTickMs = SDL_GetTicks();
+	if (!gMonsterBowVolleyThrottle.TryAcquire(nowTickMs)) {
+		throttled = true;
+		return nullptr;
+	}
+
+	std::array<bool, kBowSfxVariantCount> preferred {};
+	for (std::size_t i = 0; i < kBowSfxVariantCount; ++i) {
+		if (available[i]) {
+			preferred[i] = (nowTickMs - sgSFX[PS_BFIRE1 + i].pSnd->start_tc) >= kBowSfxDebounceMs;
+		}
+	}
+
+	const int idx = gBowSfxSelector.PickNext(available, &preferred);
+	if (idx < 0) {
+		return nullptr;
+	}
+
+	lVolume = trimmedVolume;
+	return sgSFX[PS_BFIRE1 + idx].pSnd.get();
 }
 
 } // namespace devilution
