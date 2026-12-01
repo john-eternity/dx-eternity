@@ -46,7 +46,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiow
 
 ---
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane **Lęgowisko** (The Hive) i **Krypta** (The Crypt)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - **Lęgowisko:** Dostępne przez schody w dół na **12. poziomie Jaskiń**.
 - **Krypta:** Dostępna przez schody w górę na **14. poziomie Piekła**.
