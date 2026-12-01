@@ -35,8 +35,8 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiow
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowe palety kolorów podziemi
-- Nowe palety kolorów dla każdego poziomu podziemi losowane z ręcznie przygotowanej puli.
-- Zaadaptowane i zintegrowane z [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) autorstwa **stoffelkopf**.
+- Nowe palety kolorów dla każdego poziomu podziemi losowane z ręcznie przygotowanej puli
+- Zaadaptowane i zintegrowane z [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) autorstwa **stoffelkopf**
 
 <p align="center">
 <img src="assets/ss-caves1.png" width="24%" alt="Jaskinie">
@@ -48,23 +48,23 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiow
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- **Lęgowisko:** Dostępne przez schody w dół na **12. poziomie Jaskiń**.
-- **Krypta:** Dostępna przez schody w górę na **14. poziomie Piekła**.
-- Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, przy jednoczesnym zachowaniu ich ataków i zaklęć.
-- Czyste tabele łupów i afiksów z podstawowego Diablo I.
+- **Lęgowisko:** Dostępne przez schody w dół na **12. poziomie Jaskiń**
+- **Krypta:** Dostępna przez schody w górę na **14. poziomie Piekła**
+- Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, przy jednoczesnym zachowaniu ich ataków i zaklęć
+- Czyste tabele łupów i afiksów z podstawowego Diablo I
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
-- **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na trudności Piekło.
-- **Przedmioty Wyższej Jakości:** Dostępne wyłącznie na Udręce, losujące statystyki o 30% wyższe niż przedmioty magiczne.
+- **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na trudności Piekło
+- **Przedmioty Wyższej Jakości:** Dostępne wyłącznie na Udręce, losujące statystyki o 30% wyższe niż przedmioty magiczne
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
 Wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy, przerobiony na wojowniczkę walczącą bronią dwuręczną:
-- Wysokie limity Siły (STR) i Witalności (VIT), umiarkowana Zręczność (DEX) oraz bazowy limit Magii wynoszący 0.
-- Zyskuje `+VIT/2` do Klasy Pancerza (AC) oraz `+STR/5` do Celności (To-Hit) przy użyciu broni dwuręcznej.
+- Wysokie limity Siły (STR) i Witalności (VIT), umiarkowana Zręczność (DEX) oraz bazowy limit Magii wynoszący 0
+- Zyskuje `+VIT/2` do Klasy Pancerza (AC) oraz `+STR/5` do Celności (To-Hit) przy użyciu broni dwuręcznej
 - Zyskuje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
-- Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej).
+- Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej)
 
 Dostępny jest też **Mnich**, zbalansowany pod podstawowe Diablo.
 
@@ -88,8 +88,8 @@ Aktywne umiejętności z czasem odnowienia (cooldownem) i kołowymi licznikami n
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowoczesny dźwięk (poprzez OpenAL + EFX)
-- Dźwięk przestrzenny z obsługą głośników wielokanałowych i słuchawek (HRTF).
-- Indywidualny pogłos (reverb) dla każdego podziemia.
+- Dźwięk przestrzenny z obsługą głośników wielokanałowych i słuchawek (HRTF)
+- Indywidualny pogłos (reverb) dla każdego podziemia
 
 ---
 
@@ -108,9 +108,9 @@ Aktywne umiejętności z czasem odnowienia (cooldownem) i kołowymi licznikami n
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pozostałe zmiany
 
-- Przywraca losowe efekty dźwiękowe chodzenia, oryginalnie zakomentowane w kodzie źródłowym Blizzard North z 1996 roku.
-- Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Ula.
-- Zabicie Diablo w trybie dla jednego gracza powoduje wypadnięcie pełnego łupu z bossa i pozostawia grę otwartą.
-- Miejskie skróty do wszystkich podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło.
+- Przywraca losowe efekty dźwiękowe chodzenia, oryginalnie zakomentowane w kodzie źródłowym Blizzard North z 1996 roku
+- Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Ula
+- Zabicie Diablo powoduje wypadnięcie pełnego łupu z bossa i pozostawia grę otwartą
+- Miejskie skróty do wszystkich podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
 
 ```
