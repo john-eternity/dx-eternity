@@ -11,7 +11,7 @@ Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), 
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący – w trakcie rozwoju)
-Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiowania przedmiotów (dupingu) oraz zhakowanych łupów. Twój komputer odpowiada za uruchamianie gry, podczas gdy serwer przechowuje postacie, losuje wszystkie łupy, synchronizuje tryb wieloosobowy i w czasie rzeczywistym sprawdza obecność oszustw. <details> <summary><b>Więcej</b></summary>
+Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za uruchamianie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym sprawdza obecność cheatów. <details> <summary><b>Więcej</b></summary>
 
 - Postacie są przechowywane na serwerze
 - Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym, aby blokować duping
