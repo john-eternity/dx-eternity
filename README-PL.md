@@ -48,8 +48,8 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiow
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowany Ul (The Hive) i Krypta (The Crypt)
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- **Ul (The Hive):** Dostępny przez schody w dół na **12. poziomie Jaskiń**.
-- **Krypta (The Crypt):** Dostępna przez schody w górę na **14. poziomie Piekła**.
+- **Ul:** Dostępny przez schody w dół na **12. poziomie Jaskiń**.
+- **Krypta:** Dostępna przez schody w górę na **14. poziomie Piekła**.
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, przy jednoczesnym zachowaniu ich ataków i zaklęć.
 - Czyste tabele łupów i afiksów z podstawowego Diablo I.
 ---
