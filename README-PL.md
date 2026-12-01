@@ -14,12 +14,12 @@ Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), 
 Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za uruchamianie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym sprawdza obecność cheatów. <details> <summary><b>Więcej</b></summary>
 
 - Postacie są przechowywane na serwerze
-- Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym, aby blokować duping
-- loot losuje serwer, więc gracze nie mogą tworzyć ani fałszować przedmiotów
-- Asortyment vendorów i naprawy przedmiotów są sprawdzane i przetwarzane przez serwer
+- Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym
+- Loot losuje serwer, więc gracze nie mogą fałszować przedmiotów
+- Asortyment vendorów i naprawy przedmiotów są sprawdzane przez serwer
 - Płynna rozgrywka do ~200 ms pingu
-- Wykrywa niemożliwe obrażenia, nierealistyczne czasy zabijania bossów i pomijane poziomy podziemi
-- Stale śledzi prędkość chodzenia i pozycję, aby wyłapywać teleportację i hacki desynchronizacji
+- Wykrywa niemożliwe obrażenia, nierealistyczne czasy zabijania i pomijane poziomy podziemi
+- Śledzi prędkość chodzenia i pozycję, aby wyłapywać teleportację i hacki desynchronizacji
 </details>
 
 ---
