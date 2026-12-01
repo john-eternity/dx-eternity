@@ -3,7 +3,7 @@
 </p>
 
 # DX:Eternity
-Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), **Eternity** to dodatek do Diablo, który robi *Hellfire* jak należy i znacznie wiecej. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego Diablo. Bez zbędnych zapychaczy, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
+Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), **Eternity** to dodatek do _Diablo_, który robi *Hellfire* jak należy i znacznie wiecej. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego _Diablo_. Bez zbędnych zapychaczy, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
 
 ---
 
@@ -51,7 +51,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - **Lęgowisko:** Dostępne przez schody w dół na **12. poziomie Jaskiń**
 - **Krypta:** Dostępna przez schody w górę na **14. poziomie Piekła**
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, przy jednoczesnym zachowaniu ich ataków i zaklęć
-- Czyste tabele łupów i afiksów z podstawowego Diablo I
+- Czyste tabele łupów i afiksów z podstawowego _Diablo_ I
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
@@ -66,7 +66,7 @@ Wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy,
 - Zyskuje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
 - Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej)
 
-Dostępny jest też **Mnich**, zbalansowany pod podstawowe Diablo.
+Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 
 <div align="center">
 <img src="assets/ss-slayer.png" width="24%" alt="Pogromczyni">
