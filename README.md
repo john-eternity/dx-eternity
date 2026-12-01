@@ -63,12 +63,19 @@ A lightweight closed realm built to stop save editing, item duping, and hacked d
 - **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items
 ---
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer Class
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer & Monk
 The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0
 - Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons
 - Gains passive +1 AC per level, +1% all res every 4 levels, and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`)
 - Active Skill - **Adrenaline** (replaces Rage, details below)
+- 
+The **Monk** is also included, rebalanced for vanilla.
+
+<div align="center">
+<img src="assets/ss-slayer.png" width="24%" alt="Slayer">
+</div>
+  
 <div align="center">
 <img src="assets/ss-slayer.png" width="24%" alt="Slayer">
 </div>
