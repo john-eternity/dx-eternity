@@ -1256,10 +1256,10 @@ void CheckNewPath(Player &player, bool pmWillBeCalled)
 	int x = 0;
 	int y = 0;
 
-	Monster *monster;
-	Player *target;
-	Object *object;
-	Item *item;
+	Monster *monster = nullptr;
+	Player *target = nullptr;
+	Object *object = nullptr;
+	Item *item = nullptr;
 
 	int targetId = player.destParam1;
 
