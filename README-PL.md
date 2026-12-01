@@ -15,7 +15,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 
 - Postacie są przechowywane na serwerze
 - Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym, aby blokować duping
-- Łupy losuje serwer, więc gracze nie mogą tworzyć ani fałszować przedmiotów
+- loot losuje serwer, więc gracze nie mogą tworzyć ani fałszować przedmiotów
 - Asortyment sprzedawców i naprawy przedmiotów są sprawdzane i przetwarzane przez serwer
 - Płynna rozgrywka do ~200 ms pingu
 - Wykrywa niemożliwe obrażenia, nierealistyczne czasy zabijania bossów i pomijane poziomy podziemi
