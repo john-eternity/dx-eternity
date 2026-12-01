@@ -48,9 +48,9 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- **Lęgowisko:** Dostępne przez schody w dół na **12. poziomie Jaskiń**
-- **Krypta:** Dostępna przez schody w górę na **14. poziomie Piekła**
-- Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, przy jednoczesnym zachowaniu ich ataków i zaklęć
+- **Lęgowisko:** Dostępne przez schody w dół na poziomie 12
+- **Krypta:** Dostępna przez schody w górę na poziomie 14
+- Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, ale zachowały ataki i zaklęcia
 - Czyste tabele łupów i afiksów z podstawowego _Diablo_ I
 ---
 
