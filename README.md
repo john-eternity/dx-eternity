@@ -69,7 +69,7 @@ The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-han
 - Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons
 - Gains passive +1 AC per level, +1% all res every 4 levels, and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`)
 - Active Skill - **Adrenaline** (replaces Rage, details below)
-- 
+  
 The **Monk** is also included, rebalanced for vanilla.
 
 <div align="center">
