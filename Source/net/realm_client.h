@@ -111,7 +111,9 @@ public:
 	    realm::GameCreateOrJoinResponsePayload &outResp,
 	    std::string &outError,
 	    uint8_t maxPlayers = static_cast<uint8_t>(realm::MaxPlayersPerGame),
-	    uint8_t gameSpeed = realm::GameSpeedFast);
+	    uint8_t gameSpeed = realm::GameSpeedFast,
+	    uint8_t levelDiffEnabled = 0,
+	    uint8_t levelDiffRange = 0);
 	bool JoinGame(const std::string &gameName, const std::string &gamePassword, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
 
 	bool NotifyFloorTransition(uint8_t targetFloor, Point pos);

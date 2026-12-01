@@ -453,7 +453,8 @@ void selgame_GameSelection_Select(int value)
 		SDL_Rect rect4 = { (Sint16)(uiPosition.x + 299), (Sint16)(uiPosition.y + 211), 295, 35 };
 		vecSelGameDialog.push_back(std::make_unique<UiArtText>(_("Select Difficulty").data(), rect4, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
-		const UiFlags tormentFlags = (heroRank >= 3) ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver;
+		const bool tormentUnlocked = (heroRank >= 3) && (!selhero_isMultiPlayer || heroLevel >= 33);
+		const UiFlags tormentFlags = tormentUnlocked ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver;
 		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Normal"), DIFF_NORMAL, UiFlags::ColorUiGold));
 		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Nightmare"), DIFF_NIGHTMARE, UiFlags::ColorUiGold));
 		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Hell"), DIFF_HELL, UiFlags::ColorUiGold));
@@ -534,8 +535,8 @@ void selgame_Diff_Focus(int value)
 		break;
 	case DIFF_TORMENT:
 		CopyUtf8(selgame_Label, _("Torment"), sizeof(selgame_Label));
-		if (heroRank < 3) {
-			CopyUtf8(selgame_Description, _("Torment Difficulty (Locked)\nYour character must defeat Diablo on Hell difficulty to unlock Torment.\n\nThe forces of Hell have been empowered beyond mortal comprehension, but the spoils of battle roll their maximum potential."), sizeof(selgame_Description));
+		if (heroRank < 3 || (selhero_isMultiPlayer && heroLevel < 33)) {
+			CopyUtf8(selgame_Description, _("Torment Difficulty (Locked)\nYour character must reach level 33 and defeat Diablo on Hell difficulty to unlock Torment.\n\nThe forces of Hell have been empowered beyond mortal comprehension, but the spoils of battle roll their maximum potential."), sizeof(selgame_Description));
 		} else {
 			CopyUtf8(selgame_Description, _("Torment Difficulty\nThe forces of Hell have been empowered beyond mortal comprehension, but the spoils of battle roll their maximum potential."), sizeof(selgame_Description));
 		}
@@ -553,7 +554,7 @@ bool IsDifficultyAllowed(int value)
 		return false;
 	}
 
-	if (!selhero_isMultiPlayer || value == 0 || (value == 1 && heroLevel >= 20) || (value == 2 && heroLevel >= 30) || (value == 3 && heroLevel >= 35)) {
+	if (!selhero_isMultiPlayer || value == 0 || (value == 1 && heroLevel >= 20) || (value == 2 && heroLevel >= 30) || (value == 3 && heroLevel >= 33)) {
 		return true;
 	}
 
@@ -564,7 +565,7 @@ bool IsDifficultyAllowed(int value)
 	if (value == 2)
 		UiSelOkDialog(title, _("Your character must reach level 30 before you can enter a multiplayer game of Hell difficulty.").data(), false);
 	if (value == 3)
-		UiSelOkDialog(title, _("Your character must reach level 35 before you can enter a multiplayer game of Torment difficulty.").data(), false);
+		UiSelOkDialog(title, _("Your character must reach level 33 before you can enter a multiplayer game of Torment difficulty.").data(), false);
 
 	selgame_Init();
 
@@ -767,7 +768,7 @@ void selgame_RealmGameName_Select(int /*value*/)
 	if (!IsValidRealmLobbyGameName(selgame_Ip)) {
 		selgame_Free();
 		UiSelOkDialog(
-		    _("Closed Realm (DX:Eternity)").data(),
+		    _("Closed Realm").data(),
 		    _("Game name must be 2 to 28 characters and contain only letters, numbers, spaces, '-' or '_'.").data(),
 		    false);
 		selgame_Init();
@@ -879,7 +880,7 @@ void selgame_Password_Select(int /*value*/)
 				InitGameInfo();
 				if (errMsg.empty())
 					errMsg = "Could not join Closed Realm game.";
-				UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
+				UiSelOkDialog(_("Closed Realm").data(), errMsg.c_str(), false);
 				selgame_Init();
 				UiInitGameSelectionList("");
 				return;
@@ -901,7 +902,7 @@ void selgame_Password_Select(int /*value*/)
 			} else {
 				InitGameInfo();
 				selgame_Free();
-				UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), _("Failed to initialize Realm session.").data(), false);
+				UiSelOkDialog(_("Closed Realm").data(), _("Failed to initialize Realm session.").data(), false);
 				selgame_Init();
 				UiInitGameSelectionList("");
 			}
@@ -911,7 +912,7 @@ void selgame_Password_Select(int /*value*/)
 		if (!IsValidRealmLobbyGameName(selgame_Ip)) {
 			selgame_Free();
 			UiSelOkDialog(
-			    _("Closed Realm (DX:Eternity)").data(),
+			    _("Closed Realm").data(),
 			    _("Game name must be 2 to 28 characters and contain only letters, numbers, spaces, '-' or '_'.").data(),
 			    false);
 			selgame_Init();
@@ -942,7 +943,7 @@ void selgame_Password_Select(int /*value*/)
 			ClearRealmTransitionFadeOut();
 			if (errMsg.empty())
 				errMsg = "Failed to create game on Closed Realm.";
-			UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
+			UiSelOkDialog(_("Closed Realm").data(), errMsg.c_str(), false);
 			selgame_Init();
 			UiInitGameSelectionList("");
 			return;
@@ -967,7 +968,7 @@ void selgame_Password_Select(int /*value*/)
 			selgame_endMenu = true;
 		} else {
 			selgame_Free();
-			UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), _("Failed to start game.").data(), false);
+			UiSelOkDialog(_("Closed Realm").data(), _("Failed to start game.").data(), false);
 			selgame_Init();
 			UiInitGameSelectionList("");
 		}

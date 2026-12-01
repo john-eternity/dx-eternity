@@ -611,7 +611,7 @@ std::vector<TextCmdItem> TextCmdList = {
 	{ N_("/arena"), N_("Enter a PvP Arena."), N_("<arena-number>"), &TextCmdArena },
 	{ N_("/arenapot"), N_("Gives Arena Potions."), N_("<number>"), &TextCmdArenaPot },
 	{ N_("/inspect"), N_("Inspects stats and equipment of another player."), N_("<player name>"), &TextCmdInspect },
-	{ N_("/trade"), N_("Opens a Closed Realm Escrow Trade with another player in town."), N_("[player name]"), &TextCmdTrade },
+	{ N_("/trade"), N_("Opens a Closed Realm Trade with another player in town."), N_("[player name]"), &TextCmdTrade },
 	{ N_("/seedinfo"), N_("Show seed infos for current level."), "", &TextCmdLevelSeed },
 };
 

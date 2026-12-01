@@ -1242,7 +1242,7 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 }
 
 EternalOptions::EternalOptions(GraphicsOptions &graphics, AudioOptions &audio)
-    : OptionCategoryBase("Eternity", N_("Eternal"), N_("DX:Eternity Settings"))
+    : OptionCategoryBase("Eternity", N_("Eternity"), N_("DX:Eternity Settings"))
     , graphics(graphics)
     , audio(audio)
 {

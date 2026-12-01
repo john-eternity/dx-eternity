@@ -5719,7 +5719,9 @@ bool RealmClient::CreateGame(
     realm::GameCreateOrJoinResponsePayload &outResp,
     std::string &outError,
     uint8_t maxPlayers,
-    uint8_t gameSpeed)
+    uint8_t gameSpeed,
+    uint8_t levelDiffEnabled,
+    uint8_t levelDiffRange)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	WaitForPendingAsyncHeroSave();
@@ -5767,6 +5769,10 @@ bool RealmClient::CreateGame(
 	req.bIsHellfire = gbIsHellfire ? 1 : 0;
 	req.tickRate = resolvedTickRate;
 	req.gameSpeed = clampedSpeed;
+	req.levelDiffEnabled = (levelDiffEnabled != 0) ? 1 : 0;
+	req.levelDiffRange = (req.levelDiffEnabled != 0)
+	    ? static_cast<uint8_t>(std::clamp<int>(static_cast<int>(levelDiffRange), 1, 49))
+	    : 0;
 
 	{
 		std::lock_guard<std::mutex> netLock(netMutex_);
@@ -5782,8 +5788,9 @@ bool RealmClient::CreateGame(
 
 	realm::RealmPacketHeader hdr {};
 	std::vector<uint8_t> payload;
-	RealmTraceLog("[1] CreateGame sending OP_GAME_CREATE_REQ name='%s' charId=%llu diff=%u maxPlr=%u tickRate=%u speed=%u",
-	    req.gameName, static_cast<unsigned long long>(req.charId), req.difficulty, req.maxPlayers, req.tickRate, req.gameSpeed);
+	RealmTraceLog("[1] CreateGame sending OP_GAME_CREATE_REQ name='%s' charId=%llu diff=%u maxPlr=%u tickRate=%u speed=%u lvlDiff=%u:%u",
+	    req.gameName, static_cast<unsigned long long>(req.charId), req.difficulty, req.maxPlayers, req.tickRate, req.gameSpeed,
+	    req.levelDiffEnabled, req.levelDiffRange);
 	if (!SendAndReceive(realm::RealmOpcode::OP_GAME_CREATE_REQ, &req, sizeof(req), hdr, payload, outError)) {
 		RealmTraceLog("[2] CreateGame OP_GAME_CREATE_REQ failed: %s", outError.c_str());
 		RealmClientLog("WARN", "GAME_CREATE", "OP_GAME_CREATE_REQ send/recv failed for name='%s' charId=%llu: %s",

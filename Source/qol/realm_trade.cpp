@@ -889,7 +889,7 @@ void HandleConfirmClick()
 bool OpenTradeSessionWithCharId(uint64_t targetCharId, const std::string &displayName, std::string &outFeedback)
 {
 	if (!gbIsClosedRealm) {
-		outFeedback = "Escrow trading is only available on Closed Realm.";
+		outFeedback = "Trading is only available on Closed Realm.";
 		return false;
 	}
 	if (currlevel != 0 || leveltype != DTYPE_TOWN) {
@@ -962,7 +962,7 @@ bool OpenTradeSessionWithCharId(uint64_t targetCharId, const std::string &displa
 	// Immediately poll current trade state so any partner offer already staged is visible right away.
 	SyncLocalOfferToServer(/*pollOnly=*/true);
 
-	EventPlrMsg(fmt::format("Opened Escrow Trade with {}.", gTrade.partnerName), UiFlags::ColorGold);
+	EventPlrMsg(fmt::format("Opened Trade with {}.", gTrade.partnerName), UiFlags::ColorGold);
 	outFeedback.clear();
 	return true;
 }
@@ -1074,7 +1074,7 @@ void DeclinePendingTradeInvite(bool showLocalMessage)
 bool TryInitiateRealmTradeByName(string_view name, std::string &outFeedback)
 {
 	if (!gbIsClosedRealm) {
-		outFeedback = "Escrow trading is only available on Closed Realm.";
+		outFeedback = "Trading is only available on Closed Realm.";
 		return false;
 	}
 	if (currlevel != 0 || leveltype != DTYPE_TOWN) {
@@ -1703,7 +1703,7 @@ void CheckRealmTradeHLight(Point mousePosition)
 		InfoString = string_view("Apply Gold Offer");
 	} else if (ToPanelRect(kConfirmBtnRel).contains(mousePosition)) {
 		InfoColor = UiFlags::ColorWhitegold;
-		InfoString = string_view("Confirm Escrow Trade");
+		InfoString = string_view("Confirm Trade");
 	} else if (ToPanelRect(kCancelBtnRel).contains(mousePosition) || ToPanelRect(kCloseBtnRel).contains(mousePosition)) {
 		InfoColor = UiFlags::ColorWhitegold;
 		InfoString = string_view("Cancel Trade");
@@ -1727,7 +1727,7 @@ void DrawRealmTrade(const Surface &out)
 	DrawBoxBorder(out, Rectangle { origin + Displacement { 2, 2 }, Size { panel.size.width - 4, panel.size.height - 4 } }, static_cast<uint8_t>(PAL16_BEIGE + 11));
 
 	// Title bar
-	DrawString(out, "Escrow Trade", { origin + Displacement { 12, 8 }, { 268, 16 } }, UiFlags::ColorWhitegold | UiFlags::VerticalCenter);
+	DrawString(out, "Trade", { origin + Displacement { 12, 8 }, { 268, 16 } }, UiFlags::ColorWhitegold | UiFlags::VerticalCenter);
 	const Rectangle closeRect = ToPanelRect(kCloseBtnRel);
 	const bool closeHovered = closeRect.contains(MousePosition);
 	DrawButton(out, closeRect, "X", closeHovered ? UiFlags::ColorRed : UiFlags::ColorWhitegold, static_cast<uint8_t>(PAL16_BEIGE + 6), closeHovered, false);

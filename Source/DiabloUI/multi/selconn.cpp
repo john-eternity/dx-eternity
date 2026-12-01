@@ -39,7 +39,7 @@ const char *ConnectionNames[] {
 	"ZeroTier",
 	N_("Client-Server (TCP)"),
 	N_("Offline"),
-	N_("Closed Realm (DX:Eternity)"),
+	N_("Closed Realm"),
 };
 
 namespace {
@@ -1307,7 +1307,7 @@ bool RunClosedRealmAccountDialog()
 		CopyUtf8(infoBuf, WordWrapString(infoBuf, DESCRIPTION_WIDTH), sizeof(infoBuf));
 
 		SDL_Rect rectTitle = { (Sint16)(uiPosition.x + 24), (Sint16)(uiPosition.y + 161), 590, 35 };
-		dlg.push_back(std::make_unique<UiArtText>(_("Closed Realm (DX:Eternity)").data(), rectTitle, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
+		dlg.push_back(std::make_unique<UiArtText>(_("Closed Realm").data(), rectTitle, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
 		SDL_Rect rectDescLabel = { (Sint16)(uiPosition.x + 35), (Sint16)(uiPosition.y + 211), 205, 192 };
 		dlg.push_back(std::make_unique<UiArtText>(_("Realm Status:").data(), rectDescLabel, UiFlags::FontSize24 | UiFlags::ColorUiSilver));
@@ -1383,7 +1383,7 @@ bool RunClosedRealmAccountDialog()
 			if (RunTextPromptDialog(
 			        _("Closed Realm Server").data(),
 			        _("Enter Server IP").data(),
-			        _("Enter the IPv4 address or hostname (optional :port) of the DX:Eternity Closed Realm server (also saved in diablo.ini under [Network] Realm Host).").data(),
+			        _("Enter the IPv4 address or hostname (optional :port) of the Closed Realm server (also saved in diablo.ini under [Network] Realm Host).").data(),
 			        hostBuf,
 			        128,
 			        false)) {
@@ -1446,7 +1446,7 @@ bool RunClosedRealmAccountDialog()
 			const std::string authPass(passBuf);
 			GetRealmClient().ClearCancelConnect();
 			RunRealmTransitionOverlay(
-			    "Connecting",
+			    "Opening Portal",
 			    [&]() {
 				    ok = isRegister
 				        ? GetRealmClient().RegisterAccount(authUser, authPass, errMsg)
@@ -1457,7 +1457,10 @@ bool RunClosedRealmAccountDialog()
 				    GetRealmClient().RequestCancelConnect();
 			    },
 			    "Press Esc to Cancel",
-			    /*fadeOutOnSuccess=*/true);
+			    /*fadeOutOnSuccess=*/true,
+			    []() -> std::string {
+				    return GetRealmClient().IsConnected() ? "Entering the Realm" : "Opening Portal";
+			    });
 			GetRealmClient().ClearCancelConnect();
 		}
 
@@ -1478,7 +1481,7 @@ bool RunClosedRealmAccountDialog()
 			errMsg = "Connection cancelled.";
 		else if (errMsg.empty())
 			errMsg = "Could not reach Eternal Realm server.";
-		UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
+		UiSelOkDialog(_("Closed Realm").data(), errMsg.c_str(), false);
 	}
 }
 

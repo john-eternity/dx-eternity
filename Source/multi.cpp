@@ -497,6 +497,7 @@ bool InitMulti(GameData *gameData)
 	int playerId;
 
 	while (true) {
+		bool returningToLobbyFromGame = !gbSelectProvider;
 		if (gbSelectProvider && !UiSelectProvider(gameData)) {
 			return false;
 		}
@@ -647,6 +648,8 @@ bool InitMulti(GameData *gameData)
 						lg.ping = 28;
 						lg.locked = rg.passwordProtected != 0;
 						lg.gameSpeed = (rg.gameSpeed <= realm::GameSpeedMaxValid) ? rg.gameSpeed : realm::GameSpeedFast;
+						lg.minLevel = rg.minLevel;
+						lg.maxLevel = rg.maxLevel;
 						outGames.push_back(std::move(lg));
 					}
 				};
@@ -667,7 +670,17 @@ bool InitMulti(GameData *gameData)
 					const uint8_t reqMaxPlayers = static_cast<uint8_t>(std::clamp(g.maxPlayers, 2, static_cast<int>(realm::MaxPlayersPerGame)));
 
 					realm::GameCreateOrJoinResponsePayload createResp {};
-					if (!GetRealmClient().CreateGame(g.name, g.password, diffVal, desiredTickRate, createResp, outError, reqMaxPlayers, reqSpeed)) {
+					if (!GetRealmClient().CreateGame(
+					        g.name,
+					        g.password,
+					        diffVal,
+					        desiredTickRate,
+					        createResp,
+					        outError,
+					        reqMaxPlayers,
+					        reqSpeed,
+					        g.levelDiffEnabled,
+					        g.levelDiffRange)) {
 						if (outError.empty())
 							outError = "Failed to create game on Closed Realm.";
 						return false;
@@ -730,7 +743,8 @@ bool InitMulti(GameData *gameData)
 					return true;
 				};
 
-				const LobbyExitReason exitReason = RunEternityLobby(realmCb, &heroSelf, true);
+				const LobbyExitReason exitReason = RunEternityLobby(realmCb, &heroSelf, true, returningToLobbyFromGame);
+				returningToLobbyFromGame = false;
 				DrainPendingInputEvents();
 				if (exitReason == LobbyExitReason::EnteredGame) {
 					enteredGame = true;
