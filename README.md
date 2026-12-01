@@ -75,10 +75,6 @@ The **Monk** is also included, rebalanced for vanilla.
 <div align="center">
 <img src="assets/ss-slayer.png" width="24%" alt="Slayer">
 </div>
-  
-<div align="center">
-<img src="assets/ss-slayer.png" width="24%" alt="Slayer">
-</div>
 
 ---
 
