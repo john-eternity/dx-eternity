@@ -10,7 +10,7 @@ Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), 
 ## Główne cechy
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (Closed Realm – w trakcie rozwoju)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący – w trakcie rozwoju)
 Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, kopiowania przedmiotów (dupingu) oraz zhakowanych łupów. Twój komputer odpowiada za uruchamianie gry, podczas gdy serwer przechowuje postacie, losuje wszystkie łupy, synchronizuje tryb wieloosobowy i w czasie rzeczywistym sprawdza obecność oszustw. <details> <summary><b>Więcej</b></summary>
 
 - Postacie są przechowywane na serwerze
