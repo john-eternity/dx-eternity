@@ -318,16 +318,11 @@ struct Monster { // note: missing field _mAFNum
 
 	/**
 	 * @brief Returns monster's name
-	 * Internally it returns a name stored in global array of monsters' data.
+	 * Internally it returns a name stored in global array of monsters' data,
+	 * with Crypt/Hive floor-scoped display overrides for normal vanilla monsters.
 	 * @return Monster's name
 	 */
-	string_view name() const
-	{
-		if (uniqueType != UniqueMonsterType::None)
-			return pgettext("monster", UniqueMonstersData[static_cast<int8_t>(uniqueType)].mName);
-
-		return pgettext("monster", data().name);
-	}
+	string_view name() const;
 
 	/**
 	 * @brief Calculates monster's experience points.

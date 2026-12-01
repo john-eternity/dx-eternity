@@ -23,6 +23,7 @@
 #include "engine/random.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/sound_position.hpp"
+#include "engine/trn.hpp"
 #include "engine/world_tile.hpp"
 #include "init.h"
 #include "levels/crypt.h"
@@ -97,6 +98,26 @@ size_t GetNumAnims(const MonsterData &monsterData)
 	return monsterData.hasSpecial ? 6 : 5;
 }
 
+void ApplyMonsterTRN(CMonster &monst, const uint8_t *colorTranslations)
+{
+	const size_t numAnims = GetNumAnims(*monst.data);
+	for (size_t i = 0; i < numAnims; i++) {
+		if (i == 1 && IsAnyOf(monst.type, MT_COUNSLR, MT_MAGISTR, MT_CABALIST, MT_ADVOCATE, MT_LICH, MT_ARCHLICH)) {
+			continue;
+		}
+
+		AnimStruct &anim = monst.anims[i];
+		if (!anim.sprites) {
+			continue;
+		}
+		if (anim.sprites->isSheet()) {
+			ClxApplyTrans(ClxSpriteSheet { anim.sprites->sheet() }, colorTranslations);
+		} else {
+			ClxApplyTrans(ClxSpriteList { anim.sprites->list() }, colorTranslations);
+		}
+	}
+}
+
 void InitMonsterTRN(CMonster &monst)
 {
 	char path[64];
@@ -105,19 +126,7 @@ void InitMonsterTRN(CMonster &monst)
 	LoadFileInMem(path, colorTranslations);
 	std::replace(colorTranslations.begin(), colorTranslations.end(), 255, 0);
 
-	const size_t numAnims = GetNumAnims(*monst.data);
-	for (size_t i = 0; i < numAnims; i++) {
-		if (i == 1 && IsAnyOf(monst.type, MT_COUNSLR, MT_MAGISTR, MT_CABALIST, MT_ADVOCATE)) {
-			continue;
-		}
-
-		AnimStruct &anim = monst.anims[i];
-		if (anim.sprites->isSheet()) {
-			ClxApplyTrans(ClxSpriteSheet { anim.sprites->sheet() }, colorTranslations.data());
-		} else {
-			ClxApplyTrans(ClxSpriteList { anim.sprites->list() }, colorTranslations.data());
-		}
-	}
+	ApplyMonsterTRN(monst, colorTranslations.data());
 }
 
 void InitMonster(Monster &monster, Direction rd, size_t typeIndex, Point position)
@@ -3450,7 +3459,9 @@ void InitMonsterGFX(CMonster &monsterType)
 	if (HeadlessMode)
 		return;
 
-	if (monsterData.trnFile != nullptr) {
+	if (const uint8_t *variantTrn = GetDungeonMonsterVariantTRN(leveltype, mtype); variantTrn != nullptr) {
+		ApplyMonsterTRN(monsterType, variantTrn);
+	} else if (monsterData.trnFile != nullptr) {
 		InitMonsterTRN(monsterType);
 	}
 
@@ -4829,6 +4840,17 @@ MonsterMode Monster::getVisualMonsterMode() const
 		}
 	}
 	return MonsterMode::Petrified;
+}
+
+string_view Monster::name() const
+{
+	if (uniqueType != UniqueMonsterType::None)
+		return pgettext("monster", UniqueMonstersData[static_cast<int8_t>(uniqueType)].mName);
+
+	if (const string_view variantName = GetDungeonMonsterVariantName(leveltype, type().type); !variantName.empty())
+		return variantName;
+
+	return pgettext("monster", data().name);
 }
 
 unsigned int Monster::toHit(_difficulty difficulty) const
