@@ -90,23 +90,19 @@ struct SpellTimerOverlay {
 	int maxCooldownTicks = 0;
 };
 
-constexpr int kAdrenalineMaxActiveTicks = 240;   // 12s at 20Hz
-constexpr int kAdrenalineMaxCooldownTicks = 400; // 20s at 20Hz
-constexpr int kSweepIconSize = SPLICONLENGTH;    // 56x56
+constexpr int kSweepIconSize = SPLICONLENGTH; // 56x56
 
-SpellTimerOverlay GetSpellTimerOverlay(const Player &player, SpellID spell)
+SpellTimerOverlay GetSpellTimerOverlay(const Player &player, SpellID spell, SpellType spellType = SpellType::Skill)
 {
-	switch (spell) {
-	case SpellID::Rage:
-		return {
-			static_cast<int>(player.adrenalineActiveTicks),
-			kAdrenalineMaxActiveTicks,
-			static_cast<int>(player.adrenalineCooldownTicks),
-			kAdrenalineMaxCooldownTicks,
-		};
-	default:
+	if (!player.IsReworkedClassSkill(spell, spellType)) {
 		return {};
 	}
+	return {
+		static_cast<int>(player.classSkillActiveTicks),
+		static_cast<int>(player.GetClassSkillDurationTicks()),
+		static_cast<int>(player.classSkillCooldownTicks),
+		static_cast<int>(ClassSkillCooldownTicks),
+	};
 }
 
 const std::array<std::array<uint16_t, kSweepIconSize>, kSweepIconSize> &GetRadialSweepAngleLut()
@@ -277,9 +273,9 @@ void DrawSpellActiveOverlay(const Surface &out, Point topLeft, int activeTicks, 
 	DrawSpellTimerSecondsText(out, topLeft, activeTicks, UiFlags::ColorGold, shiftAboveLabel);
 }
 
-void DrawSpellTimerOverlay(const Surface &out, Point topLeft, const Player &player, SpellID spell, bool shiftAboveLabel = false)
+void DrawSpellTimerOverlay(const Surface &out, Point topLeft, const Player &player, SpellID spell, SpellType spellType = SpellType::Skill, bool shiftAboveLabel = false)
 {
-	const SpellTimerOverlay overlay = GetSpellTimerOverlay(player, spell);
+	const SpellTimerOverlay overlay = GetSpellTimerOverlay(player, spell, spellType);
 	if (overlay.activeTicks > 0) {
 		DrawSpellActiveOverlay(out, topLeft, overlay.activeTicks, shiftAboveLabel);
 	} else if (overlay.cooldownTicks > 0 && overlay.maxCooldownTicks > 0) {
@@ -289,9 +285,78 @@ void DrawSpellTimerOverlay(const Surface &out, Point topLeft, const Player &play
 
 } // namespace
 
+string_view GetSpellDisplayName(SpellID spellId, SpellType spellType)
+{
+	if (spellType == SpellType::Skill && spellId == SpellID::Search) {
+		return pgettext("spell", "Inner Focus");
+	}
+	return pgettext("spell", GetSpellData(spellId).sNameText);
+}
+
+std::optional<string_view> GetClassSkillDurationCooldownLabel(SpellID spellId)
+{
+	switch (spellId) {
+	case SpellID::ItemRepair:
+	case SpellID::TrapDisarm:
+	case SpellID::Search:
+	case SpellID::Rage:
+		return _("10s / 25s CD");
+	case SpellID::StaffRecharge:
+		return _("8s / 25s CD");
+	default:
+		return {};
+	}
+}
+
+std::optional<string_view> GetClassSkillSpellBookSummary(SpellID spellId)
+{
+	switch (spellId) {
+	case SpellID::ItemRepair:
+		return _("+35% AC, +20% Res (85%), -25% dmg, no FHR");
+	case SpellID::TrapDisarm:
+		return _("Pierce, 20% crit, +40 Hit, faster bow");
+	case SpellID::StaffRecharge:
+		return _("+2 Spell Lvls, faster cast, break imm.");
+	case SpellID::Search:
+		return _("+15% dodge, faster atk/walk, 4%/3% leech");
+	case SpellID::Rage:
+		return _("+20% melee, faster walk/FHR, +5% HP/kill");
+	default:
+		return {};
+	}
+}
+
+void AddClassSkillPanelDescription(SpellID spellId)
+{
+	switch (spellId) {
+	case SpellID::ItemRepair:
+		AddPanelString(_("+35% AC, +20% All Res (85% cap)"));
+		AddPanelString(_("-25% damage taken, hit-recovery immunity"));
+		break;
+	case SpellID::TrapDisarm:
+		AddPanelString(_("Piercing arrows, 20% crit (2x), +40 To-Hit"));
+		AddPanelString(_("Faster bow speed; passive trap disarm"));
+		break;
+	case SpellID::StaffRecharge:
+		AddPanelString(_("+2 All Spell Levels, faster cast"));
+		AddPanelString(_("Lowers monster immunities to 75% res"));
+		break;
+	case SpellID::Search:
+		AddPanelString(_("+15% unarmed/staff dodge, faster attack & walk"));
+		AddPanelString(_("4% life leech, 3% mana leech"));
+		break;
+	case SpellID::Rage:
+		AddPanelString(_("+20% melee dmg, faster walk & hit recovery"));
+		AddPanelString(_("+5% Max HP restored on melee kill"));
+		break;
+	default:
+		break;
+	}
+}
+
 bool HasActiveSpellTimer(const Player &player, SpellID spell)
 {
-	const SpellTimerOverlay overlay = GetSpellTimerOverlay(player, spell);
+	const SpellTimerOverlay overlay = GetSpellTimerOverlay(player, spell, player._pRSplType);
 	return overlay.activeTicks > 0 || overlay.cooldownTicks > 0;
 }
 
@@ -320,7 +385,7 @@ void DrawSpell(const Surface &out)
 	SetSpellTrans(st);
 	const Point position = GetMainPanel().position + Displacement { 565, 119 };
 	DrawLargeSpellIcon(out, position, spl);
-	DrawSpellTimerOverlay(out, { position.x, position.y - SPLICONLENGTH + 1 }, myPlayer, spl);
+	DrawSpellTimerOverlay(out, { position.x, position.y - SPLICONLENGTH + 1 }, myPlayer, spl, myPlayer._pRSplType);
 
 	std::optional<string_view> hotkeyName = GetHotkeyName(spl, myPlayer._pRSplType, true);
 	if (hotkeyName)
@@ -333,7 +398,10 @@ void DrawActiveSpellStatusIcons(const Surface &out)
 		return;
 
 	const Player &myPlayer = *MyPlayer;
-	if ((myPlayer.adrenalineActiveTicks == 0 && myPlayer.adrenalineCooldownTicks == 0) || myPlayer._pRSpell == SpellID::Rage)
+	const SpellID classSkill = myPlayer.GetReworkedClassSkill();
+	if (classSkill == SpellID::Invalid
+	    || (myPlayer.classSkillActiveTicks == 0 && myPlayer.classSkillCooldownTicks == 0)
+	    || (myPlayer._pRSpell == classSkill && myPlayer._pRSplType == SpellType::Skill))
 		return;
 
 	const Rectangle &mainPanel = GetMainPanel();
@@ -341,8 +409,8 @@ void DrawActiveSpellStatusIcons(const Surface &out)
 	const Point bottomLeft { topLeft.x, topLeft.y + SPLICONLENGTH - 1 };
 
 	SetSpellTrans(SpellType::Skill);
-	DrawLargeSpellIcon(out, bottomLeft, SpellID::Rage);
-	DrawSpellTimerOverlay(out, topLeft, myPlayer, SpellID::Rage);
+	DrawLargeSpellIcon(out, bottomLeft, classSkill);
+	DrawSpellTimerOverlay(out, topLeft, myPlayer, classSkill, SpellType::Skill);
 }
 
 void DrawSpellList(const Surface &out)
@@ -367,7 +435,7 @@ void DrawSpellList(const Surface &out)
 
 		SetSpellTrans(transType);
 		DrawLargeSpellIcon(out, spellListItem.location, spellId);
-		DrawSpellTimerOverlay(out, { spellListItem.location.x, spellListItem.location.y - SPLICONLENGTH + 1 }, myPlayer, spellId, spellListItem.isSelected);
+		DrawSpellTimerOverlay(out, { spellListItem.location.x, spellListItem.location.y - SPLICONLENGTH + 1 }, myPlayer, spellId, spellListItem.type, spellListItem.isSelected);
 
 		std::optional<string_view> shortHotkeyName = GetHotkeyName(spellId, spellListItem.type, true);
 
@@ -380,11 +448,17 @@ void DrawSpellList(const Surface &out)
 		uint8_t spellColor = PAL16_GRAY + 5;
 
 		switch (spellListItem.type) {
-		case SpellType::Skill:
+		case SpellType::Skill: {
 			spellColor = PAL16_YELLOW - 46;
 			PrintSBookSpellType(out, spellListItem.location, _("Skill"), spellColor);
-			InfoString = fmt::format(fmt::runtime(_("{:s} Skill")), pgettext("spell", spellDataItem.sNameText));
-			break;
+			const auto timing = GetClassSkillDurationCooldownLabel(spellId);
+			if (timing) {
+				InfoString = fmt::format(fmt::runtime(_("{:s} Skill ({:s})")), GetSpellDisplayName(spellId, spellListItem.type), *timing);
+				AddClassSkillPanelDescription(spellId);
+			} else {
+				InfoString = fmt::format(fmt::runtime(_("{:s} Skill")), GetSpellDisplayName(spellId, spellListItem.type));
+			}
+		} break;
 		case SpellType::Spell:
 			if (!myPlayer.isOnLevel(0)) {
 				spellColor = PAL16_BLUE + 5;

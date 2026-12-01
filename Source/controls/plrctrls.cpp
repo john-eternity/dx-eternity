@@ -2095,15 +2095,14 @@ void PerformSpellAction()
 
 	const Player &myPlayer = *MyPlayer;
 	SpellID spl = myPlayer._pRSpell;
-	if ((pcursplr == -1 && (spl == SpellID::Resurrect || spl == SpellID::HealOther))
-	    || (ObjectUnderCursor == nullptr && spl == SpellID::TrapDisarm)) {
+	if (pcursplr == -1 && (spl == SpellID::Resurrect || spl == SpellID::HealOther)) {
 		myPlayer.Say(HeroSpeech::ICantCastThatHere);
 		return;
 	}
 
 	UpdateSpellTarget(myPlayer._pRSpell);
 	CheckPlrSpell(false);
-	if (spl == SpellID::Rage)
+	if (myPlayer.IsReworkedClassSkill(spl, myPlayer._pRSplType))
 		LastMouseButtonAction = MouseActionType::None;
 	else if (pcursplr != -1)
 		LastMouseButtonAction = MouseActionType::SpellPlayerTarget;

@@ -74,15 +74,15 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 
 ---
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe (w trakcie prac)
-**Moc i cooldown skalują się wykładniczo** wraz z poziomem:
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe
+Aktywne umiejętności z kołowym licznikiem na HUD (25s czasu odnowienia po zakończeniu działania):
 | Klasa | Umiejętność | Czas trwania / CD | Efekty |
 | :--- | :--- | :--- | :--- |
-| **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +40% AC, +25% odporności na wszystko (limit 85%), -30% otrzymywanych obrażeń, odbija `2×Poziom` obrażeń w zwarciu |
-| **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 22s | Przeszywające strzały, 35% szansy na cios krytyczny (2× obrażenia fizyczne), +50 do Celności, szybsze strzelanie z łuku; pułapki rozbrajają się pasywnie |
-| **Czarownik** | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +3 do wszystkich poziomów zaklęć, -50% kosztu many, szybsze rzucanie zaklęć, obniża odporności potworów z niewrażliwością do 75% |
-| **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Unik bez broni/z kosturem, większa szybkość ataku i chodzenia, wykradanie życia i many |
-| **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | `+1.5×Poziom` STR i VIT, `+1×Poziom` DEX, szybsze chodzenie (+35%), niewrażliwość na utratę równowagi (hit-recovery) |
+| **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +35% AC, +20% odporności na wszystko (limit 85%), -25% otrzymywanych obrażeń, niewrażliwość na utratę równowagi (hit-recovery) |
+| **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 25s | Przeszywające strzały, 20% szansy na cios krytyczny (2× obrażenia fizyczne), +40 do Celności, szybsze strzelanie z łuku; pułapki rozbrajają się pasywnie |
+| **Czarownik** | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +2 do wszystkich poziomów zaklęć, szybsze rzucanie zaklęć, obniża odporności potworów z niewrażliwością do 75% |
+| **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 25s | +15% szansy na unik bez broni/z kosturem, szybszy atak i chodzenie, 4% wykradania życia i 3% wykradania many |
+| **Pogromczyni** | **Adrenalina** *(Szał)* | 10s / 25s | +20% obrażeń w zwarciu, szybsze chodzenie, szybsze odzyskiwanie równowagi (hit-recovery), +5% przywracanego maks. życia za zabicie w zwarciu |
 
 ---
 

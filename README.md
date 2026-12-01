@@ -79,15 +79,15 @@ The **Monk** is also included, rebalanced for vanilla.
 
 ---
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills (WiP)
-Active cooldown skills with radial HUD timers. **Power and cooldown scale exponentially** with level, starting on a 10-minute cooldown and ramping past level 34 into endgame (20–25s cooldown at level 50, starting once the effect ends):
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills
+Active cooldown skills with radial HUD timers (25s cooldown starting once the effect ends):
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
-| **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +40% AC, +25% All Res (85% cap), -30% damage taken, reflects `2×Lvl` melee damage |
-| **Rogue** | **Deadeye** *(Disarm)* | 10s / 22s | Piercing arrows, 35% crit (2× physical), +50 To-Hit, faster bow speed; traps disarm passively |
-| **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +3 All Spell Levels, -50% mana cost, faster cast, lowers monster immunities to 75% res |
-| **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Unarmed/staff dodge, faster attack & walk speed, life & mana leech |
-| **Slayer** | **Adrenaline** *(Rage)* | 12s / 20s | `+1.5×Lvl` STR & VIT, `+1×Lvl` DEX, Faster Walk (+35%), hit-recovery immunity |
+| **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +35% AC, +20% All Res (85% cap), -25% damage taken, hit-recovery immunity |
+| **Rogue** | **Deadeye** *(Disarm)* | 10s / 25s | Piercing arrows, 20% crit (2× physical), +40 To-Hit, faster bow speed; traps disarm passively |
+| **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +2 All Spell Levels, faster cast, lowers monster immunities to 75% res |
+| **Monk** | **Inner Focus** *(Search)* | 10s / 25s | +15% unarmed/staff dodge, faster attack & walk speed, 4% life leech & 3% mana leech |
+| **Slayer** | **Adrenaline** *(Rage)* | 10s / 25s | +20% melee damage, faster walk speed, faster hit recovery, +5% Max HP restored on melee kill |
 
 ---
 

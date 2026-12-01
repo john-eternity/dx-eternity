@@ -4585,6 +4585,25 @@ void OperateObject(Player &player, Object &object)
 {
 	bool sendmsg = &player == MyPlayer;
 
+	if (player._pClass == HeroClass::Rogue && object._oTrapFlag) {
+		const int trapdisper = 2 * player._pDexterity - 5 * currlevel;
+		if (GenerateRnd(100) <= trapdisper) {
+			for (int j = 0; j < ActiveObjectCount; j++) {
+				Object &trap = Objects[ActiveObjects[j]];
+				if (trap.IsTrap() && FindObjectAtPosition({ trap._oVar1, trap._oVar2 }) == &object) {
+					trap._oVar4 = 1;
+					object._oTrapFlag = false;
+				}
+			}
+			if (object.IsTrappedChest()) {
+				object._oTrapFlag = false;
+			}
+			if (!object._oTrapFlag) {
+				PlaySfxLoc(LS_TRAPDIS, object.position);
+			}
+		}
+	}
+
 	switch (object._otype) {
 	case OBJ_L1LDOOR:
 	case OBJ_L1RDOOR:

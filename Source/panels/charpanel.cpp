@@ -92,6 +92,10 @@ std::pair<int, int> GetDamage()
 	}
 	int mindam = InspectPlayer->_pIMinDam + InspectPlayer->_pIBonusDam * InspectPlayer->_pIMinDam / 100 + damageMod;
 	int maxdam = InspectPlayer->_pIMaxDam + InspectPlayer->_pIBonusDam * InspectPlayer->_pIMaxDam / 100 + damageMod;
+	if (InspectPlayer->IsAdrenalineActive() && InspectPlayer->InvBody[INVLOC_HAND_LEFT]._itype != ItemType::Bow) {
+		mindam += mindam / 5;
+		maxdam += maxdam / 5;
+	}
 	return { mindam, maxdam };
 }
 
@@ -168,14 +172,19 @@ PanelEntry panelEntries[] = {
 	    []() { return StyledText { UiFlags::ColorWhite, FormatInteger(InspectPlayer->_pGold) }; } },
 
 	{ N_("Armor class"), { RightColumnLabelX, 163 }, 57, RightColumnLabelWidth,
-	    []() { return StyledText { GetValueColor(InspectPlayer->_pIBonusAC), StrCat(InspectPlayer->GetArmor() + InspectPlayer->_pLevel * 2) }; } },
+	    []() { return StyledText { (InspectPlayer->IsBulwarkActive() ? UiFlags::ColorBlue : GetValueColor(InspectPlayer->_pIBonusAC)), StrCat(InspectPlayer->GetArmor() + InspectPlayer->_pLevel * 2) }; } },
 	{ N_("To hit"), { RightColumnLabelX, 191 }, 57, RightColumnLabelWidth,
-	    []() { return StyledText { GetValueColor(InspectPlayer->_pIBonusToHit), StrCat(InspectPlayer->InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Bow ? InspectPlayer->GetRangedToHit() : InspectPlayer->GetMeleeToHit(), "%") }; } },
+	    []() {
+	        const bool isBow = InspectPlayer->InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Bow;
+	        const UiFlags style = (isBow && InspectPlayer->IsDeadeyeActive()) ? UiFlags::ColorBlue : GetValueColor(InspectPlayer->_pIBonusToHit);
+	        return StyledText { style, StrCat(isBow ? InspectPlayer->GetRangedToHit() : InspectPlayer->GetMeleeToHit(), "%") };
+	    } },
 	{ N_("Damage"), { RightColumnLabelX, 219 }, 57, RightColumnLabelWidth,
 	    []() {
 	        std::pair<int, int> dmg = GetDamage();
 	        int spacing = ((dmg.first >= 100) ? -1 : 1);
-	        return StyledText { GetValueColor(InspectPlayer->_pIBonusDam), StrCat(dmg.first, "-", dmg.second), spacing };
+	        const bool boostedByAdrenaline = InspectPlayer->IsAdrenalineActive() && InspectPlayer->InvBody[INVLOC_HAND_LEFT]._itype != ItemType::Bow;
+	        return StyledText { (boostedByAdrenaline ? UiFlags::ColorBlue : GetValueColor(InspectPlayer->_pIBonusDam)), StrCat(dmg.first, "-", dmg.second), spacing };
 	    } },
 
 	{ N_("Life"), { LeftColumnLabelX, 284 }, 45, LeftColumnLabelWidth,

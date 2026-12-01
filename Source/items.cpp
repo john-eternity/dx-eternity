@@ -2857,11 +2857,19 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	player._pDexterity = std::max(0, dadd + player._pBaseDex);
 	player._pVitality = std::max(0, vadd + player._pBaseVit);
 
-	if (player.adrenalineActiveTicks > 0) {
-		player._pStrength += (player._pLevel * 3) / 2;
-		player._pVitality += (player._pLevel * 3) / 2;
-		player._pDexterity += player._pLevel;
+	if (player.IsAdrenalineActive()) {
+		player._pIFlags |= ItemSpecialEffect::FasterWalk | ItemSpecialEffect::FasterHitRecovery;
+	}
+	if (player.IsInnerFocusActive()) {
 		player._pIFlags |= ItemSpecialEffect::FasterWalk;
+		if (!HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
+			player._pIFlags |= ItemSpecialEffect::FasterAttack;
+		}
+	}
+	if (player.IsDeadeyeActive()) {
+		if (!HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
+			player._pIFlags |= ItemSpecialEffect::FasterAttack;
+		}
 	}
 
 	if (player._pClass == HeroClass::Rogue) {
@@ -2930,9 +2938,17 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 		lr = 0;
 	}
 
-	player._pMagResist = clamp(mr, 0, MaxResistance);
-	player._pFireResist = clamp(fr, 0, MaxResistance);
-	player._pLghtResist = clamp(lr, 0, MaxResistance);
+	int maxResist = MaxResistance;
+	if (player.IsBulwarkActive()) {
+		mr += 20;
+		fr += 20;
+		lr += 20;
+		maxResist = BulwarkMaxResistance;
+	}
+
+	player._pMagResist = clamp(mr, 0, maxResist);
+	player._pFireResist = clamp(fr, 0, maxResist);
+	player._pLghtResist = clamp(lr, 0, maxResist);
 
 	vadd = (vadd * PlayersData[static_cast<size_t>(player._pClass)].itmLife) >> 6;
 	ihp += (vadd << 6); // BUGFIX: blood boil can cause negative shifts here (see line 757)

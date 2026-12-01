@@ -753,7 +753,7 @@ void HandleMouseButtonDown(Uint8 button, uint16_t modState)
 			break;
 		}
 	} else if (sgbMouseDown == CLICK_LEFT && button == SDL_BUTTON_RIGHT
-	    && MyPlayer != nullptr && MyPlayer->_pRSpell == SpellID::Rage
+	    && MyPlayer != nullptr && MyPlayer->IsReworkedClassSkill(MyPlayer->_pRSpell, MyPlayer->_pRSplType)
 	    && !gmenu_is_active() && sgnTimeoutCurs == CURSOR_NONE && PauseMode != 2
 	    && !MyPlayer->_pInvincible && !qtextflag && !DoomFlag
 	    && stextflag == TalkID::None && !spselflag

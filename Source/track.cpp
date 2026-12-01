@@ -95,7 +95,7 @@ void RepeatMouseAction()
 			NetSendCmdParam1(true, rangedAttack ? CMD_RATTACKPID : CMD_ATTACKPID, pcursplr);
 		break;
 	case MouseActionType::Spell:
-		if (myPlayer._pRSpell == SpellID::Rage) {
+		if (myPlayer.IsReworkedClassSkill(myPlayer._pRSpell, myPlayer._pRSplType)) {
 			LastMouseButtonAction = MouseActionType::None;
 			break;
 		}
@@ -105,7 +105,7 @@ void RepeatMouseAction()
 		CheckPlrSpell(ControlMode == ControlTypes::KeyboardAndMouse);
 		break;
 	case MouseActionType::SpellMonsterTarget:
-		if (myPlayer._pRSpell == SpellID::Rage) {
+		if (myPlayer.IsReworkedClassSkill(myPlayer._pRSpell, myPlayer._pRSplType)) {
 			LastMouseButtonAction = MouseActionType::None;
 			break;
 		}
@@ -113,7 +113,7 @@ void RepeatMouseAction()
 			CheckPlrSpell(false);
 		break;
 	case MouseActionType::SpellPlayerTarget:
-		if (myPlayer._pRSpell == SpellID::Rage) {
+		if (myPlayer.IsReworkedClassSkill(myPlayer._pRSpell, myPlayer._pRSplType)) {
 			LastMouseButtonAction = MouseActionType::None;
 			break;
 		}

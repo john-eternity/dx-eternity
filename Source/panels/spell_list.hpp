@@ -6,6 +6,8 @@
 #include "engine/point.hpp"
 #include "engine/surface.hpp"
 #include "spelldat.h"
+#include "utils/stdcompat/optional.hpp"
+#include "utils/stdcompat/string_view.hpp"
 
 namespace devilution {
 
@@ -18,6 +20,10 @@ struct SpellListItem {
 	bool isSelected;
 };
 
+string_view GetSpellDisplayName(SpellID spellId, SpellType spellType);
+void AddClassSkillPanelDescription(SpellID spellId);
+std::optional<string_view> GetClassSkillDurationCooldownLabel(SpellID spellId);
+std::optional<string_view> GetClassSkillSpellBookSummary(SpellID spellId);
 bool HasActiveSpellTimer(const Player &player, SpellID spell);
 void DrawSpell(const Surface &out);
 void DrawSpellList(const Surface &out);

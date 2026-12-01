@@ -183,10 +183,10 @@ SpellCheckResult CheckSpell(const Player &player, SpellID sn, SpellType st, bool
 		return SpellCheckResult::Fail_Busy;
 	}
 
-	if (sn == SpellID::Rage
-	    && (player.adrenalineActiveTicks > 0
-	        || player.adrenalineCooldownTicks > 0
-	        || (player._pmode == PM_SPELL && player.executedSpell.spellId == SpellID::Rage))) {
+	if (player.IsReworkedClassSkill(sn, st)
+	    && (player.classSkillActiveTicks > 0
+	        || player.classSkillCooldownTicks > 0
+	        || (player._pmode == PM_SPELL && player.executedSpell.spellId == sn && player.executedSpell.spellType == st))) {
 		return SpellCheckResult::Fail_Busy;
 	}
 
@@ -215,15 +215,14 @@ void CastSpell(int id, SpellID spl, int sx, int sy, int dx, int dy, int spllvl)
 {
 	Player &player = Players[id];
 
-	if (spl == SpellID::Rage) {
-		if (player.adrenalineActiveTicks > 0 || player.adrenalineCooldownTicks > 0) {
+	if (player.IsReworkedClassSkill(spl, player.executedSpell.spellType)) {
+		if (player.classSkillActiveTicks > 0 || player.classSkillCooldownTicks > 0) {
 			if (&player == MyPlayer) {
 				player.Say(HeroSpeech::ICantDoThat);
 			}
 			return;
 		}
-		player.adrenalineActiveTicks = 240;
-		player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
+		player.classSkillActiveTicks = player.GetClassSkillDurationTicks();
 		CalcPlrInv(player, false);
 		RedrawEverything();
 		ConsumeSpell(player, spl);
