@@ -75,7 +75,7 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe (w trakcie prac)
-Aktywne umiejętności z czasem odnowienia (cooldownem) i kołowymi licznikami na HUD-zie. **Moc i czas odnowienia skalują się wykładniczo** wraz z poziomem, zaczynając od 10-minutowego czasu odnowienia i przyspieszając po 34. poziomie w kierunku gry końcowej (20–25 s odnowienia na 50. poziomie, liczone od zakończenia działania efektu):
+Aktywne umiejętności z czasem odnowienia (cooldownem) i kołowymi licznikami na HUD-zie. **Moc i czas odnowienia skalują się wykładniczo** wraz z poziomem, zaczynając od 10-minutowego czasu odnowienia i przyspieszając po 34. poziomie w kierunku endgame'u:
 | Klasa | Umiejętność | Czas trwania / CD | Efekty |
 | :--- | :--- | :--- | :--- |
 | **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +40% AC, +25% odporności na wszystko (limit 85%), -30% otrzymywanych obrażeń, odbija `2×Poziom` obrażeń w zwarciu |
