@@ -2909,10 +2909,12 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	}
 
 	player._pISpells = spl;
-
-	EnsureValidReadiedSpell(player);
-
 	player._pISplLvlAdd = spllvladd;
+
+	if (&player != MyPlayer || player._pRSplType != SpellType::Scroll) {
+		EnsureValidReadiedSpell(player);
+	}
+
 	player._pIEnAc = enac;
 
 	if (player._pClass == HeroClass::Barbarian) {
@@ -3089,6 +3091,7 @@ void CalcPlrInv(Player &player, bool loadgfx)
 		}
 		player.CalcScrolls();
 		CalcPlrStaff(player);
+		EnsureValidReadiedSpell(player);
 		if (IsStashOpen) {
 			// If stash is open, ensure the items are displayed correctly
 			Stash.RefreshItemStatFlags();
@@ -4366,7 +4369,6 @@ void UseItem(size_t pnum, item_misc_id mid, SpellID spellID, int spellFrom)
 		if (ControlMode == ControlTypes::KeyboardAndMouse && GetSpellData(spellID).isTargeted()) {
 			prepareSpellID = spellID;
 		} else {
-			const int spellLevel = player.GetSpellLevel(spellID);
 			// Find a valid target for the spell because tile coords
 			// will be validated when processing the network message
 			Point target = cursPosition;

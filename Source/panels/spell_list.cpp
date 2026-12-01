@@ -17,6 +17,7 @@
 #include "inv_iterators.hpp"
 #include "options.h"
 #include "panels/spell_icons.hpp"
+#include "pfile.h"
 #include "player.h"
 #include "spells.h"
 #include "utils/language.h"
@@ -493,8 +494,12 @@ void SetSpell()
 	}
 
 	Player &myPlayer = *MyPlayer;
+	if (!IsPlayerSpellOwned(myPlayer, pSpell, pSplType)) {
+		return;
+	}
 	myPlayer._pRSpell = pSpell;
 	myPlayer._pRSplType = pSplType;
+	SaveHeroSpellPrefs(myPlayer);
 
 	RedrawEverything();
 }
@@ -508,52 +513,43 @@ void SetSpeedSpell(size_t slot)
 		return;
 	}
 	Player &myPlayer = *MyPlayer;
+	if (!IsPlayerSpellOwned(myPlayer, pSpell, pSplType)) {
+		return;
+	}
 
 	if (myPlayer._pSplHotKey[slot] == pSpell && myPlayer._pSplTHotKey[slot] == pSplType) {
 		// Unset spell hotkey
 		myPlayer._pSplHotKey[slot] = SpellID::Invalid;
+		myPlayer._pSplTHotKey[slot] = SpellType::Invalid;
+		SaveHeroSpellPrefs(myPlayer);
 		return;
 	}
 
 	for (size_t i = 0; i < NumHotkeys; ++i) {
-		if (myPlayer._pSplHotKey[i] == pSpell && myPlayer._pSplTHotKey[i] == pSplType)
+		if (myPlayer._pSplHotKey[i] == pSpell && myPlayer._pSplTHotKey[i] == pSplType) {
 			myPlayer._pSplHotKey[i] = SpellID::Invalid;
+			myPlayer._pSplTHotKey[i] = SpellType::Invalid;
+		}
 	}
 	myPlayer._pSplHotKey[slot] = pSpell;
 	myPlayer._pSplTHotKey[slot] = pSplType;
+	SaveHeroSpellPrefs(myPlayer);
 }
 
 void ToggleSpell(size_t slot)
 {
-	uint64_t spells;
-
 	Player &myPlayer = *MyPlayer;
 
 	const SpellID spellId = myPlayer._pSplHotKey[slot];
-	if (!IsValidSpell(spellId)) {
+	const SpellType spellType = myPlayer._pSplTHotKey[slot];
+	if (!IsValidSpell(spellId) || spellType == SpellType::Invalid) {
 		return;
 	}
 
-	switch (myPlayer._pSplTHotKey[slot]) {
-	case SpellType::Skill:
-		spells = myPlayer._pAblSpells;
-		break;
-	case SpellType::Spell:
-		spells = myPlayer._pMemSpells;
-		break;
-	case SpellType::Scroll:
-		spells = myPlayer._pScrlSpells;
-		break;
-	case SpellType::Charges:
-		spells = myPlayer._pISpells;
-		break;
-	case SpellType::Invalid:
-		return;
-	}
-
-	if ((spells & GetSpellBitmask(spellId)) != 0) {
+	if (IsPlayerSpellOwned(myPlayer, spellId, spellType)) {
 		myPlayer._pRSpell = spellId;
-		myPlayer._pRSplType = myPlayer._pSplTHotKey[slot];
+		myPlayer._pRSplType = spellType;
+		SaveHeroSpellPrefs(myPlayer);
 		RedrawEverything();
 	}
 }

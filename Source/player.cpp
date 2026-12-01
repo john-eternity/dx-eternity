@@ -1943,6 +1943,9 @@ void Player::ReadySpellFromEquipment(inv_body_loc bodyLocation, bool forceSpell)
 		if (forceSpell || _pRSpell == SpellID::Invalid || _pRSplType == SpellType::Invalid) {
 			_pRSpell = item._iSpell;
 			_pRSplType = SpellType::Charges;
+			if (this == MyPlayer) {
+				SaveHeroSpellPrefs(*this);
+			}
 			RedrawEverything();
 		}
 	}
@@ -2446,6 +2449,7 @@ void CreatePlayer(Player &player, HeroClass c)
 
 	// Initializing the hotkey bindings to no selection
 	std::fill(player._pSplHotKey, player._pSplHotKey + NumHotkeys, SpellID::Invalid);
+	std::fill(player._pSplTHotKey, player._pSplTHotKey + NumHotkeys, SpellType::Invalid);
 
 	PlayerWeaponGraphic animWeaponId = PlayerWeaponGraphic::Unarmed;
 	switch (c) {
@@ -2632,16 +2636,27 @@ void InitPlayer(Player &player, bool firstTime)
 		CalcPlrInv(player, false);
 	}
 
+	SpellID classSkill = PlayersData[static_cast<size_t>(player._pClass)].skill;
+	player._pAblSpells = GetSpellBitmask(classSkill);
+
 	if (firstTime) {
 		player._pRSplType = SpellType::Invalid;
 		player._pRSpell = SpellID::Invalid;
-		if (&player == MyPlayer)
+		if (&player == MyPlayer) {
+			player.CalcScrolls();
+			CalcPlrStaff(player);
 			LoadHotkeys();
+		}
 		player._pSBkSpell = SpellID::Invalid;
 		player.queuedSpell.spellId = player._pRSpell;
 		player.queuedSpell.spellType = player._pRSplType;
 		player.pManaShield = false;
 		player.wReflections = 0;
+	} else if (&player == MyPlayer) {
+		player.CalcScrolls();
+		CalcPlrStaff(player);
+		ValidatePlayerSpellBindings(player, /*fallbackDefaultActive=*/false);
+		SaveHeroSpellPrefs(player);
 	}
 
 	if (player.isOnActiveLevel()) {
@@ -2680,9 +2695,6 @@ void InitPlayer(Player &player, bool firstTime)
 		}
 		ActivateVision(player.position.tile, player._pLightRad, player.getId());
 	}
-
-	SpellID s = PlayersData[static_cast<size_t>(player._pClass)].skill;
-	player._pAblSpells = GetSpellBitmask(s);
 
 	player._pNextExper = ExpLvlsTbl[std::min<int8_t>(player._pLevel, MaxCharacterLevel - 1)];
 	player._pInvincible = false;
@@ -3367,7 +3379,10 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 	assert(MyPlayer != nullptr);
 	Player &myPlayer = *MyPlayer;
 
-	if (!IsValidSpell(spellID)) {
+	if (!IsValidSpell(spellID) || !IsPlayerSpellOwned(myPlayer, spellID, spellType)) {
+		if (spellID == myPlayer._pRSpell && spellType == myPlayer._pRSplType) {
+			EnsureValidReadiedSpell(myPlayer);
+		}
 		myPlayer.Say(HeroSpeech::IDontHaveASpellReady);
 		return;
 	}

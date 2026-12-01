@@ -43,6 +43,7 @@
 #include "panels/spell_book.hpp"
 #include "panels/spell_icons.hpp"
 #include "panels/spell_list.hpp"
+#include "pfile.h"
 #include "playerdat.hpp"
 #include "plrmsg.h"
 #include "qol/realm_trade.h"
@@ -1055,6 +1056,7 @@ void DoPanBtn()
 			Player &myPlayer = *MyPlayer;
 			myPlayer._pRSpell = SpellID::Invalid;
 			myPlayer._pRSplType = SpellType::Invalid;
+			SaveHeroSpellPrefs(myPlayer);
 			RedrawEverything();
 			return;
 		}

@@ -30,6 +30,7 @@
 #include "storm/storm_net.hpp"
 #include "sync.h"
 #include "tmsg.h"
+#include "utils/display.h"
 #include "utils/endian.hpp"
 #include "utils/language.h"
 #include "utils/stdcompat/cstddef.hpp"
@@ -730,6 +731,7 @@ bool InitMulti(GameData *gameData)
 				};
 
 				const LobbyExitReason exitReason = RunEternityLobby(realmCb, &heroSelf, true);
+				DrainPendingInputEvents();
 				if (exitReason == LobbyExitReason::EnteredGame) {
 					enteredGame = true;
 					break;

@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "dev": "python3 -m http.server 3000 --bind 0.0.0.0 --directory /app/applet",
+    "dev": "node -e \"const http=require('http'),fs=require('fs'),path=require('path');const root=process.cwd(),pub=path.join(root,'public');const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.ico':'image/x-icon','.json':'application/json'};http.createServer((req,res)=>{const u=(req.url||'/').split('?')[0];let f=path.join(root,'index.html');if(u!=='/'&&u!=='/index.html'){const cand=path.resolve(pub,u.replace(/^\\/+/, ''));if(cand.startsWith(pub+path.sep)&&fs.existsSync(cand)&&fs.statSync(cand).isFile())f=cand;}res.writeHead(200,{'Content-Type':mime[path.extname(f)]||'application/octet-stream'});if(req.method==='HEAD'){res.end();return;}fs.createReadStream(f).pipe(res);}).listen(3000,'0.0.0.0',()=>console.log('Dev server ready at http://localhost:3000/'));\"",
     "build": "mkdir -p dist && cp -f index.html dist/index.html",
     "lint": "true"
   }

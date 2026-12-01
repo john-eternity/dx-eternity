@@ -1,8 +1,11 @@
 #include "DiabloUI/diabloui.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <string>
+
+#include <fmt/format.h>
 
 #include "DiabloUI/button.h"
 #include "DiabloUI/dialogs.h"
@@ -1680,5 +1683,290 @@ void DrawMouse()
 		return;
 	RenderClxSprite(Surface(DiabloUiSurface()), (*ArtCursor)[0], MousePosition);
 	SoftwareMouseDrawnThisFrame = true;
+}
+
+namespace {
+
+bool gClosedRealmDeleteEndModal = false;
+bool gClosedRealmDeleteConfirmed = false;
+bool gClosedRealmDeleteShowMismatch = false;
+char gClosedRealmDeleteTyped[32] = {};
+std::string gClosedRealmDeleteHeroName;
+
+bool EqualsAsciiCaseInsensitive(string_view a, string_view b)
+{
+	if (a.size() != b.size())
+		return false;
+	for (std::size_t i = 0; i < a.size(); ++i) {
+		const unsigned char ca = static_cast<unsigned char>(a[i]);
+		const unsigned char cb = static_cast<unsigned char>(b[i]);
+		if (std::tolower(ca) != std::tolower(cb))
+			return false;
+	}
+	return true;
+}
+
+string_view TrimAsciiWhitespace(string_view sv)
+{
+	std::size_t start = 0;
+	while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start])) != 0)
+		++start;
+	std::size_t end = sv.size();
+	while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1])) != 0)
+		--end;
+	return sv.substr(start, end - start);
+}
+
+bool IsClosedRealmDeleteConfirmationMatch(string_view typed, string_view heroName)
+{
+	const string_view trimmedTyped = TrimAsciiWhitespace(typed);
+	if (trimmedTyped.empty())
+		return false;
+	if (EqualsAsciiCaseInsensitive(trimmedTyped, "DELETE"))
+		return true;
+	const string_view trimmedHero = TrimAsciiWhitespace(heroName);
+	if (!trimmedHero.empty() && EqualsAsciiCaseInsensitive(trimmedTyped, trimmedHero))
+		return true;
+	return false;
+}
+
+void ClosedRealmDeleteConfirmAction()
+{
+	if (!IsClosedRealmDeleteConfirmationMatch(gClosedRealmDeleteTyped, gClosedRealmDeleteHeroName)) {
+		gClosedRealmDeleteShowMismatch = true;
+		UiPlayMoveSound();
+		return;
+	}
+	UiPlaySelectSound();
+	gClosedRealmDeleteConfirmed = true;
+	gClosedRealmDeleteEndModal = true;
+}
+
+void ClosedRealmDeleteCancelAction()
+{
+	UiPlaySelectSound();
+	gClosedRealmDeleteConfirmed = false;
+	gClosedRealmDeleteEndModal = true;
+}
+
+void ClosedRealmDeleteSelectCallback(int /*value*/)
+{
+	ClosedRealmDeleteConfirmAction();
+}
+
+void ClosedRealmDeleteEscCallback()
+{
+	ClosedRealmDeleteCancelAction();
+}
+
+bool IsGamepadOrJoystickEvent(Uint32 type)
+{
+	switch (type) {
+	case SDL_JOYAXISMOTION:
+	case SDL_JOYBALLMOTION:
+	case SDL_JOYHATMOTION:
+	case SDL_JOYBUTTONDOWN:
+	case SDL_JOYBUTTONUP:
+#ifndef USE_SDL1
+	case SDL_CONTROLLERAXISMOTION:
+	case SDL_CONTROLLERBUTTONDOWN:
+	case SDL_CONTROLLERBUTTONUP:
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+	case SDL_CONTROLLERTOUCHPADDOWN:
+	case SDL_CONTROLLERTOUCHPADMOTION:
+	case SDL_CONTROLLERTOUCHPADUP:
+#endif
+#endif
+		return true;
+	default:
+		return false;
+	}
+}
+
+} // namespace
+
+bool UiConfirmClosedRealmHeroDelete(const char *heroName)
+{
+	if (heroName == nullptr || heroName[0] == '\0')
+		return false;
+
+	// Drain any queued keyboard/mouse/gamepad events before displaying the destructive confirmation modal
+	// so buffered button mashes from Character Select can never open and confirm Delete.
+	if (DrainPendingInputEvents())
+		return false;
+
+	gClosedRealmDeleteEndModal = false;
+	gClosedRealmDeleteConfirmed = false;
+	gClosedRealmDeleteShowMismatch = false;
+	std::memset(gClosedRealmDeleteTyped, 0, sizeof(gClosedRealmDeleteTyped));
+	gClosedRealmDeleteHeroName = heroName;
+
+	std::vector<std::unique_ptr<UiItemBase>> vecDeleteDialog;
+	UiLoadBlackBackground();
+	UiAddBackground(&vecDeleteDialog);
+	UiAddLogo(&vecDeleteDialog);
+
+	const Point uiPosition = GetUIRectangle().position;
+
+	char warningText[256] = {};
+	const std::string rawWarning = fmt::format(
+	    fmt::runtime(_("Permanently delete \"{:s}\"? This cannot be undone.")),
+	    gClosedRealmDeleteHeroName);
+	CopyUtf8(warningText, WordWrapString(rawWarning, 540, GameFont24), sizeof(warningText));
+
+	char promptText[256] = {};
+	const std::string rawPrompt = fmt::format(
+	    fmt::runtime(_("Type \"{:s}\" or DELETE with your keyboard to confirm:")),
+	    gClosedRealmDeleteHeroName);
+	CopyUtf8(promptText, WordWrapString(rawPrompt, 540, GameFont12), sizeof(promptText));
+
+	char statusText[160] = {};
+	CopyUtf8(statusText, _("Gamepad confirm is disabled. Press Esc or B to cancel."), sizeof(statusText));
+
+	SDL_Rect titleRect = MakeSdlRect(uiPosition.x + 24, uiPosition.y + 158, 592, 35);
+	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
+	    _("Delete Closed Realm Hero").data(),
+	    titleRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver,
+	    3));
+
+	SDL_Rect warningRect = MakeSdlRect(uiPosition.x + 50, uiPosition.y + 202, 540, 64);
+	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
+	    warningText,
+	    warningRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize24 | UiFlags::ColorUiSilver));
+
+	SDL_Rect promptRect = MakeSdlRect(uiPosition.x + 50, uiPosition.y + 272, 540, 28);
+	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
+	    promptText,
+	    promptRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize12 | UiFlags::ColorWhitegold));
+
+	SDL_Rect editRect = MakeSdlRect(uiPosition.x + 120, uiPosition.y + 306, 400, 33);
+	vecDeleteDialog.push_back(std::make_unique<UiEdit>(
+	    _("Type hero name or DELETE"),
+	    gClosedRealmDeleteTyped,
+	    sizeof(gClosedRealmDeleteTyped) - 1,
+	    true,
+	    editRect,
+	    UiFlags::FontSize24 | UiFlags::ColorUiGold));
+
+	SDL_Rect statusRect = MakeSdlRect(uiPosition.x + 40, uiPosition.y + 354, 560, 36);
+	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
+	    statusText,
+	    statusRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize12 | UiFlags::ColorUiSilverDark));
+
+	SDL_Rect deleteBtnRect = MakeSdlRect(uiPosition.x + 150, uiPosition.y + 412, 155, 35);
+	auto deleteButton = std::make_unique<UiArtTextButton>(
+	    _("Delete"),
+	    &ClosedRealmDeleteConfirmAction,
+	    deleteBtnRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled);
+	UiArtTextButton *deleteButtonPtr = deleteButton.get();
+	vecDeleteDialog.push_back(std::move(deleteButton));
+
+	SDL_Rect cancelBtnRect = MakeSdlRect(uiPosition.x + 335, uiPosition.y + 412, 155, 35);
+	vecDeleteDialog.push_back(std::make_unique<UiArtTextButton>(
+	    _("Cancel"),
+	    &ClosedRealmDeleteCancelAction,
+	    cancelBtnRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
+
+	UiInitList(nullptr, ClosedRealmDeleteSelectCallback, ClosedRealmDeleteEscCallback, vecDeleteDialog, false);
+
+	auto eventHandler = [&](SDL_Event &event) -> bool {
+		if (event.type == SDL_QUIT) {
+			gClosedRealmDeleteConfirmed = false;
+			gClosedRealmDeleteEndModal = true;
+			return false;
+		}
+
+		// Strictly disable all gamepad/joystick confirm actions; ONLY B/Back cancels cleanly.
+		if (IsGamepadOrJoystickEvent(event.type)) {
+			for (const ControllerButtonEvent ctrlEvent : ToControllerButtonEvents(event)) {
+				if (ctrlEvent.button == ControllerButton_IGNORE || ctrlEvent.up)
+					continue;
+				const ControllerButton translated = TranslateTo(GamepadType, ctrlEvent.button);
+				if (IsAnyOf(translated, ControllerButton_BUTTON_B, ControllerButton_BUTTON_BACK)) {
+					ClosedRealmDeleteCancelAction();
+					break;
+				}
+			}
+			return true;
+		}
+
+		if (event.type == SDL_KEYDOWN) {
+			ControlDevice = ControlTypes::KeyboardAndMouse;
+			const SDL_Keycode sym = event.key.keysym.sym;
+			if (sym == SDLK_ESCAPE) {
+				ClosedRealmDeleteCancelAction();
+				return true;
+			}
+			if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+#ifndef USE_SDL1
+				if (sym == SDLK_RETURN && (SDL_GetModState() & KMOD_ALT) != 0)
+					return false;
+#endif
+				ClosedRealmDeleteConfirmAction();
+				return true;
+			}
+			if (IsAnyOf(sym, SDLK_DELETE, SDLK_TAB, SDLK_UP, SDLK_DOWN, SDLK_PAGEUP, SDLK_PAGEDOWN)) {
+				return true;
+			}
+			gClosedRealmDeleteShowMismatch = false;
+			return false;
+		}
+
+#ifndef USE_SDL1
+		if (event.type == SDL_TEXTINPUT) {
+			ControlDevice = ControlTypes::KeyboardAndMouse;
+			gClosedRealmDeleteShowMismatch = false;
+			return false;
+		}
+#endif
+
+		if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
+			ControlDevice = ControlTypes::KeyboardAndMouse;
+			if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_X1) {
+				ClosedRealmDeleteCancelAction();
+				return true;
+			}
+			return false;
+		}
+
+		return false;
+	};
+
+	while (!gClosedRealmDeleteEndModal) {
+		const bool canDelete = IsClosedRealmDeleteConfirmationMatch(gClosedRealmDeleteTyped, gClosedRealmDeleteHeroName);
+		if (canDelete) {
+			deleteButtonPtr->SetFlags(UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold);
+			CopyUtf8(statusText, _("Match confirmed. Press Enter or click Delete to permanently remove hero."), sizeof(statusText));
+		} else {
+			deleteButtonPtr->SetFlags(UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled);
+			if (gClosedRealmDeleteShowMismatch) {
+				CopyUtf8(statusText, _("Name does not match. Type the exact hero name or DELETE."), sizeof(statusText));
+			} else {
+				CopyUtf8(statusText, _("Gamepad confirm is disabled. Press Esc or B to cancel."), sizeof(statusText));
+			}
+		}
+
+		UiClearScreen();
+		UiRenderItems(vecDeleteDialog);
+		UiPollAndRender(eventHandler);
+	}
+
+	UiInitList_clear();
+	ArtBackground = std::nullopt;
+	vecDeleteDialog.clear();
+
+	const bool result = gClosedRealmDeleteConfirmed
+	    && IsClosedRealmDeleteConfirmationMatch(gClosedRealmDeleteTyped, gClosedRealmDeleteHeroName);
+	std::memset(gClosedRealmDeleteTyped, 0, sizeof(gClosedRealmDeleteTyped));
+	gClosedRealmDeleteHeroName.clear();
+
+	DrainPendingInputEvents();
+	return result;
 }
 } // namespace devilution

@@ -996,6 +996,9 @@ size_t OptionEntryResolution::GetActiveListIndex() const
 }
 void OptionEntryResolution::SetActiveListIndex(size_t index)
 {
+	CheckResolutionsAreInitialized();
+	if (index >= resolutions.size())
+		return;
 	size = resolutions[index].first;
 	NotifyValueChanged();
 }

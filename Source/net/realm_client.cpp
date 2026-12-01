@@ -4450,9 +4450,7 @@ void RealmClient::PumpAsyncRealmReplies()
 			    static_cast<unsigned>(resp.statusCode));
 			if (static_cast<realm::RealmStatus>(resp.statusCode) == realm::RealmStatus::OK) {
 				lastSaveRejectWarnMs_ = 0;
-				if (reply.meta.hasSavePack) {
-					WriteLocalCharacterBackup(reply.meta.savePack);
-				}
+				// Beta v0.9f: automatic local .dxe_bak backup writes paused.
 			} else {
 				const char *stStr = realm::StatusToString(static_cast<realm::RealmStatus>(resp.statusCode));
 				RealmTraceLog("[SAVE_ASYNC] REJECTED charId=%llu status=%u (%s)",
@@ -7069,6 +7067,8 @@ void FlushClosedRealmExitSave(const char *reason)
 	if (Players.empty() || MyPlayer == nullptr)
 		return;
 
+	SaveHeroSpellPrefs(*MyPlayer);
+
 	// If an unexpected in-game disconnect is already pending, settle cursor locally and
 	// skip live in-game saves — InitMulti will perform at most one Lobby OP_HERO_SAVE_REQ
 	// within the server's 10-second post-disconnect window.
@@ -7268,20 +7268,10 @@ bool RealmClient::GetSlotHeroSummary(uint32_t saveNum, realm::HeroSummaryInfo &o
 
 void RealmClient::WriteLocalCharacterBackup(const PlayerPack &pack)
 {
-	if (paths::PrefPath().empty())
-		return;
-	char heroShortName[16] {};
-	std::snprintf(heroShortName, sizeof(heroShortName), "%s", pack.pName);
-	for (char &c : heroShortName) {
-		if (c == ' ' || c == '/' || c == '\\' || c == ':')
-			c = '_';
-	}
-	const std::string path = StrCat(paths::PrefPath(), "realm_", heroShortName, "_", activeCharId_, ".dxe_bak");
-	FILE *fp = std::fopen(path.c_str(), "wb");
-	if (fp != nullptr) {
-		std::fwrite(&pack, sizeof(PlayerPack), 1, fp);
-		std::fclose(fp);
-	}
+	// Beta v0.9f: Automatic local .dxe_bak backup writes are paused (write-only redundant mirror;
+	// zero runtime paths read .dxe_bak, and Server-Vault remains authoritative).
+	// Existing user files in diasurgical/devilution are never modified or deleted.
+	(void)pack;
 }
 
 bool RealmClient::SendRawRpc(

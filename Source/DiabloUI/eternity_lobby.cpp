@@ -1770,11 +1770,16 @@ struct LobbyAssets {
 	LobbyTexture heroPortrait;
 	std::string loadedPortraitClass;
 
-	~LobbyAssets()
+	void Destroy()
 	{
 		logo.Destroy();
 		chatBg.Destroy();
 		heroPortrait.Destroy();
+	}
+
+	~LobbyAssets()
+	{
+		Destroy();
 	}
 
 	static LobbyTexture LoadPngFromMpqOrDisk(SDL_Renderer *r, const char *mpqBackslashPath, const char *slashPath)
@@ -6142,7 +6147,8 @@ void RenderLobbyFrame(
     uint8_t fadeOverlayAlpha = 0,
     const std::string &fadeTransitionText = {},
     unsigned fadeTransitionDots = 3u,
-    uint8_t fadeTransitionAlpha = 0)
+    uint8_t fadeTransitionAlpha = 0,
+    bool present = true)
 {
 	hit.Reset();
 	SDL_RenderSetClipRect(r, nullptr);
@@ -6179,7 +6185,9 @@ void RenderLobbyFrame(
 		diabloFonts.DrawTransitionStatus(fonts, layout.viewportW, layout.viewportH, fadeTransitionText, fadeTransitionDots, fadeTransitionAlpha);
 	}
 
-	SDL_RenderPresent(r);
+	if (present) {
+		SDL_RenderPresent(r);
+	}
 }
 
 // ============================================================================
@@ -7322,17 +7330,40 @@ struct RendererStateGuard {
 	int prevCursor = SDL_DISABLE;
 	bool active = false;
 
-	explicit RendererStateGuard(SDL_Renderer *sdlRenderer)
-	    : r(sdlRenderer)
+	void CaptureFromRenderer(SDL_Renderer *sdlRenderer)
 	{
-		prevCursor = SDL_ShowCursor(SDL_QUERY);
+		r = sdlRenderer;
+		prevLogW = 0;
+		prevLogH = 0;
+		prevScaleX = 1.0f;
+		prevScaleY = 1.0f;
+		prevViewport = SDL_Rect { 0, 0, 0, 0 };
+		prevIntScale = SDL_FALSE;
 		if (r != nullptr) {
 			SDL_RenderGetLogicalSize(r, &prevLogW, &prevLogH);
 			SDL_RenderGetScale(r, &prevScaleX, &prevScaleY);
 			SDL_RenderGetViewport(r, &prevViewport);
 			prevIntScale = SDL_RenderGetIntegerScale(r);
 		}
+	}
+
+	explicit RendererStateGuard(SDL_Renderer *sdlRenderer)
+	{
+		prevCursor = SDL_ShowCursor(SDL_QUERY);
+		CaptureFromRenderer(sdlRenderer);
 		Resume();
+	}
+
+	void ApplyLobbyViewport()
+	{
+		if (r != nullptr && r == renderer) {
+			SDL_SetRenderTarget(r, nullptr);
+			SDL_RenderSetIntegerScale(r, SDL_FALSE);
+			SDL_RenderSetLogicalSize(r, 0, 0);
+			SDL_RenderSetViewport(r, nullptr);
+			SDL_RenderSetClipRect(r, nullptr);
+			SDL_RenderSetScale(r, 1.0f, 1.0f);
+		}
 	}
 
 	void Suspend()
@@ -7341,7 +7372,7 @@ struct RendererStateGuard {
 			return;
 		active = false;
 		SDL_StopTextInput();
-		if (r != nullptr) {
+		if (r != nullptr && r == renderer) {
 			SDL_RenderSetClipRect(r, nullptr);
 			SDL_RenderSetViewport(r, nullptr);
 			if (prevLogW > 0 && prevLogH > 0) {
@@ -7366,13 +7397,7 @@ struct RendererStateGuard {
 		if (active)
 			return;
 		active = true;
-		if (r != nullptr) {
-			SDL_RenderSetIntegerScale(r, SDL_FALSE);
-			SDL_RenderSetLogicalSize(r, 0, 0);
-			SDL_RenderSetViewport(r, nullptr);
-			SDL_RenderSetClipRect(r, nullptr);
-			SDL_RenderSetScale(r, 1.0f, 1.0f);
-		}
+		ApplyLobbyViewport();
 		SDL_ShowCursor(SDL_ENABLE);
 		SDL_StartTextInput();
 	}
@@ -7576,7 +7601,7 @@ LobbyExitReason RunEternityLobby(
     const LobbyPlayer *initialSelf,
     bool isClosedRealmLive)
 {
-	if (renderer == nullptr)
+	if (ghMainWnd == nullptr)
 		return LobbyExitReason::CharacterSelect;
 
 	if (isClosedRealmLive) {
@@ -7646,22 +7671,136 @@ LobbyExitReason RunEternityLobby(
 		}
 	};
 
+	struct SoftwareLobbySurfaceGuard {
+		SDL_Surface *surface = nullptr;
+		SDL_Renderer *swRenderer = nullptr;
+
+		bool Recreate(int w, int h)
+		{
+			Reset();
+			const int safeW = std::max(640, w);
+			const int safeH = std::max(480, h);
+			surface = SDL_CreateRGBSurfaceWithFormat(0, safeW, safeH, 32, SDL_PIXELFORMAT_ARGB8888);
+			if (surface == nullptr)
+				return false;
+			swRenderer = SDL_CreateSoftwareRenderer(surface);
+			if (swRenderer == nullptr) {
+				SDL_FreeSurface(surface);
+				surface = nullptr;
+				return false;
+			}
+			return true;
+		}
+
+		void Reset()
+		{
+			if (swRenderer != nullptr) {
+				SDL_DestroyRenderer(swRenderer);
+				swRenderer = nullptr;
+			}
+			if (surface != nullptr) {
+				SDL_FreeSurface(surface);
+				surface = nullptr;
+			}
+		}
+
+		~SoftwareLobbySurfaceGuard()
+		{
+			Reset();
+		}
+	};
+
 	EnsureLobbyUiCursor();
 	ui_sound_init();
 	RendererStateGuard guard(renderer);
 	LobbyMusicGuard lobbyMusic;
 
+	// Declare swGuard BEFORE font caches and assets so textures are always destroyed before swRenderer.
+	SoftwareLobbySurfaceGuard swGuard;
 	LobbyFontCache fonts;
-	fonts.Init(renderer);
-
 	DiabloFontCache diabloFonts;
-	diabloFonts.Init(renderer);
+	LobbyAssets assets;
 
 	int vpW = 1280;
 	int vpH = 720;
-	SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-	LobbyLayout layout = ComputeLobbyLayout(vpW, vpH);
+	SDL_Renderer *activeRenderer = nullptr;
+	uint64_t lastRendererGen = GetRendererGeneration();
+	LobbyLayout layout {};
 	LobbyState state = CreateDefaultLobbyState(initialSelf, isClosedRealmLive);
+
+	auto queryLiveViewportSize = [&](int &outW, int &outH) {
+		int w = 0;
+		int h = 0;
+		if (renderer != nullptr) {
+			SDL_GetRendererOutputSize(renderer, &w, &h);
+		} else if (ghMainWnd != nullptr) {
+			SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+			if (winSurf != nullptr && winSurf->w > 0 && winSurf->h > 0) {
+				w = winSurf->w;
+				h = winSurf->h;
+			} else {
+				SDL_GetWindowSize(ghMainWnd, &w, &h);
+			}
+		}
+		if (w > 0 && h > 0) {
+			outW = w;
+			outH = h;
+		}
+	};
+
+	auto destroyLobbyRenderResources = [&]() {
+		assets.Destroy();
+		diabloFonts.Clear();
+		fonts.Clear();
+		swGuard.Reset();
+		activeRenderer = nullptr;
+	};
+
+	auto acquireLobbyRenderResources = [&](bool loadAssets) -> bool {
+		destroyLobbyRenderResources();
+		if (ghMainWnd == nullptr)
+			return false;
+		queryLiveViewportSize(vpW, vpH);
+		if (renderer != nullptr) {
+			guard.ApplyLobbyViewport();
+			activeRenderer = renderer;
+		} else {
+			if (!swGuard.Recreate(vpW, vpH))
+				return false;
+			activeRenderer = swGuard.swRenderer;
+		}
+		fonts.Init(activeRenderer);
+		diabloFonts.Init(activeRenderer);
+		if (loadAssets) {
+			assets.Load(activeRenderer, state.selfPlayer.cls);
+		}
+		layout = ComputeLobbyLayout(vpW, vpH);
+		lastRendererGen = GetRendererGeneration();
+		return true;
+	};
+
+	auto presentLobbyFrame = [&]() {
+		if (activeRenderer == nullptr)
+			return;
+		if (renderer != nullptr && activeRenderer == renderer) {
+			SDL_RenderPresent(activeRenderer);
+		} else if (ghMainWnd != nullptr && swGuard.surface != nullptr) {
+			SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+			if (winSurf != nullptr) {
+				if (winSurf->w == swGuard.surface->w && winSurf->h == swGuard.surface->h) {
+					SDL_BlitSurface(swGuard.surface, nullptr, winSurf, nullptr);
+				} else {
+					SDL_Rect dst { 0, 0, winSurf->w, winSurf->h };
+					SDL_BlitScaled(swGuard.surface, nullptr, winSurf, &dst);
+				}
+				SDL_UpdateWindowSurface(ghMainWnd);
+			}
+		}
+	};
+
+	if (!acquireLobbyRenderResources(/*loadAssets=*/false)) {
+		return LobbyExitReason::CharacterSelect;
+	}
 
 	ClearRealmTransitionFadeOut();
 
@@ -7669,12 +7808,14 @@ LobbyExitReason RunEternityLobby(
 	unsigned loadingFinalDotCount = 1u;
 	auto renderTransitionFrame = [&](const std::string &baseStatus, uint32_t startTick, uint32_t nowTick) -> unsigned {
 		const unsigned dotCount = ((nowTick - startTick) / 350U) % 3U + 1U;
-		SDL_SetRenderTarget(renderer, nullptr);
-		SDL_RenderSetClipRect(renderer, nullptr);
-		SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-		SDL_RenderClear(renderer);
+		if (activeRenderer == nullptr)
+			return dotCount;
+		SDL_SetRenderTarget(activeRenderer, nullptr);
+		SDL_RenderSetClipRect(activeRenderer, nullptr);
+		SDL_SetRenderDrawColor(activeRenderer, 0, 0, 0, 255);
+		SDL_RenderClear(activeRenderer);
 		diabloFonts.DrawTransitionStatus(fonts, vpW, vpH, baseStatus, dotCount);
-		SDL_RenderPresent(renderer);
+		presentLobbyFrame();
 		return dotCount;
 	};
 	auto renderLoadingLobbyOverlay = [&](uint32_t nowTick) {
@@ -8043,8 +8184,17 @@ LobbyExitReason RunEternityLobby(
 					sawQuit = true;
 				} else if (tev.type == SDL_WINDOWEVENT
 				    && (tev.window.event == SDL_WINDOWEVENT_RESIZED || tev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {
-					SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-					layout = ComputeLobbyLayout(vpW, vpH);
+					int nextW = vpW;
+					int nextH = vpH;
+					queryLiveViewportSize(nextW, nextH);
+					if (renderer != nullptr) {
+						guard.ApplyLobbyViewport();
+						vpW = nextW;
+						vpH = nextH;
+						layout = ComputeLobbyLayout(vpW, vpH);
+					} else if (nextW != vpW || nextH != vpH) {
+						acquireLobbyRenderResources(/*loadAssets=*/true);
+					}
 				}
 			}
 			lastDots = renderTransitionFrame(baseStatus, transStart, SDL_GetTicks());
@@ -8064,8 +8214,7 @@ LobbyExitReason RunEternityLobby(
 
 	renderLoadingLobbyOverlay(loadingStartTick);
 
-	LobbyAssets assets;
-	assets.Load(renderer, state.selfPlayer.cls);
+	assets.Load(activeRenderer, state.selfPlayer.cls);
 	renderLoadingLobbyOverlay(SDL_GetTicks());
 
 	auto syncLivePingToState = [&]() -> bool {
@@ -8144,11 +8293,17 @@ LobbyExitReason RunEternityLobby(
 	const std::string fadeTransitionStatus = "Loading Lobby";
 	uint8_t fadeTransitionAlpha = 255;
 
+	if (DrainPendingInputEvents()) {
+		return LobbyExitReason::QuitApp;
+	}
+
 	// Initial frame so hit regions are populated and GPU/swapchain warms up while fully black (alpha = 255)
 	state.lastRenderedServerTimeSec = ComputeDisplayServerSecOfDay(state);
 	RenderLobbyFrame(
-	    renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY,
-	    fadeOverlayAlpha, fadeTransitionStatus, loadingFinalDotCount, fadeTransitionAlpha);
+	    activeRenderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY,
+	    fadeOverlayAlpha, fadeTransitionStatus, loadingFinalDotCount, fadeTransitionAlpha,
+	    /*present=*/false);
+	presentLobbyFrame();
 	int lastHoverTargetId = ComputeLobbyHoverTargetId(mouseX, mouseY, layout, state, hit);
 
 	uint32_t lastTick = SDL_GetTicks();
@@ -8158,18 +8313,23 @@ LobbyExitReason RunEternityLobby(
 	bool windowMinimized = (ghMainWnd != nullptr && (SDL_GetWindowFlags(ghMainWnd) & SDL_WINDOW_MINIMIZED) != 0);
 	bool lastCaretVisible = (((lastTick - state.caretResetTick) / 530) % 2) == 0;
 
-	auto reloadRendererResources = [&]() {
-		if (renderer == nullptr)
-			return;
-		guard.r = renderer;
-		fonts.Clear();
-		fonts.Init(renderer);
-		diabloFonts.Clear();
-		diabloFonts.Init(renderer);
-		assets.ReloadTextures(renderer);
-		SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-		layout = ComputeLobbyLayout(vpW, vpH);
+	auto reloadRendererResources = [&](bool rendererRecreated) -> bool {
+		destroyLobbyRenderResources();
+		if (rendererRecreated) {
+			guard.active = false;
+			guard.CaptureFromRenderer(renderer);
+		} else {
+			guard.Suspend();
+			guard.CaptureFromRenderer(renderer);
+		}
+		EnsureLobbyUiCursor();
+		guard.Resume();
+		if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
+			return false;
+		}
+		assets.ResetPlayback(SDL_GetTicks());
 		needsRedraw = true;
+		return true;
 	};
 
 	while (!state.shouldExit) {
@@ -8214,7 +8374,11 @@ LobbyExitReason RunEternityLobby(
 
 			case SDL_RENDER_TARGETS_RESET:
 			case SDL_RENDER_DEVICE_RESET:
-				reloadRendererResources();
+				if (!reloadRendererResources(/*rendererRecreated=*/false)) {
+					asyncPoller.Stop();
+					DrainPendingInputEvents();
+					return LobbyExitReason::CharacterSelect;
+				}
 				break;
 
 			case SDL_WINDOWEVENT:
@@ -8242,11 +8406,25 @@ LobbyExitReason RunEternityLobby(
 					needsRedraw = true;
 					break;
 				case SDL_WINDOWEVENT_SIZE_CHANGED:
-				case SDL_WINDOWEVENT_RESIZED:
-					SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-					layout = ComputeLobbyLayout(vpW, vpH);
+				case SDL_WINDOWEVENT_RESIZED: {
+					int nextW = vpW;
+					int nextH = vpH;
+					queryLiveViewportSize(nextW, nextH);
+					if (renderer != nullptr) {
+						guard.ApplyLobbyViewport();
+						vpW = nextW;
+						vpH = nextH;
+						layout = ComputeLobbyLayout(vpW, vpH);
+					} else if (nextW != vpW || nextH != vpH) {
+						if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
+							asyncPoller.Stop();
+							DrainPendingInputEvents();
+							return LobbyExitReason::CharacterSelect;
+						}
+					}
 					needsRedraw = true;
 					break;
+				}
 				default:
 					break;
 				}
@@ -8430,41 +8608,44 @@ LobbyExitReason RunEternityLobby(
 			}
 		}
 
-		// Handle Game Settings button cleanly (restore DevilutionX UI mode, run UiSettingsMenu, then resume Lobby)
+		// Handle Game Settings button cleanly: destroy all renderer-owned Lobby textures/fonts/GIFs
+		// BEFORE UiSettingsMenu() so ResizeWindow()/ReinitializeRenderer() can never cause SDL2
+		// double-frees or Win32 pointer-reuse false negatives, then unconditionally rebuild against
+		// the live hardware or software renderer and drain queued inputs.
 		if (state.openSettingsRequested) {
 			state.openSettingsRequested = false;
 			asyncPoller.Pause();
 			music_save_lobby_position();
-			SDL_Renderer *prevRenderer = renderer;
+			destroyLobbyRenderResources();
 			guard.Suspend();
 			UiSettingsMenu();
-			if (renderer == nullptr) {
+			if (ghMainWnd == nullptr) {
 				asyncPoller.Stop();
+				DrainPendingInputEvents();
 				return LobbyExitReason::CharacterSelect;
 			}
-			if (renderer != prevRenderer) {
-				reloadRendererResources();
-			}
+			guard.CaptureFromRenderer(renderer);
 			EnsureLobbyUiCursor();
 			guard.Resume();
+			if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
+				asyncPoller.Stop();
+				DrainPendingInputEvents();
+				return LobbyExitReason::CharacterSelect;
+			}
 			lobbyMusic.SyncAfterSettings();
-			SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-			layout = ComputeLobbyLayout(vpW, vpH);
-			SDL_Event drain {};
-			while (SDL_PollEvent(&drain) != 0) {
-				if (drain.type == SDL_QUIT) {
-					asyncPoller.Stop();
-					lobbyMusic.exitReason = LobbyExitReason::QuitApp;
-					music_save_lobby_position();
-					music_stop();
-					diablo_quit(0);
-					return LobbyExitReason::QuitApp;
-				}
+			if (DrainPendingInputEvents()) {
+				asyncPoller.Stop();
+				lobbyMusic.exitReason = LobbyExitReason::QuitApp;
+				music_save_lobby_position();
+				music_stop();
+				diablo_quit(0);
+				return LobbyExitReason::QuitApp;
 			}
 			SDL_GetMouseState(&mouseX, &mouseY);
 			MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
 			lastTick = SDL_GetTicks();
 			assets.ResetPlayback(lastTick);
+			windowMinimized = (ghMainWnd != nullptr && (SDL_GetWindowFlags(ghMainWnd) & SDL_WINDOW_MINIMIZED) != 0);
 			asyncPoller.Resume();
 			needsRedraw = true;
 			continue;
@@ -8504,15 +8685,38 @@ LobbyExitReason RunEternityLobby(
 			}
 		}
 
+		// Detect any external renderer generation / hardware<->software transition and rebuild cleanly
+		const bool rendererMismatch = (GetRendererGeneration() != lastRendererGen)
+		    || (renderer != nullptr && activeRenderer != renderer)
+		    || (renderer == nullptr && activeRenderer != swGuard.swRenderer);
+		if (rendererMismatch) {
+			if (!reloadRendererResources(/*rendererRecreated=*/true)) {
+				asyncPoller.Stop();
+				DrainPendingInputEvents();
+				return LobbyExitReason::CharacterSelect;
+			}
+			DrainPendingInputEvents();
+		}
+
 		// Keep viewport dimensions synced if window size changed externally
 		int curW = vpW;
 		int curH = vpH;
-		SDL_GetRendererOutputSize(renderer, &curW, &curH);
+		queryLiveViewportSize(curW, curH);
 		if (curW > 0 && curH > 0 && (curW != vpW || curH != vpH)) {
-			vpW = curW;
-			vpH = curH;
-			layout = ComputeLobbyLayout(vpW, vpH);
-			needsRedraw = true;
+			if (renderer != nullptr) {
+				guard.ApplyLobbyViewport();
+				vpW = curW;
+				vpH = curH;
+				layout = ComputeLobbyLayout(vpW, vpH);
+				needsRedraw = true;
+			} else {
+				if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
+					asyncPoller.Stop();
+					DrainPendingInputEvents();
+					return LobbyExitReason::CharacterSelect;
+				}
+				needsRedraw = true;
+			}
 		}
 
 		// Classic Diablo menu fade-in ramp (420ms from pure black -> 0) + smooth quadratic ease-out text dissolve
@@ -8547,11 +8751,13 @@ LobbyExitReason RunEternityLobby(
 			}
 		}
 
-		if (needsRedraw && !windowMinimized && vpW > 0 && vpH > 0) {
+		if (needsRedraw && !windowMinimized && vpW > 0 && vpH > 0 && activeRenderer != nullptr) {
 			state.lastRenderedServerTimeSec = ComputeDisplayServerSecOfDay(state);
 			RenderLobbyFrame(
-			    renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY,
-			    fadeOverlayAlpha, fadeTransitionStatus, loadingFinalDotCount, fadeTransitionAlpha);
+			    activeRenderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY,
+			    fadeOverlayAlpha, fadeTransitionStatus, loadingFinalDotCount, fadeTransitionAlpha,
+			    /*present=*/false);
+			presentLobbyFrame();
 			lastHoverTargetId = ComputeLobbyHoverTargetId(mouseX, mouseY, layout, state, hit);
 			needsRedraw = false;
 			if (animatingDrawer || fadeInActive) {
@@ -8562,6 +8768,8 @@ LobbyExitReason RunEternityLobby(
 		}
 	}
 
+	asyncPoller.Stop();
+	DrainPendingInputEvents();
 	lobbyMusic.exitReason = state.exitReason;
 	return state.exitReason;
 }

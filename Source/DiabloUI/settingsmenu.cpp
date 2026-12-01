@@ -252,6 +252,7 @@ bool ChangeOptionValue(OptionEntryBase *pOption, size_t listIndex)
 		UiInitialize();
 		InitItemGFX();
 		SetHardwareCursor(CursorInfo::UnknownCursor());
+		DrainPendingInputEvents();
 		return false;
 	}
 
@@ -606,6 +607,7 @@ void UiSettingsMenu()
 	} while (!backToMain);
 
 	SaveOptions();
+	DrainPendingInputEvents();
 }
 
 } // namespace devilution

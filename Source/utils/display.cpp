@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 #ifdef __vita__
 #include <psp2/power.h>
@@ -18,6 +19,7 @@
 #include "DiabloUI/diabloui.h"
 #include "control.h"
 #include "controls/controller.h"
+#include "controls/input.h"
 #ifndef USE_SDL1
 #include "controls/devices/game_controller.h"
 #endif
@@ -76,6 +78,43 @@ const Rectangle &GetUIRectangle()
 }
 
 namespace {
+
+uint64_t gRendererGeneration = 0;
+
+bool IsDrainableInputEvent(Uint32 type)
+{
+	switch (type) {
+	case SDL_KEYDOWN:
+	case SDL_KEYUP:
+	case SDL_MOUSEMOTION:
+	case SDL_MOUSEBUTTONDOWN:
+	case SDL_MOUSEBUTTONUP:
+	case SDL_JOYAXISMOTION:
+	case SDL_JOYBALLMOTION:
+	case SDL_JOYHATMOTION:
+	case SDL_JOYBUTTONDOWN:
+	case SDL_JOYBUTTONUP:
+#ifndef USE_SDL1
+	case SDL_TEXTEDITING:
+	case SDL_TEXTINPUT:
+	case SDL_MOUSEWHEEL:
+	case SDL_CONTROLLERAXISMOTION:
+	case SDL_CONTROLLERBUTTONDOWN:
+	case SDL_CONTROLLERBUTTONUP:
+	case SDL_FINGERDOWN:
+	case SDL_FINGERUP:
+	case SDL_FINGERMOTION:
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+	case SDL_CONTROLLERTOUCHPADDOWN:
+	case SDL_CONTROLLERTOUCHPADMOTION:
+	case SDL_CONTROLLERTOUCHPADUP:
+#endif
+#endif
+		return true;
+	default:
+		return false;
+	}
+}
 
 #ifndef USE_SDL1
 void ApplyMainWindowIcon(SDL_Window *window)
@@ -152,6 +191,7 @@ void FreeRenderer()
 		SDL_DestroyRenderer(renderer);
 		renderer = nullptr;
 	}
+	++gRendererGeneration;
 
 #if defined(_WIN32) && !defined(NXDK) && !defined(USE_SDL1)
 	// On Windows 11 the directx9 VSYNC timer doesn't get recreated properly, see https://github.com/libsdl-org/SDL/issues/5099
@@ -172,6 +212,9 @@ void FreeRenderer()
 		    dimensions.size.height,
 		    flags);
 		ApplyMainWindowIcon(ghMainWnd);
+		if (ghMainWnd != nullptr && (flags & SDL_WINDOW_MINIMIZED) == 0) {
+			SDL_RaiseWindow(ghMainWnd);
+		}
 	}
 #endif
 }
@@ -304,6 +347,36 @@ bool IsFullScreen()
 #else
 	return (SDL_GetWindowFlags(ghMainWnd) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
 #endif
+}
+
+uint64_t GetRendererGeneration()
+{
+	return gRendererGeneration;
+}
+
+bool DrainPendingInputEvents()
+{
+	bool sawQuit = false;
+	std::vector<SDL_Event> preserved;
+	SDL_PumpEvents();
+
+	SDL_Event ev {};
+	while (PollEvent(&ev) != 0) {
+		if (ev.type == SDL_QUIT) {
+			sawQuit = true;
+			preserved.push_back(ev);
+			continue;
+		}
+		if (IsDrainableInputEvent(ev.type)) {
+			continue;
+		}
+		preserved.push_back(ev);
+	}
+
+	for (SDL_Event &keep : preserved) {
+		SDL_PushEvent(&keep);
+	}
+	return sawQuit;
 }
 
 bool SpawnWindow(const char *lpWindowName)
@@ -495,6 +568,8 @@ void ReinitializeRenderer()
 		SDL_GetWindowSize(ghMainWnd, &windowSize.width, &windowSize.height);
 		AdjustToScreenGeometry(windowSize);
 	}
+	++gRendererGeneration;
+	DrainPendingInputEvents();
 #endif
 }
 
@@ -542,7 +617,9 @@ void SetFullscreenMode()
 	}
 	InitializeVirtualGamepad();
 #endif
+	++gRendererGeneration;
 	RedrawEverything();
+	DrainPendingInputEvents();
 }
 
 void ResizeWindow()
@@ -584,8 +661,10 @@ void ResizeWindow()
 	InitializeVirtualGamepad();
 #endif
 
+	++gRendererGeneration;
 	CreateBackBuffer();
 	RedrawEverything();
+	DrainPendingInputEvents();
 }
 
 SDL_Surface *GetOutputSurface()

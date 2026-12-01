@@ -626,6 +626,7 @@ bool pfile_write_hero_sync(bool writeGameData, std::string *outError)
 		}
 		PlayerPack pkplr {};
 		Player &myPlayer = *MyPlayer;
+		SaveHeroSpellPrefs(myPlayer);
 		myPlayer._pGold = CalculateGold(myPlayer);
 		GetRealmClient().SealLocalPlayerGuardStats();
 		PackPlayer(pkplr, myPlayer);
@@ -634,10 +635,11 @@ bool pfile_write_hero_sync(bool writeGameData, std::string *outError)
 		const bool ok = GetRealmClient().SaveHero(GetRealmClient().GetActiveCharId(), pkplr, errMsg);
 		if (outError != nullptr)
 			*outError = errMsg;
-		if (ok) {
-			GetRealmClient().WriteLocalCharacterBackup(pkplr);
-		}
+		// Beta v0.9f: automatic local .dxe_bak backup writes paused (Server-Vault authoritative).
 		return ok;
+	}
+	if (MyPlayer != nullptr) {
+		SaveHeroSpellPrefs(*MyPlayer);
 	}
 	SaveWriter saveWriter = GetSaveWriter(gSaveNumber);
 	pfile_write_hero(saveWriter, writeGameData);
@@ -873,7 +875,7 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 		}
 		GetRealmClient().CacheSlotHeroPack(saveNum, pkplr);
 		Game2UiPlayer(player, heroinfo, false);
-		GetRealmClient().WriteLocalCharacterBackup(pkplr);
+		// Beta v0.9f: automatic local .dxe_bak backup writes paused.
 		return true;
 	}
 
@@ -887,6 +889,7 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 	PackPlayer(pkplr, player);
 	EncodeHero(saveWriter, &pkplr);
 	Game2UiPlayer(player, heroinfo, false);
+	SaveHeroSpellPrefs(player, saveNum);
 	if (!gbVanilla) {
 		SaveHotkeys(saveWriter, player);
 		SaveHeroItems(saveWriter, player);
@@ -941,7 +944,7 @@ void pfile_read_player_from_save(uint32_t saveNum, Player &player)
 		    pkplr.pName, static_cast<int>(pkplr.pClass), static_cast<int>(pkplr.pLevel));
 		UnPackPlayer(pkplr, player);
 		if (player._pMaxHP <= 0 || player._pHitPoints <= 0) {
-			const auto fallbackClass = (pkplr.pClass >= 0 && pkplr.pClass <= static_cast<int8_t>(HeroClass::Barbarian))
+			const auto fallbackClass = (pkplr.pClass <= static_cast<uint8_t>(HeroClass::Barbarian))
 			    ? static_cast<HeroClass>(pkplr.pClass)
 			    : HeroClass::Warrior;
 			CreatePlayer(player, fallbackClass);
@@ -951,7 +954,7 @@ void pfile_read_player_from_save(uint32_t saveNum, Player &player)
 		RemoveAllInvalidItems(player);
 		CalcPlrInv(player, false);
 		GetRealmClient().CacheSlotHeroPack(saveNum, pkplr);
-		GetRealmClient().WriteLocalCharacterBackup(pkplr);
+		// Beta v0.9f: automatic local .dxe_bak backup writes paused.
 		RealmTraceLog("[5] UnPackPlayer & CalcPlrInv complete: hp=%d/%d lvl=%d",
 		    player._pHitPoints >> 6, player._pMaxHP >> 6, static_cast<int>(player._pLevel));
 		return;
