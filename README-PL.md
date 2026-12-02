@@ -18,7 +18,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 - Śledzi prędkość chodzenia i pozycję, aby wyłapywać teleportację i hacki desynchronizacji
 </details>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogoda w Tristram
 - Deszcz, padający śnieg oraz unoszące się w powietrzu cząsteczki popiołu w całym mieście
@@ -28,7 +28,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 <img src="assets/ss-twn-rain.png" width="24%" alt="Deszcz w Tristram"><img src="assets/ss-twn-snw.png" width="24%" alt="Śnieg w Tristram">
 </div>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowe palety kolorów podziemi
 - Nowe palety kolorów dla każdego poziomu podziemi losowane z ręcznie przygotowanej puli
@@ -40,7 +40,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 <img src="assets/ss-hell1.png" width="24%" alt="Piekło">
 </p>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
@@ -48,12 +48,12 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - Krypta dostępna przez schody w górę na poziomie 14
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, ale zachowały ataki i zaklęcia
 - Czyste tabele loota i afiksów z podstawowego _Diablo_ I
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
 - **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na trudności Piekło
 - **Przedmioty Wyższej Jakości:** Dostępne wyłącznie na Udręce, losujące statystyki o 30% wyższe niż przedmioty magiczne
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
 Pogromczyni to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy, przerobiony na wojowniczkę walczącą bronią dwuręczną:
@@ -68,7 +68,7 @@ Pogromczyni to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany m
 
 Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe (w trakcie prac)
 Moc skaluje się z poziomem:
@@ -80,14 +80,14 @@ Moc skaluje się z poziomem:
 | **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Unik bez broni/z kosturem, większa szybkość ataku i chodzenia, wykradanie życia i many |
 | **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | `+1.5×Poziom` STR i VIT, `+1×Poziom` DEX, szybsze chodzenie (+35%), niewrażliwość na utratę równowagi (hit-recovery) |
 
----
+
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowoczesny dźwięk (poprzez OpenAL + EFX)
 - Dźwięk przestrzenny z obsługą głośników wielokanałowych i słuchawek (HRTF)
 - Indywidualny pogłos (reverb) dla każdego podziemia
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowe przedmioty unikatowe
 **Diablo** na trudności Piekło i Udręka upuszcza nowe ~~legendarne~~ unikatowe bronie (do zbalansowania):
