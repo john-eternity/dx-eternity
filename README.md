@@ -2,7 +2,7 @@
   <img src="assets/eternal-demon.png" alt="Splash" width="40%">
 </p>
 
-# DX:Eternity
+# Eternity
 
 
 
