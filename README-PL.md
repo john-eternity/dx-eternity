@@ -111,6 +111,6 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 - Przywraca losowe efekty dźwiękowe chodzenia, oryginalnie zakomentowane w kodzie źródłowym Blizzard North z 1996 roku
 - Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Ula
 - Zabicie Diablo powoduje wypadnięcie pełnego łupu z bossa i pozostawia grę otwartą
-- Miejskie skróty do wszystkich podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
+- Skróty do wszystkich podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
 
 ```
