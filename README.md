@@ -18,7 +18,7 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 - Continuously tracks walking speed and position to catch teleport and desync hacks
 </details>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Tristram Weather
 - Ambient rain, falling snow and drifting ash particles across town
@@ -28,7 +28,7 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 <img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"><img src="assets/ss-twn-snw.png" width="24%" alt="Tristram Snow">
 </div> 
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Dungeon Color Palettes
 - New color palettes for each dungeon level, randomized from a hand-crafted pool.
