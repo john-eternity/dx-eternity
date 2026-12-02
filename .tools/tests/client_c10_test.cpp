@@ -72,51 +72,54 @@ TEST(ClientC10D14bWeatherTest, RainLayerSpeedScaleFarLayerBriskAndStrictlyMonoto
 TEST(ClientC10D14bWeatherTest, Option1CameraTrackingAppliesFullHorizontalAndSubtleVerticalForRainSnow)
 {
 	EXPECT_FLOAT_EQ(kAirborneRainSnowCamTrackX, 1.00F);
-	EXPECT_FLOAT_EQ(kAirborneRainSnowCamTrackY, 0.00F);
+	EXPECT_FLOAT_EQ(kAirborneRainSnowCamTrackY, 0.75F);
 	EXPECT_FLOAT_EQ(kAirborneAshCamTrackX, 1.00F);
 	EXPECT_FLOAT_EQ(kAirborneAshCamTrackY, 1.00F);
 
-	// Positive test: Rain/Snow camera tracking across all 3 parallax layers
-	for (float parallax : { 0.58F, 1.00F, 1.65F }) {
+	// Positive test: Rain/Snow camera tracking across all 3 sub-1.0x parallax layers
+	for (uint8_t layer = 0; layer <= 2; ++layer) {
+		const float parallax = ComputeWeatherLayerParallaxScale(layer);
+		EXPECT_LT(parallax, 1.00F);
 		float x = 320.0F;
 		float y = 120.0F;
 		const float vx = -85.0F;
 		const float vy = 488.0F;
 		const float dt = 0.05F;
-		const int camDx = 20;
-		const int camDy = 15;
+		const float camDx = 20.0F;
+		const float camDy = 15.0F;
 
 		StepAirborneWeatherParticle(
 		    x, y, vx, vy, dt, camDx, camDy, parallax, kAirborneRainSnowCamTrackX, kAirborneRainSnowCamTrackY);
 
-		EXPECT_NEAR(x, 320.0F + vx * dt - static_cast<float>(camDx) * parallax * 1.00F, 1e-4F);
-		EXPECT_NEAR(y, 120.0F + vy * dt, 1e-4F);
+		EXPECT_NEAR(x, 320.0F + vx * dt - camDx * parallax * kAirborneRainSnowCamTrackX, 1e-4F);
+		EXPECT_NEAR(y, 120.0F + vy * dt - camDy * parallax * kAirborneRainSnowCamTrackY, 1e-4F);
 	}
 
 	// Negative test: Non-zero camDeltaX MUST shift airborne rain/snow horizontally
 	float xStationary = 320.0F;
 	float yStationary = 120.0F;
 	StepAirborneWeatherParticle(
-	    xStationary, yStationary, -80.0F, 460.0F, 0.05F, 0, 0, 1.00F,
+	    xStationary, yStationary, -80.0F, 460.0F, 0.05F, 0.0F, 0.0F, kWeatherParallaxLayer1,
 	    kAirborneRainSnowCamTrackX, kAirborneRainSnowCamTrackY);
 
 	float xWalkingEast = 320.0F;
 	float yWalkingEast = 120.0F;
 	StepAirborneWeatherParticle(
-	    xWalkingEast, yWalkingEast, -80.0F, 460.0F, 0.05F, 16, 0, 1.00F,
+	    xWalkingEast, yWalkingEast, -80.0F, 460.0F, 0.05F, 16.0F, 0.0F, kWeatherParallaxLayer1,
 	    kAirborneRainSnowCamTrackX, kAirborneRainSnowCamTrackY);
 
 	EXPECT_NE(xWalkingEast, xStationary);
-	EXPECT_FLOAT_EQ(xWalkingEast - xStationary, -16.0F);
+	EXPECT_NEAR(xWalkingEast - xStationary, -16.0F * kWeatherParallaxLayer1, 1e-4F);
 	EXPECT_FLOAT_EQ(yWalkingEast, yStationary);
 
-	// Walking south (camDy = +12) applies 0% vertical shift so particles stay invariant to camDy.
+	// Walking south (camDy = +12) applies gentle sub-1.0x vertical tracking while still falling down.
 	float xWalkingSouth = 320.0F;
 	float yWalkingSouth = 120.0F;
 	StepAirborneWeatherParticle(
-	    xWalkingSouth, yWalkingSouth, -80.0F, 460.0F, 0.05F, 0, 12, 1.00F,
+	    xWalkingSouth, yWalkingSouth, -80.0F, 460.0F, 0.05F, 0.0F, 12.0F, kWeatherParallaxLayer1,
 	    kAirborneRainSnowCamTrackX, kAirborneRainSnowCamTrackY);
-	EXPECT_FLOAT_EQ(yWalkingSouth, yStationary);
+	EXPECT_NEAR(yWalkingSouth, yStationary - 12.0F * kWeatherParallaxLayer1 * kAirborneRainSnowCamTrackY, 1e-4F);
+	EXPECT_GT(yWalkingSouth, 120.0F);
 
 	// AshStorm keeps full 1.00x X and 1.00x Y tracking.
 	float ashX = 320.0F;

@@ -19,41 +19,65 @@ using namespace devilution;
 // D14c: Weather Polish (0% Vertical Tracking, Trail-Free Snow, 3-Layer Rain)
 // ============================================================================
 
-TEST(ClientC11D14cWeatherTest, RainSnowTrackingIsFullHorizontalAndZeroVerticalWhileAshStaysFull)
+TEST(ClientC11D14cWeatherTest, RainSnowTrackingIsSubOneXSmoothedAndBalancedVerticallyWhileAshStaysFull)
 {
 	EXPECT_FLOAT_EQ(kAirborneRainSnowCamTrackX, 1.00F);
-	EXPECT_FLOAT_EQ(kAirborneRainSnowCamTrackY, 0.00F);
+	EXPECT_FLOAT_EQ(kAirborneRainSnowCamTrackY, 0.75F);
 	EXPECT_FLOAT_EQ(kAirborneAshCamTrackX, 1.00F);
 	EXPECT_FLOAT_EQ(kAirborneAshCamTrackY, 1.00F);
 
-	const std::array<int, 5> kCamDeltasY = { -40, -12, 0, 12, 36 };
-	for (float parallax : { 0.58F, 1.00F, 1.65F }) {
-		float refX = 320.0F;
-		float refY = 120.0F;
-		StepAirborneWeatherParticle(
-		    refX, refY, -90.0F, 488.0F, 0.05F, 18, 0, parallax,
-		    kAirborneRainSnowCamTrackX, kAirborneRainSnowCamTrackY);
+	// Sub-1.0x parallax progression across all 3 layers (no 1.65x foreground spike).
+	const float p0 = ComputeWeatherLayerParallaxScale(0U);
+	const float p1 = ComputeWeatherLayerParallaxScale(1U);
+	const float p2 = ComputeWeatherLayerParallaxScale(2U);
+	EXPECT_LT(p0, p1);
+	EXPECT_LT(p1, p2);
+	EXPECT_LE(p2, 0.85F);
+	EXPECT_GE(p2, 0.75F);
 
-		EXPECT_NEAR(refX, 320.0F - 90.0F * 0.05F - 18.0F * parallax, 1e-4F);
-		EXPECT_NEAR(refY, 120.0F + 488.0F * 0.05F, 1e-4F);
-
-		// Strictly invariant to camDeltaY across all vertical camera motions.
-		for (int camDy : kCamDeltasY) {
-			float x = 320.0F;
-			float y = 120.0F;
-			StepAirborneWeatherParticle(
-			    x, y, -90.0F, 488.0F, 0.05F, 18, camDy, parallax,
-			    kAirborneRainSnowCamTrackX, kAirborneRainSnowCamTrackY);
-			EXPECT_FLOAT_EQ(x, refX);
-			EXPECT_FLOAT_EQ(y, refY) << "Rain/Snow Y shifted on camDy=" << camDy;
-		}
+	// Snow falls downward in both screen-space and world-space during normal N/S town walk (80 px/s).
+	const float lightSnowBase = ComputeWeatherBaseFallSpeed(/*isSnowMode=*/true, 0.0F, /*zoomed=*/false);
+	const std::array<float, 3> snowLayerSpeeds = { lightSnowBase * 0.48F, lightSnowBase * 1.02F, lightSnowBase * 2.15F };
+	for (uint8_t layer = 0; layer <= 2; ++layer) {
+		const float p = ComputeWeatherLayerParallaxScale(layer);
+		const float vy = snowLayerSpeeds[layer];
+		// Walking North (camVy = -80 px/s): ground moves down at +80 px/s; snow screen vy > +80 px/s (falls down vs ground).
+		const float northScreenVy = vy - (-80.0F) * p * kAirborneRainSnowCamTrackY;
+		EXPECT_GT(northScreenVy, 80.0F);
+		// Walking South (camVy = +80 px/s): snow screen vy > 0 (never reverses upward on screen).
+		const float southScreenVy = vy - (80.0F) * p * kAirborneRainSnowCamTrackY;
+		EXPECT_GT(southScreenVy, 0.0F);
 	}
+
+	// Exponential camera smoother spreads discrete 20Hz steps across 60Hz frames and conserves displacement.
+	WeatherCameraSmoother smoother;
+	float totalOutX = 0.0F;
+	float maxSingleFrameX = 0.0F;
+	for (int frame = 0; frame < 60; ++frame) {
+		const int rawDx = (frame < 30 && (frame % 3) == 0) ? 8 : 0; // 10 steps * 8px = 80px
+		float outX = 0.0F;
+		float outY = 0.0F;
+		smoother.step(rawDx, 0, 1.0F / 60.0F, /*discontinuous=*/false, outX, outY);
+		totalOutX += outX;
+		maxSingleFrameX = std::max(maxSingleFrameX, outX);
+	}
+	EXPECT_LT(maxSingleFrameX, 4.0F); // Eliminates raw 8px impulse spike
+	EXPECT_NEAR(totalOutX, 80.0F, 1.0F);
+
+	// Large instantaneous camera jump (Teleport / Town Portal / floor transition) zeroes smoothed delta.
+	float jumpX = 99.0F;
+	float jumpY = 99.0F;
+	smoother.step(320, -180, 1.0F / 60.0F, /*discontinuous=*/false, jumpX, jumpY);
+	EXPECT_FLOAT_EQ(jumpX, 0.0F);
+	EXPECT_FLOAT_EQ(jumpY, 0.0F);
+	EXPECT_FLOAT_EQ(smoother.pendingX, 0.0F);
+	EXPECT_FLOAT_EQ(smoother.pendingY, 0.0F);
 
 	// AshStorm remains 1.00x on both X and Y.
 	float ashX = 320.0F;
 	float ashY = 120.0F;
 	StepAirborneWeatherParticle(
-	    ashX, ashY, -280.0F, 16.0F, 0.05F, 12, 20, 1.00F,
+	    ashX, ashY, -280.0F, 16.0F, 0.05F, 12.0F, 20.0F, 1.00F,
 	    kAirborneAshCamTrackX, kAirborneAshCamTrackY);
 	EXPECT_NEAR(ashX, 320.0F - 14.0F - 12.0F, 1e-4F);
 	EXPECT_NEAR(ashY, 120.0F + 0.8F - 20.0F, 1e-4F);
