@@ -26,6 +26,7 @@
 #include "engine/load_cel.hpp"
 #include "engine/random.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/infobox_layout.hpp"
 #include "engine/render/text_render.hpp"
 #include "init.h"
 #include "inv_iterators.hpp"
@@ -4171,29 +4172,66 @@ void DrawUniqueInfo(const Surface &out)
 
 	DrawUniqueInfoWindow(out);
 
-	Rectangle rect { position + Displacement { 32, 56 }, { 257, 0 } };
 	const UniqueItem &uitem = UniqueItems[curruitem._iUid];
-	DrawString(out, _(uitem.UIName), rect, UiFlags::AlignCenter);
+	const int textX = position.x + kUniqueInfoTextOffsetX;
+	const int glyphHeight = GetLineHeight("A", GameFont12);
+	auto measureUniqueLine = [](std::string_view sv) -> int {
+		return GetLineWidth(string_view(sv.data(), sv.size()), GameFont12, 1);
+	};
+
+	const string_view titleText = _(uitem.UIName);
+	const std::vector<std::string> titleLines = WrapTextToPixelWidth(
+	    std::string_view(titleText.data(), titleText.size()),
+	    kUniqueInfoTextWidth,
+	    measureUniqueLine);
+	if (titleLines.size() <= 1) {
+		Rectangle titleRect { { textX, position.y + 56 }, { kUniqueInfoTextWidth, 0 } };
+		DrawString(out, titleLines.empty() ? titleText : string_view(titleLines[0]), titleRect, UiFlags::AlignCenter);
+	} else {
+		const UniformLinesLayout titleLayout = ComputeUniformLinesLayout(
+		    static_cast<int>(titleLines.size()),
+		    position.y + kUniqueInfoTitleTop,
+		    position.y + kUniqueInfoTitleBottom,
+		    glyphHeight,
+		    4);
+		for (int i = 0; i < titleLayout.visibleCount; ++i) {
+			Rectangle lineRect { { textX, titleLayout.startY + i * titleLayout.lineStep }, { kUniqueInfoTextWidth, 0 } };
+			DrawString(out, titleLines[static_cast<std::size_t>(i)], lineRect, UiFlags::AlignCenter);
+		}
+	}
 
 	const Rectangle dividerLineRect { position + Displacement { 26, 25 }, { 267, 3 } };
 	out.BlitFrom(out, MakeSdlRect(dividerLineRect), dividerLineRect.position + Displacement { 0, 5 * 12 + 13 });
 
 	assert(uitem.UINumPL <= sizeof(uitem.powers) / sizeof(*uitem.powers));
-	int displayedLines = uitem.UINumPL;
-	for (const auto &power : uitem.powers) {
-		if (power.type == IPL_INVALID)
-			break;
-		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
-			displayedLines--;
-	}
-	rect.position.y += (10 - displayedLines) * 12;
+	std::vector<std::vector<std::string>> wrappedPowerGroups;
+	wrappedPowerGroups.reserve(sizeof(uitem.powers) / sizeof(*uitem.powers));
 	for (const auto &power : uitem.powers) {
 		if (power.type == IPL_INVALID)
 			break;
 		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
-		rect.position.y += 2 * 12;
-		DrawString(out, PrintItemPower(power.type, curruitem), rect, UiFlags::ColorWhite | UiFlags::AlignCenter);
+		const StringOrView powerText = PrintItemPower(power.type, curruitem);
+		const string_view powerSv = powerText.str();
+		std::vector<std::string> wrapped = WrapTextToPixelWidth(
+		    std::string_view(powerSv.data(), powerSv.size()),
+		    kUniqueInfoTextWidth,
+		    measureUniqueLine);
+		if (!wrapped.empty()) {
+			wrappedPowerGroups.push_back(std::move(wrapped));
+		}
+	}
+
+	const std::vector<PositionedTextLine> laidOutPowers = LayoutGroupedWrappedLines(
+	    wrappedPowerGroups,
+	    position.y + kUniqueInfoPowersTop,
+	    position.y + kUniqueInfoPowersBottom,
+	    glyphHeight,
+	    24,
+	    glyphHeight + 2);
+	for (const auto &line : laidOutPowers) {
+		Rectangle lineRect { { textX, line.y }, { kUniqueInfoTextWidth, 0 } };
+		DrawString(out, line.text, lineRect, UiFlags::ColorWhite | UiFlags::AlignCenter);
 	}
 }
 

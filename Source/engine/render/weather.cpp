@@ -619,25 +619,32 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		    : -static_cast<float>(NextWeatherCosmeticRnd(64));
 	}
 
+	const bool isRainMode = (gRenderWeatherKind == TownWeatherKind::Rain);
 	const int roll = NextWeatherCosmeticRnd(100);
 	const int layer0Cutoff = 40;
-	const int layer1Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 78 : 80;
+	const int layer1Cutoff = isRainMode ? 78 : 80;
 	if (roll < layer0Cutoff) {
 		drop.layer = 0;
 		drop.parallaxScale = 0.58F;
-		drop.speedScale = 0.42F + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F;
+		drop.speedScale = isRainMode
+		    ? (ComputeRainLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(10)) * 0.01F)
+		    : (0.42F + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F);
 		drop.length = static_cast<uint8_t>(9 + NextWeatherCosmeticRnd(5));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 3 + NextWeatherCosmeticRnd(2));
 	} else if (roll < layer1Cutoff) {
 		drop.layer = 1;
 		drop.parallaxScale = 1.00F;
-		drop.speedScale = 0.92F + static_cast<float>(NextWeatherCosmeticRnd(22)) * 0.01F;
+		drop.speedScale = isRainMode
+		    ? (ComputeRainLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(16)) * 0.01F)
+		    : (0.92F + static_cast<float>(NextWeatherCosmeticRnd(22)) * 0.01F);
 		drop.length = static_cast<uint8_t>(17 + NextWeatherCosmeticRnd(8));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 2 + NextWeatherCosmeticRnd(2));
 	} else {
 		drop.layer = 2;
 		drop.parallaxScale = 1.65F;
-		drop.speedScale = 1.95F + static_cast<float>(NextWeatherCosmeticRnd(45)) * 0.01F;
+		drop.speedScale = isRainMode
+		    ? (ComputeRainLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(24)) * 0.01F)
+		    : (1.95F + static_cast<float>(NextWeatherCosmeticRnd(45)) * 0.01F);
 		drop.length = static_cast<uint8_t>(32 + NextWeatherCosmeticRnd(14));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_GRAY : PAL16_BLUE) + 2 + NextWeatherCosmeticRnd(2));
 	}
@@ -1298,9 +1305,8 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
 
 	const float zoomKinScale = curZoom ? 0.62F : 1.00F;
-	// D14: Heavy Rain & Heavy Snow falling speed reduced by 20% (* 0.80F):
-	// - Heavy Snow: 201 -> 160.8 px/s (Light Snow unchanged at 145 px/s)
-	// - Heavy Rain: 488 -> 390.4 px/s (Light Rain unchanged at 460 px/s)
+	// D14b: Snow keeps D14 -20% heavy speed (Light: 145 px/s, Heavy: 160.8 px/s).
+	// Heavy Rain restored to 488 px/s (>= Light Rain 460 px/s) with brisker far layer (>= 0.84x).
 	const float baseFallSpeed = ComputeWeatherBaseFallSpeed(isSnowMode, gHeavyBlend, curZoom);
 	const int marginX = 144;
 	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
@@ -1340,9 +1346,12 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			vy = (18.0F + thermalBias + eddyY) * (0.78F + 0.12F * static_cast<float>(drop.layer)) * zoomKinScale;
 		}
 
-		// D14: Decouple airborne Rain & Snow completely from camera movement so
-		// precipitation falls steadily in screen space regardless of walking direction.
+		// D14b Option 1: Rain & Snow use full horizontal parallax (1.00x) and subtle
+		// vertical tracking (0.18x) so walking east/west moves naturally through rain/snow
+		// without freezing drops while walking south. AshStorm stays 1.00x on both axes.
 		// Ground splashes, puddles, and settling snow remain world-anchored in DrawWeatherGroundTile().
+		const float camTrackX = isAshMode ? kAirborneAshCamTrackX : kAirborneRainSnowCamTrackX;
+		const float camTrackY = isAshMode ? kAirborneAshCamTrackY : kAirborneRainSnowCamTrackY;
 		StepAirborneWeatherParticle(
 		    drop.x,
 		    drop.y,
@@ -1352,7 +1361,8 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		    camDeltaX,
 		    camDeltaY,
 		    drop.parallaxScale,
-		    /*decoupleCamera=*/!isAshMode);
+		    camTrackX,
+		    camTrackY);
 
 		const float minX = static_cast<float>(-marginX);
 		const float maxX = static_cast<float>(effViewW + marginX);

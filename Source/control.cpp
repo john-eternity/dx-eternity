@@ -24,6 +24,7 @@
 #include "engine/load_cel.hpp"
 #include "engine/palette.h"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/infobox_layout.hpp"
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
 #include "error.h"
@@ -264,17 +265,57 @@ void PrintInfo(const Surface &out)
 	const int space[] = { 18, 12, 6, 3, 0 };
 	Rectangle infoArea { GetMainPanel().position + InfoBoxTopLeft, InfoBoxSize };
 
-	const int newLineCount = std::count(InfoString.str().begin(), InfoString.str().end(), '\n');
-	const int spaceIndex = std::min(4, newLineCount);
-	const int spacing = space[spaceIndex];
-	const int lineHeight = 12 + spacing;
+	const string_view rawInfo = InfoString.str();
+	const int innerWidth = InfoBoxSize.width - (kHudInfoBoxPadX * 2);
+	const int newLineCount = static_cast<int>(std::count(rawInfo.begin(), rawInfo.end(), '\n'));
 
-	// Adjusting the line height to add spacing between lines
-	// will also add additional space beneath the last line
-	// which throws off the vertical centering
-	infoArea.position.y += spacing / 2;
+	bool fitsAtVanillaSpacing = (newLineCount <= 4);
+	if (fitsAtVanillaSpacing) {
+		std::size_t lineStart = 0;
+		while (lineStart <= rawInfo.size()) {
+			const std::size_t nlPos = rawInfo.find('\n', lineStart);
+			const std::size_t lineEnd = (nlPos == string_view::npos) ? rawInfo.size() : nlPos;
+			if (GetLineWidth(rawInfo.substr(lineStart, lineEnd - lineStart), GameFont12, 2) > innerWidth) {
+				fitsAtVanillaSpacing = false;
+				break;
+			}
+			if (nlPos == string_view::npos)
+				break;
+			lineStart = nlPos + 1;
+		}
+	}
 
-	DrawString(out, InfoString, infoArea, InfoColor | UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::KerningFitSpacing, 2, lineHeight);
+	if (fitsAtVanillaSpacing) {
+		const int spacing = space[std::min(4, newLineCount)];
+		const int lineHeight = 12 + spacing;
+		infoArea.position.y += spacing / 2;
+		DrawString(out, InfoString, infoArea, InfoColor | UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::KerningFitSpacing, 2, lineHeight);
+		return;
+	}
+
+	auto measureHudLine = [](std::string_view sv) -> int {
+		return GetLineWidth(string_view(sv.data(), sv.size()), GameFont12, 1);
+	};
+	const std::vector<std::string> wrappedLines = WrapTextToPixelWidth(
+	    std::string_view(rawInfo.data(), rawInfo.size()),
+	    innerWidth,
+	    measureHudLine);
+	if (wrappedLines.empty())
+		return;
+
+	const int glyphHeight = GetLineHeight(rawInfo, GameFont12);
+	const int preferredSpacing = space[std::min(4, static_cast<int>(wrappedLines.size()) - 1)];
+	const UniformLinesLayout layout = ComputeUniformLinesLayout(
+	    static_cast<int>(wrappedLines.size()),
+	    infoArea.position.y + kHudInfoBoxPadY,
+	    infoArea.position.y + infoArea.size.height - kHudInfoBoxPadY,
+	    glyphHeight,
+	    preferredSpacing);
+	const int textX = infoArea.position.x + kHudInfoBoxPadX;
+	for (int i = 0; i < layout.visibleCount; ++i) {
+		Rectangle lineRect { { textX, layout.startY + i * layout.lineStep }, { innerWidth, 0 } };
+		DrawString(out, wrappedLines[static_cast<std::size_t>(i)], lineRect, InfoColor | UiFlags::AlignCenter, 1);
+	}
 }
 
 int CapStatPointsToAdd(int remainingStatPoints, const Player &player, CharacterAttribute attribute)
