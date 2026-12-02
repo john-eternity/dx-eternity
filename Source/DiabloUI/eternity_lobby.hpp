@@ -105,10 +105,66 @@ enum class LobbyFocusField : uint8_t {
 	ChannelsCustomInput,
 	CreateNameInput,
 	CreatePassInput,
+	CreateLevelDiffInput,
 	JoinFilterInput,
 	JoinPassInput,
 	FeedbackInput,
 	FriendsAddInput,
+};
+
+enum class LobbyKbFocus : uint8_t {
+	None,
+	// Main workspace (activeDrawer == None)
+	ChatInput,
+	BtnSend,
+	BtnFriends,
+	RailChannels,
+	RailCreate,
+	RailJoin,
+	RailFeedback,
+	RailSettings,
+	RailQuit,
+	// Channels drawer
+	ChCustomInput,
+	ChJoinBtn,
+	ChPresetList,
+	// Create Game drawer
+	CgNameInput,
+	CgRandomBtn,
+	CgPassInput,
+	CgDiff0,
+	CgDiff1,
+	CgDiff2,
+	CgDiff3,
+	CgMaxPlr0,
+	CgMaxPlr1,
+	CgMaxPlr2,
+	CgSpeed0,
+	CgSpeed1,
+	CgLevelDiffToggle,
+	CgLevelDiffInput,
+	CgCancelBtn,
+	CgSubmitBtn,
+	// Join Game drawer
+	JoinFilterInput,
+	JoinRefreshBtn,
+	JoinGameList,
+	JoinPassInput,
+	JoinSubmitBtn,
+	// Feedback drawer
+	FbCat0,
+	FbCat1,
+	FbCat2,
+	FbCat3,
+	FbTextInput,
+	FbCancelBtn,
+	FbSubmitBtn,
+	// Friends drawer
+	FriendsAddInput,
+	FriendsAddBtn,
+	FriendsList,
+	// Common drawer close button
+	DrawerCloseBtn,
 };
 
 enum class LobbyExitReason : uint8_t {
@@ -136,6 +192,7 @@ struct LobbyMessage {
 	std::string senderClass;
 	uint8_t flags = 0;
 	uint8_t senderKillLevel = 0;
+	uint8_t senderRole = 0; // Server-stamped AccountStaffRole (0=Player, 1=MOD, 2=GM, 3=ADMIN)
 	uint64_t messageId = 0;
 };
 
@@ -162,6 +219,11 @@ struct LobbyGame {
 	int ping = 24;
 	bool locked = false;
 	std::string password;
+	uint8_t gameSpeed = 1; // 0=Normal (20Hz), 1=Fast 1.25x (25Hz)
+	uint8_t minLevel = 0;  // 0 when unrestricted
+	uint8_t maxLevel = 0;  // 0 when unrestricted
+	uint8_t levelDiffEnabled = 0;
+	uint8_t levelDiffRange = 0;
 };
 
 struct LobbyActivePoll {
@@ -235,13 +297,14 @@ struct LobbyLayout {
 	int railGap = 10;
 	int railBtnH = 48;
 
+	int fsMinFloor = 18;
 	int fsTitle = 24;
-	int fsDrawerTitle = 20;
-	int fsHeader = 18;
-	int fsUi = 17;
-	int fsChat = 18;
-	int fsSmall = 15;
-	int fsTiny = 13;
+	int fsDrawerTitle = 22;
+	int fsHeader = 19;
+	int fsUi = 18;
+	int fsChat = 22;
+	int fsSmall = 18;
+	int fsTiny = 18;
 
 	// Region 0: Root
 	SDL_Rect rootRect {};
@@ -269,7 +332,6 @@ struct LobbyLayout {
 	SDL_Rect rosterPanelRect {};
 	SDL_Rect rosterHeaderRect {};
 	SDL_Rect rosterListRect {};
-	SDL_Rect rosterFooterRect {};
 	SDL_Rect chatInputRect {};
 	SDL_Rect bottomActionsRect {};
 	SDL_Rect btnSendRect {};
@@ -300,6 +362,9 @@ struct LobbyState {
 	std::string selectedGameId;
 	std::string createDifficulty = "Normal";
 	int createMaxPlayers = 4;
+	uint8_t createGameSpeed = 1; // 0=Normal (20Hz), 1=Fast 1.25x (25Hz)
+	bool createLevelDiffEnabled = false;
+	std::string createLevelDiffText = "10";
 
 	// Text Input Buffers
 	LobbyFocusField focus = LobbyFocusField::ChatInput;
@@ -355,6 +420,10 @@ struct LobbyState {
 	bool serverTimeFetchedInitial = false;
 	int64_t lastRenderedServerTimeSec = -1;
 
+	// Task A53: Connected Server Version (OP_SERVER_INFO_REQ / OP_SERVER_INFO_RESP, queried once per session)
+	std::string connectedServerVersion;
+	bool serverInfoFetchedInitial = false;
+
 	// Caret, Selection, Double-click & Double-ESC tracking
 	uint32_t caretResetTick = 0;
 	bool inputAllSelected = false;
@@ -363,11 +432,29 @@ struct LobbyState {
 	bool draggingInputSel = false;
 	LobbyFocusField dragFocusField = LobbyFocusField::None;
 	int dragStartX = 0;
+	int dragStartY = 0;
 	size_t dragAnchorIndex = 0;
 	bool dragSelectAllOnNoDrag = false;
+	// Chat log click-drag text selection + Ctrl+C copy state
+	bool chatSelActive = false;
+	bool chatSelDragging = false;
+	std::string chatSelChannel;
+	size_t chatSelAnchorMsg = 0;
+	size_t chatSelAnchorChar = 0;
+	size_t chatSelFocusMsg = 0;
+	size_t chatSelFocusChar = 0;
+	int chatSelDragStartX = 0;
+	int chatSelDragStartY = 0;
+	bool chatSelDragged = false;
+	std::string pendingSenderClick;
 	uint32_t lastEscTick = 0;
 	uint32_t lastRosterClickTick = 0;
 	std::string lastRosterClickName;
+
+	// A61 Keyboard menu navigation (TAB / Shift+TAB focus cycling)
+	LobbyKbFocus kbFocus = LobbyKbFocus::None;
+	int kbPresetIdx = 0;
+	int kbFriendIdx = 0;
 };
 
 LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH);
@@ -375,6 +462,27 @@ void ResetLobbyClearedChatState();
 LobbyExitReason RunEternityLobby(
     const LobbyCallbacks &callbacks = {},
     const LobbyPlayer *initialSelf = nullptr,
-    bool isClosedRealmLive = false);
+    bool isClosedRealmLive = false,
+    bool isReturningFromGame = false);
+
+// Renders a clean pure-black transition screen with large centered textured Exocet.ttf status text
+// and fixed-anchor animated dots while workFn runs on a background thread.
+// Optional onCancel is invoked immediately when the user presses Esc (pumping SDL events non-blockingly).
+// Optional dynamicStatusFn can dynamically update the status text across phases (e.g. Opening Portal -> Entering the Realm).
+bool RunRealmTransitionOverlay(
+    const std::string &baseStatusText,
+    const std::function<void()> &workFn,
+    const std::function<void()> &onCancel = nullptr,
+    const std::string &subtitleText = {},
+    bool fadeOutOnSuccess = true,
+    const std::function<std::string()> &dynamicStatusFn = nullptr);
+
+// Non-blocking transition status text fade-out carried across screen handoffs (0 sleeps, 0 input delay).
+void ArmRealmTransitionFadeOut(const std::string &baseStatusText, unsigned dotCount, uint32_t durationMs = 400u);
+void ClearRealmTransitionFadeOut() noexcept;
+void RenderRealmTransitionFadeOutOverlay(SDL_Renderer *r);
+
+// Task A29: In-game Closed Realm Send Feedback modal dialog.
+bool ShowInGameFeedbackDialog();
 
 } // namespace devilution

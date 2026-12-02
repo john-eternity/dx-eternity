@@ -12,8 +12,10 @@
 
 #include <SDL.h>
 #include <fmt/format.h>
+#include <sodium.h>
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "DiabloUI/selok.h"
 #include "controls/input.h"
 #include "controls/menu_controls.h"
@@ -38,7 +40,7 @@ const char *ConnectionNames[] {
 	"ZeroTier",
 	N_("Client-Server (TCP)"),
 	N_("Offline"),
-	N_("Closed Realm (DX:Eternity)"),
+	N_("Closed Realm"),
 };
 
 namespace {
@@ -67,6 +69,37 @@ struct SavedRealmAccount {
 	std::string accountName;
 	std::string password;
 	uint64_t lastUsed = 0;
+};
+
+struct ScopedBufferZero {
+	void *ptr = nullptr;
+	std::size_t len = 0;
+	ScopedBufferZero(void *p, std::size_t n) noexcept
+	    : ptr(p)
+	    , len(n)
+	{
+	}
+	~ScopedBufferZero() noexcept
+	{
+		if (ptr != nullptr && len > 0) {
+			sodium_memzero(ptr, len);
+		}
+	}
+};
+
+struct ScopedStringZero {
+	std::string &str;
+	explicit ScopedStringZero(std::string &s) noexcept
+	    : str(s)
+	{
+	}
+	~ScopedStringZero() noexcept
+	{
+		if (!str.empty()) {
+			sodium_memzero(&str[0], str.size());
+			str.clear();
+		}
+	}
 };
 
 void StripTrailingNewline(char *str)
@@ -170,24 +203,32 @@ std::string PercentUnescapeIniValue(const std::string &in)
 	return out;
 }
 
-bool LoadLegacyRealmCredentials(char *outUser, std::size_t userSize, char *outPass, std::size_t passSize)
+bool LoadLegacyRealmCredentials(
+    char *outUser,
+    std::size_t userSize,
+    char *outPass,
+    std::size_t passSize,
+    std::string *outLegacyPath = nullptr)
 {
 	if (outUser != nullptr && userSize > 0)
 		outUser[0] = '\0';
 	if (outPass != nullptr && passSize > 0)
 		outPass[0] = '\0';
+	if (outLegacyPath != nullptr)
+		outLegacyPath->clear();
 
-	const std::string primaryPath = paths::BasePath() + kLegacySavedCredentialsFilename;
-	FILE *fp = OpenFile(primaryPath.c_str(), "rb");
+	std::string matchedPath = paths::BasePath() + kLegacySavedCredentialsFilename;
+	FILE *fp = OpenFile(matchedPath.c_str(), "rb");
 	if (fp == nullptr) {
-		const std::string fallbackPath = paths::PrefPath() + kLegacySavedCredentialsFilename;
-		fp = OpenFile(fallbackPath.c_str(), "rb");
+		matchedPath = paths::PrefPath() + kLegacySavedCredentialsFilename;
+		fp = OpenFile(matchedPath.c_str(), "rb");
 	}
 	if (fp == nullptr)
 		return false;
 
 	char line1[64] {};
 	char line2[64] {};
+	ScopedBufferZero zeroLine2(line2, sizeof(line2));
 	const bool hasLine1 = std::fgets(line1, sizeof(line1), fp) != nullptr;
 	const bool hasLine2 = std::fgets(line2, sizeof(line2), fp) != nullptr;
 	std::fclose(fp);
@@ -204,10 +245,12 @@ bool LoadLegacyRealmCredentials(char *outUser, std::size_t userSize, char *outPa
 		CopyUtf8(outUser, line1, userSize);
 	if (outPass != nullptr && passSize > 0)
 		CopyUtf8(outPass, line2, passSize);
+	if (outLegacyPath != nullptr)
+		*outLegacyPath = std::move(matchedPath);
 	return true;
 }
 
-void SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
+bool SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
 {
 	const std::string primaryPath = paths::PrefPath() + kSavedAccountsIniFilename;
 	FILE *fp = OpenFile(primaryPath.c_str(), "wb");
@@ -216,7 +259,7 @@ void SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
 		fp = OpenFile(fallbackPath.c_str(), "wb");
 	}
 	if (fp == nullptr)
-		return;
+		return false;
 
 	const std::size_t count = std::min(accounts.size(), kMaxSavedRealmAccounts);
 	std::fprintf(fp, "[EternityRealmAccounts]\n");
@@ -228,7 +271,9 @@ void SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
 		std::fprintf(fp, "Pass%zu=%s\n", i, encodedPass.c_str());
 		std::fprintf(fp, "LastUsed%zu=%llu\n", i, static_cast<unsigned long long>(accounts[i].lastUsed));
 	}
-	std::fclose(fp);
+	const bool writeOk = (std::ferror(fp) == 0);
+	const bool closeOk = (std::fclose(fp) == 0);
+	return writeOk && closeOk;
 }
 
 std::vector<SavedRealmAccount> LoadSavedRealmAccounts()
@@ -302,13 +347,17 @@ std::vector<SavedRealmAccount> LoadSavedRealmAccounts()
 	if (accounts.empty()) {
 		char legacyUser[32] {};
 		char legacyPass[32] {};
-		if (LoadLegacyRealmCredentials(legacyUser, sizeof(legacyUser), legacyPass, sizeof(legacyPass))) {
+		ScopedBufferZero zeroLegacyPass(legacyPass, sizeof(legacyPass));
+		std::string legacyPath;
+		if (LoadLegacyRealmCredentials(legacyUser, sizeof(legacyUser), legacyPass, sizeof(legacyPass), &legacyPath)) {
 			SavedRealmAccount migrated;
 			migrated.accountName = legacyUser;
 			migrated.password = legacyPass;
 			migrated.lastUsed = static_cast<uint64_t>(std::time(nullptr));
 			accounts.push_back(std::move(migrated));
-			SaveSavedRealmAccounts(accounts);
+			if (SaveSavedRealmAccounts(accounts) && !legacyPath.empty()) {
+				std::remove(legacyPath.c_str());
+			}
 		}
 	}
 
@@ -574,7 +623,8 @@ bool RunRealmCredentialsDialog(
 	const uint8_t colInnerLine = FindNearestUiPaletteIndex(48, 38, 26);
 	const uint8_t colDangerHover = FindNearestUiPaletteIndex(132, 26, 22);
 
-	int activeField = (userBuf[0] != '\0' && passBuf[0] == '\0') ? 1 : 0; // 0 = Account Name, 1 = Password
+	int activeField = (userBuf[0] != '\0' && passBuf[0] == '\0') ? 1 : 0; // 0 = Account Name, 1 = Password, -1 = Button focused
+	int focusControl = activeField; // 0 = Account Name, 1 = Password, 2 = Show/Hide Password, 3 = OK, 4 = CANCEL
 	std::size_t fieldCaret[2] = { std::strlen(userBuf), std::strlen(passBuf) };
 	std::size_t fieldSelAnchor[2] = { fieldCaret[0], fieldCaret[1] };
 	bool draggingFieldSel = false;
@@ -798,30 +848,47 @@ bool RunRealmCredentialsDialog(
 		// Show/Hide Password button
 		{
 			const bool hovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectShowPassBtn);
-			FillSurfaceRect(out, rectShowPassBtn, hovered ? colBgHover : colBgPanel);
-			DrawSurfaceBorder(out, rectShowPassBtn, hovered ? colBorderActive : colBorderIdle);
+			const bool kbFocused = !dropdownOpen && (focusControl == 2);
+			FillSurfaceRect(out, rectShowPassBtn, (hovered || kbFocused) ? colBgHover : colBgPanel);
+			DrawSurfaceBorder(out, rectShowPassBtn, (hovered || kbFocused) ? colBorderActive : colBorderIdle);
+			if (kbFocused) {
+				SDL_Rect inner = { (Sint16)(rectShowPassBtn.x + 1), (Sint16)(rectShowPassBtn.y + 1), (Uint16)(rectShowPassBtn.w - 2), (Uint16)(rectShowPassBtn.h - 2) };
+				DrawSurfaceBorder(out, inner, colCaret);
+			}
 			DrawString(
 			    out,
 			    maskPassword ? _("Show Password") : _("Hide Password"),
 			    MakeRectangle(rectShowPassBtn),
-			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize12 | (hovered ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver));
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize12 | ((hovered || kbFocused) ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver));
 		}
 
 		// OK & CANCEL buttons
 		{
 			const bool okHovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectOkBtn);
 			const bool cancelHovered = !dropdownOpen && PointInSdlRect(MousePosition.x, MousePosition.y, rectCancelBtn);
+			const bool okFocused = !dropdownOpen && (focusControl == 3);
+			const bool cancelFocused = !dropdownOpen && (focusControl == 4);
 			const bool canSubmit = (userBuf[0] != '\0' && passBuf[0] != '\0');
+			if (okFocused) {
+				DrawSurfaceBorder(out, rectOkBtn, colBorderActive);
+				SDL_Rect inner = { (Sint16)(rectOkBtn.x + 1), (Sint16)(rectOkBtn.y + 1), (Uint16)(rectOkBtn.w - 2), (Uint16)(rectOkBtn.h - 2) };
+				DrawSurfaceBorder(out, inner, colCaret);
+			}
+			if (cancelFocused) {
+				DrawSurfaceBorder(out, rectCancelBtn, colBorderActive);
+				SDL_Rect inner = { (Sint16)(rectCancelBtn.x + 1), (Sint16)(rectCancelBtn.y + 1), (Uint16)(rectCancelBtn.w - 2), (Uint16)(rectCancelBtn.h - 2) };
+				DrawSurfaceBorder(out, inner, colCaret);
+			}
 			DrawString(
 			    out,
 			    _("OK"),
 			    MakeRectangle(rectOkBtn),
-			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | (canSubmit ? (okHovered ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark) : UiFlags::ColorUiSilverDark));
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | (canSubmit ? ((okHovered || okFocused) ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark) : UiFlags::ColorUiSilverDark));
 			DrawString(
 			    out,
 			    _("CANCEL"),
 			    MakeRectangle(rectCancelBtn),
-			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | (cancelHovered ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark));
+			    UiFlags::AlignCenter | UiFlags::VerticalCenter | UiFlags::FontSize30 | ((cancelHovered || cancelFocused) ? UiFlags::ColorUiGold : UiFlags::ColorUiGoldDark));
 		}
 
 		// Open Saved Accounts dropdown list (rendered last before mouse cursor)
@@ -878,7 +945,7 @@ bool RunRealmCredentialsDialog(
 			};
 
 			if (event.type == SDL_TEXTINPUT) {
-				if (dropdownOpen)
+				if (dropdownOpen || activeField < 0 || activeField > 1)
 					return true;
 				insertTextIntoField(activeField, event.text.text);
 				return true;
@@ -889,6 +956,28 @@ bool RunRealmCredentialsDialog(
 				const Uint16 mod = event.key.keysym.mod;
 				const bool ctrlHeld = (mod & (KMOD_CTRL | KMOD_GUI)) != 0;
 				const bool shiftHeld = (mod & KMOD_SHIFT) != 0;
+
+				auto activateFocusedButton = [&]() {
+					if (focusControl == 2) {
+						maskPassword = !maskPassword;
+						effects_play_sound(IS_TITLEMOV);
+					} else if (focusControl == 3) {
+						if (userBuf[0] != '\0' && passBuf[0] != '\0') {
+							accepted = true;
+							done = true;
+							effects_play_sound(IS_TITLSLCT);
+						} else {
+							focusControl = (userBuf[0] == '\0') ? 0 : 1;
+							activeField = focusControl;
+							setFieldCaret(activeField, std::strlen(getFieldBuf(activeField)), false);
+							effects_play_sound(IS_TITLEMOV);
+						}
+					} else if (focusControl == 4) {
+						accepted = false;
+						done = true;
+						effects_play_sound(IS_TITLEMOV);
+					}
+				};
 
 				if (sym == SDLK_ESCAPE) {
 					if (dropdownOpen) {
@@ -911,8 +1000,11 @@ bool RunRealmCredentialsDialog(
 				if (sym == SDLK_TAB) {
 					dropdownOpen = false;
 					draggingFieldSel = false;
-					activeField = 1 - activeField;
-					setFieldCaret(activeField, std::strlen(getFieldBuf(activeField)), false);
+					focusControl = shiftHeld ? ((focusControl + 4) % 5) : ((focusControl + 1) % 5);
+					activeField = (focusControl <= 1) ? focusControl : -1;
+					if (activeField >= 0) {
+						setFieldCaret(activeField, std::strlen(getFieldBuf(activeField)), false);
+					}
 					effects_play_sound(IS_TITLEMOV);
 					return true;
 				}
@@ -933,6 +1025,33 @@ bool RunRealmCredentialsDialog(
 						return true;
 					}
 					return true;
+				}
+
+				if (sym == SDLK_SPACE && activeField < 0) {
+					activateFocusedButton();
+					return true;
+				}
+
+				if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+					if (activeField < 0) {
+						activateFocusedButton();
+						return true;
+					}
+					if (activeField == 0 && passBuf[0] == '\0') {
+						activeField = 1;
+						focusControl = 1;
+						setFieldCaret(1, std::strlen(passBuf), false);
+						effects_play_sound(IS_TITLEMOV);
+					} else if (userBuf[0] != '\0' && passBuf[0] != '\0') {
+						accepted = true;
+						done = true;
+						effects_play_sound(IS_TITLSLCT);
+					}
+					return true;
+				}
+
+				if (activeField < 0 || activeField > 1) {
+					return false;
 				}
 
 				if (sym == SDLK_a && ctrlHeld) {
@@ -1020,23 +1139,10 @@ bool RunRealmCredentialsDialog(
 					}
 					return true;
 				}
-
-				if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
-					if (activeField == 0 && passBuf[0] == '\0') {
-						activeField = 1;
-						setFieldCaret(1, std::strlen(passBuf), false);
-						effects_play_sound(IS_TITLEMOV);
-					} else if (userBuf[0] != '\0' && passBuf[0] != '\0') {
-						accepted = true;
-						done = true;
-						effects_play_sound(IS_TITLSLCT);
-					}
-					return true;
-				}
 				return false;
 			}
 
-			if (event.type == SDL_MOUSEMOTION && draggingFieldSel) {
+			if (event.type == SDL_MOUSEMOTION && draggingFieldSel && activeField >= 0 && activeField <= 1) {
 				const std::size_t idx = hitTestFieldIndex(activeField, event.motion.x);
 				setFieldCaret(activeField, idx, true);
 				return true;
@@ -1095,6 +1201,7 @@ bool RunRealmCredentialsDialog(
 					lastFieldClickTick = nowTick;
 
 					activeField = clickedField;
+					focusControl = clickedField;
 					if (isDoubleClick && getFieldBuf(clickedField)[0] != '\0') {
 						selectAllField(clickedField);
 						draggingFieldSel = false;
@@ -1181,7 +1288,8 @@ bool RunRealmCredentialsDialog(
 							dropdownSelected = (dropdownSelected + static_cast<int>(savedAccounts.size()) - 1) % static_cast<int>(savedAccounts.size());
 							effects_play_sound(IS_TITLEMOV);
 						} else {
-							activeField = 1 - activeField;
+							focusControl = (focusControl + 4) % 5;
+							activeField = (focusControl <= 1) ? focusControl : -1;
 							effects_play_sound(IS_TITLEMOV);
 						}
 						return true;
@@ -1190,7 +1298,8 @@ bool RunRealmCredentialsDialog(
 							dropdownSelected = (dropdownSelected + 1) % static_cast<int>(savedAccounts.size());
 							effects_play_sound(IS_TITLEMOV);
 						} else {
-							activeField = 1 - activeField;
+							focusControl = (focusControl + 1) % 5;
+							activeField = (focusControl <= 1) ? focusControl : -1;
 							effects_play_sound(IS_TITLEMOV);
 						}
 						return true;
@@ -1218,7 +1327,9 @@ bool RunRealmCredentialsDialog(
 bool RunClosedRealmAccountDialog()
 {
 	std::vector<SavedRealmAccount> savedAccounts = LoadSavedRealmAccounts();
-	bool savePasswordEnabled = true;
+	bool savePasswordEnabled = std::any_of(savedAccounts.begin(), savedAccounts.end(), [](const SavedRealmAccount &acc) {
+		return !acc.password.empty();
+	});
 	bool maskPassword = true;
 	std::size_t selectedMenuItem = 0;
 
@@ -1246,7 +1357,7 @@ bool RunClosedRealmAccountDialog()
 		CopyUtf8(infoBuf, WordWrapString(infoBuf, DESCRIPTION_WIDTH), sizeof(infoBuf));
 
 		SDL_Rect rectTitle = { (Sint16)(uiPosition.x + 24), (Sint16)(uiPosition.y + 161), 590, 35 };
-		dlg.push_back(std::make_unique<UiArtText>(_("Closed Realm (DX:Eternity)").data(), rectTitle, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
+		dlg.push_back(std::make_unique<UiArtText>(_("Closed Realm").data(), rectTitle, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
 		SDL_Rect rectDescLabel = { (Sint16)(uiPosition.x + 35), (Sint16)(uiPosition.y + 211), 205, 192 };
 		dlg.push_back(std::make_unique<UiArtText>(_("Realm Status:").data(), rectDescLabel, UiFlags::FontSize24 | UiFlags::ColorUiSilver));
@@ -1322,7 +1433,7 @@ bool RunClosedRealmAccountDialog()
 			if (RunTextPromptDialog(
 			        _("Closed Realm Server").data(),
 			        _("Enter Server IP").data(),
-			        _("Enter the IPv4 address or hostname (optional :port) of the DX:Eternity Closed Realm server (also saved in diablo.ini under [Network] Realm Host).").data(),
+			        _("Enter the IPv4 address or hostname (optional :port) of the Closed Realm server (also saved in diablo.ini under [Network] Realm Host).").data(),
 			        hostBuf,
 			        128,
 			        false)) {
@@ -1344,6 +1455,7 @@ bool RunClosedRealmAccountDialog()
 		const bool isRegister = (chosenAction == 1);
 		char userBuf[32] {};
 		char passBuf[32] {};
+		ScopedBufferZero zeroPassBuf(passBuf, sizeof(passBuf));
 		if (!isRegister) {
 			if (!savedAccounts.empty()) {
 				CopyUtf8(userBuf, savedAccounts[0].accountName, sizeof(userBuf));
@@ -1375,50 +1487,33 @@ bool RunClosedRealmAccountDialog()
 			GetRealmClient().SetServerEndpoint(cleanHost, cleanPort);
 		}
 
+		UiInitList_clear();
+		ArtBackground = std::nullopt;
 		std::string errMsg;
 		bool ok = false;
+		bool cancelledByUser = false;
 		{
 			const std::string authUser(userBuf);
-			const std::string authPass(passBuf);
-			std::atomic<bool> authDone { false };
-
-			std::vector<std::unique_ptr<UiItemBase>> authDlg;
-			LoadBackgroundArt("ui_art\\selgame");
-			UiAddBackground(&authDlg);
-			UiAddLogo(&authDlg);
-
-			const Point uiPos = GetUIRectangle().position;
-			const int fullTextW = GetLineWidth("Authenticating...", GameFont24, 1);
-			const SDL_Rect statusRect = {
-				static_cast<Sint16>(uiPos.x + (640 - fullTextW) / 2),
-				static_cast<Sint16>(uiPos.y + 290),
-				static_cast<Uint16>(fullTextW + 24),
-				36
-			};
-			const Uint32 authStartTick = SDL_GetTicks();
-
-			std::thread authThread([&]() {
-				ok = isRegister
-				    ? GetRealmClient().RegisterAccount(authUser, authPass, errMsg)
-				    : GetRealmClient().LoginAccount(authUser, authPass, errMsg);
-				authDone.store(true, std::memory_order_release);
-			});
-
-			while (!authDone.load(std::memory_order_acquire)) {
-				const unsigned dotCount = ((SDL_GetTicks() - authStartTick) / 350U) % 3U + 1U;
-				std::string authStatus = "Authenticating";
-				authStatus.append(dotCount, '.');
-
-				UiClearScreen();
-				UiRenderItems(authDlg);
-				const Surface out(DiabloUiSurface());
-				DrawString(out, authStatus, MakeRectangle(statusRect), UiFlags::FontSize24 | UiFlags::ColorUiGold);
-				UiPollAndRender([](SDL_Event & /*event*/) -> bool { return true; });
-				SDL_Delay(16);
-			}
-
-			authThread.join();
-			ArtBackground = std::nullopt;
+			std::string authPass(passBuf);
+			ScopedStringZero zeroAuthPass(authPass);
+			GetRealmClient().ClearCancelConnect();
+			RunRealmTransitionOverlay(
+			    "Opening Portal",
+			    [&]() {
+				    ok = isRegister
+				        ? GetRealmClient().RegisterAccount(authUser, authPass, errMsg)
+				        : GetRealmClient().LoginAccount(authUser, authPass, errMsg);
+			    },
+			    [&]() {
+				    cancelledByUser = true;
+				    GetRealmClient().RequestCancelConnect();
+			    },
+			    "Press Esc to Cancel",
+			    /*fadeOutOnSuccess=*/true,
+			    []() -> std::string {
+				    return GetRealmClient().IsConnected() ? "Entering the Realm" : "Opening Portal";
+			    });
+			GetRealmClient().ClearCancelConnect();
 		}
 
 		if (ok) {
@@ -1433,9 +1528,12 @@ bool RunClosedRealmAccountDialog()
 			return true;
 		}
 
-		if (errMsg.empty())
-			errMsg = "Authentication failed.";
-		UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
+		ClearRealmTransitionFadeOut();
+		if (cancelledByUser && errMsg.empty())
+			errMsg = "Connection cancelled.";
+		else if (errMsg.empty())
+			errMsg = "Could not reach Eternal Realm server.";
+		UiSelOkDialog(_("Closed Realm").data(), errMsg.c_str(), false);
 	}
 }
 

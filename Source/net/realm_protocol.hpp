@@ -23,7 +23,7 @@ constexpr size_t PacketKxSecretKeySize = 32U;   // X25519 ephemeral secret key
 constexpr uint32_t MaxPayloadSize = 65536U;     // 64 KB max plaintext payload
 constexpr uint32_t MaxWirePayloadSize = MaxPayloadSize + static_cast<uint32_t>(PacketAeadTagSize); // 65552 B max AEAD ciphertext
 constexpr uint16_t DefaultRealmPort = 6112U;
-constexpr uint32_t kClientBuildVersion = 0x00000901U; // Beta v0.9a: (0 << 16) | (9 << 8) | 1
+constexpr uint32_t kClientBuildVersion = 0x00000903U; // Beta v0.9i+ / Server 0.8h beta: (0 << 16) | (9 << 8) | 3
 constexpr uint32_t ClientBuildVersion = kClientBuildVersion;
 
 enum RealmPacketFlags : uint16_t {
@@ -37,6 +37,9 @@ constexpr size_t MaxStashItems = 100U;               // 1 single 10x10 stash pag
 constexpr uint16_t MaxGoldStackValue = 5000U;        // Traditional physical gold stack cap (GOLD_MAX_LIMIT)
 constexpr int32_t MaxHeroInventoryGold = 200000;     // 40 inventory slots * 5,000g physical stacks
 constexpr uint32_t MaxSinglePageStashGold = 300000U; // Hard limit: 300,000 gold in 1-page stash (max 60 x 5,000g stacks)
+constexpr uint8_t GameSpeedNormal = 0U;              // 20 Hz (50ms)
+constexpr uint8_t GameSpeedFast = 1U;                // 25 Hz (40ms, 1.25x)
+constexpr uint8_t GameSpeedMaxValid = 1U;
 constexpr uint8_t MinClosedRealmTickRate = 20U;      // 'Normal' DX multiplayer speed (20 ticks/sec)
 constexpr uint8_t DefaultClosedRealmTickRate = 25U;  // 'Fast (x1.25)' DX multiplayer speed (25 ticks/sec, default)
 constexpr uint8_t MaxClosedRealmTickRate = 25U;      // 'Fast (x1.25)' DX multiplayer speed (25 ticks/sec, hard cap)
@@ -156,6 +159,8 @@ enum class RealmOpcode : uint16_t {
 	OP_CHAT_ROSTER_PINGS_RESP = 0x0415,
 	OP_SERVER_TIME_REQ = 0x0416,       // Client->Server: 0B
 	OP_SERVER_TIME_RESP = 0x0417,      // Server->Client: 16B fixed ServerTimeResponsePayload
+	OP_SERVER_INFO_REQ = 0x0418,       // Client->Server: 0B (authenticated only)
+	OP_SERVER_INFO_RESP = 0x0419,      // Server->Client: 40B fixed ServerInfoResponsePayload
 
 	// Phase 6.5: Eternity Warden Runtime Memory, Module & Speedhack Attestation (0x05xx)
 	OP_WARDEN_CHALLENGE_REQ = 0x0501,
@@ -195,6 +200,7 @@ enum class RealmStatus : uint16_t {
 	ERR_CHAT_EMPTY_MESSAGE = 28,
 	ERR_WARDEN_INTEGRITY_VIOLATION = 29,
 	ERR_WARDEN_SPEEDHACK_DETECTED = 30,
+	ERR_HERO_NAME_INVALID = 31,
 	ERR_ACCOUNT_INVALID = 32,
 	ERR_SHOP_INSUFFICIENT_GOLD = 33,
 	ERR_SHOP_ITEM_INVALID = 34,
@@ -216,6 +222,14 @@ enum class RealmStatus : uint16_t {
 	ERR_CLIENT_BUILD_MISMATCH = 51,
 	ERR_TRADE_INVENTORY_FULL = 52,
 	ERR_HERO_CLASS_DISABLED = 53,
+	ERR_GAME_LEVEL_RANGE = 54,
+};
+
+enum class AccountStaffRole : uint8_t {
+	Player = 0,
+	Mod = 1,
+	Gm = 2,
+	Admin = 3,
 };
 
 enum class WardenMemoryTableId : uint8_t {
@@ -526,8 +540,21 @@ struct GameCreateRequestPayload {
 	uint8_t maxPlayers;
 	uint8_t bIsHellfire;
 	uint8_t tickRate;
+	uint8_t gameSpeed;
+	uint8_t levelDiffEnabled; // [77] 0=disabled, 1=enabled
+	uint8_t levelDiffRange;   // [78] 1..49 when enabled, 0 when disabled
 };
-static_assert(sizeof(GameCreateRequestPayload) == 76, "GameCreateRequestPayload must be 76 bytes");
+static_assert(sizeof(GameCreateRequestPayload) == 79, "GameCreateRequestPayload must be 79 bytes");
+static_assert(offsetof(GameCreateRequestPayload, charId) == 0, "GameCreateRequestPayload.charId offset must be 0");
+static_assert(offsetof(GameCreateRequestPayload, gameName) == 8, "GameCreateRequestPayload.gameName offset must be 8");
+static_assert(offsetof(GameCreateRequestPayload, password) == 40, "GameCreateRequestPayload.password offset must be 40");
+static_assert(offsetof(GameCreateRequestPayload, difficulty) == 72, "GameCreateRequestPayload.difficulty offset must be 72");
+static_assert(offsetof(GameCreateRequestPayload, maxPlayers) == 73, "GameCreateRequestPayload.maxPlayers offset must be 73");
+static_assert(offsetof(GameCreateRequestPayload, bIsHellfire) == 74, "GameCreateRequestPayload.bIsHellfire offset must be 74");
+static_assert(offsetof(GameCreateRequestPayload, tickRate) == 75, "GameCreateRequestPayload.tickRate offset must be 75");
+static_assert(offsetof(GameCreateRequestPayload, gameSpeed) == 76, "GameCreateRequestPayload.gameSpeed offset must be 76");
+static_assert(offsetof(GameCreateRequestPayload, levelDiffEnabled) == 77, "GameCreateRequestPayload.levelDiffEnabled offset must be 77");
+static_assert(offsetof(GameCreateRequestPayload, levelDiffRange) == 78, "GameCreateRequestPayload.levelDiffRange offset must be 78");
 
 struct GameJoinRequestPayload {
 	uint64_t charId;
@@ -545,9 +572,18 @@ struct GameCreateOrJoinResponsePayload {
 	uint8_t bIsHellfire;
 	uint8_t maxPlayers;
 	uint8_t tickRate;
-	uint8_t reserved;
+	uint8_t gameSpeed;
 };
 static_assert(sizeof(GameCreateOrJoinResponsePayload) == 20, "GameCreateOrJoinResponsePayload must be 20 bytes");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, statusCode) == 0, "GameCreateOrJoinResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, difficulty) == 2, "GameCreateOrJoinResponsePayload.difficulty offset must be 2");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, playerSlot) == 3, "GameCreateOrJoinResponsePayload.playerSlot offset must be 3");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, gameId) == 4, "GameCreateOrJoinResponsePayload.gameId offset must be 4");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, terrainInitSeed) == 12, "GameCreateOrJoinResponsePayload.terrainInitSeed offset must be 12");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, bIsHellfire) == 16, "GameCreateOrJoinResponsePayload.bIsHellfire offset must be 16");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, maxPlayers) == 17, "GameCreateOrJoinResponsePayload.maxPlayers offset must be 17");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, tickRate) == 18, "GameCreateOrJoinResponsePayload.tickRate offset must be 18");
+static_assert(offsetof(GameCreateOrJoinResponsePayload, gameSpeed) == 19, "GameCreateOrJoinResponsePayload.gameSpeed offset must be 19");
 
 struct GameListFilterRequestPayload {
 	char searchQuery[32];
@@ -565,16 +601,31 @@ struct GameLobbyInfo {
 	uint8_t currentPlayers;
 	uint8_t maxPlayers;
 	uint8_t passwordProtected;
+	uint8_t gameSpeed;
+	uint8_t minLevel; // [45] 0 when unrestricted
+	uint8_t maxLevel; // [46] 0 when unrestricted
 };
-static_assert(sizeof(GameLobbyInfo) == 44, "GameLobbyInfo must be 44 bytes");
+static_assert(sizeof(GameLobbyInfo) == 47, "GameLobbyInfo must be 47 bytes");
+static_assert(offsetof(GameLobbyInfo, gameId) == 0, "GameLobbyInfo.gameId offset must be 0");
+static_assert(offsetof(GameLobbyInfo, gameName) == 8, "GameLobbyInfo.gameName offset must be 8");
+static_assert(offsetof(GameLobbyInfo, difficulty) == 40, "GameLobbyInfo.difficulty offset must be 40");
+static_assert(offsetof(GameLobbyInfo, currentPlayers) == 41, "GameLobbyInfo.currentPlayers offset must be 41");
+static_assert(offsetof(GameLobbyInfo, maxPlayers) == 42, "GameLobbyInfo.maxPlayers offset must be 42");
+static_assert(offsetof(GameLobbyInfo, passwordProtected) == 43, "GameLobbyInfo.passwordProtected offset must be 43");
+static_assert(offsetof(GameLobbyInfo, gameSpeed) == 44, "GameLobbyInfo.gameSpeed offset must be 44");
+static_assert(offsetof(GameLobbyInfo, minLevel) == 45, "GameLobbyInfo.minLevel offset must be 45");
+static_assert(offsetof(GameLobbyInfo, maxLevel) == 46, "GameLobbyInfo.maxLevel offset must be 46");
 
 struct GameListResponsePayload {
 	uint16_t statusCode;
 	uint16_t gameCount;
 	GameLobbyInfo games[MaxListedGames];
 };
-static_assert(sizeof(GameListResponsePayload) == 1412, "GameListResponsePayload must be 1412 bytes");
-static_assert(sizeof(GameListResponsePayload) == 4 + 44 * MaxListedGames, "GameListResponsePayload size check");
+static_assert(sizeof(GameListResponsePayload) == 1508, "GameListResponsePayload must be 1508 bytes");
+static_assert(sizeof(GameListResponsePayload) == 4 + 47 * MaxListedGames, "GameListResponsePayload size check");
+static_assert(offsetof(GameListResponsePayload, statusCode) == 0, "GameListResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(GameListResponsePayload, gameCount) == 2, "GameListResponsePayload.gameCount offset must be 2");
+static_assert(offsetof(GameListResponsePayload, games) == 4, "GameListResponsePayload.games offset must be 4");
 
 struct FloorTransitionRequestPayload {
 	uint64_t gameId;
@@ -731,11 +782,13 @@ struct ChatMessageEntry {
 	uint8_t senderLevel;                 // [18] 1..50
 	uint8_t senderKillLevel;             // [19] 0..4
 	uint8_t flags;                       // [20] RealmChatMessageFlags
-	uint8_t reserved[3];                 // [21..23]
+	uint8_t senderRole;                  // [21] AccountStaffRole (0=Player, 1=MOD, 2=GM, 3=ADMIN)
+	uint8_t reserved[2];                 // [22..23] reserved zero
 	char senderName[32];                 // [24..55]
 	char text[MaxChatMessageLength];     // [56..215]
 };
 static_assert(sizeof(ChatMessageEntry) == 216, "ChatMessageEntry must be 216 bytes");
+static_assert(offsetof(ChatMessageEntry, senderRole) == 21, "senderRole offset 21");
 static_assert(offsetof(ChatMessageEntry, senderName) == 24, "senderName offset 24");
 static_assert(offsetof(ChatMessageEntry, text) == 56, "text offset 56");
 
@@ -791,6 +844,7 @@ struct ChatChannelRosterEntry {
 	uint8_t diabloKillLevel; // [35] >=3 Torment Crown
 };
 static_assert(sizeof(ChatChannelRosterEntry) == 36, "ChatChannelRosterEntry must be 36 bytes");
+static_assert(offsetof(ChatChannelRosterEntry, roleBadge) == 34, "ChatChannelRosterEntry.roleBadge offset must be 34");
 
 struct ChatChannelRosterNotifyPayload {
 	uint8_t channelId;                                       // [0]
@@ -1191,6 +1245,18 @@ struct ServerTimeResponsePayload {
 };
 static_assert(sizeof(ServerTimeResponsePayload) == 16, "ServerTimeResponsePayload must be 16 bytes");
 
+struct ServerInfoResponsePayload {
+	uint16_t statusCode;           // [0..1]   0 = OK
+	uint16_t protocolVersion;      // [2..3]   2
+	uint32_t requiredClientBuild;  // [4..7]   0x00000903U
+	char serverVersion[32];        // [8..39]  NUL-terminated (e.g. "0.8h beta")
+};
+static_assert(sizeof(ServerInfoResponsePayload) == 40, "ServerInfoResponsePayload must be 40 bytes");
+static_assert(offsetof(ServerInfoResponsePayload, statusCode) == 0, "ServerInfoResponsePayload.statusCode offset must be 0");
+static_assert(offsetof(ServerInfoResponsePayload, protocolVersion) == 2, "ServerInfoResponsePayload.protocolVersion offset must be 2");
+static_assert(offsetof(ServerInfoResponsePayload, requiredClientBuild) == 4, "ServerInfoResponsePayload.requiredClientBuild offset must be 4");
+static_assert(offsetof(ServerInfoResponsePayload, serverVersion) == 8, "ServerInfoResponsePayload.serverVersion offset must be 8");
+
 #pragma pack(pop)
 
 inline const char *StatusToString(RealmStatus status) noexcept
@@ -1223,7 +1289,7 @@ inline const char *StatusToString(RealmStatus status) noexcept
 	case RealmStatus::ERR_TORMENT_LOCKED_HELL_REQUIRED:
 		return "Torment difficulty requires defeating Diablo on Hell difficulty";
 	case RealmStatus::ERR_TORMENT_LEVEL_35_REQUIRED:
-		return "Multiplayer Torment difficulty requires Character Level 35+";
+		return "Multiplayer Torment difficulty requires Character Level 33+";
 	case RealmStatus::ERR_DUPLICATE_KILL_OR_CHEST:
 		return "Monster or chest loot already dispensed on this floor";
 	case RealmStatus::ERR_ITEM_NOT_ON_GROUND:
@@ -1258,6 +1324,8 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Warden runtime memory or module integrity violation";
 	case RealmStatus::ERR_WARDEN_SPEEDHACK_DETECTED:
 		return "Warden Speedhack clock-skew violation";
+	case RealmStatus::ERR_HERO_NAME_INVALID:
+		return "Character name must be 2-15 letters, numbers, '-', '_', or at most one interior space";
 	case RealmStatus::ERR_ACCOUNT_INVALID:
 		return "Account name is invalid or reserved";
 	case RealmStatus::ERR_SHOP_INSUFFICIENT_GOLD:
@@ -1300,6 +1368,8 @@ inline const char *StatusToString(RealmStatus status) noexcept
 		return "Not enough inventory space to complete trade.";
 	case RealmStatus::ERR_HERO_CLASS_DISABLED:
 		return "This class is not available in Beta.";
+	case RealmStatus::ERR_GAME_LEVEL_RANGE:
+		return "Your hero's level is outside this game's allowed level range.";
 	default:
 		return "Unknown realm error";
 	}

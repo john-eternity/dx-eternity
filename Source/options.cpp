@@ -12,6 +12,7 @@
 #define SI_NO_CONVERSION
 #include <SimpleIni.h>
 
+#include "DiabloUI/diabloui.h"
 #include "control.h"
 #include "controls/controller.h"
 #include "controls/game_controls.h"
@@ -307,7 +308,7 @@ void OptionShowFPSChanged()
 
 void OptionRandomizePaletteChanged()
 {
-	if (!gbRunGame || setlevel || leveltype == DTYPE_TOWN)
+	if (!gbRunGame || setlevel || leveltype == DTYPE_TOWN || IsSettingsMenuActive())
 		return;
 	LoadRndLvlPal(leveltype);
 	ApplyGamma(logical_palette, orig_palette, 256);
@@ -367,7 +368,7 @@ void LoadOptions()
 {
 	for (OptionCategoryBase *pCategory : sgOptions.GetCategories()) {
 		for (OptionEntryBase *pEntry : pCategory->GetEntries()) {
-			pEntry->LoadFromIni(pCategory->GetKey());
+			pEntry->LoadFromIni(pEntry->GetIniCategory(pCategory->GetKey()));
 		}
 	}
 
@@ -493,6 +494,9 @@ void LoadOptions()
 	GetIniValue("Network", "Previous Host", sgOptions.Network.szPreviousHost, sizeof(sgOptions.Network.szPreviousHost), "");
 	GetIniValue("Network", "Realm Host", sgOptions.Network.szRealmHost, sizeof(sgOptions.Network.szRealmHost), "127.0.0.1");
 	GetIniValue("Network", "Realm Username", sgOptions.Network.szRealmUsername, sizeof(sgOptions.Network.szRealmUsername), "");
+	sgOptions.Network.lastCreateGameDifficulty = std::clamp(GetIniInt("Eternity", "create_game_difficulty", 0), 0, 3);
+	sgOptions.Network.lastCreateGameMaxPlayers = std::clamp(GetIniInt("Eternity", "create_game_max_players", 4), 2, 4);
+	sgOptions.Network.lastCreateGameSpeed = std::clamp(GetIniInt("Eternity", "create_game_speed", 1), 0, 1);
 
 	for (size_t i = 0; i < QUICK_MESSAGE_OPTIONS; i++)
 		GetIniStringVector("NetMsg", QuickMessages[i].key, sgOptions.Chat.szHotKeyMsgs[i]);
@@ -514,13 +518,16 @@ void SaveOptions()
 
 	for (OptionCategoryBase *pCategory : sgOptions.GetCategories()) {
 		for (OptionEntryBase *pEntry : pCategory->GetEntries()) {
-			pEntry->SaveToIni(pCategory->GetKey());
+			pEntry->SaveToIni(pEntry->GetIniCategory(pCategory->GetKey()));
 		}
 	}
 
 	SetIniValue("Hellfire", "SItem", sgOptions.Hellfire.szItem);
 	SetIniValue("Eternity", "showmpmenu", *sgOptions.Gameplay.showMpMenu);
 	SetIniValue("Eternity", "skiptorealm", *sgOptions.Gameplay.skipToRealm);
+	SetIniValue("Eternity", "create_game_difficulty", std::clamp(sgOptions.Network.lastCreateGameDifficulty, 0, 3));
+	SetIniValue("Eternity", "create_game_max_players", std::clamp(sgOptions.Network.lastCreateGameMaxPlayers, 2, 4));
+	SetIniValue("Eternity", "create_game_speed", std::clamp(sgOptions.Network.lastCreateGameSpeed, 0, 1));
 
 	SetIniValue("Network", "Bind Address", sgOptions.Network.szBindAddress);
 	SetIniValue("Network", "Previous Game ID", sgOptions.Network.szPreviousZTGame);
@@ -812,6 +819,9 @@ AudioOptions::AudioOptions()
 		gSyncingAudioOutput = false;
 		ApplyOpenAlHrtfOption();
 	});
+	efxReverb.SetIniCategory("Audio");
+	audioOutput.SetIniCategory("Audio");
+	hrtf.SetIniCategory("Audio");
 	sampleRate.SetValueChangedCallback(OptionAudioChanged);
 	channels.SetValueChangedCallback(OptionAudioChanged);
 	bufferSize.SetValueChangedCallback(OptionAudioChanged);
@@ -825,8 +835,6 @@ std::vector<OptionEntryBase *> AudioOptions::GetEntries()
 	return {
 		&soundVolume,
 		&musicVolume,
-		&efxReverb,
-		&audioOutput,
 		&walkingSound,
 		&autoEquipSound,
 		&itemPickupSound,
@@ -1009,6 +1017,9 @@ size_t OptionEntryResolution::GetActiveListIndex() const
 }
 void OptionEntryResolution::SetActiveListIndex(size_t index)
 {
+	CheckResolutionsAreInitialized();
+	if (index >= resolutions.size())
+		return;
 	size = resolutions[index].first;
 	NotifyValueChanged();
 }
@@ -1320,6 +1331,10 @@ GraphicsOptions::GraphicsOptions()
 	groundFog.SetValueChangedCallback(RedrawEverything);
 	weatherEffects.SetValueChangedCallback(OnDayNightOptionChanged);
 	dayNightCycle.SetValueChangedCallback(OnDayNightOptionChanged);
+	randomizePalette.SetIniCategory("Graphics");
+	groundFog.SetIniCategory("Graphics");
+	weatherEffects.SetIniCategory("Graphics");
+	dayNightCycle.SetIniCategory("Graphics");
 }
 std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 {
@@ -1342,11 +1357,7 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 		&zoom,
 		&showFPS,
 		&colorCycling,
-		&groundFog,
-		&weatherEffects,
-		&dayNightCycle,
 		&alternateNestArt,
-		&randomizePalette,
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 		&hardwareCursor,
 		&hardwareCursorForItems,
@@ -1354,6 +1365,24 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 #endif
 	};
 	// clang-format on
+}
+
+EternalOptions::EternalOptions(GraphicsOptions &graphics, AudioOptions &audio)
+    : OptionCategoryBase("Eternity", N_("Eternity"), N_("DX:Eternity Settings"))
+    , graphics(graphics)
+    , audio(audio)
+{
+}
+std::vector<OptionEntryBase *> EternalOptions::GetEntries()
+{
+	return {
+		&graphics.weatherEffects,
+		&graphics.dayNightCycle,
+		&graphics.groundFog,
+		&graphics.randomizePalette,
+		&audio.efxReverb,
+		&audio.audioOutput,
+	};
 }
 
 GameplayOptions::GameplayOptions()

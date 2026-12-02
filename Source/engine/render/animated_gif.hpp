@@ -82,6 +82,12 @@ public:
 	void ReleaseTextures();
 
 	/**
+	 * @brief Drops cached SDL_Texture handles without calling SDL_DestroyTexture.
+	 *        Used when the owning SDL_Renderer has already been destroyed.
+	 */
+	void DetachTextures() noexcept;
+
+	/**
 	 * @brief Quantizes all decoded RGBA32 frames to the given 256-color palette
 	 *        and packs them into a multi-frame OwnedClxSpriteList for classic DiabloUI.
 	 */

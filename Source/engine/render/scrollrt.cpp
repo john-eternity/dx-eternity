@@ -435,7 +435,11 @@ void DrawPlayer(const Surface &out, const Player &player, Point tilePosition, Po
 	else
 		LightTableIndex -= 5;
 
-	ClxDrawLight(out, spriteBufferPosition, sprite);
+	if (LightTableIndex != 0 && player._pClass == HeroClass::Barbarian) {
+		ClxDrawTRN(out, spriteBufferPosition, sprite, GetSlayerLightTRN(LightTableIndex));
+	} else {
+		ClxDrawLight(out, spriteBufferPosition, sprite);
+	}
 	DrawPlayerIcons(out, player, targetBufferPosition, false);
 
 	LightTableIndex = l;

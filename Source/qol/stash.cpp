@@ -1223,34 +1223,43 @@ void DrawStash(const Surface &out)
 
 	RenderClxSprite(out, (*StashPanelArt)[0], panelPos);
 
-	if (StashButtonPressed != -1 && (!gbIsClosedRealm || (showClosedRealmPageArrows && (StashButtonPressed == 1 || StashButtonPressed == 3)))) {
-		Point stashButton = GetPanelPosition(UiPanels::Stash, StashButtonRect[StashButtonPressed].position);
-		RenderClxSprite(out, (*StashNavButtonArt)[StashButtonPressed], stashButton);
-	}
-	if (gbIsClosedRealm) {
-		// Completely hide unused navigation arrows and virtual gold withdraw button in Closed Realm
-		// by overpainting their rects with clean adjacent stone header pixels from the panel itself.
-		// When overflow pages exist (maxPopulatedPage > 0 || currentPage > 0), keep < (1) and > (3) visible.
-		static constexpr int kCleanHeaderSampleOffsetX[5] = { 48, 48, 85, 271, 271 };
-		const int surfW = out.w();
-		const int surfH = out.h();
-		for (int i = 0; i < 5; ++i) {
-			if (showClosedRealmPageArrows && (i == 1 || i == 3))
-				continue;
-			const Rectangle &btnRect = StashButtonRect[i];
-			const Point btnPos = GetPanelPosition(UiPanels::Stash, btnRect.position);
-			const int x0 = std::max(0, btnPos.x - 1);
-			const int y0 = std::max(0, btnPos.y - 1);
-			const int x1 = std::min(surfW, btnPos.x + ButtonSize.width + 1);
-			const int y1 = std::min(surfH, btnPos.y + ButtonSize.height + 1);
-			const int sampleBaseX = panelPos.x + kCleanHeaderSampleOffsetX[i];
-			for (int y = y0; y < y1; ++y) {
-				for (int x = x0; x < x1; ++x) {
-					const int srcX = std::clamp(sampleBaseX + ((x - x0) & 3), 0, surfW - 1);
-					out[{ x, y }] = out[{ srcX, y }];
+	const bool hideSinglePageStrip = gbIsClosedRealm && !showClosedRealmPageArrows;
+	if (hideSinglePageStrip) {
+		// Cover top [ 1 ] page box (x=130..190, y=2..14) with continuous adjacent top bevel/stone border (x=56..116, y=2..14).
+		for (int dy = 0; dy < 13; ++dy) {
+			const int py = panelPos.y + 2 + dy;
+			for (int dx = 0; dx < 61; ++dx) {
+				const Point src { panelPos.x + 56 + dx, py };
+				const Point dst { panelPos.x + 130 + dx, py };
+				if (out.InBounds(src) && out.InBounds(dst)) {
+					out[dst] = out[src];
 				}
 			}
 		}
+		// Cover left (<<, <: x=15..86, y=15..36) and right (>, >>: x=238..309, y=15..36) nav button wells
+		// with matching mottled dark stone sampled directly from the clean recess strip above (y=11..14),
+		// leaving the Gold withdraw button (x=90..120) and Gold readout box (x=121..235) completely untouched.
+		auto fillStoneRect = [&](int startX, int width) {
+			for (int dy = 0; dy < 22; ++dy) {
+				const int py = panelPos.y + 15 + dy;
+				const int srcY = panelPos.y + 11 + (dy & 3);
+				const int rowShift = (dy >> 2) * 11;
+				for (int dx = 0; dx < width; ++dx) {
+					const Point src { panelPos.x + startX + ((dx + rowShift) % width), srcY };
+					const Point dst { panelPos.x + startX + dx, py };
+					if (out.InBounds(src) && out.InBounds(dst)) {
+						out[dst] = out[src];
+					}
+				}
+			}
+		};
+		fillStoneRect(15, 72);
+		fillStoneRect(238, 72);
+	}
+
+	if (StashButtonPressed != -1 && (!gbIsClosedRealm || (showClosedRealmPageArrows && (StashButtonPressed == 1 || StashButtonPressed == 3)))) {
+		Point stashButton = GetPanelPosition(UiPanels::Stash, StashButtonRect[StashButtonPressed].position);
+		RenderClxSprite(out, (*StashNavButtonArt)[StashButtonPressed], stashButton);
 	}
 
 	constexpr Displacement offset { 0, INV_SLOT_SIZE_PX - 1 };
@@ -1293,7 +1302,9 @@ void DrawStash(const Surface &out)
 
 	const unsigned displayedPage = Stash.GetPage() + 1U;
 	const int displayedGold = gbIsClosedRealm ? GetPhysicalStashGoldTotal() : Stash.gold;
-	DrawString(out, StrCat(displayedPage), { position + Displacement { 132, 0 }, { 57, 11 } }, UiFlags::AlignCenter | style);
+	if (!hideSinglePageStrip) {
+		DrawString(out, StrCat(displayedPage), { position + Displacement { 132, 0 }, { 57, 11 } }, UiFlags::AlignCenter | style);
+	}
 	DrawString(out, FormatInteger(displayedGold), { position + Displacement { 122, 19 }, { 107, 13 } }, UiFlags::AlignRight | style);
 }
 

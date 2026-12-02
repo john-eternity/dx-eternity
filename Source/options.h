@@ -127,11 +127,20 @@ public:
 	[[nodiscard]] virtual string_view GetValueDescription() const = 0;
 	virtual void LoadFromIni(string_view category) = 0;
 	virtual void SaveToIni(string_view category) const = 0;
+	void SetIniCategory(string_view iniCategory)
+	{
+		iniCategoryOverride = iniCategory;
+	}
+	[[nodiscard]] string_view GetIniCategory(string_view fallback) const
+	{
+		return iniCategoryOverride.empty() ? fallback : iniCategoryOverride;
+	}
 
 	OptionEntryFlags flags;
 
 protected:
 	string_view key;
+	string_view iniCategoryOverride;
 	const char *name;
 	const char *description;
 	void NotifyValueChanged();
@@ -583,6 +592,15 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean dayNightCycle;
 };
 
+struct EternalOptions : OptionCategoryBase {
+	EternalOptions(GraphicsOptions &graphics, AudioOptions &audio);
+	std::vector<OptionEntryBase *> GetEntries() override;
+
+private:
+	GraphicsOptions &graphics;
+	AudioOptions &audio;
+};
+
 struct GameplayOptions : OptionCategoryBase {
 	GameplayOptions();
 	std::vector<OptionEntryBase *> GetEntries() override;
@@ -699,6 +717,12 @@ struct NetworkOptions : OptionCategoryBase {
 	OptionEntryInt<uint16_t> port;
 	/** @brief What Closed Realm TCP port to use. */
 	OptionEntryInt<uint16_t> realmPort;
+	/** @brief Last selected Create Game difficulty (0=Normal, 1=Nightmare, 2=Hell, 3=Torment). */
+	int lastCreateGameDifficulty = 0;
+	/** @brief Last selected Create Game max players (2..4). */
+	int lastCreateGameMaxPlayers = 4;
+	/** @brief Last selected Create Game speed (0=Normal 20Hz, 1=Fast 1.25x 25Hz). */
+	int lastCreateGameSpeed = 1;
 };
 
 struct ChatOptions : OptionCategoryBase {
@@ -870,6 +894,7 @@ struct Options {
 	AudioOptions Audio;
 	GameplayOptions Gameplay;
 	GraphicsOptions Graphics;
+	EternalOptions Eternal { Graphics, Audio };
 	ControllerOptions Controller;
 	NetworkOptions Network;
 	ChatOptions Chat;
@@ -880,6 +905,7 @@ struct Options {
 	[[nodiscard]] std::vector<OptionCategoryBase *> GetCategories()
 	{
 		return {
+			&Eternal,
 			&Language,
 			&StartUp,
 			&Graphics,

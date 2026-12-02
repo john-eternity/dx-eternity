@@ -10,8 +10,10 @@
 #include "controls/controller_motion.h"
 #include "controls/plrctrls.h"
 #include "controls/remap_keyboard.h"
+#include "diablo.h"
 #include "engine/render/text_render.hpp"
 #include "hwcursor.hpp"
+#include "multi.h"
 #include "net/realm_client.h"
 #include "options.h"
 #include "utils/display.h"
@@ -27,6 +29,7 @@ constexpr size_t IndexPadTimerText = 2;
 
 bool endMenu = false;
 bool backToMain = false;
+bool gSettingsMenuActive = false;
 
 std::vector<std::unique_ptr<UiListItem>> vecDialogItems;
 std::vector<std::unique_ptr<UiItemBase>> vecDialog;
@@ -76,12 +79,28 @@ bool IsOptionLockedInClosedRealm(const OptionEntryBase *pOptionEntry)
 	return gbIsClosedRealm && pOptionEntry == &sgOptions.Gameplay.multiplayerFullQuests;
 }
 
+bool IsOptionLockedInGame(const OptionEntryBase *pOptionEntry)
+{
+	if (!gbRunGame)
+		return false;
+	const OptionEntryFlags flags = pOptionEntry->GetFlags();
+	if (HasAnyOf(flags, OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI))
+		return true;
+	return gbIsMultiplayer && HasAnyOf(flags, OptionEntryFlags::CantChangeInMultiPlayer);
+}
+
 std::vector<DrawStringFormatArg> CreateDrawStringFormatArgForEntry(OptionEntryBase *pEntry)
 {
 	if (IsOptionLockedInClosedRealm(pEntry)) {
 		return std::vector<DrawStringFormatArg> {
 			{ pEntry->GetName().data(), UiFlags::ColorUiSilverDark },
 			{ _("OFF (Closed Realm)").data(), UiFlags::ColorUiSilverDark }
+		};
+	}
+	if (IsOptionLockedInGame(pEntry)) {
+		return std::vector<DrawStringFormatArg> {
+			{ pEntry->GetName().data(), UiFlags::ColorUiSilverDark },
+			{ pEntry->GetValueDescription().data(), UiFlags::ColorUiSilverDark }
 		};
 	}
 	return std::vector<DrawStringFormatArg> {
@@ -164,7 +183,9 @@ void UpdateDescription(const OptionEntryBase &option)
 {
 	const string_view description = IsOptionLockedInClosedRealm(&option)
 	    ? _("Closed Realm uses Classic Multiplayer quests. Your Single Player / LAN setting is preserved.")
-	    : option.GetDescription();
+	    : (IsOptionLockedInGame(&option)
+	              ? _("Exit to the main menu or lobby to change this setting.")
+	              : option.GetDescription());
 	auto paragraphs = WordWrapString(description, rectDescription.size.width, GameFont12, 1);
 	CopyUtf8(optionDescription, paragraphs, sizeof(optionDescription));
 }
@@ -201,7 +222,7 @@ void ItemFocused(int value)
 
 bool ChangeOptionValue(OptionEntryBase *pOption, size_t listIndex)
 {
-	if (IsOptionLockedInClosedRealm(pOption)) {
+	if (IsOptionLockedInClosedRealm(pOption) || IsOptionLockedInGame(pOption)) {
 		return false;
 	}
 	if (HasAnyOf(pOption->GetFlags(), OptionEntryFlags::RecreateUI)) {
@@ -232,6 +253,7 @@ bool ChangeOptionValue(OptionEntryBase *pOption, size_t listIndex)
 		UiInitialize();
 		InitItemGFX();
 		SetHardwareCursor(CursorInfo::UnknownCursor());
+		DrainPendingInputEvents();
 		return false;
 	}
 
@@ -277,7 +299,7 @@ void ItemSelected(int value)
 	} break;
 	case ShownMenuType::Settings: {
 		auto *pOption = vecOptions[vecItemValue];
-		if (IsOptionLockedInClosedRealm(pOption)) {
+		if (IsOptionLockedInClosedRealm(pOption) || IsOptionLockedInGame(pOption)) {
 			break;
 		}
 		bool updateValueDescription = false;
@@ -358,8 +380,26 @@ void FullscreenChanged()
 
 } // namespace
 
+bool IsSettingsMenuActive() noexcept
+{
+	return gSettingsMenuActive;
+}
+
 void UiSettingsMenu()
 {
+	struct ScopedSettingsMenuActive {
+		bool prev = false;
+		ScopedSettingsMenuActive() noexcept
+		    : prev(gSettingsMenuActive)
+		{
+			gSettingsMenuActive = true;
+		}
+		~ScopedSettingsMenuActive() noexcept
+		{
+			gSettingsMenuActive = prev;
+		}
+	} settingsMenuActiveGuard;
+
 	backToMain = false;
 	shownMenu = ShownMenuType::Categories;
 	selectedCategory = nullptr;
@@ -427,16 +467,18 @@ void UiSettingsMenu()
 					itemToSelect = vecDialogItems.size();
 				auto formatArgs = CreateDrawStringFormatArgForEntry(pEntry);
 				const bool lockedInClosedRealm = IsOptionLockedInClosedRealm(pEntry);
+				const bool lockedInGame = !lockedInClosedRealm && IsOptionLockedInGame(pEntry);
+				const bool isLocked = lockedInClosedRealm || lockedInGame;
 				if (NeedsTwoLinesToDisplayOption(formatArgs)) {
-					if (lockedInClosedRealm) {
+					if (isLocked) {
 						vecDialogItems.push_back(std::make_unique<UiListItem>("{}:", formatArgs, vecOptions.size(), UiFlags::ColorUiSilverDark | UiFlags::NeedsNextElement | UiFlags::ElementDisabled));
-						vecDialogItems.push_back(std::make_unique<UiListItem>(_("OFF (Closed Realm)"), vecOptions.size(), UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled));
+						vecDialogItems.push_back(std::make_unique<UiListItem>(lockedInClosedRealm ? _("OFF (Closed Realm)") : pEntry->GetValueDescription(), vecOptions.size(), UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled));
 					} else {
 						vecDialogItems.push_back(std::make_unique<UiListItem>("{}:", formatArgs, vecOptions.size(), UiFlags::ColorUiGold | UiFlags::NeedsNextElement));
 						vecDialogItems.push_back(std::make_unique<UiListItem>(pEntry->GetValueDescription(), vecOptions.size(), UiFlags::ColorUiSilver | UiFlags::ElementDisabled));
 					}
 				} else {
-					vecDialogItems.push_back(std::make_unique<UiListItem>("{}: {}", formatArgs, vecOptions.size(), lockedInClosedRealm ? (UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled) : UiFlags::ColorUiGold));
+					vecDialogItems.push_back(std::make_unique<UiListItem>("{}: {}", formatArgs, vecOptions.size(), isLocked ? (UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled) : UiFlags::ColorUiGold));
 				}
 				vecOptions.push_back(pEntry);
 			}
@@ -584,6 +626,7 @@ void UiSettingsMenu()
 	} while (!backToMain);
 
 	SaveOptions();
+	DrainPendingInputEvents();
 }
 
 } // namespace devilution

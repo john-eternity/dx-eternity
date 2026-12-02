@@ -325,8 +325,18 @@ bool IsOutdoorWalkableGround(Point tile)
 	const int piece = dPiece[tile.x][tile.y];
 	if (piece <= 0)
 		return false;
-	if (TileHasAny(piece, TileProperties::Solid))
+	if (TileHasAny(piece, TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile))
 		return false;
+	if (dSpecial[tile.x][tile.y] != 0)
+		return false;
+	if (dObject[tile.x][tile.y] != 0)
+		return false;
+	// Strictly require open floor-only tiles (no wall/roof/fence/overhang microtiles in mt[2..15]).
+	const MICROS &micros = DPieceMicros[piece];
+	for (int i = 2; i < MicroTileLen; ++i) {
+		if (micros.mt[i] != 0)
+			return false;
+	}
 	return true;
 }
 
@@ -609,24 +619,24 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 	}
 
 	const int roll = NextWeatherCosmeticRnd(100);
-	const int layer0Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 42 : 40;
-	const int layer1Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 84 : 80;
+	const int layer0Cutoff = 40;
+	const int layer1Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 78 : 80;
 	if (roll < layer0Cutoff) {
 		drop.layer = 0;
 		drop.parallaxScale = 0.58F;
-		drop.speedScale = 0.55F + static_cast<float>(NextWeatherCosmeticRnd(18)) * 0.01F;
+		drop.speedScale = 0.42F + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F;
 		drop.length = static_cast<uint8_t>(9 + NextWeatherCosmeticRnd(5));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 3 + NextWeatherCosmeticRnd(2));
 	} else if (roll < layer1Cutoff) {
 		drop.layer = 1;
 		drop.parallaxScale = 1.00F;
-		drop.speedScale = 0.95F + static_cast<float>(NextWeatherCosmeticRnd(24)) * 0.01F;
+		drop.speedScale = 0.92F + static_cast<float>(NextWeatherCosmeticRnd(22)) * 0.01F;
 		drop.length = static_cast<uint8_t>(17 + NextWeatherCosmeticRnd(8));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 2 + NextWeatherCosmeticRnd(2));
 	} else {
 		drop.layer = 2;
 		drop.parallaxScale = 1.65F;
-		drop.speedScale = 1.65F + static_cast<float>(NextWeatherCosmeticRnd(50)) * 0.01F;
+		drop.speedScale = 1.95F + static_cast<float>(NextWeatherCosmeticRnd(45)) * 0.01F;
 		drop.length = static_cast<uint8_t>(32 + NextWeatherCosmeticRnd(14));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_GRAY : PAL16_BLUE) + 2 + NextWeatherCosmeticRnd(2));
 	}
@@ -1387,8 +1397,8 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 
 	const bool isSnow = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAsh = (gRenderWeatherKind == TownWeatherKind::AshStorm);
-	// On river/pond water tiles, allow Rain ripples only (never settling snowflakes or skittering ash)
-	if (isWalkableGround || gRenderWeatherKind == TownWeatherKind::Rain) {
+	// Strictly walkable unobstructed Town ground ONLY — never on buildings, roofs, walls, fences, trees, barrels, or water/props.
+	if (isWalkableGround) {
 		const int maxSlots = isAsh ? 7 : (isSnow ? 5 : 2);
 		const float baseSpawnThresholdF = isAsh
 		    ? (216.0F + 486.0F * gHeavyBlend)
@@ -1415,14 +1425,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 				targetBufferPosition.y + localY
 			};
 
-			uint32_t thresholdPermille = baseThresholdPermille;
-			if (gRenderWeatherKind == TownWeatherKind::Rain) {
-				if (isWaterOrLowSolid) {
-					thresholdPermille = std::min<uint32_t>(950U, (thresholdPermille * 9U) / 5U);
-				}
-			}
-
-			if ((cycleRoll % 1000U) >= thresholdPermille)
+			if ((cycleRoll % 1000U) >= baseThresholdPermille)
 				continue;
 
 			const uint32_t elapsedInCycle = (nowTick + (slotSeed % cycleDurationMs)) % cycleDurationMs;
@@ -1857,13 +1860,13 @@ void DrawWeatherAir(const Surface &out, Point /*startTilePosition*/, Displacemen
 				PlotBlendedWeight(out, ix + 1, py, streakCol, (scaledW * frac64) >> 6);
 			} else {
 				// Layer 2 near-camera soft DoF 2px-wide subpixel streak
-				int centerW = 22;
+				int centerW = 28;
 				if (isTip) {
-					centerW = 28;
+					centerW = 36;
 				} else if (i * 4 < len) {
-					centerW = 8 + (14 * i * 4) / std::max(1, len);
+					centerW = 10 + (18 * i * 4) / std::max(1, len);
 				} else if (i * 5 > len * 4) {
-					centerW = 16;
+					centerW = 21;
 				}
 				const int scaledW = (centerW * vis64) >> 6;
 				PlotBlendedWeight(out, ix - 1, py, streakCol, (scaledW * (64 - frac64)) >> 7);

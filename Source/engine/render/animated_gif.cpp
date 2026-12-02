@@ -763,6 +763,11 @@ void AnimatedGifAsset::ReleaseTextures()
 	textures_.clear();
 }
 
+void AnimatedGifAsset::DetachTextures() noexcept
+{
+	textures_.clear();
+}
+
 OptionalOwnedClxSpriteList AnimatedGifAsset::BuildClxSpriteList(
     const SDL_Color palette[256],
     int maxTargetHeight,

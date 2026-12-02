@@ -36,6 +36,13 @@ void SetVideoModeToPrimary(bool fullscreen, int width, int height);
 
 bool IsFullScreen();
 
+// Monotonically incremented whenever the SDL renderer or display mode is torn down or reinitialized.
+uint64_t GetRendererGeneration();
+
+// Drains all queued keyboard, mouse, touch, joystick, and gamepad input events while preserving
+// SDL_QUIT, window/render reset, and controller hotplug events. Returns true if SDL_QUIT was seen.
+bool DrainPendingInputEvents();
+
 // Returns:
 // SDL1: Video surface.
 // SDL2, no upscale: Window surface.
