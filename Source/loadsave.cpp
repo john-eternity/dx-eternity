@@ -1022,9 +1022,11 @@ void LoadMatchingItems(LoadHelper &file, const Player &player, const int n, Item
 		if (gbIsMultiplayer) {
 			// Ensure that the unpacked item was regenerated using the appropriate
 			// game's item generation logic before attempting to use it for validation
-			if ((heroItem.dwBuff & CF_HELLFIRE) != (unpackedItem.dwBuff & CF_HELLFIRE)) {
+			if ((heroItem.dwBuff & (CF_HELLFIRE | CF_TORMENT)) != (unpackedItem.dwBuff & (CF_HELLFIRE | CF_TORMENT))) {
 				unpackedItem = {};
+				unpackedItem.dwBuff = heroItem.dwBuff;
 				RecreateItem(player, unpackedItem, heroItem.IDidx, heroItem._iCreateInfo, heroItem._iSeed, heroItem._ivalue, (heroItem.dwBuff & CF_HELLFIRE) != 0);
+				unpackedItem.dwBuff = (unpackedItem.dwBuff & ~CF_TORMENT) | (heroItem.dwBuff & CF_TORMENT);
 				unpackedItem._iIdentified = heroItem._iIdentified;
 				unpackedItem._iMaxDur = heroItem._iMaxDur;
 				unpackedItem._iDurability = ClampDurability(unpackedItem, heroItem._iDurability);

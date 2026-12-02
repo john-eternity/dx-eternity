@@ -382,7 +382,7 @@ void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bo
 			item._iSeed = SDL_SwapLE32(packedItem.iSeed);
 			item.dwBuff = packedItem.dwBuff;
 		} else {
-			item.dwBuff |= (packedItem.dwBuff & CF_TORMENT);
+			item.dwBuff = (item.dwBuff & ~CF_TORMENT) | (packedItem.dwBuff & CF_TORMENT);
 		}
 		if (!item.isEmpty() && item._iMagical == ITEM_QUALITY_UNIQUE) {
 			if (item._iUid == UITEM_APOSTATESCROOK || item._iSeed == UITEM_APOSTATESCROOK || std::strcmp(item._iIName, "Apostate's Crook") == 0) {

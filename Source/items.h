@@ -179,6 +179,13 @@ enum icreateinfo_flag2 {
 	// clang-format on
 };
 
+constexpr int kTormentPerfectRollChancePercent = 10;
+
+struct TormentAffixTrace {
+	bool hasCursedAffix = false;
+	bool hasVariableAffix = false;
+};
+
 // All item animation frames have this width.
 constexpr int ItemAnimWidth = 96;
 
@@ -435,7 +442,7 @@ struct Item {
 	{
 		switch (_iMagical) {
 		case ITEM_QUALITY_MAGIC:
-			return UiFlags::ColorBlue;
+			return ((dwBuff & CF_TORMENT) != 0) ? UiFlags::ColorYellow : UiFlags::ColorBlue;
 		case ITEM_QUALITY_UNIQUE:
 			return UiFlags::ColorWhitegold;
 		default:
@@ -490,6 +497,9 @@ extern bool ShowUniqueItemInfoBox;
 extern CornerStoneStruct CornerStone;
 extern bool UniqueItemFlags[128];
 
+bool IsCursedAffixType(item_effect_type type);
+bool PowerUsesVariableRoll(ItemPower power, bool isHellfire);
+bool IsEligibleForTormentPerfectRoll(const Item &item, const TormentAffixTrace &trace);
 uint8_t GetOutlineColor(const Item &item, bool checkReq);
 bool IsItemAvailable(int i);
 bool IsUniqueAvailable(int i);
