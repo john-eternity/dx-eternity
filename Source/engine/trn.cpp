@@ -442,6 +442,23 @@ const std::array<std::array<uint8_t, 256>, kDungeonMonsterVariants.size()> &GetD
 	return Tables;
 }
 
+// B8: Procedural charred volcanic obsidian palette for MT_DIABLO on DIFF_TORMENT only.
+// Maps crimson/orange body ramps into deep charcoal-obsidian (PAL16_GRAY+3..14) with
+// smoked ash-bone horns/claws (PAL16_GRAY+1..14) and subtle smoldering ember eye/aura accents
+// so Torment Diablo remains unmistakably dark yet clearly readable against dark L16 stone.
+constexpr MonsterRampSpec kTormentDiabloRampSpec = {
+	Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep slate-obsidian shadow
+	Ramp16(PAL16_GRAY, 4),   // PAL8_RED    -> charred volcanic obsidian
+	Ramp8(PAL8_ORANGE, 0),   // PAL8_YELLOW -> smoldering amber-ember glow (eyes/cast)
+	Ramp16(PAL16_RED, 2),    // PAL8_ORANGE -> deep smoldering crimson ember edge
+	Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE -> smoked ash-bone horns, teeth & claws
+	Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> deep obsidian shadow
+	Ramp16(PAL16_ORANGE, 1), // PAL16_YELLOW -> smoldering molten ember accents
+	Ramp16(PAL16_GRAY, 3),   // PAL16_ORANGE -> smoked obsidian-ash body crests
+	Ramp16(PAL16_GRAY, 4),   // PAL16_RED   -> charred volcanic black body (244..254)
+	Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY  -> darkened volcanic charcoal
+};
+
 const SplitClassTRN &BuildSlayerSplitTRN(int armorTier)
 {
 	static const std::array<SplitClassTRN, 3> Tables = []() {
@@ -808,6 +825,15 @@ string_view GetDungeonMonsterVariantName(dungeon_type dungeonType, _monster_id m
 		}
 	}
 	return {};
+}
+
+const uint8_t *GetTormentDiabloTRN(_monster_id monsterId, _difficulty difficulty)
+{
+	if (monsterId != MT_DIABLO || difficulty != DIFF_TORMENT) {
+		return nullptr;
+	}
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kTormentDiabloRampSpec);
+	return Table.data();
 }
 
 } // namespace devilution

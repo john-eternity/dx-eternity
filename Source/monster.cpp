@@ -3459,7 +3459,9 @@ void InitMonsterGFX(CMonster &monsterType)
 	if (HeadlessMode)
 		return;
 
-	if (const uint8_t *variantTrn = GetDungeonMonsterVariantTRN(leveltype, mtype); variantTrn != nullptr) {
+	if (const uint8_t *tormentDiabloTrn = GetTormentDiabloTRN(mtype, sgGameInitInfo.nDifficulty); tormentDiabloTrn != nullptr) {
+		ApplyMonsterTRN(monsterType, tormentDiabloTrn);
+	} else if (const uint8_t *variantTrn = GetDungeonMonsterVariantTRN(leveltype, mtype); variantTrn != nullptr) {
 		ApplyMonsterTRN(monsterType, variantTrn);
 	} else if (monsterData.trnFile != nullptr) {
 		InitMonsterTRN(monsterType);

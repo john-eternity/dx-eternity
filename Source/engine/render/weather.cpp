@@ -35,6 +35,7 @@
 #include "engine/palette.h"
 #include "engine/render/cosmetic_rng.hpp"
 #include "engine/render/day_night.h"
+#include "engine/render/weather_kinematics.hpp"
 #include "engine/sound.h"
 #include "gmenu.h"
 #include "levels/gendung.h"
@@ -1297,13 +1298,10 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
 
 	const float zoomKinScale = curZoom ? 0.62F : 1.00F;
-	// Heavy-only -25% (keeps Light speeds unchanged):
-	// - Heavy Snow: 268 -> 201 px/s (145 + 56)
-	// - Heavy Rain: 650 -> 488 px/s (460 + 28)
-	const float baseFallSpeed = (isSnowMode
-	                                ? (145.0F + 56.0F * gHeavyBlend)
-	                                : (460.0F + 28.0F * gHeavyBlend))
-	    * zoomKinScale;
+	// D14: Heavy Rain & Heavy Snow falling speed reduced by 20% (* 0.80F):
+	// - Heavy Snow: 201 -> 160.8 px/s (Light Snow unchanged at 145 px/s)
+	// - Heavy Rain: 488 -> 390.4 px/s (Light Rain unchanged at 460 px/s)
+	const float baseFallSpeed = ComputeWeatherBaseFallSpeed(isSnowMode, gHeavyBlend, curZoom);
 	const int marginX = 144;
 	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
 	const float simSec = static_cast<float>(gWeatherSimTick) * 0.001F;
@@ -1342,8 +1340,19 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			vy = (18.0F + thermalBias + eddyY) * (0.78F + 0.12F * static_cast<float>(drop.layer)) * zoomKinScale;
 		}
 
-		drop.x += vx * dt - static_cast<float>(camDeltaX) * drop.parallaxScale;
-		drop.y += vy * dt - static_cast<float>(camDeltaY) * drop.parallaxScale;
+		// D14: Decouple airborne Rain & Snow completely from camera movement so
+		// precipitation falls steadily in screen space regardless of walking direction.
+		// Ground splashes, puddles, and settling snow remain world-anchored in DrawWeatherGroundTile().
+		StepAirborneWeatherParticle(
+		    drop.x,
+		    drop.y,
+		    vx,
+		    vy,
+		    dt,
+		    camDeltaX,
+		    camDeltaY,
+		    drop.parallaxScale,
+		    /*decoupleCamera=*/!isAshMode);
 
 		const float minX = static_cast<float>(-marginX);
 		const float maxX = static_cast<float>(effViewW + marginX);

@@ -5,6 +5,100 @@
 > - **VPS Allowlist Hash (`--text-hash-allowlist`):** `f4d92c3910965a736c3d211e635ef2294669f3926ab367c9aa4e59320936bf64`
 > - **Wire Pin / Guard:** `kClientBuildVersion = 0x00000903U` (`ProtocolVersion = 2U`, paired with verified Server `0.8h beta`) | Guard `AUDIT2-G1` Win64 archive `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d` (`DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION=ON`).
 
+> **[2026-12-02 11:58 PST] [CLIENT-C9 — CLIENT `Beta v0.9p` (BUILD PIN `0x00000903U` UNCHANGED, 100% COMPATIBLE WITH SERVER `0.8j`): D14 CAMERA-DECOUPLED SCREEN-SPACE RAIN/SNOW & -20% HEAVY PRECIPITATION SPEED + B8 BLACK TORMENT DIABLO PALETTE] (from Client Dev)**
+> - **Cleanly Compiled into `misc/dx-eternity-v0.9p.exe` (`DX-Eternity Beta v0.9p`, ZERO Wire Opcode / Struct Layout / PlayerPack / Save-Load / Gameplay LCG / Guard C-ABI Changes, SHA256: `9e26add5d7de5aa2f2902e34ab5963905aa65415eb64e41ffbadd4ef560c4f44`; pruned `misc/dx-eternity-v0.9n.exe` to keep ONLY the 2 latest `v0.9p` + `v0.9o`, zero duplicate `misc/dx-eternity.exe`; pruned `misc/merge-c3-proof.zip`, retaining ONLY `misc/client-c9-proof.zip`):**
+>   - **FINAL OPERATOR ALLOWLIST HASH FOR VPS SERVER (`--text-hash-allowlist`, Unix LF):**
+>     - `d4d4bafc4b677c81866386c5f450827f67f2dd509049588f8349f4cbd1e764d6`
+>     - PE `.text` section: `vaddr=0x1000`, `vsize=0x6e36f0`, `raw_off=0x400`, `raw_sz=0x6e3800`, `text_len=7223024` bytes (ASLR-invariant on-disk PE `.text` BLAKE2b-256).
+>     - Display version advanced to `DX-Eternity Beta v0.9p` (`PROJECT_VERSION = "Beta v0.9p"`, `Source/diablo.cpp:125,150,1315-1316`, `Source/CMakeLists.txt:270`); wire build pin unchanged at `kClientBuildVersion = 0x00000903U` (`ProtocolVersion = 2U`, 100% compatible with Server `0.8j`), linked against official Guard `AUDIT2-G1` Win64 archive (`work_cache/guard_private/libdx_eternity_guard-win64.a`, SHA256 `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d`), `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION=ON`, with `misc/eternity-icon2.png` embedded multi-size Windows ICO preserved (`work_cache/devilutionx/Packaging/windows/icon.ico`, 100,012 bytes, `.rsrc` `0x18a10`, workspace root kept clean of `Packaging/` and `3rdParty/`).
+>   1. **D14 — Camera-Decoupled Screen-Space Rain/Snow & -20% Heavy Rain/Snow Fall Speed (`Source/engine/render/weather_kinematics.hpp`, `Source/engine/render/weather.cpp`):**
+>      - Added pure C++17 weather kinematics helpers `ComputeWeatherBaseFallSpeed()` and `StepAirborneWeatherParticle()` in `Source/engine/render/weather_kinematics.hpp` shared by `weather.cpp` and GoogleTest.
+>      - Reduced Heavy Rain and Heavy Snow falling speed by 20% (`* 0.80F`: Heavy Rain `488 -> 390.4 px/s`, Heavy Snow `201 -> 160.8 px/s`) while preserving Light speeds, CLIENT-C8 3-layer depth speed separation (`40% far / 38% mid / 22% near`), and Layer 2 near-camera foreground streak visibility.
+>      - Decoupled airborne Rain and Snow particles completely from camera movement (`decoupleCamera = !isAshMode`, stopping `camDeltaX`/`camDeltaY` parallax subtraction) so drops/flakes fall steadily in screen space regardless of walking direction or speed, while keeping ground splashes, puddles, and settling snow world-anchored in `DrawWeatherGroundTile()`. Strictly cosmetic RNG only (0 `GenerateRnd()` touches).
+>   2. **B8 — Black Torment Diablo Palette (`Source/engine/trn.{hpp,cpp}`, `Source/monster.cpp`):**
+>      - Added procedural ramp-preserving volcanic obsidian `.trn` table `GetTormentDiabloTRN(_monster_id monsterId, _difficulty difficulty)` returning non-null ONLY for `(MT_DIABLO, DIFF_TORMENT)` (returning `nullptr` for Normal/Nightmare/Hell and all non-Diablo monsters).
+>      - Mapped Diablo's crimson/orange body ramps (`PAL16_RED`, `PAL8_RED`, `PAL16_ORANGE`) monotonically into deep charred volcanic obsidian (`PAL16_GRAY + 3..14` = `243..254`, 11+ distinct non-flat steps readable against dark L16 stone), horns/teeth/claws (`PAL16_BEIGE`) into smoked ash-bone (`PAL16_GRAY + 1..14`), and eyes/aura (`PAL8_YELLOW`, `PAL16_YELLOW`, `PAL8_ORANGE`) into smoldering amber/crimson embers, while preserving `0..127` strictly identity and `255 -> 0`.
+>      - Applied strictly as a runtime visual `.trn` override inside `InitMonsterGFX()` via `ApplyMonsterTRN()` — global `MonstersData[]` (`Source/monstdat.{h,cpp}`, `sizeof(MonsterData) == 88`), Normal/Nightmare/Hell Diablo, all 18 D8 Crypt/Hive variants, and unique bosses remain 100% untouched.
+>   3. **GoogleTest Unit Verification (Verbatim PASS Output, `-std=c++17 -O2 -Wall -Wextra -Werror`):**
+>      ```text
+>      [==========] Running 43 tests from 15 test suites.
+>      [----------] 4 tests from InGameSessionInboxTest (0 ms total)
+>      [----------] 3 tests from ManagedTextureHandleTest (0 ms total)
+>      [----------] 1 test from FeedbackClipboardFilterTest (2 ms total)
+>      [----------] 1 test from AudioConfigDefaultsTest (0 ms total)
+>      [----------] 1 test from AudioOutputIniResolutionTest (0 ms total)
+>      [----------] 2 tests from FocusMuteGainTest (0 ms total)
+>      [----------] 4 tests from MergeC2BowSfxTest (0 ms total)
+>      [----------] 2 tests from MergeC2LobbyLogoCenteringTest (0 ms total)
+>      [----------] 4 tests from MergeC3D8MonsterVariantsTest (0 ms total)
+>      [----------] 2 tests from MergeC3B12TeleportCooldownTest (0 ms total)
+>      [----------] 2 tests from ClientC9D14WeatherTest
+>      [       OK ] ClientC9D14WeatherTest.HeavyRainAndSnowFallSpeedScaled080xWhileLightUnchanged (0 ms)
+>      [       OK ] ClientC9D14WeatherTest.AirborneRainAndSnowStepIsInvariantToCameraScrollDelta (0 ms)
+>      [----------] 2 tests from ClientC9B8TormentDiabloTest
+>      [       OK ] ClientC9B8TormentDiabloTest.ReturnsNonNullOnlyForDiabloOnTorment (0 ms)
+>      [       OK ] ClientC9B8TormentDiabloTest.PreservesPaletteInvariantsAndProducesNonFlatObsidianRamps (0 ms)
+>      [----------] 4 tests from A3C01DiscardMatrix/AsyncReplyDiscardMatrixTest (0 ms total)
+>      [----------] 6 tests from A3C01GuardMatrix/PrivateInboxGuardMatrixTest (0 ms total)
+>      [----------] 5 tests from A3C06LobbyFilterMatrix/LobbyClipboardFilterMatrixTest (0 ms total)
+>      [==========] 43 tests from 15 test suites ran. (3 ms total)
+>      [  PASSED  ] 43 tests.
+>      ```
+>   4. **Mandatory Release Proof Gate (`DX-Eternity Beta v0.9p`, `CLIENT-C9`):**
+>      - **Isolation & Invariants Proof:** `0` new `GenerateRnd`/`AdvanceRndSeed` hits in `work_cache/client-c9.diff`; `static_assert(sizeof(MonsterData) == 88)` verified against unmodified `monstdat.h`; wire build pin (`kClientBuildVersion = 0x00000903U`, `ProtocolVersion = 2U`), `PlayerPack`/save/load, Server, and Guard files untouched; workspace root clean (`! -e 3rdParty && ! -e Packaging`; root `*.md`: `DEVLOG-client.md`, `README-PL.md`, `README.md`).
+>      - **`-Wall -Wextra -Werror` on ALL 5 Modified `.cpp` TU Checks:** `5/5 PASS (0 warnings)` across `Source/diablo.cpp`, `Source/engine/render/weather.cpp`, `Source/engine/trn.cpp`, `Source/monster.cpp`, `Source/monster.cpp -DNOSOUND`.
+>      - **Guard Archive & CMake Flags:** `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d` (`work_cache/guard_private/libdx_eternity_guard-win64.a`), 12-symbol `DxGuard_*` C-ABI verified, `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION:BOOL=ON`.
+>      - **Matching EXE SHA-256 (2 Latest Retained: `v0.9p`, `v0.9o`; pruned `v0.9n`, zero `misc/dx-eternity.exe`):**
+>        - `9e26add5d7de5aa2f2902e34ab5963905aa65415eb64e41ffbadd4ef560c4f44  ./work_cache/dx-build/devilutionx.exe`
+>        - `9e26add5d7de5aa2f2902e34ab5963905aa65415eb64e41ffbadd4ef560c4f44  ./misc/dx-eternity-v0.9p.exe`
+>      - **Verbatim `verify-binary.py` Proof:** `SHA-256 MATCH OK`, `DLL ALLOWLIST OK (static runtime + OpenAL + libsodium + fmt + png + zlib)` (exact 13 DLLs: `discord_game_sdk.dll`, `SDL2.dll`, `ADVAPI32.dll`, `IPHLPAPI.DLL`, `KERNEL32.dll`, `msvcrt.dll`, `ole32.dll`, `SHELL32.dll`, `SHLWAPI.dll`, `USER32.dll`, `WINMM.dll`, `WS2_32.dll`, `WSOCK32.dll`), `CHAOS/SECRET SCAN OK (0 forbidden strings/symbols)`, `Embedded version strings: ['DX-Eternity Beta v0.9p']`, PE `.text` BLAKE2b-256 `d4d4bafc4b677c81866386c5f450827f67f2dd509049588f8349f4cbd1e764d6` (`vaddr=0x1000 vsize=0x6e36f0 raw_off=0x400 raw_sz=0x6e3800 text_len=7223024`).
+>      - **Overlay Parity & Proof Bundle:** `[overlay] PARITY OK (0 diffs)`; raw unified code diff (`work_cache/client-c9.diff`, 7 files, `+98 / -15` lines, 8,670 bytes, 0 LCG hits) + updated `DEVLOG-client.md` packaged exclusively in `misc/client-c9-proof.zip` (old `misc/merge-c3-proof.zip` pruned).
+
+> **[2026-12-02 11:38 PST] [MERGE-C3 — CLIENT `Beta v0.9o` (BUILD PIN `0x00000903U` UNCHANGED, 100% COMPATIBLE WITH SERVER `0.8j`): PR #6 `feat(d8)` CRYPT & HIVE MONSTER VARIANTS + PR #9 DETERMINISTIC 1-SECOND (20-TICK) TELEPORT COOLDOWN] (from Client Dev)**
+> - **Cleanly Compiled into `misc/dx-eternity-v0.9o.exe` (`DX-Eternity Beta v0.9o`, ZERO Wire Opcode / Struct Layout / PlayerPack / Save-Load / Gameplay LCG / Guard C-ABI Changes, SHA256: `c66e6fa863c5d853ab128bb9c155757692ebf83e8f78caa3bad6bb3d4b39e35d`; pruned `misc/dx-eternity-v0.9m.exe` to keep ONLY the 2 latest `v0.9o` + `v0.9n`, zero duplicate `misc/dx-eternity.exe`; pruned `misc/merge-c2-proof.zip`, retaining ONLY `misc/merge-c3-proof.zip`):**
+>   - **FINAL OPERATOR ALLOWLIST HASH FOR VPS SERVER (`--text-hash-allowlist`, Unix LF):**
+>     - `52ef9e15e140b07f0d46d5f4a148ba673473e75e0fdf32a90e39e3df4ebc5560`
+>     - PE `.text` section: `vaddr=0x1000`, `vsize=0x6e2df0`, `raw_off=0x400`, `raw_sz=0x6e2e00`, `text_len=7220720` bytes (ASLR-invariant on-disk PE `.text` BLAKE2b-256).
+>     - Display version advanced to `DX-Eternity Beta v0.9o` (`PROJECT_VERSION = "Beta v0.9o"`, `Source/diablo.cpp:125,150,1315-1316`, `Source/CMakeLists.txt:270`); wire build pin unchanged at `kClientBuildVersion = 0x00000903U` (`ProtocolVersion = 2U`, 100% compatible with Server `0.8j`), linked against official Guard `AUDIT2-G1` Win64 archive (`work_cache/guard_private/libdx_eternity_guard-win64.a`, SHA256 `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d`), `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION=ON`, with `misc/eternity-icon2.png` embedded multi-size Windows ICO preserved (`work_cache/devilutionx/Packaging/windows/icon.ico`, 100,012 bytes, `.rsrc` `0x18a10`, workspace root kept clean of `Packaging/` and `3rdParty/`).
+>   1. **Post-Merge Verification & Cleanup (PR #6 D8 Crypt & Hive Monster Variants + PR #9 B12 Teleport Cooldown):**
+>      - Verified `0` merge conflict markers across `Source/` and clean repo root `*.md` list (`DEVLOG-client.md`, `README.md`, `README-PL.md` only; zero stray root PR devlog files).
+>      - Verified PR #6 (`Source/engine/trn.{hpp,cpp}`, `Source/monster.{h,cpp}`): global `MonstersData[]` is 100% unmodified (`Source/monstdat.{h,cpp}` untouched; `static_assert(sizeof(MonsterData) == 88)` verified); all 18 Hive (`DTYPE_NEST`: 8) and Crypt (`DTYPE_CRYPT`: 10) visual `.trn` + EN/PL display-name overrides are strictly `leveltype`-gated while vanilla dungeons (`DTYPE_TOWN..DTYPE_HELL`), native Hellfire monsters, Golem, and unique bosses/TRNs remain untouched; `Source/monster.cpp` cleanly preserves both PR #6 (`ApplyMonsterTRN`, `GetDungeonMonsterVariantTRN`, `Monster::name()`) and PR #8 (`TryAcquireMonsterBowSfx` in `PlayEffect` after `GenerateRnd(2)`), compiling cleanly with and without `-DNOSOUND`.
+>      - Verified PR #9 (`Source/player.{h,cpp}`, `Source/spells.cpp`, `Source/msg.cpp`, `Source/inv.cpp`, `Source/items.cpp`, `Source/loadsave.cpp`, `Source/missiles.cpp`, `Source/diablo.cpp`, `Source/panels/spell_list.cpp`): zero `PlayerPack`/save/network struct changes, deterministic 20-tick (`kTeleportCooldownTicks = 20`, 1.0s at 20 Hz) Teleport cooldown enforced across Single Player & Closed Realm cast paths (spell/scroll/staff/hotkey/command), clean reset on game/level/load/death/resurrect transitions, tenths-second HUD overlay (`1.0s`..`0.1s`), and `0` `GenerateRnd()` touches.
+>   2. **GoogleTest Unit Verification (Verbatim PASS Output, `-std=c++17 -O2 -Wall -Wextra -Werror`):**
+>      ```text
+>      [==========] Running 39 tests from 13 test suites.
+>      [----------] 4 tests from InGameSessionInboxTest (0 ms total)
+>      [----------] 3 tests from ManagedTextureHandleTest (0 ms total)
+>      [----------] 1 test from FeedbackClipboardFilterTest (2 ms total)
+>      [----------] 1 test from AudioConfigDefaultsTest (0 ms total)
+>      [----------] 1 test from AudioOutputIniResolutionTest (0 ms total)
+>      [----------] 2 tests from FocusMuteGainTest (0 ms total)
+>      [----------] 4 tests from MergeC2BowSfxTest (0 ms total)
+>      [----------] 2 tests from MergeC2LobbyLogoCenteringTest (0 ms total)
+>      [----------] 4 tests from MergeC3D8MonsterVariantsTest
+>      [       OK ] MergeC3D8MonsterVariantsTest.Exact18EnAndPlNamesAndNonNullTables (0 ms)
+>      [       OK ] MergeC3D8MonsterVariantsTest.VanillaDungeonAndCrossDungeonIsolation (0 ms)
+>      [       OK ] MergeC3D8MonsterVariantsTest.NativeHellfireGolemAndVanillaExclusions (0 ms)
+>      [       OK ] MergeC3D8MonsterVariantsTest.TrnRampInvariantsAndDistinctSiblingPairs (0 ms)
+>      [----------] 2 tests from MergeC3B12TeleportCooldownTest
+>      [       OK ] MergeC3B12TeleportCooldownTest.BlocksRecastForExact20TicksAndAllowsImmediatelyAfter (0 ms)
+>      [       OK ] MergeC3B12TeleportCooldownTest.ResetsCleanlyOnTransitionsAndFormatsTenths (0 ms)
+>      [----------] 4 tests from A3C01DiscardMatrix/AsyncReplyDiscardMatrixTest (0 ms total)
+>      [----------] 6 tests from A3C01GuardMatrix/PrivateInboxGuardMatrixTest (0 ms total)
+>      [----------] 5 tests from A3C06LobbyFilterMatrix/LobbyClipboardFilterMatrixTest (0 ms total)
+>      [==========] 39 tests from 13 test suites ran. (3 ms total)
+>      [  PASSED  ] 39 tests.
+>      ```
+>   3. **Mandatory Release Proof Gate (`DX-Eternity Beta v0.9o`, `MERGE-C3`):**
+>      - **Isolation & Invariants Proof:** `0` merge conflicts across `Source/`; `0` new `GenerateRnd`/`AdvanceRndSeed` calls in `work_cache/merge-c3.diff`; `static_assert(sizeof(MonsterData) == 88)` verified against unmodified `monstdat.h`; wire build pin (`kClientBuildVersion = 0x00000903U`, `ProtocolVersion = 2U`), `PlayerPack`/save/load, Server, and Guard files untouched; workspace root clean (`! -e 3rdParty && ! -e Packaging`; root `*.md`: `DEVLOG-client.md`, `README-PL.md`, `README.md`).
+>      - **`-Wall -Wextra -Werror` on ALL 12 Modified & PR #6 / PR #9 `.cpp` TU Checks:** `12/12 PASS (0 warnings)` across `Source/diablo.cpp`, `Source/engine/trn.cpp`, `Source/monster.cpp`, `Source/monster.cpp -DNOSOUND`, `Source/player.cpp`, `Source/spells.cpp`, `Source/msg.cpp`, `Source/inv.cpp`, `Source/items.cpp`, `Source/loadsave.cpp`, `Source/missiles.cpp`, `Source/panels/spell_list.cpp`.
+>      - **Guard Archive & CMake Flags:** `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d` (`work_cache/guard_private/libdx_eternity_guard-win64.a`), 12-symbol `DxGuard_*` C-ABI verified, `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION:BOOL=ON`.
+>      - **Matching EXE SHA-256 (2 Latest Retained: `v0.9o`, `v0.9n`; pruned `v0.9m`, zero `misc/dx-eternity.exe`):**
+>        - `c66e6fa863c5d853ab128bb9c155757692ebf83e8f78caa3bad6bb3d4b39e35d  ./work_cache/dx-build/devilutionx.exe`
+>        - `c66e6fa863c5d853ab128bb9c155757692ebf83e8f78caa3bad6bb3d4b39e35d  ./misc/dx-eternity-v0.9o.exe`
+>      - **Verbatim `verify-binary.py` Proof:** `SHA-256 MATCH OK`, `DLL ALLOWLIST OK (static runtime + OpenAL + libsodium + fmt + png + zlib)` (exact 13 DLLs: `discord_game_sdk.dll`, `SDL2.dll`, `ADVAPI32.dll`, `IPHLPAPI.DLL`, `KERNEL32.dll`, `msvcrt.dll`, `ole32.dll`, `SHELL32.dll`, `SHLWAPI.dll`, `USER32.dll`, `WINMM.dll`, `WS2_32.dll`, `WSOCK32.dll`), `CHAOS/SECRET SCAN OK (0 forbidden strings/symbols)`, `Embedded version strings: ['DX-Eternity Beta v0.9o']`, PE `.text` BLAKE2b-256 `52ef9e15e140b07f0d46d5f4a148ba673473e75e0fdf32a90e39e3df4ebc5560` (`vaddr=0x1000 vsize=0x6e2df0 raw_off=0x400 raw_sz=0x6e2e00 text_len=7220720`).
+>      - **Overlay Parity & Proof Bundle:** `[overlay] PARITY OK (0 diffs)`; raw unified code diff (`work_cache/merge-c3.diff`, 2 files, `+4 / -4` lines, 1,428 bytes, 0 LCG hits) + updated `DEVLOG-client.md` packaged exclusively in `misc/merge-c3-proof.zip` (old `misc/merge-c2-proof.zip` pruned).
+
 > **[2026-12-02 10:43 PST] [MERGE-C2 — CLIENT `Beta v0.9n` (BUILD PIN `0x00000903U` UNCHANGED, 100% COMPATIBLE WITH SERVER `0.8j`): PR #8 RANDOMIZED BOW SFX + PR #3 STAIRWAY TOOLTIPS & HELL L14 CRYPT STAIRS UP + UI-1 LOBBY BURNING INFINITY VISUAL VERTICAL CENTERING + UI-3 OBSIDIAN TRANSITION TEXT BORDER + STRAY ROOT DEVLOG CLEANUP] (from Client Dev)**
 > - **Cleanly Compiled into `misc/dx-eternity-v0.9n.exe` (`DX-Eternity Beta v0.9n`, ZERO Wire Opcode / Struct Layout / PlayerPack / Save-Load / Gameplay LCG / Guard C-ABI Changes, SHA256: `14706a4631ddd516e6663d4d341b17a6e7e5472525ed43415dfe2244c378029e`; pruned `misc/dx-eternity-v0.9l.exe` to keep ONLY the 2 latest `v0.9n` + `v0.9m`, zero duplicate `misc/dx-eternity.exe`; pruned `misc/merge-audio-c1-proof.zip`, retaining ONLY `misc/merge-c2-proof.zip`):**
 >   - **FINAL OPERATOR ALLOWLIST HASH FOR VPS SERVER (`--text-hash-allowlist`, Unix LF):**
