@@ -80,7 +80,7 @@ Power scales with level:
 | **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +2 to all spell levels, Faster cast speed, reduces immunities to 75% resistance) |
 | **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Faster attack speed, fast walk speed, +15% dodge chance (unarmed or staff only), 4% life leech on hit, 3% mana leech on hit |
 | **Slayer** | **Adrenaline** *(Rage)* | 12s / 20s | +20% melee damage, faster walk speed, faster hit recovery, +5% max HP restored per melee kill
- |
+
 
 
 
