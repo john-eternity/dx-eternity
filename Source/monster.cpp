@@ -4417,6 +4417,19 @@ void PlayEffect(Monster &monster, MonsterSound mode)
 	if (!CalculateSoundPosition(monster.position.tile, &lVolume, &lPan))
 		return;
 
+	if (mode == MonsterSound::Attack
+	    && monster.mode == MonsterMode::RangedAttack
+	    && static_cast<MissileID>(monster.var1) == MissileID::Arrow) {
+		bool throttled = false;
+		TSnd *bowSnd = TryAcquireMonsterBowSfx(lVolume, throttled);
+		if (throttled) {
+			return;
+		}
+		if (bowSnd != nullptr) {
+			snd = bowSnd;
+		}
+	}
+
 	if (gbRunGame) {
 		UpdateSoundEnvironment(currlevel == 0 ? DTYPE_TOWN : leveltype);
 	}
