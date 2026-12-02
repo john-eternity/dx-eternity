@@ -17,19 +17,19 @@ namespace devilution {
 constexpr std::size_t kBowSfxVariantCount = 5;
 
 constexpr std::array<const char *, kBowSfxVariantCount> kBowSfxPathsBackslash = {
-	"sfx\\misc\\Bow01.mp3",
-	"sfx\\misc\\Bow02.mp3",
-	"sfx\\misc\\Bow03.mp3",
-	"sfx\\misc\\Bow04.mp3",
-	"sfx\\misc\\Bow05.mp3",
+	"sfx\\misc\\Bow01.wav",
+	"sfx\\misc\\Bow02.wav",
+	"sfx\\misc\\Bow03.wav",
+	"sfx\\misc\\Bow04.wav",
+	"sfx\\misc\\Bow05.wav",
 };
 
 constexpr std::array<const char *, kBowSfxVariantCount> kBowSfxPathsSlash = {
-	"sfx/misc/Bow01.mp3",
-	"sfx/misc/Bow02.mp3",
-	"sfx/misc/Bow03.mp3",
-	"sfx/misc/Bow04.mp3",
-	"sfx/misc/Bow05.mp3",
+	"sfx/misc/Bow01.wav",
+	"sfx/misc/Bow02.wav",
+	"sfx/misc/Bow03.wav",
+	"sfx/misc/Bow04.wav",
+	"sfx/misc/Bow05.wav",
 };
 
 /** Matches snd_play_snd_ex's 80 ms per-TSnd debounce window so player shots prefer ready variants. */

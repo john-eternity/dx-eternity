@@ -983,11 +983,11 @@ TSFX sgSFX[] = {
 /*IS_CROPEN*/     { sfx_MISC | sfx_HELLFIRE,   "sfx\\items\\cropen.wav",      nullptr },
 /*IS_CRCLOS*/     { sfx_MISC | sfx_HELLFIRE,   "sfx\\items\\crclos.wav",      nullptr },
 /*IS_CAST5*/      { sfx_MISC,                  "sfx\\misc\\cast5.wav",        nullptr },
-/*PS_BFIRE1*/     { sfx_MISC,                  "sfx\\misc\\Bow01.mp3",        nullptr },
-/*PS_BFIRE2*/     { sfx_MISC,                  "sfx\\misc\\Bow02.mp3",        nullptr },
-/*PS_BFIRE3*/     { sfx_MISC,                  "sfx\\misc\\Bow03.mp3",        nullptr },
-/*PS_BFIRE4*/     { sfx_MISC,                  "sfx\\misc\\Bow04.mp3",        nullptr },
-/*PS_BFIRE5*/     { sfx_MISC,                  "sfx\\misc\\Bow05.mp3",        nullptr },
+/*PS_BFIRE1*/     { sfx_MISC,                  "sfx\\misc\\Bow01.wav",        nullptr },
+/*PS_BFIRE2*/     { sfx_MISC,                  "sfx\\misc\\Bow02.wav",        nullptr },
+/*PS_BFIRE3*/     { sfx_MISC,                  "sfx\\misc\\Bow03.wav",        nullptr },
+/*PS_BFIRE4*/     { sfx_MISC,                  "sfx\\misc\\Bow04.wav",        nullptr },
+/*PS_BFIRE5*/     { sfx_MISC,                  "sfx\\misc\\Bow05.wav",        nullptr },
 	// clang-format on
 };
 
