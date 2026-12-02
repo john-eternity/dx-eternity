@@ -1,6 +1,7 @@
 <p align="center">
   <img src="assets/eternity-icon.png" alt="Splash" width="40%">
 </p>
+
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), **Eternity** to dodatek do _Diablo_, który robi *Hellfire* jak należy i znacznie wiecej. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego _Diablo_. Bez zbędnych zapychaczy, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
 
 ---
