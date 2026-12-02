@@ -302,11 +302,72 @@ void ApplyCavesLavaVariant(uint32_t hash)
 	}
 }
 
-void ApplyLevelPaletteVariation(uint32_t hash)
+/**
+ * @brief Applies a deterministic animated lava/blood-sea variant to Hell (L4)
+ * palette indices 1..31 (the animated bank cycled via LightTables[0..14] in
+ * lighting_color_cycling()) without touching index 0 or indices 32..255
+ * (guaranteeing 0 HUD, font, item, or monster palette corruption):
+ *   Variant 0: Classic Hell Crimson Blood/Lava (vanilla ramp preserved)
+ *   Variant 1: Dark Obsidian / Black-ish Tar (deep charcoal-obsidian ramp with
+ *              subtle cool specular sheen so flowing waves remain visibly animated)
+ */
+void ApplyHellLavaVariant(uint32_t hash)
 {
-	if (leveltype == DTYPE_CAVES) {
+	const uint32_t variant = (hash >> 5) % 2U;
+	if (variant == 0U)
+		return;
+
+	// Measure the vanilla dynamic range across indices 1..16 (exact output indices of
+	// Hell's blood/lava LightTables) so the obsidian ramp preserves full wave contrast
+	// regardless of which l4_1..4.pal base was loaded.
+	float minVal = 1.0F;
+	float maxVal = 0.0F;
+	for (int i = 1; i <= 16; i++) {
+		const float r0 = orig_palette[i].r / 255.0F;
+		const float g0 = orig_palette[i].g / 255.0F;
+		const float b0 = orig_palette[i].b / 255.0F;
+		const float cmax = std::max({ r0, g0, b0 });
+		const float luma = 0.299F * r0 + 0.587F * g0 + 0.114F * b0;
+		const float v = cmax * 0.65F + luma * 0.35F;
+		if (v < minVal)
+			minVal = v;
+		if (v > maxVal)
+			maxVal = v;
+	}
+	const float span = std::max(0.05F, maxVal - minVal);
+
+	for (int i = 1; i <= 31; i++) {
+		const float r0 = orig_palette[i].r / 255.0F;
+		const float g0 = orig_palette[i].g / 255.0F;
+		const float b0 = orig_palette[i].b / 255.0F;
+		const float cmax = std::max({ r0, g0, b0 });
+		const float luma = 0.299F * r0 + 0.587F * g0 + 0.114F * b0;
+		const float v = cmax * 0.65F + luma * 0.35F;
+		const float u = clamp((v - minVal) / span, 0.0F, 1.0F);
+		const float u2 = u * u;
+
+		// Deep volcanic obsidian / black-ish tar ramp:
+		//   trough (u=0.0): (7, 7, 9)    — near-black obsidian shadow, never dead flat #000000
+		//   mid    (u=0.5): (38, 36, 41) — oily dark basalt/tar body
+		//   crest  (u=1.0): (84, 79, 90) — subtle obsidian-graphite wave sheen
+		const int r = static_cast<int>(7.0F + 45.0F * u + 32.0F * u2 + 0.5F);
+		const int g = static_cast<int>(7.0F + 42.0F * u + 30.0F * u2 + 0.5F);
+		const int b = static_cast<int>(9.0F + 47.0F * u + 34.0F * u2 + 0.5F);
+
+		orig_palette[i].r = static_cast<Uint8>(clamp(r, 0, 255));
+		orig_palette[i].g = static_cast<Uint8>(clamp(g, 0, 255));
+		orig_palette[i].b = static_cast<Uint8>(clamp(b, 0, 255));
+	}
+}
+
+void ApplyLevelPaletteVariation(dungeon_type l, uint32_t hash)
+{
+	if (l == DTYPE_CAVES) {
 		ApplyCavesLavaVariant(hash);
 		GenerateBlendedLookupTable(orig_palette, 1, 31);
+	} else if (l == DTYPE_HELL) {
+		ApplyHellLavaVariant(hash);
+		GenerateBlendedLookupTable(orig_palette, -1, -1);
 	}
 }
 
@@ -489,12 +550,15 @@ void LoadRndLvlPal(dungeon_type l)
 				orig_palette[i].a = SDL_ALPHA_OPAQUE;
 #endif
 			}
-			if (leveltype == DTYPE_CAVES) {
+			if (l == DTYPE_CAVES) {
 				ApplyCavesLavaVariant(hash);
 				GenerateBlendedLookupTable(orig_palette, 1, 31);
-			} else if (leveltype == DTYPE_CRYPT) {
+			} else if (l == DTYPE_HELL) {
+				ApplyHellLavaVariant(hash);
+				GenerateBlendedLookupTable(orig_palette, -1, -1);
+			} else if (l == DTYPE_CRYPT) {
 				GenerateBlendedLookupTable(orig_palette, 1, 31);
-			} else if (leveltype == DTYPE_NEST) {
+			} else if (l == DTYPE_NEST) {
 				GenerateBlendedLookupTable(orig_palette, 1, 15);
 			} else {
 				GenerateBlendedLookupTable(orig_palette, -1, -1);
@@ -506,7 +570,7 @@ void LoadRndLvlPal(dungeon_type l)
 	if (l == DTYPE_CRYPT) {
 		LoadPalette("nlevels\\l5data\\l5base.pal");
 		if (*sgOptions.Graphics.randomizePalette)
-			ApplyLevelPaletteVariation(GetLevelPaletteHash(l));
+			ApplyLevelPaletteVariation(l, GetLevelPaletteHash(l));
 		return;
 	}
 
@@ -521,7 +585,7 @@ void LoadRndLvlPal(dungeon_type l)
 	}
 	LoadPalette(szFileName);
 	if (*sgOptions.Graphics.randomizePalette)
-		ApplyLevelPaletteVariation(GetLevelPaletteHash(l));
+		ApplyLevelPaletteVariation(l, GetLevelPaletteHash(l));
 }
 
 void IncreaseGamma()
