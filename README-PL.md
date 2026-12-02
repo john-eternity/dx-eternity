@@ -1,7 +1,6 @@
 <p align="center">
   <img src="assets/eternity-icon.png" alt="Splash" width="40%">
 </p>
-
 # DX:Eternity
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), **Eternity** to dodatek do _Diablo_, który robi *Hellfire* jak należy i znacznie wiecej. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego _Diablo_. Bez zbędnych zapychaczy, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
 
@@ -109,8 +108,8 @@ Moc skaluje się wykładniczo wraz z poziomem:
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pozostałe zmiany
 
 - Przywraca losowe efekty dźwiękowe chodzenia, oryginalnie zakomentowane w kodzie źródłowym Blizzard North z 1996 roku
-- Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Ula
-- Zabicie Diablo powoduje wypadnięcie pełnego łupu z bossa i pozostawia grę otwartą
-- Skróty do wszystkich podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
+- Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Lęgowiska
+- Zabicie Diablo powoduje wypadnięcie pełnego loota z bossa i pozostawia grę otwartą
+- Skróty do podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
 
 ```
