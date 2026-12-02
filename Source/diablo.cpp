@@ -122,7 +122,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v0.9l";
+char gszProductName[64] = "DX-Eternity Beta v0.9m";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -147,7 +147,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.9l";
+char gszVersionNumber[64] = "Beta v0.9m";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1312,8 +1312,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.9l") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.9l") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.9m") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.9m") = '\0';
 }
 
 void CheckArchivesUpToDate()

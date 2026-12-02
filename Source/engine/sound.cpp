@@ -29,6 +29,7 @@
 #include <SDL.h>
 
 #include "engine/assets.hpp"
+#include "engine/audio_config_utils.hpp"
 #include "init.h"
 #include "options.h"
 #include "utils/log.hpp"
@@ -60,7 +61,7 @@ ALuint gFilterOccludedDirect = 0;
 ALuint gFilterOccludedSend = 0;
 ALuint gFilterStereoSend = 0;
 dungeon_type gActiveReverbDungeon = DTYPE_NONE;
-bool gSoundWindowFocused = true;
+std::atomic<bool> gSoundWindowFocused { true };
 std::atomic<bool> gOpenAlHrtfActive { false };
 
 float GetOpenAlReverbGain()
@@ -428,7 +429,7 @@ void InitOpenAl()
 	alListener3f(AL_POSITION, 0.0F, 0.0F, 0.0F);
 	alListener3f(AL_VELOCITY, 0.0F, 0.0F, 0.0F);
 	alListenerfv(AL_ORIENTATION, listenerOri);
-	alListenerf(AL_GAIN, gSoundWindowFocused ? 1.0F : 0.0F);
+	alListenerf(AL_GAIN, ComputeOpenAlListenerGain(gSoundWindowFocused.load(std::memory_order_acquire)));
 
 	if (alcIsExtensionPresent(gAlDevice, "ALC_EXT_EFX") == ALC_TRUE) {
 		alGetError();
@@ -1003,7 +1004,7 @@ void ClearDuplicateSounds()
 
 void snd_play_snd_ex(TSnd *pSnd, int lVolume, int lPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, int worldX, int worldY)
 {
-	if (pSnd == nullptr || !gbSoundOn || !gSoundWindowFocused) {
+	if (pSnd == nullptr || !gbSoundOn || !gSoundWindowFocused.load(std::memory_order_acquire)) {
 		return;
 	}
 
@@ -1180,7 +1181,7 @@ bool music_start_lobby(bool resumeWithFadeIn)
 		} else {
 			music.SetFadeScale(1.0F);
 		}
-		if (!gSoundWindowFocused || !diablo_is_focused())
+		if (!gSoundWindowFocused.load(std::memory_order_acquire) || !diablo_is_focused())
 			music_mute();
 		else
 			music_unmute();
@@ -1259,7 +1260,7 @@ bool music_start_lobby(bool resumeWithFadeIn)
 	music.SetVoicePriority(OpenAlVoicePriority::Music);
 	music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
 	music.SetFadeScale(shouldResume ? 0.0F : 1.0F);
-	if (!gSoundWindowFocused || !diablo_is_focused())
+	if (!gSoundWindowFocused.load(std::memory_order_acquire) || !diablo_is_focused())
 		music_mute();
 	if (!music.Play(/*numIterations=*/0)) {
 		music_stop();
@@ -1308,7 +1309,7 @@ void music_start(_music_id nTrack)
 
 	music.SetVoicePriority(OpenAlVoicePriority::Music);
 	music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
-	if (!gSoundWindowFocused || !diablo_is_focused())
+	if (!gSoundWindowFocused.load(std::memory_order_acquire) || !diablo_is_focused())
 		music_mute();
 	if (!music.Play(/*numIterations=*/0)) {
 		LogError(LogCategory::Audio, "music.Play failed (from music_start): {}", SDL_GetError());
@@ -1359,7 +1360,7 @@ void music_mute()
 
 void music_unmute()
 {
-	if (!gSoundWindowFocused || !gbMusicOn)
+	if (!gSoundWindowFocused.load(std::memory_order_acquire) || !gbMusicOn)
 		return;
 	if (music.IsLoaded())
 		music.Unmute();
@@ -1367,15 +1368,16 @@ void music_unmute()
 
 bool sound_is_window_focused()
 {
-	return gSoundWindowFocused;
+	return gSoundWindowFocused.load(std::memory_order_acquire);
 }
 
 void sound_set_window_focused(bool focused)
 {
-	gSoundWindowFocused = focused;
+	gSoundWindowFocused.store(focused, std::memory_order_release);
 
 	if (IsOpenAlActive()) {
-		alListenerf(AL_GAIN, focused ? 1.0F : 0.0F);
+		alListenerf(AL_GAIN, ComputeOpenAlListenerGain(focused));
+		RefreshOpenAlActiveVoicesGain();
 	}
 
 	if (!focused) {

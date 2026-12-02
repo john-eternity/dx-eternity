@@ -38,6 +38,7 @@
 #endif
 
 #include "engine/assets.hpp"
+#include "engine/audio_config_utils.hpp"
 #include "engine/sound.h"
 #include "engine/sound_position.hpp"
 #include "options.h"
@@ -1586,6 +1587,33 @@ void RefreshOpenAlActiveVoicesReverb()
 	}
 }
 
+void RefreshOpenAlActiveVoicesGain()
+{
+	auto runtime = GetActiveOpenAlRuntime();
+	if (runtime == nullptr || !IsOpenAlActive())
+		return;
+
+	std::lock_guard<std::mutex> lock(runtime->mutex);
+	if (!runtime->active.load(std::memory_order_acquire))
+		return;
+
+	if (runtime->hasDeferredUpdates)
+		alDeferUpdatesSOFT();
+
+	for (auto &voice : runtime->voices) {
+		if (!voice.inUse || voice.sourceId == 0)
+			continue;
+		if (voice.owner != nullptr) {
+			voice.owner->ApplyGainLocked(*runtime);
+		} else if (!sound_is_window_focused()) {
+			alSourcef(voice.sourceId, AL_GAIN, 0.0F);
+		}
+	}
+
+	if (runtime->hasDeferredUpdates)
+		alProcessUpdatesSOFT();
+}
+
 void PumpOpenAlStreams()
 {
 	auto runtime = GetActiveOpenAlRuntime();
@@ -2146,7 +2174,7 @@ bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priori
 	    direct_lowpass_gain_,
 	    direct_lowpass_gainhf_);
 
-	alSourcef(source, AL_GAIN, (muted_ || !sound_is_window_focused()) ? 0.0F : (saved_gain_ * fade_scale_));
+	alSourcef(source, AL_GAIN, ComputeEffectiveOpenAlVoiceGain(saved_gain_, fade_scale_, muted_, sound_is_window_focused()));
 
 	// Position decoder (honoring seek-before-play for Lobby music resume).
 	std::uint64_t startFrame = 0;
@@ -2296,7 +2324,7 @@ bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float po
 	    &wetGainHf);
 
 	alSourcef(source, AL_PITCH, 1.0F);
-	alSourcef(source, AL_GAIN, (muted_ || !sound_is_window_focused()) ? 0.0F : (saved_gain_ * fade_scale_));
+	alSourcef(source, AL_GAIN, ComputeEffectiveOpenAlVoiceGain(saved_gain_, fade_scale_, muted_, sound_is_window_focused()));
 	alSourcei(source, AL_LOOPING, numIterations == 0 ? AL_TRUE : AL_FALSE);
 
 	if (pending_seek_ms_.has_value()) {
@@ -2384,14 +2412,14 @@ bool SoundSample::PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, 
 
 void SoundSample::ApplyGainLocked(OpenAlRuntime &runtime)
 {
-	const float effectiveGain = saved_gain_ * fade_scale_;
-	const bool shouldMute = muted_ || !sound_is_window_focused();
+	const float logicalGain = ComputeEffectiveOpenAlVoiceGain(saved_gain_, fade_scale_, muted_, /*windowFocused=*/true);
+	const float appliedGain = ComputeEffectiveOpenAlVoiceGain(saved_gain_, fade_scale_, muted_, sound_is_window_focused());
 	if (al_voice_slot_ != kInvalidVoiceSlot && al_voice_slot_ < runtime.voices.size()
 	    && runtime.voices[al_voice_slot_].owner == this) {
 		auto &voice = runtime.voices[al_voice_slot_];
-		voice.effectiveGain = muted_ ? 0.0F : effectiveGain;
+		voice.effectiveGain = logicalGain;
 		if (runtime.active.load(std::memory_order_acquire) && IsOpenAlActive()) {
-			alSourcef(voice.sourceId, AL_GAIN, shouldMute ? 0.0F : effectiveGain);
+			alSourcef(voice.sourceId, AL_GAIN, appliedGain);
 		}
 	}
 }

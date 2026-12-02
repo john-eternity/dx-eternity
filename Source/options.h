@@ -11,6 +11,7 @@
 #include "controls/controller.h"
 #include "controls/controller_buttons.h"
 #include "controls/game_controls.h"
+#include "engine/audio_config_utils.hpp"
 #include "engine/sound_defs.hpp"
 #include "pack.h"
 #include "utils/enum_traits.h"
@@ -471,18 +472,6 @@ struct HellfireOptions : OptionCategoryBase {
 	OptionEntryInt<std::uint32_t> lastMultiplayerHero;
 };
 
-enum class ReverbLevel : uint8_t {
-	Off = 0,
-	Normal = 1,
-	High = 2,
-};
-
-enum class AudioOutputMode : uint8_t {
-	Auto = 0,
-	Speakers = 1,
-	Headphones = 2,
-};
-
 AudioOutputMode ResolveAudioOutputModeFromIniValues(const char *audioOutputRaw, const char *legacyHrtfRaw);
 
 class OptionEntryAudioOutput : public OptionEntryListBase {
@@ -505,7 +494,7 @@ public:
 	void SetValue(AudioOutputMode value);
 
 private:
-	AudioOutputMode value_ = AudioOutputMode::Auto;
+	AudioOutputMode value_ = kDefaultAudioOutputMode;
 };
 
 struct AudioOptions : OptionCategoryBase {

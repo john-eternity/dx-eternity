@@ -790,7 +790,7 @@ AudioOptions::AudioOptions()
     , walkingSound("Walking Sound", OptionEntryFlags::None, N_("Walking Sound"), N_("Player emits sound when walking."), true)
     , autoEquipSound("Auto Equip Sound", OptionEntryFlags::None, N_("Auto Equip Sound"), N_("Automatically equipping items on pickup emits the equipment sound."), false)
     , itemPickupSound("Item Pickup Sound", OptionEntryFlags::None, N_("Item Pickup Sound"), N_("Picking up items emits the items pickup sound."), false)
-    , efxReverb("Reverb Level", OptionEntryFlags::None, N_("Reverb"), N_("Environmental EFX reverb intensity across Town and dungeons."), ReverbLevel::Normal,
+    , efxReverb("Reverb Level", OptionEntryFlags::None, N_("Reverb"), N_("Environmental EFX reverb intensity across Town and dungeons."), kDefaultReverbLevel,
           {
               { ReverbLevel::Off, N_("OFF") },
               { ReverbLevel::Normal, N_("Normal") },
@@ -1155,45 +1155,7 @@ string_view OptionEntryAudioDevice::GetDeviceName(size_t index) const
 
 AudioOutputMode ResolveAudioOutputModeFromIniValues(const char *audioOutputRaw, const char *legacyHrtfRaw)
 {
-	auto normalize = [](const char *raw) -> std::string {
-		std::string s = (raw != nullptr) ? raw : "";
-		size_t start = 0;
-		while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n'))
-			++start;
-		size_t end = s.size();
-		while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n'))
-			--end;
-		std::string out = s.substr(start, end - start);
-		for (char &ch : out) {
-			if (ch >= 'A' && ch <= 'Z')
-				ch = static_cast<char>(ch - 'A' + 'a');
-		}
-		return out;
-	};
-
-	if (audioOutputRaw != nullptr) {
-		const std::string val = normalize(audioOutputRaw);
-		if (val == "0" || val == "auto")
-			return AudioOutputMode::Auto;
-		if (val == "1" || val == "speakers")
-			return AudioOutputMode::Speakers;
-		if (val == "2" || val == "headphones")
-			return AudioOutputMode::Headphones;
-		// Safely clamp any invalid/out-of-range INI value to Auto.
-		return AudioOutputMode::Auto;
-	}
-
-	if (legacyHrtfRaw != nullptr) {
-		const std::string val = normalize(legacyHrtfRaw);
-		if (val == "0" || val == "false" || val == "off")
-			return AudioOutputMode::Speakers;
-		if (val == "1" || val == "true" || val == "on")
-			return AudioOutputMode::Headphones;
-		// Safely clamp any invalid legacy value to Auto.
-		return AudioOutputMode::Auto;
-	}
-
-	return AudioOutputMode::Auto;
+	return ResolveAudioOutputModeFromIniValuesInline(audioOutputRaw, legacyHrtfRaw);
 }
 
 OptionEntryAudioOutput::OptionEntryAudioOutput()

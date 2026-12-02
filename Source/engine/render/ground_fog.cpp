@@ -26,6 +26,7 @@
 
 #include "diablo.h"
 #include "effects.h"
+#include "engine/audio_config_utils.hpp"
 #include "engine/backbuffer_state.hpp"
 #include "engine/palette.h"
 #include "engine/render/cosmetic_rng.hpp"
@@ -1042,6 +1043,7 @@ std::array<LavaBubble, MaxLavaBubbles> gLavaBubbles;
 std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> gBubbleCountOnTile;
 CosmeticPrng gLavaBubbleRng;
 int gLastLavaBubbleMillibel = INT32_MIN;
+bool gLastLavaWindowFocused = true;
 bool gLastLavaLowPassEnabled = false;
 float gLastLavaLowPassGain = 1.0F;
 float gLastLavaLowPassGainHf = 1.0F;
@@ -1050,6 +1052,7 @@ LavaAudioOcclusionState gLavaOcclusionState {};
 void ResetLavaAudioState()
 {
 	gLastLavaBubbleMillibel = INT32_MIN;
+	gLastLavaWindowFocused = true;
 	gLastLavaLowPassEnabled = false;
 	gLastLavaLowPassGain = 1.0F;
 	gLastLavaLowPassGainHf = 1.0F;
@@ -1219,12 +1222,17 @@ void SyncLavaBubbleAudio()
 		return;
 	}
 
-	const bool needsVolUpdate = !effect_is_playing(LS_LAVABUBBLES)
-	    || gLastLavaBubbleMillibel == INT32_MIN
-	    || std::abs(step.volumeMillibels - gLastLavaBubbleMillibel) >= 8;
+	const bool isFocused = sound_is_window_focused() && diablo_is_focused();
+	const bool needsVolUpdate = ShouldSyncLoopingLavaAudio(
+	    effect_is_playing(LS_LAVABUBBLES),
+	    gLastLavaBubbleMillibel,
+	    step.volumeMillibels,
+	    gLastLavaWindowFocused,
+	    isFocused);
 	if (needsVolUpdate) {
 		PlayLoopingSFX(LS_LAVABUBBLES, step.volumeMillibels);
 		gLastLavaBubbleMillibel = step.volumeMillibels;
+		gLastLavaWindowFocused = isFocused;
 	}
 
 	const bool needsFilterUpdate = needsVolUpdate

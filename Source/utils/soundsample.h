@@ -68,6 +68,7 @@ void ResetOpenAlErrorThrottle();
 void ComputeOpenAlSpatialPosition(float deltaX, float deltaY, bool hrtfActive, float &outX, float &outY, float &outZ);
 OpenAlReverbSendParams ComputeOpenAlReverbSendParams(float tileDist, bool use3DSpatial, bool isOccluded);
 void RefreshOpenAlActiveVoicesReverb();
+void RefreshOpenAlActiveVoicesGain();
 void PumpOpenAlStreams();
 
 #ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
@@ -216,6 +217,7 @@ private:
 	friend struct OpenAlStream;
 	friend void DeinitOpenAlVoicePool();
 	friend void RefreshOpenAlActiveVoicesReverb();
+	friend void RefreshOpenAlActiveVoicesGain();
 	friend void PumpOpenAlStreams();
 	friend void UpdateOpenAlSpatialSources(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY));
 

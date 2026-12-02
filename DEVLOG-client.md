@@ -5,6 +5,48 @@
 > - **VPS Allowlist Hash (`--text-hash-allowlist`):** `f4d92c3910965a736c3d211e635ef2294669f3926ab367c9aa4e59320936bf64`
 > - **Wire Pin / Guard:** `kClientBuildVersion = 0x00000903U` (`ProtocolVersion = 2U`, paired with verified Server `0.8h beta`) | Guard `AUDIT2-G1` Win64 archive `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d` (`DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION=ON`).
 
+> **[2026-12-02 09:50 PST] [MERGE-AUDIO-C1 — CLIENT `Beta v0.9m` (BUILD PIN `0x00000903U` UNCHANGED, PAIRED WITH VERIFIED SERVER `0.8h beta`): INTEGRATED MERGED OPENAL/EFX AUDIO REVAMP PHASES 1–3 + ATOMIC WINDOW-FOCUS MUTE RESTORATION ACROSS POOLED VOICES & CAVES LAVA LOOP] (from Client Dev)**
+> - **Cleanly Compiled into `misc/dx-eternity-v0.9m.exe` (`DX-Eternity Beta v0.9m`, ZERO Wire Opcode / Struct Layout / PlayerPack / Save-Load / Gameplay LCG / Guard C-ABI Changes, SHA256: `fab7929cd8c85da5d9bf09468057928638b45354693ab2dc0f909fd290406575`; pruned `misc/dx-eternity-v0.9k.exe` to keep ONLY the 2 latest `v0.9m` + `v0.9l`, zero duplicate `misc/dx-eternity.exe`; pruned `misc/audit3-c1-proof.zip`, retaining ONLY `misc/merge-audio-c1-proof.zip`):**
+>   - **FINAL OPERATOR ALLOWLIST HASH FOR VPS SERVER (`--text-hash-allowlist`, Unix LF):**
+>     - `de7dd608ed52798f5d06e29e896ee34abe98ab82985706fc21681d63f598ccd4`
+>     - PE `.text` section: `vaddr=0x1000`, `vsize=0x6e0580`, `raw_off=0x400`, `raw_sz=0x6e0600`, `text_len=7210368` bytes (ASLR-invariant on-disk PE `.text` BLAKE2b-256).
+>     - Display version advanced to `DX-Eternity Beta v0.9m` (`PROJECT_VERSION = "Beta v0.9m"`, `Source/diablo.cpp:125,150,1315-1316`, `Source/CMakeLists.txt:270`); wire build pin unchanged at `kClientBuildVersion = 0x00000903U` (`ProtocolVersion = 2U`, 1:1 with verified Server `0.8h beta`), linked against official Guard `AUDIT2-G1` Win64 archive (`work_cache/guard_private/libdx_eternity_guard-win64.a`, SHA256 `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d`), `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION=ON`, with `misc/eternity-icon2.png` embedded Windows ICO preserved (`work_cache/devilutionx/Packaging/windows/icon.ico`, 92,274 bytes, workspace root kept clean of `Packaging/` and `3rdParty/`).
+>   1. **Post-Merge Parity & Regression Audit (`Source/options.{h,cpp}`, `Source/engine/sound.{h,cpp}`, `Source/utils/soundsample.{h,cpp}`, `Source/effects.cpp`, `Source/gamemenu.cpp`, `Source/DiabloUI/settingsmenu.cpp`, `Source/engine/render/ground_fog.cpp`):**
+>      - Verified `0` conflict markers across `Source/` and full preservation of `CLIENT-C7` Settings category rename (`"Eternity"`, all 6 options intact with `[Graphics]`/`[Audio]` INI overrides and invisible bi-directionally synced `hrtf` compatibility shim) and `AUDIT3-C1` `A3C-08` deferred `LoadRndLvlPal(leveltype)` while `IsSettingsMenuActive()`.
+>      - Verified all `AUDIO-P1/P2/P3` features intact: 128-voice lazy OpenAL voice pool (0 `alGenSources` on load/duplicate), shared ref-counted `OpenAlBuffer` handles, M1 first-frame Euclidean distance parity (`ComputeSoundAttenuationMillibels`), M3 single native-channel AL buffer + 4-buffer queued OpenAL music streaming (>16 MB WAV with 0 Aulib fallback), M5 25ms per-sample duplicate throttle (`PerSampleDuplicateThrottleMs = 25`), H1–H4 speaker/HRTF/front-hemisphere/distance-reverb + `Audio Output` (`Auto`/`Speakers`/`Headphones`) INI migration, and Caves `LS_LAVABUBBLES` wall/cliff occlusion with 2-tick hysteresis & 300ms smooth low-pass ramp.
+>   2. **Window-Focus Mute & Pooled Voice Restoration Fix (`Source/engine/audio_config_utils.hpp`, `Source/engine/sound.cpp`, `Source/utils/soundsample.{h,cpp}`, `Source/engine/render/ground_fog.cpp`, `Source/options.{h,cpp}`):**
+>      - Extracted pure C++17 audio configuration & focus-mute helpers (`ReverbLevel`, `AudioOutputMode`, `kDefaultReverbLevel`, `kDefaultAudioOutputMode`, `ResolveAudioOutputModeFromIniValuesInline`, `ComputeOpenAlListenerGain`, `ComputeEffectiveOpenAlVoiceGain`, `ShouldSyncLoopingLavaAudio`) into `Source/engine/audio_config_utils.hpp` shared across engine code and GTest.
+>      - Upgraded `gSoundWindowFocused` in `Source/engine/sound.cpp` to `std::atomic<bool>` (`acquire`/`release`) and added `RefreshOpenAlActiveVoicesGain()` in `Source/utils/soundsample.{h,cpp}` (using `alDeferUpdatesSOFT`/`alProcessUpdatesSOFT` when available) invoked from `sound_set_window_focused()` so ALL active pooled OpenAL voices (4-buffer queued streaming music, 3s Lobby fade-in, looping SFX, and 3D voices) mute atomically on focus loss and restore exact `saved_gain_ * fade_scale_` on refocus without losing playback position or leaving voices stuck at `AL_GAIN = 0.0F`.
+>      - Fixed Caves `LS_LAVABUBBLES` focus-transition sync in `Source/engine/render/ground_fog.cpp` (`gLastLavaWindowFocused` + `ShouldSyncLoopingLavaAudio()`) so stationary players near lava immediately mute on focus loss and unmute seamlessly on focus return without stopping or desynchronizing the loop.
+>   3. **GoogleTest Unit Verification (Verbatim PASS Output, `-std=c++17 -O2 -Wall -Wextra -Werror`):**
+>      ```text
+>      [==========] Running 27 tests from 9 test suites.
+>      [----------] 4 tests from InGameSessionInboxTest (0 ms total)
+>      [----------] 3 tests from ManagedTextureHandleTest (0 ms total)
+>      [----------] 1 test from FeedbackClipboardFilterTest (2 ms total)
+>      [----------] 1 test from AudioConfigDefaultsTest
+>      [       OK ] AudioConfigDefaultsTest.DefaultOptionsMatchOpenAlPhase3Contract (0 ms)
+>      [----------] 1 test from AudioOutputIniResolutionTest
+>      [       OK ] AudioOutputIniResolutionTest.ResolvesExplicitAudioOutputAndLegacyHrtfFallback (0 ms)
+>      [----------] 2 tests from FocusMuteGainTest
+>      [       OK ] FocusMuteGainTest.ListenerAndVoiceGainToggleCleanlyWithoutLosingFadeOrMuteState (0 ms)
+>      [       OK ] FocusMuteGainTest.CavesLavaLoopSyncsOnFocusTransitionsEvenWhileStationary (0 ms)
+>      [----------] 4 tests from A3C01DiscardMatrix/AsyncReplyDiscardMatrixTest (0 ms total)
+>      [----------] 6 tests from A3C01GuardMatrix/PrivateInboxGuardMatrixTest (0 ms total)
+>      [----------] 5 tests from A3C06LobbyFilterMatrix/LobbyClipboardFilterMatrixTest (0 ms total)
+>      [==========] 27 tests from 9 test suites ran. (2 ms total)
+>      [  PASSED  ] 27 tests.
+>      ```
+>   4. **Mandatory Release Proof Gate (`DX-Eternity Beta v0.9m`, `MERGE-AUDIO-C1`):**
+>      - **Isolation & Invariants Proof:** `0` `GenerateRnd`/`AdvanceRndSeed` hits across all audio & modified files and `work_cache/merge-audio-c1.diff`; wire build pin (`kClientBuildVersion = 0x00000903U`, `ProtocolVersion = 2U`), `PlayerPack`/save/load, Server, and Guard files untouched; workspace root clean (no `3rdParty/`, no `Packaging/`).
+>      - **`-Wall -Wextra -Werror` on ALL 9 Audio & Modified `.cpp` TUs:** `9/9 PASS (0 warnings)` across `Source/diablo.cpp`, `Source/engine/sound.cpp`, `Source/engine/sound_position.cpp`, `Source/utils/soundsample.cpp`, `Source/effects.cpp`, `Source/engine/render/ground_fog.cpp`, `Source/options.cpp`, `Source/gamemenu.cpp`, `Source/DiabloUI/settingsmenu.cpp`.
+>      - **Guard Archive & CMake Flags:** `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d` (`work_cache/guard_private/libdx_eternity_guard-win64.a`), 12-symbol `DxGuard_*` C-ABI verified, `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION:BOOL=ON`.
+>      - **Matching EXE SHA-256 (2 Latest Retained: `v0.9m`, `v0.9l`; pruned `v0.9k`, zero `misc/dx-eternity.exe`):**
+>        - `fab7929cd8c85da5d9bf09468057928638b45354693ab2dc0f909fd290406575  ./work_cache/dx-build/devilutionx.exe`
+>        - `fab7929cd8c85da5d9bf09468057928638b45354693ab2dc0f909fd290406575  ./misc/dx-eternity-v0.9m.exe`
+>      - **Verbatim `verify-binary.py` Proof:** `SHA-256 MATCH OK`, `DLL ALLOWLIST OK (static runtime + OpenAL + libsodium + fmt + png + zlib)` (exact 13 DLLs: `discord_game_sdk.dll`, `SDL2.dll`, `ADVAPI32.dll`, `IPHLPAPI.DLL`, `KERNEL32.dll`, `msvcrt.dll`, `ole32.dll`, `SHELL32.dll`, `SHLWAPI.dll`, `USER32.dll`, `WINMM.dll`, `WS2_32.dll`, `WSOCK32.dll`), `CHAOS/SECRET SCAN OK (0 forbidden strings/symbols)`, `Embedded version strings: ['DX-Eternity Beta v0.9m']`, PE `.text` BLAKE2b-256 `de7dd608ed52798f5d06e29e896ee34abe98ab82985706fc21681d63f598ccd4` (`vaddr=0x1000 vsize=0x6e0580 raw_off=0x400 raw_sz=0x6e0600 text_len=7210368`).
+>      - **Overlay Parity & Proof Bundle:** `[overlay] PARITY OK (0 diffs)`; raw unified code diff (`work_cache/merge-audio-c1.diff`, 9 files, `+170 / -77` lines, 16,340 bytes, 0 LCG hits) + updated `DEVLOG-client.md` packaged exclusively in `misc/merge-audio-c1-proof.zip` (old `misc/audit3-c1-proof.zip` pruned).
+
 > **[2026-12-02 06:45 PST] [AUDIT3-C1 — CLIENT `Beta v0.9l` (BUILD PIN `0x00000903U` UNCHANGED, PAIRED WITH VERIFIED SERVER `0.8h beta`): AUDIT 3 PASS 3 REMEDIATION (`A3C-01`..`A3C-09`) + IN-GAME WHISPER PERSISTENCE ON GAME -> LOBBY RETURN & CLEAN SESSION CHAT ISOLATION] (from Client Dev)**
 > - **Cleanly Compiled into `misc/dx-eternity-v0.9l.exe` (`DX-Eternity Beta v0.9l`, ZERO Wire Opcode / Struct Layout / PlayerPack / Save-Load / Audio-Engine / Gameplay LCG / Guard C-ABI Changes, SHA256: `4c8ad8d73a9e2b81f3172d2dc2f585da69c9fdae7a561b5d70a057dba0caf251`; pruned `misc/dx-eternity-v0.9j.exe` to keep ONLY the 2 latest `v0.9l` + `v0.9k`, zero duplicate `misc/dx-eternity.exe`; pruned `misc/client-c8-proof.zip`, retaining ONLY `misc/audit3-c1-proof.zip`):**
 >   - **FINAL OPERATOR ALLOWLIST HASH FOR VPS SERVER (`--text-hash-allowlist`, Unix LF):**
