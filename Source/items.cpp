@@ -2940,9 +2940,10 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 
 	int maxResist = MaxResistance;
 	if (player.IsBulwarkActive()) {
-		mr += 20;
-		fr += 20;
-		lr += 20;
+		const int bulwarkResBonus = player.GetBulwarkAllResBonus();
+		mr += bulwarkResBonus;
+		fr += bulwarkResBonus;
+		lr += bulwarkResBonus;
 		maxResist = BulwarkMaxResistance;
 	}
 

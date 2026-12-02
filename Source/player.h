@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 
 #include "diablo.h"
 #include "engine.h"
@@ -40,6 +41,55 @@ constexpr uint16_t ClassSkillCooldownTicks = 500;        // 25s at 20Hz
 constexpr int MaxCharacterLevel = 50;
 constexpr uint8_t MaxSpellLevel = 15;
 constexpr int PlayerNameLength = 32;
+
+// Deterministic integer-percentage class skill scaling table indexed by character level [1..50]
+// (100 = 1.00x at lv 1, 150 = 1.50x at lv 27, 400 = 4.00x at lv 50; index 0 is clamped fallback).
+constexpr std::array<int, 51> kClassSkillLevelScalePct = {
+	100,                                              // 0 (clamped fallback)
+	100, 101, 103, 105, 107, 109, 111, 113, 115, 117, // 1-10
+	119, 121, 123, 125, 126, 128, 130, 132, 134, 136, // 11-20
+	138, 140, 142, 144, 146, 148, 150,                // 21-27
+	151, 152, 154, 157, 161, 167, 173, 180, 188, 197, // 28-37
+	207, 218, 229, 242, 256, 270, 286, 303, 320, 339, // 38-47
+	358, 378, 400                                     // 48-50
+};
+
+constexpr int GetClassSkillLevelScalePct(int clvl)
+{
+	if (clvl < 1) {
+		return kClassSkillLevelScalePct[1];
+	}
+	if (clvl > MaxCharacterLevel) {
+		return kClassSkillLevelScalePct[MaxCharacterLevel];
+	}
+	return kClassSkillLevelScalePct[static_cast<size_t>(clvl)];
+}
+
+constexpr int ScaleClassSkillByLevelPct(int baseValue, int clvl)
+{
+	if (baseValue <= 0) {
+		return 0;
+	}
+	const int64_t scaled = (static_cast<int64_t>(baseValue) * GetClassSkillLevelScalePct(clvl)) / 100;
+	if (scaled > std::numeric_limits<int>::max()) {
+		return std::numeric_limits<int>::max();
+	}
+	return static_cast<int>(scaled);
+}
+
+constexpr int ScaleClassSkillFromLv50(int lv50Value, int clvl, int minValue = 1)
+{
+	if (lv50Value <= 0) {
+		return 0;
+	}
+	const int64_t scaled = (static_cast<int64_t>(lv50Value) * GetClassSkillLevelScalePct(clvl))
+	    / kClassSkillLevelScalePct[MaxCharacterLevel];
+	if (scaled > std::numeric_limits<int>::max()) {
+		return std::numeric_limits<int>::max();
+	}
+	const int result = static_cast<int>(scaled);
+	return result < minValue ? minValue : result;
+}
 
 constexpr size_t NumHotkeys = 12;
 constexpr int BaseHitChance = 50;
@@ -557,6 +607,61 @@ struct Player {
 		return _pClass == HeroClass::Barbarian && classSkillActiveTicks > 0;
 	}
 
+	[[nodiscard]] int GetBulwarkArmorPct() const
+	{
+		return ScaleClassSkillFromLv50(35, _pLevel);
+	}
+
+	[[nodiscard]] int GetBulwarkAllResBonus() const
+	{
+		return ScaleClassSkillFromLv50(20, _pLevel);
+	}
+
+	[[nodiscard]] int GetBulwarkDamageReductionPct() const
+	{
+		return ScaleClassSkillFromLv50(25, _pLevel);
+	}
+
+	[[nodiscard]] int GetDeadeyeCritPct() const
+	{
+		return ScaleClassSkillFromLv50(20, _pLevel);
+	}
+
+	[[nodiscard]] int GetDeadeyeToHitBonus() const
+	{
+		return ScaleClassSkillFromLv50(40, _pLevel);
+	}
+
+	[[nodiscard]] int GetArcaneSurgeSpellLevelBonus() const
+	{
+		return ScaleClassSkillFromLv50(2, _pLevel);
+	}
+
+	[[nodiscard]] int GetInnerFocusDodgePct() const
+	{
+		return ScaleClassSkillFromLv50(15, _pLevel);
+	}
+
+	[[nodiscard]] int GetInnerFocusLifeLeechPct() const
+	{
+		return ScaleClassSkillFromLv50(4, _pLevel);
+	}
+
+	[[nodiscard]] int GetInnerFocusManaLeechPct() const
+	{
+		return ScaleClassSkillFromLv50(3, _pLevel);
+	}
+
+	[[nodiscard]] int GetAdrenalineMeleeDamagePct() const
+	{
+		return ScaleClassSkillFromLv50(20, _pLevel);
+	}
+
+	[[nodiscard]] int GetAdrenalineKillHealPct() const
+	{
+		return ScaleClassSkillFromLv50(5, _pLevel);
+	}
+
 	[[nodiscard]] bool IsUnarmedOrStaff() const
 	{
 		const Item &left = InvBody[INVLOC_HAND_LEFT];
@@ -583,7 +688,7 @@ struct Player {
 				ac += _pVitality / 2;
 		}
 		if (IsBulwarkActive() && ac > 0) {
-			ac += (ac * 35) / 100;
+			ac += static_cast<int>((static_cast<int64_t>(ac) * GetBulwarkArmorPct()) / 100);
 		}
 		return ac;
 	}
@@ -631,7 +736,7 @@ struct Player {
 		else if (_pClass == HeroClass::Warrior || _pClass == HeroClass::Bard)
 			hper += 10;
 		if (IsDeadeyeActive())
-			hper += 40;
+			hper += GetDeadeyeToHitBonus();
 		return hper;
 	}
 
@@ -687,7 +792,7 @@ struct Player {
 			return 0;
 		}
 
-		const int bonus = IsArcaneSurgeActive() ? 2 : 0;
+		const int bonus = IsArcaneSurgeActive() ? GetArcaneSurgeSpellLevelBonus() : 0;
 		return std::max<int>(_pISplLvlAdd + bonus + _pSplLvl[static_cast<std::size_t>(spell)], 0);
 	}
 

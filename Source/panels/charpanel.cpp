@@ -93,8 +93,9 @@ std::pair<int, int> GetDamage()
 	int mindam = InspectPlayer->_pIMinDam + InspectPlayer->_pIBonusDam * InspectPlayer->_pIMinDam / 100 + damageMod;
 	int maxdam = InspectPlayer->_pIMaxDam + InspectPlayer->_pIBonusDam * InspectPlayer->_pIMaxDam / 100 + damageMod;
 	if (InspectPlayer->IsAdrenalineActive() && InspectPlayer->InvBody[INVLOC_HAND_LEFT]._itype != ItemType::Bow) {
-		mindam += mindam / 5;
-		maxdam += maxdam / 5;
+		const int meleePct = InspectPlayer->GetAdrenalineMeleeDamagePct();
+		mindam += static_cast<int>((static_cast<int64_t>(mindam) * meleePct) / 100);
+		maxdam += static_cast<int>((static_cast<int64_t>(maxdam) * meleePct) / 100);
 	}
 	return { mindam, maxdam };
 }

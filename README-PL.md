@@ -75,8 +75,8 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe
-Aktywne umiejętności z kołowym licznikiem na HUD (25s czasu odnowienia po zakończeniu działania):
-| Klasa | Umiejętność | Czas trwania / CD | Efekty |
+Aktywne umiejętności z kołowym licznikiem na HUD (25s czasu odnowienia po zakończeniu działania). Premie liczbowe skalują się deterministycznie z poziomem postaci (25% na poz. 1, 37,5% na poz. 27, przyspieszając do 100% poniższych wartości na poz. 50; minimum ≥ 1, stały czas trwania i CD):
+| Klasa | Umiejętność | Czas trwania / CD | Efekty *(na poz. 50)* |
 | :--- | :--- | :--- | :--- |
 | **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +35% AC, +20% odporności na wszystko (limit 85%), -25% otrzymywanych obrażeń, niewrażliwość na utratę równowagi (hit-recovery) |
 | **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 25s | Przeszywające strzały, 20% szansy na cios krytyczny (2× obrażenia fizyczne), +40 do Celności, szybsze strzelanie z łuku; pułapki rozbrajają się pasywnie |

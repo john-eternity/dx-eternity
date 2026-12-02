@@ -260,7 +260,7 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 			dam += player._pDamageMod;
 		else
 			dam += player._pDamageMod / 2;
-		if (player.IsDeadeyeActive() && GenerateRnd(100) < 20)
+		if (player.IsDeadeyeActive() && GenerateRnd(100) < player.GetDeadeyeCritPct())
 			dam *= 2;
 		if (monster.data().monsterClass == MonsterClass::Demon && HasAnyOf(player._pIFlags, ItemSpecialEffect::TripleDemonDamage))
 			dam *= 3;
@@ -394,7 +394,7 @@ bool Plr2PlrMHit(const Player &player, int p, int mindam, int maxdam, int dist, 
 		return false;
 	}
 
-	if (mtype != MissileID::AcidPuddle && target.IsInnerFocusActive() && target.IsUnarmedOrStaff() && GenerateRnd(100) < 15) {
+	if (mtype != MissileID::AcidPuddle && target.IsInnerFocusActive() && target.IsUnarmedOrStaff() && GenerateRnd(100) < target.GetInnerFocusDodgePct()) {
 		return false;
 	}
 
@@ -413,7 +413,7 @@ bool Plr2PlrMHit(const Player &player, int p, int mindam, int maxdam, int dist, 
 		dam = mindam + GenerateRnd(maxdam - mindam + 1);
 		if (missileData.isArrow() && damageType == DamageType::Physical) {
 			dam += player._pIBonusDamMod + player._pDamageMod + dam * player._pIBonusDam / 100;
-			if (player.IsDeadeyeActive() && GenerateRnd(100) < 20)
+			if (player.IsDeadeyeActive() && GenerateRnd(100) < player.GetDeadeyeCritPct())
 				dam *= 2;
 		}
 		if (!shift)
@@ -1129,7 +1129,7 @@ bool PlayerMHit(int pnum, Monster *monster, int dist, int mind, int maxd, Missil
 		return false;
 	}
 
-	if (mtype != MissileID::AcidPuddle && player.IsInnerFocusActive() && player.IsUnarmedOrStaff() && GenerateRnd(100) < 15) {
+	if (mtype != MissileID::AcidPuddle && player.IsInnerFocusActive() && player.IsUnarmedOrStaff() && GenerateRnd(100) < player.GetInnerFocusDodgePct()) {
 		return false;
 	}
 

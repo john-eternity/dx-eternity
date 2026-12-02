@@ -80,8 +80,8 @@ The **Monk** is also included, rebalanced for vanilla.
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills
-Active cooldown skills with radial HUD timers (25s cooldown starting once the effect ends):
-| Class | Skill | Duration / CD | Effects |
+Active cooldown skills with radial HUD timers (25s cooldown starting once the effect ends). Numeric bonuses scale deterministically with character level (25% at Lv 1, 37.5% at Lv 27, accelerating to 100% of the values below at Lv 50; minimum floor ≥ 1, fixed duration & CD):
+| Class | Skill | Duration / CD | Effects *(at Lv 50)* |
 | :--- | :--- | :--- | :--- |
 | **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +35% AC, +20% All Res (85% cap), -25% damage taken, hit-recovery immunity |
 | **Rogue** | **Deadeye** *(Disarm)* | 10s / 25s | Piercing arrows, 20% crit (2× physical), +40 To-Hit, faster bow speed; traps disarm passively |

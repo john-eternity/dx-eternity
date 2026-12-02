@@ -308,46 +308,81 @@ std::optional<string_view> GetClassSkillDurationCooldownLabel(SpellID spellId)
 	}
 }
 
-std::optional<string_view> GetClassSkillSpellBookSummary(SpellID spellId)
+std::optional<std::string> GetClassSkillSpellBookSummary(const Player &player, SpellID spellId)
 {
 	switch (spellId) {
 	case SpellID::ItemRepair:
-		return _("+35% AC, +20% Res (85%), -25% dmg, no FHR");
+		return fmt::format(
+		    fmt::runtime(_("+{:d}% AC, +{:d}% Res (85%), -{:d}% dmg, no FHR")),
+		    player.GetBulwarkArmorPct(),
+		    player.GetBulwarkAllResBonus(),
+		    player.GetBulwarkDamageReductionPct());
 	case SpellID::TrapDisarm:
-		return _("Pierce, 20% crit, +40 Hit, faster bow");
+		return fmt::format(
+		    fmt::runtime(_("Pierce, {:d}% crit, +{:d} Hit, faster bow")),
+		    player.GetDeadeyeCritPct(),
+		    player.GetDeadeyeToHitBonus());
 	case SpellID::StaffRecharge:
-		return _("+2 Spell Lvls, faster cast, break imm.");
+		return fmt::format(
+		    fmt::runtime(_("+{:d} Spell Lvls, faster cast, break imm.")),
+		    player.GetArcaneSurgeSpellLevelBonus());
 	case SpellID::Search:
-		return _("+15% dodge, faster atk/walk, 4%/3% leech");
+		return fmt::format(
+		    fmt::runtime(_("+{:d}% dodge, faster atk/walk, {:d}%/{:d}% leech")),
+		    player.GetInnerFocusDodgePct(),
+		    player.GetInnerFocusLifeLeechPct(),
+		    player.GetInnerFocusManaLeechPct());
 	case SpellID::Rage:
-		return _("+20% melee, faster walk/FHR, +5% HP/kill");
+		return fmt::format(
+		    fmt::runtime(_("+{:d}% melee, faster walk/FHR, +{:d}% HP/kill")),
+		    player.GetAdrenalineMeleeDamagePct(),
+		    player.GetAdrenalineKillHealPct());
 	default:
 		return {};
 	}
 }
 
-void AddClassSkillPanelDescription(SpellID spellId)
+void AddClassSkillPanelDescription(const Player &player, SpellID spellId)
 {
 	switch (spellId) {
 	case SpellID::ItemRepair:
-		AddPanelString(_("+35% AC, +20% All Res (85% cap)"));
-		AddPanelString(_("-25% damage taken, hit-recovery immunity"));
+		AddPanelString(fmt::format(
+		    fmt::runtime(_("+{:d}% AC, +{:d}% All Res (85% cap)")),
+		    player.GetBulwarkArmorPct(),
+		    player.GetBulwarkAllResBonus()));
+		AddPanelString(fmt::format(
+		    fmt::runtime(_("-{:d}% damage taken, hit-recovery immunity")),
+		    player.GetBulwarkDamageReductionPct()));
 		break;
 	case SpellID::TrapDisarm:
-		AddPanelString(_("Piercing arrows, 20% crit (2x), +40 To-Hit"));
+		AddPanelString(fmt::format(
+		    fmt::runtime(_("Piercing arrows, {:d}% crit (2x), +{:d} To-Hit")),
+		    player.GetDeadeyeCritPct(),
+		    player.GetDeadeyeToHitBonus()));
 		AddPanelString(_("Faster bow speed; passive trap disarm"));
 		break;
 	case SpellID::StaffRecharge:
-		AddPanelString(_("+2 All Spell Levels, faster cast"));
+		AddPanelString(fmt::format(
+		    fmt::runtime(_("+{:d} All Spell Levels, faster cast")),
+		    player.GetArcaneSurgeSpellLevelBonus()));
 		AddPanelString(_("Lowers monster immunities to 75% res"));
 		break;
 	case SpellID::Search:
-		AddPanelString(_("+15% unarmed/staff dodge, faster attack & walk"));
-		AddPanelString(_("4% life leech, 3% mana leech"));
+		AddPanelString(fmt::format(
+		    fmt::runtime(_("+{:d}% unarmed/staff dodge, faster attack & walk")),
+		    player.GetInnerFocusDodgePct()));
+		AddPanelString(fmt::format(
+		    fmt::runtime(_("{:d}% life leech, {:d}% mana leech")),
+		    player.GetInnerFocusLifeLeechPct(),
+		    player.GetInnerFocusManaLeechPct()));
 		break;
 	case SpellID::Rage:
-		AddPanelString(_("+20% melee dmg, faster walk & hit recovery"));
-		AddPanelString(_("+5% Max HP restored on melee kill"));
+		AddPanelString(fmt::format(
+		    fmt::runtime(_("+{:d}% melee dmg, faster walk & hit recovery")),
+		    player.GetAdrenalineMeleeDamagePct()));
+		AddPanelString(fmt::format(
+		    fmt::runtime(_("+{:d}% Max HP restored on melee kill")),
+		    player.GetAdrenalineKillHealPct()));
 		break;
 	default:
 		break;
@@ -454,7 +489,7 @@ void DrawSpellList(const Surface &out)
 			const auto timing = GetClassSkillDurationCooldownLabel(spellId);
 			if (timing) {
 				InfoString = fmt::format(fmt::runtime(_("{:s} Skill ({:s})")), GetSpellDisplayName(spellId, spellListItem.type), *timing);
-				AddClassSkillPanelDescription(spellId);
+				AddClassSkillPanelDescription(myPlayer, spellId);
 			} else {
 				InfoString = fmt::format(fmt::runtime(_("{:s} Skill")), GetSpellDisplayName(spellId, spellListItem.type));
 			}

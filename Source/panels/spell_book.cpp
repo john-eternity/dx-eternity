@@ -160,7 +160,7 @@ void DrawSpellBook(const Surface &out)
 				if (const auto timing = GetClassSkillDurationCooldownLabel(sn)) {
 					PrintSBookStr(out, line0, *timing, UiFlags::AlignRight);
 				}
-				if (const auto summary = GetClassSkillSpellBookSummary(sn)) {
+				if (const auto summary = GetClassSkillSpellBookSummary(player, sn)) {
 					PrintSBookStr(out, line1, *summary);
 				} else {
 					PrintSBookStr(out, line1, _("Skill"));

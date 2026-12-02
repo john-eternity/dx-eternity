@@ -1131,7 +1131,7 @@ void CheckPanelInfo()
 				const auto timing = GetClassSkillDurationCooldownLabel(spellId);
 				if (timing) {
 					AddPanelString(fmt::format(fmt::runtime(_("{:s} Skill ({:s})")), GetSpellDisplayName(spellId, SpellType::Skill), *timing));
-					AddClassSkillPanelDescription(spellId);
+					AddClassSkillPanelDescription(myPlayer, spellId);
 				} else {
 					AddPanelString(fmt::format(fmt::runtime(_("{:s} Skill")), GetSpellDisplayName(spellId, SpellType::Skill)));
 				}

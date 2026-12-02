@@ -714,7 +714,7 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 
 	dam <<= 6;
 	if (player.IsAdrenalineActive()) {
-		dam += dam / 5; // +20% melee damage
+		dam += static_cast<int>((static_cast<int64_t>(dam) * player.GetAdrenalineMeleeDamagePct()) / 100);
 	}
 	if (HasAnyOf(player.pDamAcFlags, ItemSpecialEffectHf::Jesters)) {
 		int r = GenerateRnd(201);
@@ -763,11 +763,11 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 			manaStealPct = 3;
 		}
 		if (player.IsInnerFocusActive()) {
-			manaStealPct += 3;
+			manaStealPct += player.GetInnerFocusManaLeechPct();
 		}
 	}
 	if (manaStealPct > 0 && dam > 0) {
-		skdam = std::max(1, manaStealPct * dam / 100);
+		skdam = static_cast<int>(std::max<int64_t>(1, (static_cast<int64_t>(manaStealPct) * dam) / 100));
 		player._pMana = std::min(player._pMana + skdam, player._pMaxMana);
 		player._pManaBase = std::min(player._pManaBase + skdam, player._pMaxManaBase);
 		RedrawComponent(PanelDrawComponent::Mana);
@@ -779,17 +779,18 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 		lifeStealPct = 3;
 	}
 	if (player.IsInnerFocusActive()) {
-		lifeStealPct += 4;
+		lifeStealPct += player.GetInnerFocusLifeLeechPct();
 	}
 	if (lifeStealPct > 0 && dam > 0) {
-		skdam = std::max(1, lifeStealPct * dam / 100);
+		skdam = static_cast<int>(std::max<int64_t>(1, (static_cast<int64_t>(lifeStealPct) * dam) / 100));
 		player._pHitPoints = std::min(player._pHitPoints + skdam, player._pMaxHP);
 		player._pHPBase = std::min(player._pHPBase + skdam, player._pMaxHPBase);
 		RedrawComponent(PanelDrawComponent::Health);
 	}
 	if ((monster.hitPoints >> 6) <= 0) {
 		if (player.IsAdrenalineActive() && (player._pHitPoints >> 6) > 0 && player._pMaxHP > 0) {
-			const int healAmount = std::max(1, player._pMaxHP / 20); // +5% Max HP restored on melee kill
+			const int healAmount = static_cast<int>(std::max<int64_t>(
+			    1, (static_cast<int64_t>(player._pMaxHP) * player.GetAdrenalineKillHealPct()) / 100));
 			const int missingHp = std::max(0, player._pMaxHP - player._pHitPoints);
 			const int actualHeal = std::min(healAmount, missingHp);
 			if (actualHeal > 0) {
@@ -890,7 +891,7 @@ bool PlrHitPlr(Player &attacker, Player &target)
 		return false;
 	}
 
-	if (target.IsInnerFocusActive() && target.IsUnarmedOrStaff() && GenerateRnd(100) < 15) {
+	if (target.IsInnerFocusActive() && target.IsUnarmedOrStaff() && GenerateRnd(100) < target.GetInnerFocusDodgePct()) {
 		return false;
 	}
 
@@ -913,7 +914,7 @@ bool PlrHitPlr(Player &attacker, Player &target)
 	}
 	int skdam = dam << 6;
 	if (attacker.IsAdrenalineActive()) {
-		skdam += skdam / 5;
+		skdam += static_cast<int>((static_cast<int64_t>(skdam) * attacker.GetAdrenalineMeleeDamagePct()) / 100);
 	}
 	if (HasAnyOf(attacker._pIFlags, ItemSpecialEffect::RandomStealLife)) {
 		int tac = GenerateRnd(skdam / 8);
@@ -3032,7 +3033,7 @@ void ApplyPlrDamage(DamageType damageType, Player &player, int dam, int minHP /*
 {
 	int totalDamage = (dam << 6) + frac;
 	if (totalDamage > 0 && player.IsBulwarkActive()) {
-		totalDamage -= totalDamage / 4; // -25% damage taken
+		totalDamage -= static_cast<int>((static_cast<int64_t>(totalDamage) * player.GetBulwarkDamageReductionPct()) / 100);
 	}
 	if (&player == MyPlayer && player._pHitPoints > 0) {
 		AddFloatingNumber(damageType, player, totalDamage);

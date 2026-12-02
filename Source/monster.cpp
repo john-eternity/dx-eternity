@@ -1212,7 +1212,7 @@ void MonsterAttackPlayer(Monster &monster, Player &player, int hit, int minDam, 
 	blk = clamp(blk, 0, 100);
 	if (hper >= hit)
 		return;
-	if (player.IsInnerFocusActive() && player.IsUnarmedOrStaff() && GenerateRnd(100) < 15)
+	if (player.IsInnerFocusActive() && player.IsUnarmedOrStaff() && GenerateRnd(100) < player.GetInnerFocusDodgePct())
 		return;
 	if (blkper < blk) {
 		Direction dir = GetDirection(player.position.tile, monster.position.tile);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 #include "engine/point.hpp"
@@ -21,9 +22,9 @@ struct SpellListItem {
 };
 
 string_view GetSpellDisplayName(SpellID spellId, SpellType spellType);
-void AddClassSkillPanelDescription(SpellID spellId);
+void AddClassSkillPanelDescription(const Player &player, SpellID spellId);
 std::optional<string_view> GetClassSkillDurationCooldownLabel(SpellID spellId);
-std::optional<string_view> GetClassSkillSpellBookSummary(SpellID spellId);
+std::optional<std::string> GetClassSkillSpellBookSummary(const Player &player, SpellID spellId);
 bool HasActiveSpellTimer(const Player &player, SpellID spell);
 void DrawSpell(const Surface &out);
 void DrawSpellList(const Surface &out);
