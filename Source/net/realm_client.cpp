@@ -2632,6 +2632,7 @@ void RealmClient::Disconnect()
 	useLegacyPingPayload_ = false;
 	sharedChatWatermark_ = 0;
 	lastWhisperSender_.clear();
+	inGameSessionInbox_.Clear();
 	hasInGameInboxPollTime_ = false;
 	authInFlight_ = false;
 	inGameDisconnectPending_ = false;
@@ -3244,12 +3245,16 @@ void RealmClient::ClearActiveGameRelayState()
 		pendingTradeCancelQueue_.clear();
 		latestPeersState_ = {};
 		hasLatestPeersState_ = false;
-		// Drop any stale completed monster/chest drops from the exited game.
+		// Drop any stale completed game-scoped replies (monster/chest drops, private inbox polls) from the exited game.
 		std::deque<CompletedAsyncReply> kept;
 		while (!completedAsyncQueue_.empty()) {
 			CompletedAsyncReply r = std::move(completedAsyncQueue_.front());
 			completedAsyncQueue_.pop_front();
-			if (r.meta.kind != AsyncReplyKind::MonsterDrop && r.meta.kind != AsyncReplyKind::ChestDrop) {
+			const bool discard = ShouldDiscardAsyncReplyOnGameExit(
+			    r.meta.kind == AsyncReplyKind::MonsterDrop,
+			    r.meta.kind == AsyncReplyKind::ChestDrop,
+			    r.meta.kind == AsyncReplyKind::PrivateInboxPoll);
+			if (!discard) {
 				kept.push_back(std::move(r));
 			}
 		}
@@ -4464,6 +4469,9 @@ void RealmClient::PumpAsyncRealmReplies()
 		}
 
 		case AsyncReplyKind::PrivateInboxPoll: {
+			if (!ShouldProcessPrivateInboxReply(gbRunGame, activeGameId_, inGameDisconnectPending_)) {
+				break;
+			}
 			if (!reply.ok
 			    || static_cast<realm::RealmOpcode>(reply.hdr.opcode) != realm::RealmOpcode::OP_CHAT_POLL_RESP
 			    || reply.payload.size() != sizeof(realm::ChatChannelFeedResponsePayload)) {
@@ -4872,6 +4880,10 @@ void RealmClient::ApplyPrivateInboxFeed(const realm::ChatChannelFeedResponsePayl
 				}
 			}
 			EventPlrMsg(text, UiFlags::ColorPurple);
+			{
+				std::lock_guard<std::recursive_mutex> lock(mutex_);
+				inGameSessionInbox_.Push(entry);
+			}
 		} else if ((entry.flags & realm::CHAT_FLAG_ANNOUNCEMENT) != 0) {
 			const std::string display = (text[0] == '[') ? text : ("[System] " + text);
 			EventPlrMsg(display, UiFlags::ColorOrange);
@@ -4879,14 +4891,34 @@ void RealmClient::ApplyPrivateInboxFeed(const realm::ChatChannelFeedResponsePayl
 				PlaySFX(IS_TITLSLCT);
 				playedAnnouncementCue = true;
 			}
+			{
+				std::lock_guard<std::recursive_mutex> lock(mutex_);
+				inGameSessionInbox_.Push(entry);
+			}
 		} else if ((entry.flags & realm::CHAT_FLAG_SYSTEM) != 0 || (entry.flags & realm::CHAT_FLAG_WELCOME) != 0) {
 			EventPlrMsg(text, UiFlags::ColorGold);
+			{
+				std::lock_guard<std::recursive_mutex> lock(mutex_);
+				inGameSessionInbox_.Push(entry);
+			}
 		}
 	}
 
 	if (feed.latestMessageId != 0) {
 		AdvanceSharedChatWatermark(feed.latestMessageId);
 	}
+}
+
+std::vector<realm::ChatMessageEntry> RealmClient::DrainInGameSessionInbox()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return inGameSessionInbox_.Drain();
+}
+
+void RealmClient::ClearInGameSessionInbox()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	inGameSessionInbox_.Clear();
 }
 
 void RealmClient::NotifyInGameSaveRejected(uint16_t statusCode)
@@ -5107,6 +5139,11 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 	hasResumeTokenAtomic_.store(true, std::memory_order_release);
 	resumeFailures_ = 0;
 	lastDisconnectError_.clear();
+	sharedChatWatermark_ = 0;
+	lastWhisperSender_.clear();
+	inGameSessionInbox_.Clear();
+	hasInGameInboxPollTime_ = false;
+	ResetLobbyClearedChatState();
 	authenticated_.store(true, std::memory_order_release);
 	return true;
 }
@@ -5169,6 +5206,11 @@ bool RealmClient::LoginAccount(const std::string &username, const std::string &p
 	hasResumeTokenAtomic_.store(true, std::memory_order_release);
 	resumeFailures_ = 0;
 	lastDisconnectError_.clear();
+	sharedChatWatermark_ = 0;
+	lastWhisperSender_.clear();
+	inGameSessionInbox_.Clear();
+	hasInGameInboxPollTime_ = false;
+	ResetLobbyClearedChatState();
 	authenticated_.store(true, std::memory_order_release);
 	return true;
 }

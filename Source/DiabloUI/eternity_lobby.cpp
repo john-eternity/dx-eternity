@@ -20,6 +20,7 @@
 #include <unordered_map>
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/lobby_text_utils.hpp"
 #include "DiabloUI/settingsmenu.h"
 #include "diablo.h"
 #include "effects.h"
@@ -35,6 +36,7 @@
 #include "hwcursor.hpp"
 #include "menu.h"
 #include "net/realm_client.h"
+#include "net/realm_session_inbox.hpp"
 #include "options.h"
 #include "plrmsg.h"
 #include "utils/class_color_spans.hpp"
@@ -809,6 +811,16 @@ public:
 		renderer_ = nullptr;
 	}
 
+	void DetachTextures() noexcept
+	{
+		cache_.clear();
+		fontBytes_.clear();
+		boldBytes_.clear();
+		loaded_ = false;
+		boldLoaded_ = false;
+		renderer_ = nullptr;
+	}
+
 	void EvictIfOversized()
 	{
 		if (cache_.size() <= 28)
@@ -1381,6 +1393,16 @@ public:
 				kv.second.texture = nullptr;
 			}
 		}
+		transitionCache_.clear();
+		refCapH_ = 0;
+		refTopY_ = 0;
+		renderer_ = nullptr;
+	}
+
+	void DetachTextures() noexcept
+	{
+		exocetTtf_.DetachTextures();
+		cache_.clear();
 		transitionCache_.clear();
 		refCapH_ = 0;
 		refTopY_ = 0;
@@ -2068,21 +2090,7 @@ private:
 	std::unordered_map<std::string, TransitionTitleTex> transitionCache_;
 };
 
-struct LobbyTexture {
-	SDL_Texture *tex = nullptr;
-	int w = 0;
-	int h = 0;
-
-	void Destroy()
-	{
-		if (tex != nullptr) {
-			SDL_DestroyTexture(tex);
-			tex = nullptr;
-		}
-		w = 0;
-		h = 0;
-	}
-};
+using LobbyTexture = ManagedTextureHandle<SDL_Texture *, SDL_DestroyTexture>;
 
 struct LobbyVisualAsset {
 	AnimatedGifAsset gif;
@@ -2092,6 +2100,12 @@ struct LobbyVisualAsset {
 	{
 		gif.Clear();
 		staticTex.Destroy();
+	}
+
+	void DetachTextures() noexcept
+	{
+		gif.DetachTextures();
+		staticTex.Detach();
 	}
 
 	bool IsLoaded() const
@@ -2151,6 +2165,14 @@ struct LobbyAssets {
 		chatBg.Destroy();
 		heroPortrait.Destroy();
 		stoneBtnTex.Destroy();
+	}
+
+	void DetachTextures() noexcept
+	{
+		logo.DetachTextures();
+		chatBg.DetachTextures();
+		heroPortrait.Detach();
+		stoneBtnTex.Detach();
 	}
 
 	~LobbyAssets()
@@ -2992,6 +3014,74 @@ bool AppendLiveFeedMessages(
 	return changed;
 }
 
+bool MergeInGameSessionInbox(LobbyState &state, const std::string &channelName)
+{
+	const std::vector<realm::ChatMessageEntry> buffered = GetRealmClient().DrainInGameSessionInbox();
+	if (buffered.empty())
+		return false;
+
+	auto it = state.channels.find(channelName);
+	if (it == state.channels.end())
+		return false;
+	LobbyChannel &ch = it->second;
+
+	const int chIdx = ChannelIdFromName(channelName);
+	const bool hasClearedWatermark = (chIdx >= 0 && chIdx < 4) && gChannelClearedInSession[static_cast<size_t>(chIdx)];
+	const uint64_t clearedWatermark = hasClearedWatermark ? gClearedBeforeMessageId[static_cast<size_t>(chIdx)] : 0ULL;
+
+	std::vector<uint64_t> existingIds;
+	existingIds.reserve(ch.messages.size());
+	for (const LobbyMessage &m : ch.messages) {
+		if (m.messageId != 0)
+			existingIds.push_back(m.messageId);
+	}
+
+	const std::vector<realm::ChatMessageEntry> toMerge = FilterSessionInboxForLobbyMerge(
+	    buffered, existingIds, hasClearedWatermark, clearedWatermark);
+	if (toMerge.empty())
+		return false;
+
+	for (const realm::ChatMessageEntry &wire : toMerge) {
+		if ((wire.flags & realm::CHAT_FLAG_WHISPER) != 0 && std::strncmp(wire.text, "From ", 5) == 0) {
+			if (wire.senderName[0] != '\0') {
+				GetRealmClient().SetLastWhisperSender(wire.senderName);
+			} else {
+				std::string_view tv(wire.text);
+				const size_t colonPos = tv.find(':', 5);
+				if (colonPos != std::string_view::npos && colonPos > 5) {
+					GetRealmClient().SetLastWhisperSender(tv.substr(5, colonPos - 5));
+				}
+			}
+		}
+
+		if (wire.messageId > ch.lastMessageId)
+			ch.lastMessageId = wire.messageId;
+		if (wire.messageId != 0)
+			GetRealmClient().AdvanceSharedChatWatermark(wire.messageId);
+
+		LobbyMessage converted = ConvertWireChatMessage(wire);
+		if (converted.messageId == 0 || ch.messages.empty()
+		    || ch.messages.back().messageId == 0 || converted.messageId >= ch.messages.back().messageId) {
+			ch.messages.push_back(std::move(converted));
+		} else {
+			auto insertPos = std::find_if(ch.messages.begin(), ch.messages.end(), [&](const LobbyMessage &existing) {
+				return existing.messageId != 0 && existing.messageId > converted.messageId;
+			});
+			ch.messages.insert(insertPos, std::move(converted));
+		}
+	}
+
+	bool trimmed = false;
+	while (ch.messages.size() > 300) {
+		ch.messages.erase(ch.messages.begin());
+		trimmed = true;
+	}
+	if (trimmed && state.chatSelActive && state.chatSelChannel == channelName) {
+		ClearChatSelection(state);
+	}
+	return true;
+}
+
 bool ApplyRosterPayloadToState(LobbyState &state, const realm::ChatChannelRosterNotifyPayload &roster)
 {
 	std::string chName = ChannelNameFromId(roster.channelId);
@@ -3821,6 +3911,7 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 						gChannelClearedInSession[idx] = true;
 						gClearedSessionAccountId = GetRealmClient().GetAccountId();
 					}
+					GetRealmClient().ClearInGameSessionInbox();
 				}
 				it->second.lastMessageId = std::max(it->second.lastMessageId, maxSeenId);
 				it->second.messages.clear();
@@ -4766,22 +4857,7 @@ void AppendAsciiInput(LobbyState &state, const char *utf8Text)
 		return;
 
 	const bool digitsOnly = (state.focus == LobbyFocusField::CreateLevelDiffInput);
-	std::string filtered;
-	for (const unsigned char *p = reinterpret_cast<const unsigned char *>(utf8Text); *p != 0; ++p) {
-		if (digitsOnly) {
-			if (*p >= '0' && *p <= '9') {
-				filtered.push_back(static_cast<char>(*p));
-			}
-			continue;
-		}
-		if (*p == '\r' || *p == '\n' || *p == '\t') {
-			if (*p == '\r' && *(p + 1) == '\n')
-				++p;
-			filtered.push_back(' ');
-		} else if (*p >= 32 && *p <= 126) {
-			filtered.push_back(static_cast<char>(*p));
-		}
-	}
+	std::string filtered = FilterLobbyAsciiInput(utf8Text, maxLen, digitsOnly);
 	if (filtered.empty())
 		return;
 
@@ -8677,6 +8753,65 @@ struct RendererStateGuard {
 	}
 };
 
+// Lightweight viewport/logical-size-only RAII guard for per-frame transition fade-out overlays (A3C-04).
+// Never calls SDL_StartTextInput, SDL_StopTextInput, or SDL_ShowCursor.
+struct TransitionViewportGuard {
+	SDL_Renderer *r = nullptr;
+	int prevLogW = 0;
+	int prevLogH = 0;
+	float prevScaleX = 1.0f;
+	float prevScaleY = 1.0f;
+	SDL_Rect prevViewport { 0, 0, 0, 0 };
+	SDL_bool prevIntScale = SDL_FALSE;
+	SDL_bool prevClipEnabled = SDL_FALSE;
+	SDL_Rect prevClip { 0, 0, 0, 0 };
+
+	explicit TransitionViewportGuard(SDL_Renderer *sdlRenderer)
+	    : r(sdlRenderer)
+	{
+		if (r != nullptr && r == renderer) {
+			SDL_RenderGetLogicalSize(r, &prevLogW, &prevLogH);
+			SDL_RenderGetScale(r, &prevScaleX, &prevScaleY);
+			SDL_RenderGetViewport(r, &prevViewport);
+			prevIntScale = SDL_RenderGetIntegerScale(r);
+			prevClipEnabled = SDL_RenderIsClipEnabled(r);
+			if (prevClipEnabled == SDL_TRUE) {
+				SDL_RenderGetClipRect(r, &prevClip);
+			}
+			SDL_SetRenderTarget(r, nullptr);
+			SDL_RenderSetIntegerScale(r, SDL_FALSE);
+			SDL_RenderSetLogicalSize(r, 0, 0);
+			SDL_RenderSetViewport(r, nullptr);
+			SDL_RenderSetClipRect(r, nullptr);
+			SDL_RenderSetScale(r, 1.0f, 1.0f);
+		}
+	}
+
+	~TransitionViewportGuard()
+	{
+		if (r != nullptr && r == renderer) {
+			SDL_RenderSetClipRect(r, nullptr);
+			SDL_RenderSetViewport(r, nullptr);
+			if (prevLogW > 0 && prevLogH > 0) {
+				SDL_RenderSetLogicalSize(r, prevLogW, prevLogH);
+				SDL_RenderSetIntegerScale(r, prevIntScale);
+			} else {
+				SDL_RenderSetLogicalSize(r, 0, 0);
+				SDL_RenderSetIntegerScale(r, prevIntScale);
+				if (prevScaleX > 0.0f && prevScaleY > 0.0f) {
+					SDL_RenderSetScale(r, prevScaleX, prevScaleY);
+				}
+				if (prevViewport.w > 0 && prevViewport.h > 0) {
+					SDL_RenderSetViewport(r, &prevViewport);
+				}
+			}
+			if (prevClipEnabled == SDL_TRUE) {
+				SDL_RenderSetClipRect(r, &prevClip);
+			}
+		}
+	}
+};
+
 void EnsureLobbyUiCursor()
 {
 	// Returning directly from an in-game session leaves the SDL palette faded to black
@@ -9032,6 +9167,14 @@ LobbyExitReason RunEternityLobby(
 		activeRenderer = nullptr;
 	};
 
+	auto detachLobbyRenderResources = [&]() {
+		assets.DetachTextures();
+		diabloFonts.DetachTextures();
+		fonts.DetachTextures();
+		swGuard.Reset();
+		activeRenderer = nullptr;
+	};
+
 	auto acquireLobbyRenderResources = [&](bool loadAssets) -> bool {
 		destroyLobbyRenderResources();
 		if (ghMainWnd == nullptr)
@@ -9132,6 +9275,7 @@ LobbyExitReason RunEternityLobby(
 			std::string disconnectReason;
 			bool resumeAttempted = false;
 			std::string resumeErr;
+			bool sessionResumed = false;
 		};
 
 		std::mutex mtx;
@@ -9219,7 +9363,7 @@ LobbyExitReason RunEternityLobby(
 			std::lock_guard<std::mutex> lock(mtx);
 			if (!pending.hasChatFeed && !pending.hasRoster && !pending.hasRealmStats && !pending.hasRosterPings
 			    && !pending.hasActivePoll && !pending.hasFriends && !pending.hasServerTime && !pending.hasPingUpdate
-			    && !pending.disconnected) {
+			    && !pending.disconnected && !pending.sessionResumed) {
 				return false;
 			}
 			out = std::move(pending);
@@ -9329,6 +9473,7 @@ LobbyExitReason RunEternityLobby(
 					bool disc = false;
 					std::string finalReason;
 					bool resumeAttempted = false;
+					bool sessionResumedNow = false;
 					std::string resumeErr;
 					if (!GetRealmClient().IsConnected() || !GetRealmClient().IsAuthenticated()) {
 						const std::string disconnectReason = GetRealmClient().GetLastDisconnectError();
@@ -9337,7 +9482,9 @@ LobbyExitReason RunEternityLobby(
 							resumeAttempted = true;
 							resumed = GetRealmClient().TryResumeLobbySession(resumeErr);
 						}
-						if (!resumed) {
+						if (resumed) {
+							sessionResumedNow = true;
+						} else {
 							disc = true;
 							finalReason = !disconnectReason.empty() ? disconnectReason : GetRealmClient().GetLastDisconnectError();
 						}
@@ -9355,6 +9502,9 @@ LobbyExitReason RunEternityLobby(
 					if (rosterOk) {
 						pending.hasRoster = true;
 						pending.roster = roster;
+					}
+					if (sessionResumedNow) {
+						pending.sessionResumed = true;
 					}
 					if (disc) {
 						pending.disconnected = true;
@@ -9530,6 +9680,7 @@ LobbyExitReason RunEternityLobby(
 				}
 				SyncJoinLiveChannel(state, static_cast<uint8_t>(realm::RealmChatChannel::General));
 				PollLiveActiveChannel(state);
+				MergeInGameSessionInbox(state, state.activeChannel);
 				PollLiveRealmStats(state);
 				std::string pendingNotice;
 				if (GetRealmClient().ConsumePendingLobbyNotice(pendingNotice) && !pendingNotice.empty()) {
@@ -9544,6 +9695,7 @@ LobbyExitReason RunEternityLobby(
 			while (SDL_PollEvent(&ev) != 0) {
 				if (ev.type == SDL_QUIT) {
 					quitRequestedDuringWarmup = true;
+					GetRealmClient().RequestCancelConnect();
 				}
 			}
 			renderLoadingLobbyOverlay(SDL_GetTicks());
@@ -9590,8 +9742,25 @@ LobbyExitReason RunEternityLobby(
 	bool windowMinimized = (ghMainWnd != nullptr && (SDL_GetWindowFlags(ghMainWnd) & SDL_WINDOW_MINIMIZED) != 0);
 	bool lastCaretVisible = (((lastTick - state.caretResetTick) / 530) % 2) == 0;
 
+	auto stopAsyncPollerFast = [&](bool quitting) {
+		GetRealmClient().RequestCancelConnect();
+		asyncPoller.Stop();
+		if (!quitting) {
+			GetRealmClient().ClearCancelConnect();
+		}
+	};
+
 	auto reloadRendererResources = [&](bool rendererRecreated) -> bool {
-		destroyLobbyRenderResources();
+		// When the global SDL_Renderer was already destroyed externally (A3C-09),
+		// SDL2 already freed all textures owned by it — detach handles instead of
+		// calling SDL_DestroyTexture on stale pointers.
+		const bool deadGlobalRenderer = rendererRecreated
+		    && (swGuard.swRenderer == nullptr || activeRenderer != swGuard.swRenderer);
+		if (deadGlobalRenderer) {
+			detachLobbyRenderResources();
+		} else {
+			destroyLobbyRenderResources();
+		}
 		if (rendererRecreated) {
 			guard.active = false;
 			guard.CaptureFromRenderer(renderer);
@@ -9642,7 +9811,7 @@ LobbyExitReason RunEternityLobby(
 		while (hadEvent) {
 			switch (ev.type) {
 			case SDL_QUIT:
-				asyncPoller.Stop();
+				stopAsyncPollerFast(/*quitting=*/true);
 				lobbyMusic.exitReason = LobbyExitReason::QuitApp;
 				music_save_lobby_position();
 				music_stop();
@@ -9652,7 +9821,7 @@ LobbyExitReason RunEternityLobby(
 			case SDL_RENDER_TARGETS_RESET:
 			case SDL_RENDER_DEVICE_RESET:
 				if (!reloadRendererResources(/*rendererRecreated=*/false)) {
-					asyncPoller.Stop();
+					stopAsyncPollerFast(/*quitting=*/false);
 					DrainPendingInputEvents();
 					return LobbyExitReason::CharacterSelect;
 				}
@@ -9694,7 +9863,7 @@ LobbyExitReason RunEternityLobby(
 						layout = ComputeLobbyLayout(vpW, vpH);
 					} else if (nextW != vpW || nextH != vpH) {
 						if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
-							asyncPoller.Stop();
+							stopAsyncPollerFast(/*quitting=*/false);
 							DrainPendingInputEvents();
 							return LobbyExitReason::CharacterSelect;
 						}
@@ -9931,6 +10100,21 @@ LobbyExitReason RunEternityLobby(
 						needsRedraw = true;
 					}
 				}
+				if (updates.sessionResumed && !updates.disconnected) {
+					asyncPoller.Pause();
+					SyncJoinLiveChannel(state, curChId);
+					PollLiveActiveChannel(state);
+					const auto refreshedIt = state.channels.find(state.activeChannel);
+					const uint8_t refreshedChId = (refreshedIt != state.channels.end())
+					    ? refreshedIt->second.channelId
+					    : curChId;
+					const uint64_t refreshedLastId = (refreshedIt != state.channels.end())
+					    ? refreshedIt->second.lastMessageId
+					    : curLastMsgId;
+					asyncPoller.SyncContext(refreshedChId, state.activeChannel, refreshedLastId, state.activeDrawer == LobbyDrawerType::Friends);
+					asyncPoller.Resume();
+					needsRedraw = true;
+				}
 				if (updates.disconnected) {
 					RealmTraceLog("[LOBBY_DISCONNECT] reason=%s resumeAttempted=%d resumeErr=%s connected=%d auth=%d",
 					    updates.disconnectReason.empty() ? "unknown" : updates.disconnectReason.c_str(),
@@ -9956,7 +10140,7 @@ LobbyExitReason RunEternityLobby(
 			guard.Suspend();
 			UiSettingsMenu();
 			if (ghMainWnd == nullptr) {
-				asyncPoller.Stop();
+				stopAsyncPollerFast(/*quitting=*/false);
 				DrainPendingInputEvents();
 				return LobbyExitReason::CharacterSelect;
 			}
@@ -9964,13 +10148,13 @@ LobbyExitReason RunEternityLobby(
 			EnsureLobbyUiCursor();
 			guard.Resume();
 			if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
-				asyncPoller.Stop();
+				stopAsyncPollerFast(/*quitting=*/false);
 				DrainPendingInputEvents();
 				return LobbyExitReason::CharacterSelect;
 			}
 			lobbyMusic.SyncAfterSettings();
 			if (DrainPendingInputEvents()) {
-				asyncPoller.Stop();
+				stopAsyncPollerFast(/*quitting=*/true);
 				lobbyMusic.exitReason = LobbyExitReason::QuitApp;
 				music_save_lobby_position();
 				music_stop();
@@ -10027,7 +10211,7 @@ LobbyExitReason RunEternityLobby(
 		    || (renderer == nullptr && activeRenderer != swGuard.swRenderer);
 		if (rendererMismatch) {
 			if (!reloadRendererResources(/*rendererRecreated=*/true)) {
-				asyncPoller.Stop();
+				stopAsyncPollerFast(/*quitting=*/false);
 				DrainPendingInputEvents();
 				return LobbyExitReason::CharacterSelect;
 			}
@@ -10047,7 +10231,7 @@ LobbyExitReason RunEternityLobby(
 				needsRedraw = true;
 			} else {
 				if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
-					asyncPoller.Stop();
+					stopAsyncPollerFast(/*quitting=*/false);
 					DrainPendingInputEvents();
 					return LobbyExitReason::CharacterSelect;
 				}
@@ -10104,7 +10288,7 @@ LobbyExitReason RunEternityLobby(
 		}
 	}
 
-	asyncPoller.Stop();
+	stopAsyncPollerFast(/*quitting=*/state.exitReason == LobbyExitReason::QuitApp);
 	DrainPendingInputEvents();
 	lobbyMusic.exitReason = state.exitReason;
 	return state.exitReason;
@@ -10119,6 +10303,7 @@ struct PendingTransitionFadeOutState {
 	uint32_t startTick = 0u;
 	uint32_t durationMs = 400u;
 	SDL_Renderer *cachedRenderer = nullptr;
+	uint64_t cachedRendererGen = 0u;
 	LobbyFontCache fallbackFonts;
 	DiabloFontCache diabloFonts;
 
@@ -10127,6 +10312,7 @@ struct PendingTransitionFadeOutState {
 		diabloFonts.Clear();
 		fallbackFonts.Clear();
 		cachedRenderer = nullptr;
+		cachedRendererGen = 0u;
 	}
 };
 
@@ -10169,11 +10355,13 @@ void RenderRealmTransitionFadeOutOverlay(SDL_Renderer *r)
 		return;
 	}
 
-	if (gPendingTransitionFade.cachedRenderer != r) {
+	const uint64_t liveRendererGen = GetRendererGeneration();
+	if (gPendingTransitionFade.cachedRenderer != r || gPendingTransitionFade.cachedRendererGen != liveRendererGen) {
 		gPendingTransitionFade.ReleaseFonts();
 		gPendingTransitionFade.fallbackFonts.Init(r);
-		gPendingTransitionFade.diabloFonts.Init(r);
+		gPendingTransitionFade.diabloFonts.Init(r, /*allowPaletteMutation=*/false);
 		gPendingTransitionFade.cachedRenderer = r;
+		gPendingTransitionFade.cachedRendererGen = liveRendererGen;
 	}
 
 	const float t = static_cast<float>(elapsed) / static_cast<float>(gPendingTransitionFade.durationMs);
@@ -10188,7 +10376,7 @@ void RenderRealmTransitionFadeOutOverlay(SDL_Renderer *r)
 	int vpH = 720;
 	SDL_GetRendererOutputSize(r, &vpW, &vpH);
 
-	RendererStateGuard guard(r);
+	TransitionViewportGuard guard(r);
 	SDL_SetRenderTarget(r, nullptr);
 	SDL_RenderSetClipRect(r, nullptr);
 	gPendingTransitionFade.diabloFonts.DrawTransitionStatus(
@@ -10479,20 +10667,12 @@ bool ShowInGameFeedbackDialog()
 			return;
 		if (hasSelection())
 			deleteSelection();
-		std::string clean;
-		for (const unsigned char *p = reinterpret_cast<const unsigned char *>(raw); *p != '\0'; ++p) {
-			const unsigned char ch = *p;
-			if (ch == '\r' || ch == '\n' || ch == '\t') {
-				clean.push_back(' ');
-			} else if (ch >= 0x20U && ch != 0x7FU) {
-				clean.push_back(static_cast<char>(ch));
-			}
-		}
-		if (clean.empty() || text.size() >= kMaxFeedbackChars)
+		if (text.size() >= kMaxFeedbackChars)
 			return;
 		const size_t avail = kMaxFeedbackChars - text.size();
-		if (clean.size() > avail)
-			clean.resize(avail);
+		const std::string clean = FilterFeedbackAsciiInput(raw, avail);
+		if (clean.empty())
+			return;
 		caret = std::min(caret, text.size());
 		text.insert(caret, clean);
 		caret += clean.size();
@@ -10737,6 +10917,24 @@ bool ShowInGameFeedbackDialog()
 				quitRequested = true;
 				done = true;
 				break;
+			}
+			if (ev.type == SDL_RENDER_DEVICE_RESET || ev.type == SDL_RENDER_TARGETS_RESET) {
+				stoneBtnTex.Destroy();
+				fonts.Clear();
+				diabloFonts.Clear();
+				if (renderer != nullptr) {
+					activeRenderer = renderer;
+					SDL_GetRendererOutputSize(activeRenderer, &vpW, &vpH);
+				}
+				if (activeRenderer != nullptr) {
+					fonts.Init(activeRenderer);
+					diabloFonts.Init(activeRenderer, /*allowPaletteMutation=*/false);
+					stoneBtnTex = LobbyAssets::BuildStoneButtonTexture(activeRenderer);
+				} else {
+					done = true;
+					break;
+				}
+				continue;
 			}
 			if (ev.type == SDL_WINDOWEVENT
 			    && (ev.window.event == SDL_WINDOWEVENT_RESIZED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {

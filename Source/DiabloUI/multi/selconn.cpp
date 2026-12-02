@@ -12,6 +12,7 @@
 
 #include <SDL.h>
 #include <fmt/format.h>
+#include <sodium.h>
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/eternity_lobby.hpp"
@@ -68,6 +69,37 @@ struct SavedRealmAccount {
 	std::string accountName;
 	std::string password;
 	uint64_t lastUsed = 0;
+};
+
+struct ScopedBufferZero {
+	void *ptr = nullptr;
+	std::size_t len = 0;
+	ScopedBufferZero(void *p, std::size_t n) noexcept
+	    : ptr(p)
+	    , len(n)
+	{
+	}
+	~ScopedBufferZero() noexcept
+	{
+		if (ptr != nullptr && len > 0) {
+			sodium_memzero(ptr, len);
+		}
+	}
+};
+
+struct ScopedStringZero {
+	std::string &str;
+	explicit ScopedStringZero(std::string &s) noexcept
+	    : str(s)
+	{
+	}
+	~ScopedStringZero() noexcept
+	{
+		if (!str.empty()) {
+			sodium_memzero(&str[0], str.size());
+			str.clear();
+		}
+	}
 };
 
 void StripTrailingNewline(char *str)
@@ -171,24 +203,32 @@ std::string PercentUnescapeIniValue(const std::string &in)
 	return out;
 }
 
-bool LoadLegacyRealmCredentials(char *outUser, std::size_t userSize, char *outPass, std::size_t passSize)
+bool LoadLegacyRealmCredentials(
+    char *outUser,
+    std::size_t userSize,
+    char *outPass,
+    std::size_t passSize,
+    std::string *outLegacyPath = nullptr)
 {
 	if (outUser != nullptr && userSize > 0)
 		outUser[0] = '\0';
 	if (outPass != nullptr && passSize > 0)
 		outPass[0] = '\0';
+	if (outLegacyPath != nullptr)
+		outLegacyPath->clear();
 
-	const std::string primaryPath = paths::BasePath() + kLegacySavedCredentialsFilename;
-	FILE *fp = OpenFile(primaryPath.c_str(), "rb");
+	std::string matchedPath = paths::BasePath() + kLegacySavedCredentialsFilename;
+	FILE *fp = OpenFile(matchedPath.c_str(), "rb");
 	if (fp == nullptr) {
-		const std::string fallbackPath = paths::PrefPath() + kLegacySavedCredentialsFilename;
-		fp = OpenFile(fallbackPath.c_str(), "rb");
+		matchedPath = paths::PrefPath() + kLegacySavedCredentialsFilename;
+		fp = OpenFile(matchedPath.c_str(), "rb");
 	}
 	if (fp == nullptr)
 		return false;
 
 	char line1[64] {};
 	char line2[64] {};
+	ScopedBufferZero zeroLine2(line2, sizeof(line2));
 	const bool hasLine1 = std::fgets(line1, sizeof(line1), fp) != nullptr;
 	const bool hasLine2 = std::fgets(line2, sizeof(line2), fp) != nullptr;
 	std::fclose(fp);
@@ -205,10 +245,12 @@ bool LoadLegacyRealmCredentials(char *outUser, std::size_t userSize, char *outPa
 		CopyUtf8(outUser, line1, userSize);
 	if (outPass != nullptr && passSize > 0)
 		CopyUtf8(outPass, line2, passSize);
+	if (outLegacyPath != nullptr)
+		*outLegacyPath = std::move(matchedPath);
 	return true;
 }
 
-void SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
+bool SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
 {
 	const std::string primaryPath = paths::PrefPath() + kSavedAccountsIniFilename;
 	FILE *fp = OpenFile(primaryPath.c_str(), "wb");
@@ -217,7 +259,7 @@ void SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
 		fp = OpenFile(fallbackPath.c_str(), "wb");
 	}
 	if (fp == nullptr)
-		return;
+		return false;
 
 	const std::size_t count = std::min(accounts.size(), kMaxSavedRealmAccounts);
 	std::fprintf(fp, "[EternityRealmAccounts]\n");
@@ -229,7 +271,9 @@ void SaveSavedRealmAccounts(const std::vector<SavedRealmAccount> &accounts)
 		std::fprintf(fp, "Pass%zu=%s\n", i, encodedPass.c_str());
 		std::fprintf(fp, "LastUsed%zu=%llu\n", i, static_cast<unsigned long long>(accounts[i].lastUsed));
 	}
-	std::fclose(fp);
+	const bool writeOk = (std::ferror(fp) == 0);
+	const bool closeOk = (std::fclose(fp) == 0);
+	return writeOk && closeOk;
 }
 
 std::vector<SavedRealmAccount> LoadSavedRealmAccounts()
@@ -303,13 +347,17 @@ std::vector<SavedRealmAccount> LoadSavedRealmAccounts()
 	if (accounts.empty()) {
 		char legacyUser[32] {};
 		char legacyPass[32] {};
-		if (LoadLegacyRealmCredentials(legacyUser, sizeof(legacyUser), legacyPass, sizeof(legacyPass))) {
+		ScopedBufferZero zeroLegacyPass(legacyPass, sizeof(legacyPass));
+		std::string legacyPath;
+		if (LoadLegacyRealmCredentials(legacyUser, sizeof(legacyUser), legacyPass, sizeof(legacyPass), &legacyPath)) {
 			SavedRealmAccount migrated;
 			migrated.accountName = legacyUser;
 			migrated.password = legacyPass;
 			migrated.lastUsed = static_cast<uint64_t>(std::time(nullptr));
 			accounts.push_back(std::move(migrated));
-			SaveSavedRealmAccounts(accounts);
+			if (SaveSavedRealmAccounts(accounts) && !legacyPath.empty()) {
+				std::remove(legacyPath.c_str());
+			}
 		}
 	}
 
@@ -1279,7 +1327,9 @@ bool RunRealmCredentialsDialog(
 bool RunClosedRealmAccountDialog()
 {
 	std::vector<SavedRealmAccount> savedAccounts = LoadSavedRealmAccounts();
-	bool savePasswordEnabled = true;
+	bool savePasswordEnabled = std::any_of(savedAccounts.begin(), savedAccounts.end(), [](const SavedRealmAccount &acc) {
+		return !acc.password.empty();
+	});
 	bool maskPassword = true;
 	std::size_t selectedMenuItem = 0;
 
@@ -1405,6 +1455,7 @@ bool RunClosedRealmAccountDialog()
 		const bool isRegister = (chosenAction == 1);
 		char userBuf[32] {};
 		char passBuf[32] {};
+		ScopedBufferZero zeroPassBuf(passBuf, sizeof(passBuf));
 		if (!isRegister) {
 			if (!savedAccounts.empty()) {
 				CopyUtf8(userBuf, savedAccounts[0].accountName, sizeof(userBuf));
@@ -1443,7 +1494,8 @@ bool RunClosedRealmAccountDialog()
 		bool cancelledByUser = false;
 		{
 			const std::string authUser(userBuf);
-			const std::string authPass(passBuf);
+			std::string authPass(passBuf);
+			ScopedStringZero zeroAuthPass(authPass);
 			GetRealmClient().ClearCancelConnect();
 			RunRealmTransitionOverlay(
 			    "Opening Portal",

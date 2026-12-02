@@ -311,6 +311,7 @@ void GamemenuGameSettings(bool bActivate)
 	const auto savedOrigPalette = orig_palette;
 	const auto savedLogicalPalette = logical_palette;
 	const auto savedSystemPalette = system_palette;
+	const bool prevRandomizePalette = *sgOptions.Graphics.randomizePalette;
 	EventHandler saveProc = SetEventHandler(DisableInputEventHandler);
 
 	const bool loadedUiGfx = !ArtFocus[0];
@@ -327,6 +328,12 @@ void GamemenuGameSettings(bool bActivate)
 	system_palette = savedSystemPalette;
 	ApplyGamma(system_palette, logical_palette, 256);
 	palette_update();
+	if (*sgOptions.Graphics.randomizePalette != prevRandomizePalette && !setlevel && leveltype != DTYPE_TOWN) {
+		LoadRndLvlPal(leveltype);
+		ApplyGamma(logical_palette, orig_palette, 256);
+		SetFadeLevel(256);
+		palette_update();
+	}
 	if (leveltype == DTYPE_TOWN && !setlevel) {
 		OnDayNightOptionChanged();
 	}

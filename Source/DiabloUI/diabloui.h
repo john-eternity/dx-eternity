@@ -124,5 +124,7 @@ void UiRenderItems(const std::vector<UiItemBase *> &items);
 void UiRenderItems(const std::vector<std::unique_ptr<UiItemBase>> &items);
 ClxSprite UiGetHeroDialogSprite(size_t heroClassIndex);
 
+bool IsSettingsMenuActive() noexcept;
+
 void mainmenu_restart_repintro();
 } // namespace devilution

@@ -12,6 +12,7 @@
 #define SI_NO_CONVERSION
 #include <SimpleIni.h>
 
+#include "DiabloUI/diabloui.h"
 #include "control.h"
 #include "controls/controller.h"
 #include "controls/game_controls.h"
@@ -307,7 +308,7 @@ void OptionShowFPSChanged()
 
 void OptionRandomizePaletteChanged()
 {
-	if (!gbRunGame || setlevel || leveltype == DTYPE_TOWN)
+	if (!gbRunGame || setlevel || leveltype == DTYPE_TOWN || IsSettingsMenuActive())
 		return;
 	LoadRndLvlPal(leveltype);
 	ApplyGamma(logical_palette, orig_palette, 256);
