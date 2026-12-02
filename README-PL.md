@@ -51,7 +51,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - **Lęgowisko:** Dostępne przez schody w dół na poziomie 12
 - **Krypta:** Dostępna przez schody w górę na poziomie 14
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, ale zachowały ataki i zaklęcia
-- Czyste tabele łupów i afiksów z podstawowego _Diablo_ I
+- Czyste tabele loota i afiksów z podstawowego _Diablo_ I
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
