@@ -75,7 +75,7 @@ The **Monk** is also included, rebalanced for vanilla.
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills (WiP)
-Power scales exponentially with level:
+Power scales with level:
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
 | **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +40% AC, +25% All Res (85% cap), -30% damage taken, reflects `2×Lvl` melee damage |
