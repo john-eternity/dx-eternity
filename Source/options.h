@@ -477,6 +477,37 @@ enum class ReverbLevel : uint8_t {
 	High = 2,
 };
 
+enum class AudioOutputMode : uint8_t {
+	Auto = 0,
+	Speakers = 1,
+	Headphones = 2,
+};
+
+AudioOutputMode ResolveAudioOutputModeFromIniValues(const char *audioOutputRaw, const char *legacyHrtfRaw);
+
+class OptionEntryAudioOutput : public OptionEntryListBase {
+public:
+	OptionEntryAudioOutput();
+
+	void LoadFromIni(string_view category) override;
+	void SaveToIni(string_view category) const override;
+
+	[[nodiscard]] size_t GetListSize() const override;
+	[[nodiscard]] string_view GetListDescription(size_t index) const override;
+	[[nodiscard]] size_t GetActiveListIndex() const override;
+	void SetActiveListIndex(size_t index) override;
+
+	[[nodiscard]] AudioOutputMode operator*() const
+	{
+		return value_;
+	}
+
+	void SetValue(AudioOutputMode value);
+
+private:
+	AudioOutputMode value_ = AudioOutputMode::Auto;
+};
+
 struct AudioOptions : OptionCategoryBase {
 	AudioOptions();
 	std::vector<OptionEntryBase *> GetEntries() override;
@@ -493,7 +524,9 @@ struct AudioOptions : OptionCategoryBase {
 	OptionEntryBoolean itemPickupSound;
 	/** @brief OpenAL EFX environmental reverb intensity (Off, Normal, High). */
 	OptionEntryEnum<ReverbLevel> efxReverb;
-	/** @brief Enable 3D binaural HRTF spatial audio for headphones. */
+	/** @brief Audio output mode (Auto, Speakers, Headphones). */
+	OptionEntryAudioOutput audioOutput;
+	/** @brief Legacy boolean HRTF compatibility shim for in-game pause menu (synced with audioOutput). */
 	OptionEntryBoolean hrtf;
 
 	/** @brief Output sample rate (Hz). */

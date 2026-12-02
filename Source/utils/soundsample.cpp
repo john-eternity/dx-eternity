@@ -9,9 +9,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -32,6 +39,7 @@
 
 #include "engine/assets.hpp"
 #include "engine/sound.h"
+#include "engine/sound_position.hpp"
 #include "options.h"
 #include "utils/aulib.hpp"
 #include "utils/log.hpp"
@@ -40,25 +48,88 @@
 
 namespace devilution {
 
-struct OpenAlBuffer {
-	ALuint monoId = 0;
-	ALuint stereoId = 0;
-	int durationMs = 0;
-	int channels = 1;
-	int sampleRate = 22050;
+namespace {
 
-	~OpenAlBuffer()
-	{
-		if (IsOpenAlActive()) {
-			if (monoId != 0)
-				alDeleteBuffers(1, &monoId);
-			if (stereoId != 0 && stereoId != monoId)
-				alDeleteBuffers(1, &stereoId);
-		}
-	}
+constexpr std::size_t kStreamBufferCount = 4;
+constexpr std::size_t kStreamChunkFrames = 16384; // ~371 ms per buffer at 44.1 kHz (~1.5 s buffered)
+constexpr std::size_t kOpenAlStreamMinFileBytes = 256 * 1024;
+
+struct AtomicOpenAlDiagnostics {
+	std::atomic<std::uint64_t> decodeCount { 0 };
+	std::atomic<std::uint64_t> alGenBuffersCount { 0 };
+	std::atomic<std::uint64_t> alBufferBytesUploaded { 0 };
+	std::atomic<std::uint64_t> alMonoBuffersCreated { 0 };
+	std::atomic<std::uint64_t> alStereoBuffersCreated { 0 };
+	std::atomic<std::uint64_t> alStreamOpenCount { 0 };
+	std::atomic<std::uint64_t> alStreamBuffersCreated { 0 };
+	std::atomic<std::uint64_t> alStreamBuffersDeleted { 0 };
+	std::atomic<std::uint64_t> alStreamRefillCount { 0 };
+	std::atomic<std::uint64_t> alGenSourcesCount { 0 };
+	std::atomic<std::uint64_t> alGenFiltersCount { 0 };
+	std::atomic<std::uint64_t> alGenFiltersFailCount { 0 };
+	std::atomic<std::uint64_t> alDirectFiltersCount { 0 };
+	std::atomic<std::uint64_t> alDirectFiltersFailCount { 0 };
+	std::atomic<std::uint64_t> alOutOfMemoryCount { 0 };
+	std::atomic<std::uint64_t> aulibFallbackCount { 0 };
+	std::atomic<std::uint64_t> voicePoolCapacity { 0 };
+	std::atomic<std::uint64_t> voiceAcquireCount { 0 };
+	std::atomic<std::uint64_t> voiceReclaimCount { 0 };
+	std::atomic<std::uint64_t> voiceStealCount { 0 };
+	std::atomic<std::uint64_t> voiceAcquireFailCount { 0 };
+	std::atomic<std::uint64_t> loggedErrorCount { 0 };
+	std::atomic<std::uint64_t> loggedThrottledCount { 0 };
 };
 
-namespace {
+AtomicOpenAlDiagnostics gDiag;
+
+struct ErrorThrottleState {
+	std::mutex mutex;
+	std::unordered_map<std::string, std::uint64_t> counts;
+};
+
+ErrorThrottleState &GetErrorThrottleState()
+{
+	static ErrorThrottleState state;
+	return state;
+}
+
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+struct TestFaultState {
+	std::mutex mutex;
+	OpenAlTestFaultConfig cfg;
+	int genSourcesSuccessCount = 0;
+	int genBuffersSuccessCount = 0;
+	int genFiltersSuccessCount = 0;
+	int genDirectFiltersSuccessCount = 0;
+	int genStreamBuffersSuccessCount = 0;
+};
+
+TestFaultState &GetTestFaultState()
+{
+	static TestFaultState state;
+	return state;
+}
+#endif
+
+struct PooledVoice {
+	ALuint sourceId = 0;
+	ALuint sendFilterId = 0;
+	ALuint directFilterId = 0;
+	SoundSample *owner = nullptr;
+	ALuint attachedBuffer = 0;
+	OpenAlVoicePriority priority = OpenAlVoicePriority::OneShotSfx;
+	float effectiveGain = 0.0F;
+	float lastTileDist = 0.0F;
+	bool lastUse3DSpatial = false;
+	bool lastApplyReverb = false;
+	bool lastOccluded = false;
+	bool isStreaming = false;
+	bool directLowPassEnabled = false;
+	float directLowPassGain = 1.0F;
+	float directLowPassGainHf = 1.0F;
+	std::uint64_t playOrder = 0;
+	bool inUse = false;
+};
 
 constexpr float LogBase = 10.0F;
 
@@ -113,52 +184,776 @@ float VolumeLogToLinear(int logVolume, int logMin, int logMax)
 	return std::pow(LogBase, logScaled / VolumeScale);
 }
 
+void ApplyOpenAlSourceEfx(
+    ALuint source,
+    ALuint voiceSendFilter,
+    ALuint voiceDirectFilter,
+    bool use3DSpatial,
+    float tileDist,
+    bool applyReverb,
+    bool isOccluded,
+    bool directLowPassEnabled = false,
+    float directLowPassGain = 1.0F,
+    float directLowPassGainHf = 1.0F,
+    float *outWetGain = nullptr,
+    float *outWetGainHf = nullptr)
+{
+	const ALuint efxSlot = GetOpenAlEfxSlot();
+	const ALuint occludedDirect = GetOpenAlOccludedDirectFilter();
+	if (efxSlot == 0 && occludedDirect == 0 && voiceSendFilter == 0 && voiceDirectFilter == 0)
+		return;
+
+	ALuint directFilter = AL_FILTER_NULL;
+	if (use3DSpatial) {
+		directFilter = (isOccluded && occludedDirect != 0) ? occludedDirect : AL_FILTER_NULL;
+	} else if (directLowPassEnabled && voiceDirectFilter != 0) {
+		const float safeGain = std::isfinite(directLowPassGain) ? clamp(directLowPassGain, 0.0F, 1.0F) : 1.0F;
+		const float safeGainHf = std::isfinite(directLowPassGainHf) ? clamp(directLowPassGainHf, 0.0F, 1.0F) : 1.0F;
+		alFilterf(voiceDirectFilter, AL_LOWPASS_GAIN, safeGain);
+		alFilterf(voiceDirectFilter, AL_LOWPASS_GAINHF, safeGainHf);
+		directFilter = voiceDirectFilter;
+	}
+	alSourcei(source, AL_DIRECT_FILTER, static_cast<ALint>(directFilter));
+
+	if (efxSlot != 0 && applyReverb && *sgOptions.Audio.efxReverb != ReverbLevel::Off) {
+		const OpenAlReverbSendParams params = ComputeOpenAlReverbSendParams(tileDist, use3DSpatial, isOccluded);
+		if (outWetGain != nullptr)
+			*outWetGain = params.wetGain;
+		if (outWetGainHf != nullptr)
+			*outWetGainHf = params.wetGainHf;
+
+		ALuint sendFilter = AL_FILTER_NULL;
+		if (voiceSendFilter != 0) {
+			alFilterf(voiceSendFilter, AL_LOWPASS_GAIN, params.wetGain);
+			alFilterf(voiceSendFilter, AL_LOWPASS_GAINHF, params.wetGainHf);
+			sendFilter = voiceSendFilter;
+		} else {
+			sendFilter = use3DSpatial
+			    ? (isOccluded ? GetOpenAlOccludedSendFilter() : AL_FILTER_NULL)
+			    : GetOpenAlStereoSendFilter();
+		}
+		alSource3i(source, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(efxSlot), 0, static_cast<ALint>(sendFilter));
+	} else {
+		if (outWetGain != nullptr)
+			*outWetGain = 0.0F;
+		if (outWetGainHf != nullptr)
+			*outWetGainHf = 1.0F;
+		if (efxSlot != 0 || voiceSendFilter != 0) {
+			alSource3i(source, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+		}
+	}
+}
+
+void DetachOpenAlSourceEfx(ALuint source, bool hasEfx)
+{
+	if (!hasEfx && GetOpenAlEfxSlot() == 0 && GetOpenAlOccludedDirectFilter() == 0)
+		return;
+	alSourcei(source, AL_DIRECT_FILTER, AL_FILTER_NULL);
+	alSource3i(source, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+}
+
+void UnqueueAllSourceBuffers(ALuint source)
+{
+	ALint queued = 0;
+	alGetSourcei(source, AL_BUFFERS_QUEUED, &queued);
+	std::array<ALuint, kStreamBufferCount * 2> tmp {};
+	while (queued > 0) {
+		const ALsizei batch = static_cast<ALsizei>(std::min<ALint>(queued, static_cast<ALint>(tmp.size())));
+		alSourceUnqueueBuffers(source, batch, tmp.data());
+		queued -= batch;
+	}
+}
+
+size_t SdlRwDrWavRead(void *pUserData, void *pBufferOut, size_t bytesToRead)
+{
+	auto *rw = static_cast<SDL_RWops *>(pUserData);
+	if (rw == nullptr || bytesToRead == 0)
+		return 0;
+	return SDL_RWread(rw, pBufferOut, 1, bytesToRead);
+}
+
+drwav_bool32 SdlRwDrWavSeek(void *pUserData, int offset, drwav_seek_origin origin)
+{
+	auto *rw = static_cast<SDL_RWops *>(pUserData);
+	if (rw == nullptr)
+		return DRWAV_FALSE;
+	const int whence = (origin == drwav_seek_origin_current) ? RW_SEEK_CUR : RW_SEEK_SET;
+	return SDL_RWseek(rw, static_cast<Sint64>(offset), whence) >= 0 ? DRWAV_TRUE : DRWAV_FALSE;
+}
+
+size_t SdlRwDrMp3Read(void *pUserData, void *pBufferOut, size_t bytesToRead)
+{
+	auto *rw = static_cast<SDL_RWops *>(pUserData);
+	if (rw == nullptr || bytesToRead == 0)
+		return 0;
+	return SDL_RWread(rw, pBufferOut, 1, bytesToRead);
+}
+
+drmp3_bool32 SdlRwDrMp3Seek(void *pUserData, int offset, drmp3_seek_origin origin)
+{
+	auto *rw = static_cast<SDL_RWops *>(pUserData);
+	if (rw == nullptr)
+		return DRMP3_FALSE;
+	const int whence = (origin == drmp3_seek_origin_current) ? RW_SEEK_CUR : RW_SEEK_SET;
+	return SDL_RWseek(rw, static_cast<Sint64>(offset), whence) >= 0 ? DRMP3_TRUE : DRMP3_FALSE;
+}
+
+} // namespace
+
+struct OpenAlRuntime {
+	std::mutex mutex;
+	std::condition_variable streamPumpCv;
+	std::thread streamPumpThread;
+	bool stopStreamPump = false;
+	std::atomic<bool> active { false };
+	bool hasEfx = false;
+	bool hasDirectChannelsRemix = false;
+	bool hasSourceSpatialize = false;
+	bool hasSourceResampler = false;
+	bool hasDeferredUpdates = false;
+	std::uint64_t nextPlayOrder = 0;
+	std::vector<PooledVoice> voices;
+	std::unordered_set<OpenAlBuffer *> liveBuffers;
+	std::unordered_set<OpenAlStream *> liveStreams;
+	std::vector<SoundSample *> trackedSpatialSamples;
+	std::vector<SoundSample *> activeStreamingSamples;
+
+	static void EnsureStreamPumpThreadLocked(const std::shared_ptr<OpenAlRuntime> &runtime);
+	static std::size_t AcquirePooledVoiceSlotLocked(
+	    OpenAlRuntime &rt,
+	    SoundSample *requester,
+	    std::size_t currentSlot,
+	    OpenAlVoicePriority priority,
+	    float logicalGain);
+
+	~OpenAlRuntime()
+	{
+		std::thread threadToJoin;
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			stopStreamPump = true;
+			active.store(false, std::memory_order_release);
+			threadToJoin = std::move(streamPumpThread);
+		}
+		streamPumpCv.notify_all();
+		if (threadToJoin.joinable()) {
+			threadToJoin.join();
+		}
+	}
+};
+
+namespace {
+
+struct RuntimeHolder {
+	std::mutex mutex;
+	std::shared_ptr<OpenAlRuntime> activeRuntime;
+};
+
+RuntimeHolder &GetRuntimeHolder()
+{
+	static RuntimeHolder holder;
+	return holder;
+}
+
+std::shared_ptr<OpenAlRuntime> GetActiveOpenAlRuntime()
+{
+	auto &holder = GetRuntimeHolder();
+	std::lock_guard<std::mutex> lock(holder.mutex);
+	if (holder.activeRuntime != nullptr && holder.activeRuntime->active.load(std::memory_order_acquire)) {
+		return holder.activeRuntime;
+	}
+	return nullptr;
+}
+
+void RegisterTrackedSpatialSampleLocked(OpenAlRuntime &runtime, SoundSample *sample)
+{
+	auto &list = runtime.trackedSpatialSamples;
+	if (std::find(list.begin(), list.end(), sample) == list.end()) {
+		list.push_back(sample);
+	}
+}
+
+void UnregisterTrackedSpatialSampleLocked(OpenAlRuntime &runtime, SoundSample *sample)
+{
+	auto &list = runtime.trackedSpatialSamples;
+	auto it = std::find(list.begin(), list.end(), sample);
+	if (it != list.end()) {
+		*it = list.back();
+		list.pop_back();
+	}
+}
+
+void RegisterActiveStreamingSampleLocked(OpenAlRuntime &runtime, SoundSample *sample)
+{
+	auto &list = runtime.activeStreamingSamples;
+	if (std::find(list.begin(), list.end(), sample) == list.end()) {
+		list.push_back(sample);
+	}
+}
+
+void UnregisterActiveStreamingSampleLocked(OpenAlRuntime &runtime, SoundSample *sample)
+{
+	auto &list = runtime.activeStreamingSamples;
+	auto it = std::find(list.begin(), list.end(), sample);
+	if (it != list.end()) {
+		*it = list.back();
+		list.pop_back();
+	}
+}
+
+void ResetPooledSourceLocked(OpenAlRuntime &runtime, PooledVoice &voice)
+{
+	if (voice.sourceId != 0 && runtime.active.load(std::memory_order_acquire) && IsOpenAlActive()) {
+		alGetError();
+		alSourceStop(voice.sourceId);
+		alSourcei(voice.sourceId, AL_LOOPING, AL_FALSE);
+		if (voice.isStreaming) {
+			UnqueueAllSourceBuffers(voice.sourceId);
+		}
+		alSourcei(voice.sourceId, AL_BUFFER, 0);
+		alSourcef(voice.sourceId, AL_GAIN, 1.0F);
+		alSourcef(voice.sourceId, AL_PITCH, 1.0F);
+		alSourcei(voice.sourceId, AL_SOURCE_RELATIVE, AL_TRUE);
+		alSourcef(voice.sourceId, AL_ROLLOFF_FACTOR, 0.0F);
+		alSourcef(voice.sourceId, AL_SOURCE_RADIUS, 0.0F);
+		alSource3f(voice.sourceId, AL_POSITION, 0.0F, 0.0F, 0.0F);
+		alSource3f(voice.sourceId, AL_VELOCITY, 0.0F, 0.0F, 0.0F);
+		if (runtime.hasDirectChannelsRemix) {
+			alSourcei(voice.sourceId, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
+		}
+		if (runtime.hasSourceSpatialize) {
+			alSourcei(voice.sourceId, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+		}
+		DetachOpenAlSourceEfx(voice.sourceId, runtime.hasEfx);
+		const ALenum err = alGetError();
+		if (err != AL_NO_ERROR) {
+			LogOpenAlErrorThrottled("ResetPooledSource", err, "error while resetting pooled OpenAL source");
+		}
+	}
+	voice.attachedBuffer = 0;
+	voice.priority = OpenAlVoicePriority::OneShotSfx;
+	voice.effectiveGain = 0.0F;
+	voice.lastTileDist = 0.0F;
+	voice.lastUse3DSpatial = false;
+	voice.lastApplyReverb = false;
+	voice.lastOccluded = false;
+	voice.isStreaming = false;
+	voice.directLowPassEnabled = false;
+	voice.directLowPassGain = 1.0F;
+	voice.directLowPassGainHf = 1.0F;
+	voice.playOrder = 0;
+	voice.inUse = false;
+}
+
+} // namespace
+
+void OpenAlRuntime::EnsureStreamPumpThreadLocked(const std::shared_ptr<OpenAlRuntime> &runtime)
+{
+	if (runtime->stopStreamPump || runtime->streamPumpThread.joinable()) {
+		runtime->streamPumpCv.notify_all();
+		return;
+	}
+
+	std::weak_ptr<OpenAlRuntime> weakRt = runtime;
+	runtime->streamPumpThread = std::thread([weakRt]() {
+		while (true) {
+			std::shared_ptr<OpenAlRuntime> rt = weakRt.lock();
+			if (rt == nullptr)
+				return;
+
+			std::unique_lock<std::mutex> lock(rt->mutex);
+			if (rt->stopStreamPump || !rt->active.load(std::memory_order_acquire))
+				return;
+
+			if (rt->activeStreamingSamples.empty()) {
+				rt->streamPumpCv.wait(lock, [&rt]() {
+					return rt->stopStreamPump
+					    || !rt->active.load(std::memory_order_acquire)
+					    || !rt->activeStreamingSamples.empty();
+				});
+			} else {
+				rt->streamPumpCv.wait_for(lock, std::chrono::milliseconds(80), [&rt]() {
+					return rt->stopStreamPump || !rt->active.load(std::memory_order_acquire);
+				});
+			}
+
+			if (rt->stopStreamPump || !rt->active.load(std::memory_order_acquire) || !IsOpenAlActive())
+				return;
+
+			auto &streams = rt->activeStreamingSamples;
+			std::size_t i = 0;
+			while (i < streams.size()) {
+				SoundSample *sample = streams[i];
+				if (sample == nullptr || !sample->RefillOpenAlStreamLocked(*rt)) {
+					streams[i] = streams.back();
+					streams.pop_back();
+				} else {
+					++i;
+				}
+			}
+		}
+	});
+}
+
+struct OpenAlBuffer {
+	std::shared_ptr<OpenAlRuntime> runtime;
+	ALuint monoId = 0;
+	ALuint stereoId = 0;
+	std::uint64_t uploadedBytes = 0;
+	int durationMs = 0;
+	int channels = 1;
+	int sampleRate = 22050;
+
+	[[nodiscard]] ALuint PrimaryId() const
+	{
+		return (channels == 1) ? monoId : stereoId;
+	}
+
+	[[nodiscard]] bool IsValid() const
+	{
+		return runtime != nullptr && runtime->active.load(std::memory_order_acquire) && PrimaryId() != 0;
+	}
+
+	~OpenAlBuffer()
+	{
+		std::shared_ptr<OpenAlRuntime> rt = runtime;
+		if (rt == nullptr)
+			return;
+
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		rt->liveBuffers.erase(this);
+
+		if ((monoId != 0 || stereoId != 0) && rt->active.load(std::memory_order_acquire) && IsOpenAlActive()) {
+			// Guarantee no pooled source still holds a reference to either buffer before alDeleteBuffers.
+			for (auto &voice : rt->voices) {
+				if ((monoId != 0 && voice.attachedBuffer == monoId)
+				    || (stereoId != 0 && voice.attachedBuffer == stereoId)) {
+					if (voice.owner != nullptr) {
+						SoundSample *owner = voice.owner;
+						voice.owner = nullptr;
+						owner->al_voice_slot_ = SoundSample::kInvalidVoiceSlot;
+						owner->UnregisterSpatialTrackingLocked(*rt);
+					}
+					ResetPooledSourceLocked(*rt, voice);
+				}
+			}
+
+			alGetError();
+			if (monoId != 0)
+				alDeleteBuffers(1, &monoId);
+			if (stereoId != 0 && stereoId != monoId)
+				alDeleteBuffers(1, &stereoId);
+			const ALenum err = alGetError();
+			if (err != AL_NO_ERROR) {
+				LogOpenAlErrorThrottled("alDeleteBuffers", err, "failed to delete OpenAL buffer in ~OpenAlBuffer");
+			}
+		}
+
+		monoId = 0;
+		stereoId = 0;
+	}
+};
+
+struct OpenAlStream {
+	std::shared_ptr<OpenAlRuntime> runtime;
+	std::array<ALuint, kStreamBufferCount> bufferIds {};
+	std::array<std::uint64_t, kStreamBufferCount> bufferFrameCounts {};
+	SDL_RWops *rw = nullptr;
+	bool isMp3 = false;
+	bool decoderOpen = false;
+	drwav wav {};
+	drmp3 mp3 {};
+	int channels = 2;
+	int sampleRate = 44100;
+	std::uint64_t totalFrames = 0;
+	int durationMs = 0;
+	std::uint64_t baseFrameOffset = 0;
+	std::uint64_t completedFrames = 0;
+	int remainingIterations = 0; // 0 == infinite loop, >0 == finite count
+	bool reachedEof = false;
+	std::vector<std::int16_t> decodeScratch;
+
+	[[nodiscard]] bool IsValid() const
+	{
+		return runtime != nullptr
+		    && runtime->active.load(std::memory_order_acquire)
+		    && decoderOpen
+		    && bufferIds[0] != 0;
+	}
+
+	bool SeekDecoderToFrame(std::uint64_t frameIndex)
+	{
+		if (!decoderOpen)
+			return false;
+		if (totalFrames > 0) {
+			frameIndex %= totalFrames;
+		}
+		if (isMp3) {
+			return drmp3_seek_to_pcm_frame(&mp3, static_cast<drmp3_uint64>(frameIndex)) == DRMP3_TRUE;
+		}
+		return drwav_seek_to_pcm_frame(&wav, static_cast<drwav_uint64>(frameIndex)) == DRWAV_TRUE;
+	}
+
+	std::uint64_t ReadChunkFrames(std::size_t maxFrames, std::vector<std::int16_t> &outPcm)
+	{
+		outPcm.clear();
+		if (!decoderOpen || channels <= 0 || maxFrames == 0)
+			return 0;
+
+		outPcm.resize(maxFrames * static_cast<std::size_t>(channels));
+		std::uint64_t totalRead = 0;
+
+		while (totalRead < maxFrames) {
+			const std::uint64_t want = maxFrames - totalRead;
+			std::int16_t *dst = outPcm.data() + static_cast<std::size_t>(totalRead) * static_cast<std::size_t>(channels);
+			std::uint64_t got = 0;
+			if (isMp3) {
+				got = static_cast<std::uint64_t>(drmp3_read_pcm_frames_s16(&mp3, static_cast<drmp3_uint64>(want), dst));
+			} else {
+				got = static_cast<std::uint64_t>(drwav_read_pcm_frames_s16(&wav, static_cast<drwav_uint64>(want), dst));
+			}
+			totalRead += got;
+
+			if (got < want) {
+				// Reached EOF of current iteration.
+				if (remainingIterations == 0) {
+					// Infinite loop: rewind to frame 0 cleanly for gapless looping.
+					if (!SeekDecoderToFrame(0)) {
+						reachedEof = true;
+						break;
+					}
+					if (got == 0 && totalRead == 0) {
+						// Prevent infinite spin on empty/corrupt file.
+						reachedEof = true;
+						break;
+					}
+				} else if (remainingIterations > 1) {
+					remainingIterations--;
+					if (!SeekDecoderToFrame(0)) {
+						reachedEof = true;
+						break;
+					}
+				} else {
+					reachedEof = true;
+					break;
+				}
+			}
+		}
+
+		outPcm.resize(static_cast<std::size_t>(totalRead) * static_cast<std::size_t>(channels));
+		return totalRead;
+	}
+
+	void CloseDecoder()
+	{
+		if (decoderOpen) {
+			if (isMp3) {
+				drmp3_uninit(&mp3);
+			} else {
+				drwav_uninit(&wav);
+			}
+			decoderOpen = false;
+		}
+		if (rw != nullptr) {
+			SDL_RWclose(rw);
+			rw = nullptr;
+		}
+	}
+
+	void DeleteBuffersLocked(bool hasContext)
+	{
+		std::uint64_t deleted = 0;
+		for (ALuint &bufId : bufferIds) {
+			if (bufId != 0) {
+				if (hasContext) {
+					alGetError();
+					alDeleteBuffers(1, &bufId);
+					const ALenum err = alGetError();
+					if (err != AL_NO_ERROR) {
+						LogOpenAlErrorThrottled("alDeleteBuffers(stream)", err, "failed deleting OpenAL streaming buffer");
+					}
+				}
+				bufId = 0;
+				deleted++;
+			}
+		}
+		if (deleted > 0) {
+			gDiag.alStreamBuffersDeleted.fetch_add(deleted, std::memory_order_relaxed);
+		}
+		bufferFrameCounts.fill(0);
+	}
+
+	int FindBufferSlot(ALuint bufId) const
+	{
+		for (std::size_t i = 0; i < bufferIds.size(); ++i) {
+			if (bufferIds[i] == bufId)
+				return static_cast<int>(i);
+		}
+		return -1;
+	}
+
+	~OpenAlStream()
+	{
+		std::shared_ptr<OpenAlRuntime> rt = runtime;
+		if (rt != nullptr) {
+			std::lock_guard<std::mutex> lock(rt->mutex);
+			rt->liveStreams.erase(this);
+			const bool hasContext = rt->active.load(std::memory_order_acquire) && IsOpenAlActive();
+			if (hasContext) {
+				// Ensure no pooled voice still has any of this stream's buffers queued before deletion.
+				for (auto &voice : rt->voices) {
+					if (voice.isStreaming && voice.owner != nullptr && voice.owner->al_stream_.get() == this) {
+						SoundSample *owner = voice.owner;
+						voice.owner = nullptr;
+						owner->al_voice_slot_ = SoundSample::kInvalidVoiceSlot;
+						UnregisterActiveStreamingSampleLocked(*rt, owner);
+						ResetPooledSourceLocked(*rt, voice);
+					}
+				}
+			}
+			DeleteBuffersLocked(hasContext);
+		}
+		CloseDecoder();
+	}
+};
+
+namespace {
+
+bool AllocateSingleOpenAlBuffer(ALuint &outId)
+{
+	outId = 0;
+	gDiag.alGenBuffersCount.fetch_add(1, std::memory_order_relaxed);
+
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+	{
+		auto &fault = GetTestFaultState();
+		std::lock_guard<std::mutex> lock(fault.mutex);
+		if (fault.cfg.failGenBuffersAfter >= 0 && fault.genBuffersSuccessCount >= fault.cfg.failGenBuffersAfter) {
+			gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+			LogOpenAlErrorThrottled("alGenBuffers", AL_OUT_OF_MEMORY, "simulated OpenAL buffer allocation failure");
+			return false;
+		}
+		fault.genBuffersSuccessCount++;
+	}
+#endif
+
+	alGetError();
+	alGenBuffers(1, &outId);
+	const ALenum err = alGetError();
+	if (err != AL_NO_ERROR || outId == 0) {
+		const ALenum effectiveErr = (err != AL_NO_ERROR) ? err : AL_OUT_OF_MEMORY;
+		if (effectiveErr == AL_OUT_OF_MEMORY) {
+			gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+		}
+		LogOpenAlErrorThrottled("alGenBuffers", effectiveErr, "failed to generate OpenAL buffer");
+		if (outId != 0)
+			alDeleteBuffers(1, &outId);
+		outId = 0;
+		return false;
+	}
+	return true;
+}
+
+bool AllocateOpenAlStreamBuffers(std::array<ALuint, kStreamBufferCount> &outIds)
+{
+	outIds.fill(0);
+	for (std::size_t i = 0; i < kStreamBufferCount; ++i) {
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+		{
+			auto &fault = GetTestFaultState();
+			std::lock_guard<std::mutex> lock(fault.mutex);
+			if (fault.cfg.failGenStreamBuffersAfter >= 0 && fault.genStreamBuffersSuccessCount >= fault.cfg.failGenStreamBuffersAfter) {
+				gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+				LogOpenAlErrorThrottled("alGenBuffers(stream)", AL_OUT_OF_MEMORY, "simulated OpenAL stream ring buffer allocation failure");
+				for (std::size_t j = 0; j < i; ++j) {
+					if (outIds[j] != 0) {
+						alDeleteBuffers(1, &outIds[j]);
+						outIds[j] = 0;
+						gDiag.alStreamBuffersDeleted.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+				return false;
+			}
+			fault.genStreamBuffersSuccessCount++;
+		}
+#endif
+		alGetError();
+		ALuint id = 0;
+		alGenBuffers(1, &id);
+		const ALenum err = alGetError();
+		if (err != AL_NO_ERROR || id == 0) {
+			const ALenum effectiveErr = (err != AL_NO_ERROR) ? err : AL_OUT_OF_MEMORY;
+			if (effectiveErr == AL_OUT_OF_MEMORY) {
+				gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+			}
+			LogOpenAlErrorThrottled("alGenBuffers(stream)", effectiveErr, "failed to generate OpenAL streaming ring buffer");
+			if (id != 0)
+				alDeleteBuffers(1, &id);
+			for (std::size_t j = 0; j < i; ++j) {
+				if (outIds[j] != 0) {
+					alDeleteBuffers(1, &outIds[j]);
+					outIds[j] = 0;
+					gDiag.alStreamBuffersDeleted.fetch_add(1, std::memory_order_relaxed);
+				}
+			}
+			return false;
+		}
+		outIds[i] = id;
+		gDiag.alStreamBuffersCreated.fetch_add(1, std::memory_order_relaxed);
+	}
+	return true;
+}
+
 /**
- * @brief Decodes raw WAV or MP3 memory directly via dr_wav / dr_mp3 into native 16-bit PCM frames
- * and creates both a mono buffer (for 3D positional HRTF/surround spatialization) and a stereo
- * buffer (for direct uncolored 2D UI/inventory/player-centered playback that bypasses HRTF).
+ * @brief Opens a WAV or MP3 asset for incremental queued-buffer OpenAL streaming with zero
+ * whole-file decoding on open and no 16 MB file-size ceiling.
+ */
+std::shared_ptr<OpenAlStream> OpenFileToOpenAlStream(const std::string &filePath, bool isMp3)
+{
+	auto runtime = GetActiveOpenAlRuntime();
+	if (runtime == nullptr || !IsOpenAlActive() || alcGetCurrentContext() == nullptr) {
+		return nullptr;
+	}
+
+	SDL_RWops *rw = OpenAssetAsSdlRwOps(filePath.c_str(), /*threadsafe=*/true);
+	if (rw == nullptr) {
+		return nullptr;
+	}
+
+	auto stream = std::make_shared<OpenAlStream>();
+	stream->rw = rw;
+	stream->isMp3 = isMp3;
+
+	if (!isMp3) {
+		if (!drwav_init(&stream->wav, SdlRwDrWavRead, SdlRwDrWavSeek, rw, nullptr)) {
+			stream->CloseDecoder();
+			LogOpenAlErrorThrottled("drwav_init(stream)", AL_INVALID_VALUE, "failed to initialize WAV stream decoder for OpenAL");
+			return nullptr;
+		}
+		stream->decoderOpen = true;
+		stream->channels = static_cast<int>(stream->wav.channels);
+		stream->sampleRate = static_cast<int>(stream->wav.sampleRate);
+		stream->totalFrames = static_cast<std::uint64_t>(stream->wav.totalPCMFrameCount);
+	} else {
+		if (!drmp3_init(&stream->mp3, SdlRwDrMp3Read, SdlRwDrMp3Seek, rw, nullptr)) {
+			stream->CloseDecoder();
+			LogOpenAlErrorThrottled("drmp3_init(stream)", AL_INVALID_VALUE, "failed to initialize MP3 stream decoder for OpenAL");
+			return nullptr;
+		}
+		stream->decoderOpen = true;
+		stream->channels = static_cast<int>(stream->mp3.channels);
+		stream->sampleRate = static_cast<int>(stream->mp3.sampleRate);
+		stream->totalFrames = static_cast<std::uint64_t>(drmp3_get_pcm_frame_count(&stream->mp3));
+		drmp3_seek_to_pcm_frame(&stream->mp3, 0);
+	}
+
+	if ((stream->channels != 1 && stream->channels != 2) || stream->sampleRate <= 0) {
+		stream->CloseDecoder();
+		LogOpenAlErrorThrottled("OpenAlStream::Open", AL_INVALID_VALUE, "unsupported channel count or sample rate for OpenAL stream");
+		return nullptr;
+	}
+
+	if (stream->totalFrames > 0) {
+		stream->durationMs = static_cast<int>((stream->totalFrames * 1000ULL) / static_cast<std::uint64_t>(stream->sampleRate));
+	} else {
+		stream->durationMs = 0;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(runtime->mutex);
+		if (!runtime->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
+			stream->CloseDecoder();
+			return nullptr;
+		}
+		if (!AllocateOpenAlStreamBuffers(stream->bufferIds)) {
+			stream->CloseDecoder();
+			return nullptr;
+		}
+		stream->runtime = runtime;
+		runtime->liveStreams.insert(stream.get());
+	}
+
+	gDiag.alStreamOpenCount.fetch_add(1, std::memory_order_relaxed);
+	return stream;
+}
+
+/**
+ * @brief Decodes raw WAV or MP3 memory directly via dr_wav / dr_mp3 into a SINGLE native-channel
+ * OpenAL 16-bit PCM buffer (AL_FORMAT_MONO16 for mono SFX, AL_FORMAT_STEREO16 for stereo assets).
+ *
+ * OpenAL Soft's AL_SOURCE_SPATIALIZE_SOFT = AL_FALSE plays mono buffers cleanly uncolored in 2D
+ * without requiring a redundant 2x stereo copy, and stereo assets never allocate an unused mono
+ * downmix buffer (M3). Readiness checks and alGenBuffers occur BEFORE decoding (M2).
  */
 std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *data, std::size_t dwBytes, bool isMp3)
 {
 	if (data == nullptr || dwBytes == 0)
 		return nullptr;
 
+	// Readiness check BEFORE any decoder init or PCM decoding (M2).
+	auto runtime = GetActiveOpenAlRuntime();
+	if (runtime == nullptr || !IsOpenAlActive() || alcGetCurrentContext() == nullptr) {
+		return nullptr;
+	}
+
 	int channels = 0;
 	int sampleRate = 0;
 	std::vector<std::int16_t> pcm;
+	ALuint bufferId = 0;
 
 	if (!isMp3) {
 		drwav wav;
-		if (!drwav_init_memory(&wav, data, dwBytes, nullptr))
+		if (!drwav_init_memory(&wav, data, dwBytes, nullptr)) {
+			LogOpenAlErrorThrottled("drwav_init_memory", AL_INVALID_VALUE, "failed to parse WAV header for OpenAL");
 			return nullptr;
+		}
 
 		channels = static_cast<int>(wav.channels);
 		sampleRate = static_cast<int>(wav.sampleRate);
 		if ((channels != 1 && channels != 2) || sampleRate <= 0 || wav.totalPCMFrameCount == 0) {
 			drwav_uninit(&wav);
+			LogOpenAlErrorThrottled("drwav_init_memory", AL_INVALID_VALUE, "unsupported WAV channel/sample-rate metadata for OpenAL");
 			return nullptr;
 		}
 
+		if (!AllocateSingleOpenAlBuffer(bufferId)) {
+			drwav_uninit(&wav);
+			return nullptr;
+		}
+
+		gDiag.decodeCount.fetch_add(1, std::memory_order_relaxed);
 		const drwav_uint64 totalFrames = wav.totalPCMFrameCount;
 		pcm.resize(static_cast<std::size_t>(totalFrames * static_cast<drwav_uint64>(channels)));
 		const drwav_uint64 framesRead = drwav_read_pcm_frames_s16(&wav, totalFrames, pcm.data());
 		drwav_uninit(&wav);
 
-		if (framesRead == 0)
+		if (framesRead == 0) {
+			alDeleteBuffers(1, &bufferId);
+			LogOpenAlErrorThrottled("drwav_read_pcm_frames_s16", AL_INVALID_VALUE, "decoded 0 WAV PCM frames");
 			return nullptr;
+		}
 		pcm.resize(static_cast<std::size_t>(framesRead * static_cast<drwav_uint64>(channels)));
 	} else {
 		drmp3 mp3;
-		if (!drmp3_init_memory(&mp3, data, dwBytes, nullptr))
+		if (!drmp3_init_memory(&mp3, data, dwBytes, nullptr)) {
+			LogOpenAlErrorThrottled("drmp3_init_memory", AL_INVALID_VALUE, "failed to parse MP3 header for OpenAL");
 			return nullptr;
+		}
 
 		channels = static_cast<int>(mp3.channels);
 		sampleRate = static_cast<int>(mp3.sampleRate);
 		if ((channels != 1 && channels != 2) || sampleRate <= 0) {
 			drmp3_uninit(&mp3);
+			LogOpenAlErrorThrottled("drmp3_init_memory", AL_INVALID_VALUE, "unsupported MP3 channel/sample-rate metadata for OpenAL");
 			return nullptr;
 		}
 
+		if (!AllocateSingleOpenAlBuffer(bufferId)) {
+			drmp3_uninit(&mp3);
+			return nullptr;
+		}
+
+		gDiag.decodeCount.fetch_add(1, std::memory_order_relaxed);
 		pcm.reserve(32768);
 		std::array<std::int16_t, 4096> chunk {};
 		const drmp3_uint64 chunkFrames = chunk.size() / static_cast<std::size_t>(channels);
@@ -171,158 +966,738 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 		}
 		drmp3_uninit(&mp3);
 
-		if (pcm.empty())
+		if (pcm.empty()) {
+			alDeleteBuffers(1, &bufferId);
+			LogOpenAlErrorThrottled("drmp3_read_pcm_frames_s16", AL_INVALID_VALUE, "decoded 0 MP3 PCM frames");
 			return nullptr;
+		}
+	}
+
+	alGetError();
+	bool simulatedUploadFailure = false;
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+	{
+		auto &fault = GetTestFaultState();
+		std::lock_guard<std::mutex> lock(fault.mutex);
+		simulatedUploadFailure = fault.cfg.forceBufferDataFail;
+	}
+#endif
+
+	const ALenum alFormat = (channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
+	const std::uint64_t pcmBytes = static_cast<std::uint64_t>(pcm.size()) * sizeof(std::int16_t);
+	if (!simulatedUploadFailure) {
+		alBufferData(bufferId, alFormat, pcm.data(), static_cast<ALsizei>(pcmBytes), static_cast<ALsizei>(sampleRate));
+	}
+
+	const ALenum uploadErr = simulatedUploadFailure ? AL_OUT_OF_MEMORY : alGetError();
+	if (uploadErr != AL_NO_ERROR) {
+		if (uploadErr == AL_OUT_OF_MEMORY) {
+			gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+		}
+		LogOpenAlErrorThrottled("alBufferData", uploadErr, "failed to upload decoded PCM to OpenAL buffer");
+		alDeleteBuffers(1, &bufferId);
+		return nullptr;
 	}
 
 	auto buffer = std::make_shared<OpenAlBuffer>();
-	ALuint ids[2] = { 0, 0 };
-	alGetError();
-	alGenBuffers(2, ids);
-	if (alGetError() != AL_NO_ERROR || ids[0] == 0 || ids[1] == 0) {
-		if (ids[0] != 0 || ids[1] != 0)
-			alDeleteBuffers(2, ids);
-		return nullptr;
-	}
-	buffer->monoId = ids[0];
-	buffer->stereoId = ids[1];
-
 	if (channels == 1) {
-		alBufferData(buffer->monoId, AL_FORMAT_MONO16, pcm.data(), static_cast<ALsizei>(pcm.size() * sizeof(std::int16_t)), static_cast<ALsizei>(sampleRate));
-		std::vector<std::int16_t> stereoPcm(pcm.size() * 2);
-		for (std::size_t i = 0; i < pcm.size(); ++i) {
-			stereoPcm[i * 2] = pcm[i];
-			stereoPcm[i * 2 + 1] = pcm[i];
-		}
-		alBufferData(buffer->stereoId, AL_FORMAT_STEREO16, stereoPcm.data(), static_cast<ALsizei>(stereoPcm.size() * sizeof(std::int16_t)), static_cast<ALsizei>(sampleRate));
+		buffer->monoId = bufferId;
+		buffer->stereoId = 0;
+		gDiag.alMonoBuffersCreated.fetch_add(1, std::memory_order_relaxed);
 	} else {
-		alBufferData(buffer->stereoId, AL_FORMAT_STEREO16, pcm.data(), static_cast<ALsizei>(pcm.size() * sizeof(std::int16_t)), static_cast<ALsizei>(sampleRate));
-		const std::size_t frameCount = pcm.size() / 2;
-		std::vector<std::int16_t> monoPcm(frameCount);
-		for (std::size_t i = 0; i < frameCount; ++i) {
-			monoPcm[i] = static_cast<std::int16_t>((static_cast<int>(pcm[i * 2]) + static_cast<int>(pcm[i * 2 + 1])) / 2);
-		}
-		alBufferData(buffer->monoId, AL_FORMAT_MONO16, monoPcm.data(), static_cast<ALsizei>(monoPcm.size() * sizeof(std::int16_t)), static_cast<ALsizei>(sampleRate));
+		buffer->monoId = 0;
+		buffer->stereoId = bufferId;
+		gDiag.alStereoBuffersCreated.fetch_add(1, std::memory_order_relaxed);
 	}
-
-	if (alGetError() != AL_NO_ERROR) {
-		return nullptr;
-	}
-
+	buffer->uploadedBytes = pcmBytes;
 	buffer->channels = channels;
 	buffer->sampleRate = sampleRate;
 	buffer->durationMs = static_cast<int>((pcm.size() / static_cast<std::size_t>(channels) * 1000ULL) / static_cast<std::size_t>(sampleRate));
+	gDiag.alBufferBytesUploaded.fetch_add(pcmBytes, std::memory_order_relaxed);
+
+	{
+		std::lock_guard<std::mutex> lock(runtime->mutex);
+		if (!runtime->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
+			alDeleteBuffers(1, &bufferId);
+			buffer->monoId = 0;
+			buffer->stereoId = 0;
+			return nullptr;
+		}
+		buffer->runtime = runtime;
+		runtime->liveBuffers.insert(buffer.get());
+	}
+
 	return buffer;
-}
-
-std::vector<SoundSample *> gTrackedSpatialSamples;
-
-void RegisterTrackedSpatialSample(SoundSample *sample)
-{
-	if (std::find(gTrackedSpatialSamples.begin(), gTrackedSpatialSamples.end(), sample) == gTrackedSpatialSamples.end()) {
-		gTrackedSpatialSamples.push_back(sample);
-	}
-}
-
-void UnregisterTrackedSpatialSample(SoundSample *sample)
-{
-	auto it = std::find(gTrackedSpatialSamples.begin(), gTrackedSpatialSamples.end(), sample);
-	if (it != gTrackedSpatialSamples.end()) {
-		*it = gTrackedSpatialSamples.back();
-		gTrackedSpatialSamples.pop_back();
-	}
-}
-
-void ComputeOpenAlSpatialPosition(float deltaX, float deltaY, float &outX, float &outY, float &outZ)
-{
-	// Diablo 1 isometric projection maps world tile offsets onto screen space as:
-	//   screenX ∝ (deltaX - deltaY)  [+X = Right / East, -X = Left / West]
-	//   screenY ∝ (deltaX + deltaY)  [-Z = Up / North / Front, +Z = Down / South / Behind]
-	// Using a 0.55 vertical-to-horizontal depth ratio matches Diablo's 2:1 isometric screen angle
-	// across all 360 degrees (pure E/W at +-90 deg, NE/SE corridors at +-61 / +-119 deg, N/S at 0 / 180 deg).
-	// A gentle floor-plane elevation offset near the player prevents abrupt azimuth snaps when
-	// walking directly across a sound source while fading to the horizontal ear plane at distance.
-	const float horiz = deltaX - deltaY;
-	const float vert = deltaX + deltaY;
-	outX = horiz * 0.90F;
-	outZ = vert * 0.50F;
-	const float horizontalDist = std::hypot(outX, outZ);
-	outY = -0.45F / (1.0F + 0.50F * horizontalDist);
-}
-
-void ApplyOpenAlSourceEfx(ALuint source, bool use3DSpatial, bool applyReverb, bool isOccluded)
-{
-	const ALuint efxSlot = GetOpenAlEfxSlot();
-	const ALuint occludedDirect = GetOpenAlOccludedDirectFilter();
-	if (efxSlot == 0 && occludedDirect == 0)
-		return;
-
-	const ALuint directFilter = (use3DSpatial && isOccluded && occludedDirect != 0) ? occludedDirect : AL_FILTER_NULL;
-	alSourcei(source, AL_DIRECT_FILTER, static_cast<ALint>(directFilter));
-
-	if (efxSlot != 0 && applyReverb && *sgOptions.Audio.efxReverb != ReverbLevel::Off) {
-		const ALuint sendFilter = use3DSpatial
-		    ? (isOccluded ? GetOpenAlOccludedSendFilter() : AL_FILTER_NULL)
-		    : GetOpenAlStereoSendFilter();
-		alSource3i(source, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(efxSlot), 0, static_cast<ALint>(sendFilter));
-	} else if (efxSlot != 0) {
-		alSource3i(source, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
-	}
-}
-
-ALuint CreateOpenAlSource(ALuint bufferId)
-{
-	alGetError();
-	ALuint source = 0;
-	alGenSources(1, &source);
-	if (alGetError() != AL_NO_ERROR || source == 0)
-		return 0;
-
-	alSourcei(source, AL_BUFFER, static_cast<ALint>(bufferId));
-	alSourcef(source, AL_PITCH, 1.0F);
-	alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
-	alSourcef(source, AL_ROLLOFF_FACTOR, 0.0F);
-	alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
-	alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
-	alSource3f(source, AL_VELOCITY, 0.0F, 0.0F, 0.0F);
-	// Default every newly created stereo/2D source (including background music) to direct uncolored
-	// channel routing so enabling HRTF never collapses stereo music into narrow +-30 deg virtual speakers.
-	alSourcei(source, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
-	alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
-
-	// Use OpenAL Soft's highest-quality 24-point band-limited sinc resampler (BSinc24)
-	const ALint numResamplers = alGetInteger(AL_NUM_RESAMPLERS_SOFT);
-	if (numResamplers > 0) {
-		alSourcei(source, AL_SOURCE_RESAMPLER_SOFT, numResamplers - 1);
-	}
-	alGetError();
-	return source;
 }
 
 } // namespace
 
+const char *OpenAlErrorToString(int alError)
+{
+	switch (static_cast<ALenum>(alError)) {
+	case AL_NO_ERROR:
+		return "AL_NO_ERROR";
+	case AL_INVALID_NAME:
+		return "AL_INVALID_NAME";
+	case AL_INVALID_ENUM:
+		return "AL_INVALID_ENUM";
+	case AL_INVALID_VALUE:
+		return "AL_INVALID_VALUE";
+	case AL_INVALID_OPERATION:
+		return "AL_INVALID_OPERATION";
+	case AL_OUT_OF_MEMORY:
+		return "AL_OUT_OF_MEMORY";
+	default:
+		return "AL_UNKNOWN_ERROR";
+	}
+}
+
+void LogOpenAlErrorThrottled(const char *operation, int alError, const char *detail)
+{
+	constexpr std::uint64_t kMaxInitialLogs = 8;
+	constexpr std::uint64_t kThrottleStride = 64;
+
+	std::uint64_t count = 0;
+	{
+		auto &state = GetErrorThrottleState();
+		std::lock_guard<std::mutex> lock(state.mutex);
+		count = ++state.counts[operation != nullptr ? operation : "OpenAL"];
+	}
+
+	const bool shouldLog = (count <= kMaxInitialLogs) || ((count % kThrottleStride) == 0);
+	if (!shouldLog) {
+		gDiag.loggedThrottledCount.fetch_add(1, std::memory_order_relaxed);
+		return;
+	}
+
+	gDiag.loggedErrorCount.fetch_add(1, std::memory_order_relaxed);
+	const char *opName = operation != nullptr ? operation : "OpenAL";
+	const char *errName = OpenAlErrorToString(alError);
+	const char *detailText = detail != nullptr ? detail : "";
+	if (count == kMaxInitialLogs) {
+		LogError(LogCategory::Audio, "OpenAL {} failed: {} (0x{:x}) {} [occurrence #{}; further occurrences throttled 1/{}]",
+		    opName, errName, static_cast<unsigned int>(alError), detailText, count, kThrottleStride);
+	} else if (count > kMaxInitialLogs) {
+		LogError(LogCategory::Audio, "OpenAL {} failed: {} (0x{:x}) {} [occurrence #{}]",
+		    opName, errName, static_cast<unsigned int>(alError), detailText, count);
+	} else {
+		LogError(LogCategory::Audio, "OpenAL {} failed: {} (0x{:x}) {}",
+		    opName, errName, static_cast<unsigned int>(alError), detailText);
+	}
+}
+
+void ResetOpenAlErrorThrottle()
+{
+	auto &state = GetErrorThrottleState();
+	std::lock_guard<std::mutex> lock(state.mutex);
+	state.counts.clear();
+}
+
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+void SetOpenAlTestFaultConfig(const OpenAlTestFaultConfig &cfg)
+{
+	auto &fault = GetTestFaultState();
+	std::lock_guard<std::mutex> lock(fault.mutex);
+	fault.cfg = cfg;
+	fault.genSourcesSuccessCount = 0;
+	fault.genBuffersSuccessCount = 0;
+	fault.genFiltersSuccessCount = 0;
+	fault.genDirectFiltersSuccessCount = 0;
+	fault.genStreamBuffersSuccessCount = 0;
+}
+
+void ResetOpenAlTestFaultConfig()
+{
+	SetOpenAlTestFaultConfig(OpenAlTestFaultConfig {});
+}
+#endif
+
+void ComputeOpenAlSpatialPosition(float deltaX, float deltaY, bool hrtfActive, float &outX, float &outY, float &outZ)
+{
+	if (!std::isfinite(deltaX))
+		deltaX = 0.0F;
+	if (!std::isfinite(deltaY))
+		deltaY = 0.0F;
+
+	// Diablo 1 isometric projection maps world tile offsets onto screen space as:
+	//   screenX ∝ (deltaX - deltaY)  [+X = Right / East, -X = Left / West]
+	//   screenY ∝ (deltaX + deltaY)  [-Z = Up / North / Front, +Z = Down / South / Behind]
+	// On binaural headphones (hrtfActive == true), preserve full 360-degree front/back Z.
+	// On non-HRTF stereo speakers (hrtfActive == false), fold lower-screen (+Z) into the front
+	// hemisphere (-Z) with a small forward bias so lower-screen sounds receive the exact same
+	// wide lateral stereo panning as upper-screen sounds (avoiding OpenAL Soft's asymmetric
+	// front-only ScaleAzimuthFront widening).
+	const float horiz = deltaX - deltaY;
+	const float vert = deltaX + deltaY;
+	outX = horiz * 0.90F;
+	if (hrtfActive) {
+		outZ = vert * 0.50F;
+	} else {
+		constexpr float kMinFrontZ = 0.35F;
+		outZ = -std::max(kMinFrontZ, std::fabs(vert) * 0.50F);
+	}
+	const float horizontalDist = std::hypot(outX, outZ);
+	outY = -0.45F / (1.0F + 0.50F * horizontalDist);
+}
+
+OpenAlReverbSendParams ComputeOpenAlReverbSendParams(float tileDist, bool use3DSpatial, bool isOccluded)
+{
+	OpenAlReverbSendParams params {};
+	if (!std::isfinite(tileDist) || tileDist < 0.0F)
+		tileDist = 0.0F;
+
+	if (!use3DSpatial) {
+		// 2D / player-centered reverb-eligible SFX: keep crisp and dry-dominant.
+		params.wetGain = 0.28F;
+		params.wetGainHf = 0.90F;
+	} else {
+		// Strictly monotonic distance curve over [0, 15] tiles:
+		// Close/melee (0-3 tiles) stays crisp & dry-dominant (0.22..0.34), while mid/far
+		// (4-15 tiles) smoothly increases wet send ratio (0.51 at 6 tiles, 0.88 at 12 tiles,
+		// 1.00 at 15+ tiles) for realistic dungeon spatial depth without washing out melee.
+		constexpr float kMaxReverbRampTiles = 15.0F;
+		const float t = clamp(tileDist / kMaxReverbRampTiles, 0.0F, 1.0F);
+		const float curved = 0.45F * t + 0.55F * t * t * (3.0F - 2.0F * t);
+		params.wetGain = 0.22F + 0.78F * curved;
+		params.wetGainHf = 1.00F - 0.22F * t;
+	}
+
+	if (isOccluded) {
+		params.wetGain *= 0.85F;
+		params.wetGainHf *= 0.55F;
+	}
+
+	params.wetGain = std::isfinite(params.wetGain) ? clamp(params.wetGain, 0.0F, 1.0F) : 0.0F;
+	params.wetGainHf = std::isfinite(params.wetGainHf) ? clamp(params.wetGainHf, 0.0F, 1.0F) : 1.0F;
+	return params;
+}
+
+OpenAlDiagnostics GetOpenAlDiagnostics()
+{
+	OpenAlDiagnostics out;
+	out.decodeCount = gDiag.decodeCount.load(std::memory_order_relaxed);
+	out.alGenBuffersCount = gDiag.alGenBuffersCount.load(std::memory_order_relaxed);
+	out.alBufferBytesUploaded = gDiag.alBufferBytesUploaded.load(std::memory_order_relaxed);
+	out.alMonoBuffersCreated = gDiag.alMonoBuffersCreated.load(std::memory_order_relaxed);
+	out.alStereoBuffersCreated = gDiag.alStereoBuffersCreated.load(std::memory_order_relaxed);
+	out.alStreamOpenCount = gDiag.alStreamOpenCount.load(std::memory_order_relaxed);
+	out.alStreamBuffersCreated = gDiag.alStreamBuffersCreated.load(std::memory_order_relaxed);
+	out.alStreamBuffersDeleted = gDiag.alStreamBuffersDeleted.load(std::memory_order_relaxed);
+	out.alStreamRefillCount = gDiag.alStreamRefillCount.load(std::memory_order_relaxed);
+	out.alGenSourcesCount = gDiag.alGenSourcesCount.load(std::memory_order_relaxed);
+	out.alGenFiltersCount = gDiag.alGenFiltersCount.load(std::memory_order_relaxed);
+	out.alGenFiltersFailCount = gDiag.alGenFiltersFailCount.load(std::memory_order_relaxed);
+	out.alDirectFiltersCount = gDiag.alDirectFiltersCount.load(std::memory_order_relaxed);
+	out.alDirectFiltersFailCount = gDiag.alDirectFiltersFailCount.load(std::memory_order_relaxed);
+	out.alOutOfMemoryCount = gDiag.alOutOfMemoryCount.load(std::memory_order_relaxed);
+	out.aulibFallbackCount = gDiag.aulibFallbackCount.load(std::memory_order_relaxed);
+	out.voicePoolCapacity = gDiag.voicePoolCapacity.load(std::memory_order_relaxed);
+	out.voiceAcquireCount = gDiag.voiceAcquireCount.load(std::memory_order_relaxed);
+	out.voiceReclaimCount = gDiag.voiceReclaimCount.load(std::memory_order_relaxed);
+	out.voiceStealCount = gDiag.voiceStealCount.load(std::memory_order_relaxed);
+	out.voiceAcquireFailCount = gDiag.voiceAcquireFailCount.load(std::memory_order_relaxed);
+	out.loggedErrorCount = gDiag.loggedErrorCount.load(std::memory_order_relaxed);
+	out.loggedThrottledCount = gDiag.loggedThrottledCount.load(std::memory_order_relaxed);
+	return out;
+}
+
+void ResetOpenAlDiagnostics()
+{
+	gDiag.decodeCount.store(0, std::memory_order_relaxed);
+	gDiag.alGenBuffersCount.store(0, std::memory_order_relaxed);
+	gDiag.alBufferBytesUploaded.store(0, std::memory_order_relaxed);
+	gDiag.alMonoBuffersCreated.store(0, std::memory_order_relaxed);
+	gDiag.alStereoBuffersCreated.store(0, std::memory_order_relaxed);
+	gDiag.alStreamOpenCount.store(0, std::memory_order_relaxed);
+	gDiag.alStreamBuffersCreated.store(0, std::memory_order_relaxed);
+	gDiag.alStreamBuffersDeleted.store(0, std::memory_order_relaxed);
+	gDiag.alStreamRefillCount.store(0, std::memory_order_relaxed);
+	gDiag.alGenSourcesCount.store(0, std::memory_order_relaxed);
+	gDiag.alGenFiltersCount.store(0, std::memory_order_relaxed);
+	gDiag.alGenFiltersFailCount.store(0, std::memory_order_relaxed);
+	gDiag.alDirectFiltersCount.store(0, std::memory_order_relaxed);
+	gDiag.alDirectFiltersFailCount.store(0, std::memory_order_relaxed);
+	gDiag.alOutOfMemoryCount.store(0, std::memory_order_relaxed);
+	gDiag.aulibFallbackCount.store(0, std::memory_order_relaxed);
+	gDiag.voiceAcquireCount.store(0, std::memory_order_relaxed);
+	gDiag.voiceReclaimCount.store(0, std::memory_order_relaxed);
+	gDiag.voiceStealCount.store(0, std::memory_order_relaxed);
+	gDiag.voiceAcquireFailCount.store(0, std::memory_order_relaxed);
+	gDiag.loggedErrorCount.store(0, std::memory_order_relaxed);
+	gDiag.loggedThrottledCount.store(0, std::memory_order_relaxed);
+}
+
+bool InitOpenAlVoicePool(std::size_t targetPoolSize)
+{
+	DeinitOpenAlVoicePool();
+
+	ALCcontext *ctx = alcGetCurrentContext();
+	if (!IsOpenAlActive() || ctx == nullptr || targetPoolSize == 0) {
+		gDiag.voicePoolCapacity.store(0, std::memory_order_relaxed);
+		return false;
+	}
+
+	ALCdevice *dev = alcGetContextsDevice(ctx);
+	auto runtime = std::make_shared<OpenAlRuntime>();
+	runtime->hasEfx = (dev != nullptr && alcIsExtensionPresent(dev, "ALC_EXT_EFX") == ALC_TRUE);
+	runtime->hasDirectChannelsRemix = (alIsExtensionPresent("AL_SOFT_direct_channels_remix") == AL_TRUE);
+	runtime->hasSourceSpatialize = (alIsExtensionPresent("AL_SOFT_source_spatialize") == AL_TRUE);
+	runtime->hasSourceResampler = (alIsExtensionPresent("AL_SOFT_source_resampler") == AL_TRUE);
+	runtime->hasDeferredUpdates = (alIsExtensionPresent("AL_SOFT_deferred_updates") == AL_TRUE);
+
+	ALint bestResampler = -1;
+	if (runtime->hasSourceResampler) {
+		const ALint numResamplers = alGetInteger(AL_NUM_RESAMPLERS_SOFT);
+		if (numResamplers > 0) {
+			bestResampler = numResamplers - 1;
+		}
+	}
+
+	runtime->voices.reserve(targetPoolSize);
+	for (std::size_t i = 0; i < targetPoolSize; ++i) {
+		gDiag.alGenSourcesCount.fetch_add(1, std::memory_order_relaxed);
+
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+		bool simulatedFailure = false;
+		{
+			auto &fault = GetTestFaultState();
+			std::lock_guard<std::mutex> lock(fault.mutex);
+			if (fault.cfg.failGenSourcesAfter >= 0 && fault.genSourcesSuccessCount >= fault.cfg.failGenSourcesAfter) {
+				simulatedFailure = true;
+			} else {
+				fault.genSourcesSuccessCount++;
+			}
+		}
+		if (simulatedFailure) {
+			gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+			LogOpenAlErrorThrottled("alGenSources", AL_OUT_OF_MEMORY, "simulated OpenAL voice pool source allocation failure");
+			break;
+		}
+#endif
+
+		alGetError();
+		ALuint source = 0;
+		alGenSources(1, &source);
+		const ALenum err = alGetError();
+		if (err != AL_NO_ERROR || source == 0) {
+			const ALenum effectiveErr = (err != AL_NO_ERROR) ? err : AL_OUT_OF_MEMORY;
+			if (effectiveErr == AL_OUT_OF_MEMORY) {
+				gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+			}
+			LogOpenAlErrorThrottled("alGenSources", effectiveErr, "stopped expanding OpenAL voice pool");
+			if (source != 0)
+				alDeleteSources(1, &source);
+			break;
+		}
+
+		alSourcef(source, AL_PITCH, 1.0F);
+		alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
+		alSourcef(source, AL_ROLLOFF_FACTOR, 0.0F);
+		alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
+		alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
+		alSource3f(source, AL_VELOCITY, 0.0F, 0.0F, 0.0F);
+		if (runtime->hasDirectChannelsRemix) {
+			alSourcei(source, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
+		}
+		if (runtime->hasSourceSpatialize) {
+			alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+		}
+		if (bestResampler >= 0) {
+			alSourcei(source, AL_SOURCE_RESAMPLER_SOFT, bestResampler);
+		}
+		const ALenum cfgErr = alGetError();
+		if (cfgErr != AL_NO_ERROR) {
+			LogOpenAlErrorThrottled("alSourceConfigure", cfgErr, "error configuring pooled OpenAL source");
+		}
+
+		ALuint sendFilter = 0;
+		ALuint directFilter = 0;
+		if (runtime->hasEfx) {
+			gDiag.alGenFiltersCount.fetch_add(1, std::memory_order_relaxed);
+			bool simulatedFilterFail = false;
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+			{
+				auto &fault = GetTestFaultState();
+				std::lock_guard<std::mutex> lock(fault.mutex);
+				if (fault.cfg.failGenFiltersAfter >= 0 && fault.genFiltersSuccessCount >= fault.cfg.failGenFiltersAfter) {
+					simulatedFilterFail = true;
+				} else {
+					fault.genFiltersSuccessCount++;
+				}
+			}
+#endif
+			if (simulatedFilterFail) {
+				gDiag.alGenFiltersFailCount.fetch_add(1, std::memory_order_relaxed);
+				gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+				LogOpenAlErrorThrottled("alGenFilters(voiceSend)", AL_OUT_OF_MEMORY, "simulated per-voice reverb send filter allocation failure");
+			} else {
+				alGetError();
+				alGenFilters(1, &sendFilter);
+				const ALenum fErr = alGetError();
+				if (fErr == AL_NO_ERROR && sendFilter != 0) {
+					alFilteri(sendFilter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+					alFilterf(sendFilter, AL_LOWPASS_GAIN, 1.0F);
+					alFilterf(sendFilter, AL_LOWPASS_GAINHF, 1.0F);
+					const ALenum fCfgErr = alGetError();
+					if (fCfgErr != AL_NO_ERROR) {
+						gDiag.alGenFiltersFailCount.fetch_add(1, std::memory_order_relaxed);
+						LogOpenAlErrorThrottled("alFilteri(voiceSend)", fCfgErr, "failed configuring per-voice reverb send filter");
+						alDeleteFilters(1, &sendFilter);
+						sendFilter = 0;
+					}
+				} else {
+					const ALenum effectiveFErr = (fErr != AL_NO_ERROR) ? fErr : AL_OUT_OF_MEMORY;
+					gDiag.alGenFiltersFailCount.fetch_add(1, std::memory_order_relaxed);
+					if (effectiveFErr == AL_OUT_OF_MEMORY) {
+						gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+					}
+					LogOpenAlErrorThrottled("alGenFilters(voiceSend)", effectiveFErr, "per-voice reverb send filter unavailable; degrading cleanly");
+					if (sendFilter != 0) {
+						alDeleteFilters(1, &sendFilter);
+						sendFilter = 0;
+					}
+				}
+			}
+
+			gDiag.alDirectFiltersCount.fetch_add(1, std::memory_order_relaxed);
+			bool simulatedDirectFilterFail = false;
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+			{
+				auto &fault = GetTestFaultState();
+				std::lock_guard<std::mutex> lock(fault.mutex);
+				if (fault.cfg.failGenDirectFiltersAfter >= 0 && fault.genDirectFiltersSuccessCount >= fault.cfg.failGenDirectFiltersAfter) {
+					simulatedDirectFilterFail = true;
+				} else {
+					fault.genDirectFiltersSuccessCount++;
+				}
+			}
+#endif
+			if (simulatedDirectFilterFail) {
+				gDiag.alDirectFiltersFailCount.fetch_add(1, std::memory_order_relaxed);
+				gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+				LogOpenAlErrorThrottled("alGenFilters(voiceDirect)", AL_OUT_OF_MEMORY, "simulated per-voice direct low-pass filter allocation failure");
+			} else {
+				alGetError();
+				alGenFilters(1, &directFilter);
+				const ALenum dfErr = alGetError();
+				if (dfErr == AL_NO_ERROR && directFilter != 0) {
+					alFilteri(directFilter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+					alFilterf(directFilter, AL_LOWPASS_GAIN, 1.0F);
+					alFilterf(directFilter, AL_LOWPASS_GAINHF, 1.0F);
+					const ALenum dfCfgErr = alGetError();
+					if (dfCfgErr != AL_NO_ERROR) {
+						gDiag.alDirectFiltersFailCount.fetch_add(1, std::memory_order_relaxed);
+						LogOpenAlErrorThrottled("alFilteri(voiceDirect)", dfCfgErr, "failed configuring per-voice direct low-pass filter");
+						alDeleteFilters(1, &directFilter);
+						directFilter = 0;
+					}
+				} else {
+					const ALenum effectiveDFErr = (dfErr != AL_NO_ERROR) ? dfErr : AL_OUT_OF_MEMORY;
+					gDiag.alDirectFiltersFailCount.fetch_add(1, std::memory_order_relaxed);
+					if (effectiveDFErr == AL_OUT_OF_MEMORY) {
+						gDiag.alOutOfMemoryCount.fetch_add(1, std::memory_order_relaxed);
+					}
+					LogOpenAlErrorThrottled("alGenFilters(voiceDirect)", effectiveDFErr, "per-voice direct low-pass filter unavailable; degrading cleanly");
+					if (directFilter != 0) {
+						alDeleteFilters(1, &directFilter);
+						directFilter = 0;
+					}
+				}
+			}
+		}
+
+		PooledVoice voice;
+		voice.sourceId = source;
+		voice.sendFilterId = sendFilter;
+		voice.directFilterId = directFilter;
+		runtime->voices.push_back(voice);
+	}
+
+	if (runtime->voices.empty()) {
+		gDiag.voicePoolCapacity.store(0, std::memory_order_relaxed);
+		return false;
+	}
+
+	runtime->active.store(true, std::memory_order_release);
+	gDiag.voicePoolCapacity.store(runtime->voices.size(), std::memory_order_relaxed);
+
+	{
+		auto &holder = GetRuntimeHolder();
+		std::lock_guard<std::mutex> lock(holder.mutex);
+		holder.activeRuntime = std::move(runtime);
+	}
+
+	return true;
+}
+
+void DeinitOpenAlVoicePool()
+{
+	std::shared_ptr<OpenAlRuntime> runtime;
+	{
+		auto &holder = GetRuntimeHolder();
+		std::lock_guard<std::mutex> lock(holder.mutex);
+		runtime = std::move(holder.activeRuntime);
+	}
+
+	gDiag.voicePoolCapacity.store(0, std::memory_order_relaxed);
+
+	if (runtime == nullptr)
+		return;
+
+	// Stop and join the stream pump thread OUTSIDE runtime->mutex to prevent deadlocks.
+	std::thread pumpThread;
+	{
+		std::lock_guard<std::mutex> lock(runtime->mutex);
+		runtime->active.store(false, std::memory_order_release);
+		runtime->stopStreamPump = true;
+		pumpThread = std::move(runtime->streamPumpThread);
+	}
+	runtime->streamPumpCv.notify_all();
+	if (pumpThread.joinable()) {
+		pumpThread.join();
+	}
+
+	std::lock_guard<std::mutex> lock(runtime->mutex);
+
+	const bool hasContext = IsOpenAlActive() && (alcGetCurrentContext() != nullptr);
+
+	for (auto &voice : runtime->voices) {
+		if (voice.owner != nullptr) {
+			SoundSample *owner = voice.owner;
+			voice.owner = nullptr;
+			owner->al_voice_slot_ = SoundSample::kInvalidVoiceSlot;
+			owner->spatial_tracked_ = false;
+		}
+		if (voice.sourceId != 0) {
+			if (hasContext) {
+				alGetError();
+				alSourceStop(voice.sourceId);
+				alSourcei(voice.sourceId, AL_LOOPING, AL_FALSE);
+				if (voice.isStreaming) {
+					UnqueueAllSourceBuffers(voice.sourceId);
+				}
+				alSourcei(voice.sourceId, AL_BUFFER, 0);
+				DetachOpenAlSourceEfx(voice.sourceId, runtime->hasEfx);
+				alDeleteSources(1, &voice.sourceId);
+				const ALenum err = alGetError();
+				if (err != AL_NO_ERROR) {
+					LogOpenAlErrorThrottled("alDeleteSources", err, "error deleting pooled OpenAL source during teardown");
+				}
+			}
+			voice.sourceId = 0;
+		}
+		if (voice.sendFilterId != 0) {
+			if (hasContext) {
+				alGetError();
+				alDeleteFilters(1, &voice.sendFilterId);
+				const ALenum fErr = alGetError();
+				if (fErr != AL_NO_ERROR) {
+					LogOpenAlErrorThrottled("alDeleteFilters(voiceSend)", fErr, "error deleting per-voice reverb send filter during teardown");
+				}
+			}
+			voice.sendFilterId = 0;
+		}
+		if (voice.directFilterId != 0) {
+			if (hasContext) {
+				alGetError();
+				alDeleteFilters(1, &voice.directFilterId);
+				const ALenum dfErr = alGetError();
+				if (dfErr != AL_NO_ERROR) {
+					LogOpenAlErrorThrottled("alDeleteFilters(voiceDirect)", dfErr, "error deleting per-voice direct low-pass filter during teardown");
+				}
+			}
+			voice.directFilterId = 0;
+		}
+		voice.attachedBuffer = 0;
+		voice.isStreaming = false;
+		voice.inUse = false;
+	}
+	runtime->voices.clear();
+
+	for (SoundSample *sample : runtime->trackedSpatialSamples) {
+		if (sample != nullptr) {
+			sample->spatial_tracked_ = false;
+		}
+	}
+	runtime->trackedSpatialSamples.clear();
+	runtime->activeStreamingSamples.clear();
+
+	for (OpenAlBuffer *buf : runtime->liveBuffers) {
+		if (buf == nullptr)
+			continue;
+		if (hasContext) {
+			alGetError();
+			if (buf->monoId != 0)
+				alDeleteBuffers(1, &buf->monoId);
+			if (buf->stereoId != 0 && buf->stereoId != buf->monoId)
+				alDeleteBuffers(1, &buf->stereoId);
+			const ALenum err = alGetError();
+			if (err != AL_NO_ERROR) {
+				LogOpenAlErrorThrottled("alDeleteBuffers", err, "error deleting OpenAL buffer during teardown");
+			}
+		}
+		buf->monoId = 0;
+		buf->stereoId = 0;
+	}
+	runtime->liveBuffers.clear();
+
+	for (OpenAlStream *st : runtime->liveStreams) {
+		if (st == nullptr)
+			continue;
+		st->DeleteBuffersLocked(hasContext);
+	}
+	runtime->liveStreams.clear();
+}
+
+void RefreshOpenAlActiveVoicesReverb()
+{
+	auto runtime = GetActiveOpenAlRuntime();
+	if (runtime == nullptr || !IsOpenAlActive())
+		return;
+
+	std::lock_guard<std::mutex> lock(runtime->mutex);
+	if (!runtime->active.load(std::memory_order_acquire))
+		return;
+
+	const bool reverbEnabled = (*sgOptions.Audio.efxReverb != ReverbLevel::Off);
+	for (auto &voice : runtime->voices) {
+		if (!voice.inUse || voice.sourceId == 0)
+			continue;
+		float wetGain = 0.0F;
+		float wetGainHf = 1.0F;
+		ApplyOpenAlSourceEfx(
+		    voice.sourceId,
+		    voice.sendFilterId,
+		    voice.directFilterId,
+		    voice.lastUse3DSpatial,
+		    voice.lastTileDist,
+		    voice.lastApplyReverb,
+		    voice.lastOccluded,
+		    voice.directLowPassEnabled,
+		    voice.directLowPassGain,
+		    voice.directLowPassGainHf,
+		    &wetGain,
+		    &wetGainHf);
+		if (voice.owner != nullptr) {
+			voice.owner->spatial_last_reverb_attached_ = voice.lastApplyReverb && reverbEnabled;
+			voice.owner->spatial_last_wet_gain_ = wetGain;
+			voice.owner->spatial_last_wet_gain_hf_ = wetGainHf;
+		}
+	}
+}
+
+void PumpOpenAlStreams()
+{
+	auto runtime = GetActiveOpenAlRuntime();
+	if (runtime == nullptr || !IsOpenAlActive())
+		return;
+
+	std::lock_guard<std::mutex> lock(runtime->mutex);
+	if (!runtime->active.load(std::memory_order_acquire) || runtime->activeStreamingSamples.empty())
+		return;
+
+	auto &streams = runtime->activeStreamingSamples;
+	std::size_t i = 0;
+	while (i < streams.size()) {
+		SoundSample *sample = streams[i];
+		if (sample == nullptr || !sample->RefillOpenAlStreamLocked(*runtime)) {
+			streams[i] = streams.back();
+			streams.pop_back();
+		} else {
+			++i;
+		}
+	}
+}
+
+bool IsOpenAlVoicePoolReady()
+{
+	return GetActiveOpenAlRuntime() != nullptr;
+}
+
+std::size_t GetOpenAlVoicePoolSize()
+{
+	return static_cast<std::size_t>(gDiag.voicePoolCapacity.load(std::memory_order_relaxed));
+}
+
+bool SoundSample::IsLoaded() const
+{
+	return (al_buffer_ != nullptr && al_buffer_->IsValid())
+	    || (al_stream_ != nullptr && al_stream_->IsValid())
+	    || stream_ != nullptr;
+}
+
+bool SoundSample::IsOpenAlBacked() const
+{
+	return (al_buffer_ != nullptr && al_buffer_->IsValid())
+	    || (al_stream_ != nullptr && al_stream_->IsValid());
+}
+
+bool SoundSample::IsOpenAlStreaming() const
+{
+	return al_stream_ != nullptr && al_stream_->IsValid();
+}
+
+const void *SoundSample::GetThrottleKey() const
+{
+	if (al_buffer_ != nullptr)
+		return al_buffer_.get();
+	if (al_stream_ != nullptr)
+		return al_stream_.get();
+	if (file_data_ != nullptr)
+		return file_data_.get();
+	return this;
+}
+
 SoundSample::SoundSample(SoundSample &&other) noexcept
     : al_buffer_(std::move(other.al_buffer_))
-    , al_source_(std::exchange(other.al_source_, 0))
+    , al_stream_(std::move(other.al_stream_))
+    , al_runtime_(std::move(other.al_runtime_))
+    , al_voice_slot_(kInvalidVoiceSlot)
+    , voice_priority_(other.voice_priority_)
+    , pending_seek_ms_(std::exchange(other.pending_seek_ms_, std::nullopt))
     , saved_gain_(other.saved_gain_)
     , fade_scale_(other.fade_scale_)
     , muted_(other.muted_)
-    , spatial_tracked_(std::exchange(other.spatial_tracked_, false))
+    , direct_lowpass_enabled_(std::exchange(other.direct_lowpass_enabled_, false))
+    , direct_lowpass_gain_(std::exchange(other.direct_lowpass_gain_, 1.0F))
+    , direct_lowpass_gainhf_(std::exchange(other.direct_lowpass_gainhf_, 1.0F))
+    , spatial_tracked_(false)
     , spatial_world_x_(other.spatial_world_x_)
     , spatial_world_y_(other.spatial_world_y_)
     , spatial_user_volume_(other.spatial_user_volume_)
     , spatial_apply_reverb_(other.spatial_apply_reverb_)
     , spatial_last_occluded_(other.spatial_last_occluded_)
     , spatial_last_reverb_attached_(other.spatial_last_reverb_attached_)
+    , spatial_last_wet_gain_(other.spatial_last_wet_gain_)
+    , spatial_last_wet_gain_hf_(other.spatial_last_wet_gain_hf_)
     , file_data_(std::move(other.file_data_))
     , file_data_size_(std::exchange(other.file_data_size_, 0))
     , file_path_(std::move(other.file_path_))
     , isMp3_(other.isMp3_)
     , stream_(std::move(other.stream_))
 {
-	if (spatial_tracked_) {
-		UnregisterTrackedSpatialSample(&other);
-		RegisterTrackedSpatialSample(this);
+	if (al_runtime_ != nullptr) {
+		std::lock_guard<std::mutex> lock(al_runtime_->mutex);
+		al_voice_slot_ = std::exchange(other.al_voice_slot_, kInvalidVoiceSlot);
+		if (al_voice_slot_ != kInvalidVoiceSlot && al_voice_slot_ < al_runtime_->voices.size()
+		    && al_runtime_->voices[al_voice_slot_].owner == &other) {
+			al_runtime_->voices[al_voice_slot_].owner = this;
+		} else {
+			al_voice_slot_ = kInvalidVoiceSlot;
+		}
+		spatial_tracked_ = std::exchange(other.spatial_tracked_, false);
+		if (spatial_tracked_) {
+			UnregisterTrackedSpatialSampleLocked(*al_runtime_, &other);
+			RegisterTrackedSpatialSampleLocked(*al_runtime_, this);
+		}
+		auto &streams = al_runtime_->activeStreamingSamples;
+		auto it = std::find(streams.begin(), streams.end(), &other);
+		if (it != streams.end()) {
+			*it = this;
+		}
+	} else {
+		other.al_voice_slot_ = kInvalidVoiceSlot;
+		other.spatial_tracked_ = false;
 	}
 }
 
@@ -333,26 +1708,54 @@ SoundSample &SoundSample::operator=(SoundSample &&other) noexcept
 
 	Release();
 	al_buffer_ = std::move(other.al_buffer_);
-	al_source_ = std::exchange(other.al_source_, 0);
+	al_stream_ = std::move(other.al_stream_);
+	al_runtime_ = std::move(other.al_runtime_);
+	voice_priority_ = other.voice_priority_;
+	pending_seek_ms_ = std::exchange(other.pending_seek_ms_, std::nullopt);
 	saved_gain_ = other.saved_gain_;
 	fade_scale_ = other.fade_scale_;
 	muted_ = other.muted_;
-	spatial_tracked_ = std::exchange(other.spatial_tracked_, false);
+	direct_lowpass_enabled_ = std::exchange(other.direct_lowpass_enabled_, false);
+	direct_lowpass_gain_ = std::exchange(other.direct_lowpass_gain_, 1.0F);
+	direct_lowpass_gainhf_ = std::exchange(other.direct_lowpass_gainhf_, 1.0F);
 	spatial_world_x_ = other.spatial_world_x_;
 	spatial_world_y_ = other.spatial_world_y_;
 	spatial_user_volume_ = other.spatial_user_volume_;
 	spatial_apply_reverb_ = other.spatial_apply_reverb_;
 	spatial_last_occluded_ = other.spatial_last_occluded_;
 	spatial_last_reverb_attached_ = other.spatial_last_reverb_attached_;
+	spatial_last_wet_gain_ = other.spatial_last_wet_gain_;
+	spatial_last_wet_gain_hf_ = other.spatial_last_wet_gain_hf_;
 	file_data_ = std::move(other.file_data_);
 	file_data_size_ = std::exchange(other.file_data_size_, 0);
 	file_path_ = std::move(other.file_path_);
 	isMp3_ = other.isMp3_;
 	stream_ = std::move(other.stream_);
 
-	if (spatial_tracked_) {
-		UnregisterTrackedSpatialSample(&other);
-		RegisterTrackedSpatialSample(this);
+	if (al_runtime_ != nullptr) {
+		std::lock_guard<std::mutex> lock(al_runtime_->mutex);
+		al_voice_slot_ = std::exchange(other.al_voice_slot_, kInvalidVoiceSlot);
+		if (al_voice_slot_ != kInvalidVoiceSlot && al_voice_slot_ < al_runtime_->voices.size()
+		    && al_runtime_->voices[al_voice_slot_].owner == &other) {
+			al_runtime_->voices[al_voice_slot_].owner = this;
+		} else {
+			al_voice_slot_ = kInvalidVoiceSlot;
+		}
+		spatial_tracked_ = std::exchange(other.spatial_tracked_, false);
+		if (spatial_tracked_) {
+			UnregisterTrackedSpatialSampleLocked(*al_runtime_, &other);
+			RegisterTrackedSpatialSampleLocked(*al_runtime_, this);
+		}
+		auto &streams = al_runtime_->activeStreamingSamples;
+		auto it = std::find(streams.begin(), streams.end(), &other);
+		if (it != streams.end()) {
+			*it = this;
+		}
+	} else {
+		al_voice_slot_ = kInvalidVoiceSlot;
+		spatial_tracked_ = false;
+		other.al_voice_slot_ = kInvalidVoiceSlot;
+		other.spatial_tracked_ = false;
 	}
 	return *this;
 }
@@ -362,53 +1765,111 @@ SoundSample::~SoundSample()
 	Release();
 }
 
-void SoundSample::UnregisterSpatialTracking()
+void SoundSample::UnregisterSpatialTrackingLocked(OpenAlRuntime &runtime)
 {
 	if (spatial_tracked_) {
-		UnregisterTrackedSpatialSample(this);
+		UnregisterTrackedSpatialSampleLocked(runtime, this);
 		spatial_tracked_ = false;
 	}
 }
 
+void SoundSample::UnregisterSpatialTracking()
+{
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		UnregisterSpatialTrackingLocked(*rt);
+	} else {
+		spatial_tracked_ = false;
+	}
+}
+
+void SoundSample::ReleaseVoiceLocked(OpenAlRuntime &runtime, bool clearSpatialTracking)
+{
+	if (clearSpatialTracking) {
+		UnregisterSpatialTrackingLocked(runtime);
+	}
+	UnregisterActiveStreamingSampleLocked(runtime, this);
+	if (al_voice_slot_ != kInvalidVoiceSlot) {
+		if (al_voice_slot_ < runtime.voices.size() && runtime.voices[al_voice_slot_].owner == this) {
+			auto &voice = runtime.voices[al_voice_slot_];
+			voice.owner = nullptr;
+			ResetPooledSourceLocked(runtime, voice);
+		}
+		al_voice_slot_ = kInvalidVoiceSlot;
+	}
+}
+
+void SoundSample::ReleaseVoice()
+{
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		ReleaseVoiceLocked(*rt, /*clearSpatialTracking=*/true);
+	} else {
+		al_voice_slot_ = kInvalidVoiceSlot;
+		spatial_tracked_ = false;
+	}
+	al_runtime_ = nullptr;
+}
+
 void SoundSample::Release()
 {
-	UnregisterSpatialTracking();
-	if (al_source_ != 0) {
-		if (IsOpenAlActive()) {
-			alSourceStop(al_source_);
-			alSourcei(al_source_, AL_BUFFER, 0);
-			alDeleteSources(1, &al_source_);
-		}
-		al_source_ = 0;
-	}
+	// Always stop, unqueue streaming buffers, and detach any bound pooled voice BEFORE dropping buffer/stream refcounts.
+	ReleaseVoice();
 	al_buffer_ = nullptr;
+	al_stream_ = nullptr;
 	stream_ = nullptr;
 	file_data_ = nullptr;
 	file_data_size_ = 0;
+	file_path_.clear();
+	pending_seek_ms_ = std::nullopt;
+	saved_gain_ = 1.0F;
 	fade_scale_ = 1.0F;
 	muted_ = false;
+	direct_lowpass_enabled_ = false;
+	direct_lowpass_gain_ = 1.0F;
+	direct_lowpass_gainhf_ = 1.0F;
 }
 
 bool SoundSample::IsPlaying()
 {
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		ALint state = AL_STOPPED;
-		alGetSourcei(al_source_, AL_SOURCE_STATE, &state);
-		return state == AL_PLAYING;
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		if (!rt->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
+			al_voice_slot_ = kInvalidVoiceSlot;
+			spatial_tracked_ = false;
+			return false;
+		}
+		if (al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
+			if (al_stream_ != nullptr && rt->voices[al_voice_slot_].isStreaming) {
+				if (RefillOpenAlStreamLocked(*rt)) {
+					return true;
+				}
+				UnregisterActiveStreamingSampleLocked(*rt, this);
+				return false;
+			}
+			ALint state = AL_STOPPED;
+			alGetSourcei(rt->voices[al_voice_slot_].sourceId, AL_SOURCE_STATE, &state);
+			if (state == AL_PLAYING) {
+				return true;
+			}
+			// Reclaim finished pooled voice immediately.
+			ReleaseVoiceLocked(*rt, /*clearSpatialTracking=*/true);
+			return false;
+		}
+		al_voice_slot_ = kInvalidVoiceSlot;
+		return false;
+	}
+	if (al_buffer_ != nullptr || al_stream_ != nullptr) {
+		return false;
 	}
 	return stream_ && stream_->isPlaying();
 }
 
-bool SoundSample::PlayInternal(int numIterations)
+bool SoundSample::PlayAulib(int numIterations)
 {
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		alGetError();
-		alSourcef(al_source_, AL_PITCH, 1.0F);
-		alSourcef(al_source_, AL_GAIN, (muted_ || !sound_is_window_focused()) ? 0.0F : (saved_gain_ * fade_scale_));
-		alSourcei(al_source_, AL_LOOPING, numIterations == 0 ? AL_TRUE : AL_FALSE);
-		alSourcePlay(al_source_);
-		return alGetError() == AL_NO_ERROR;
-	}
 	if (!stream_) {
 		LogError(LogCategory::Audio, "Aulib::Stream::play (from SoundSample::Play): {}", SDL_GetError());
 		return false;
@@ -423,23 +1884,466 @@ bool SoundSample::PlayInternal(int numIterations)
 	return true;
 }
 
+std::size_t OpenAlRuntime::AcquirePooledVoiceSlotLocked(
+    OpenAlRuntime &rt,
+    SoundSample *requester,
+    std::size_t currentSlot,
+    OpenAlVoicePriority priority,
+    float logicalGain)
+{
+	constexpr std::size_t kInvalid = static_cast<std::size_t>(-1);
+	std::size_t chosenSlot = kInvalid;
+
+	// 1. Reuse already-owned voice if this sample is re-triggering.
+	if (currentSlot != kInvalid && currentSlot < rt.voices.size()
+	    && rt.voices[currentSlot].owner == requester) {
+		chosenSlot = currentSlot;
+		auto &voice = rt.voices[chosenSlot];
+		voice.priority = priority;
+		voice.effectiveGain = logicalGain;
+		voice.playOrder = ++rt.nextPlayOrder;
+		voice.inUse = true;
+		gDiag.voiceAcquireCount.fetch_add(1, std::memory_order_relaxed);
+		return chosenSlot;
+	}
+
+	// 2. Claim a free pooled voice.
+	for (std::size_t i = 0; i < rt.voices.size(); ++i) {
+		auto &voice = rt.voices[i];
+		if (!voice.inUse) {
+			voice.owner = requester;
+			voice.priority = priority;
+			voice.effectiveGain = logicalGain;
+			voice.playOrder = ++rt.nextPlayOrder;
+			voice.inUse = true;
+			gDiag.voiceAcquireCount.fetch_add(1, std::memory_order_relaxed);
+			return i;
+		}
+	}
+
+	// 3. Reclaim any AL_STOPPED / AL_INITIAL pooled voice.
+	for (std::size_t i = 0; i < rt.voices.size(); ++i) {
+		auto &voice = rt.voices[i];
+		ALint state = AL_STOPPED;
+		alGetSourcei(voice.sourceId, AL_SOURCE_STATE, &state);
+		if (state != AL_PLAYING) {
+			if (voice.owner != nullptr) {
+				SoundSample *oldOwner = voice.owner;
+				voice.owner = nullptr;
+				oldOwner->al_voice_slot_ = kInvalid;
+				oldOwner->UnregisterSpatialTrackingLocked(rt);
+				UnregisterActiveStreamingSampleLocked(rt, oldOwner);
+			}
+			ResetPooledSourceLocked(rt, voice);
+			voice.owner = requester;
+			voice.priority = priority;
+			voice.effectiveGain = logicalGain;
+			voice.playOrder = ++rt.nextPlayOrder;
+			voice.inUse = true;
+			gDiag.voiceAcquireCount.fetch_add(1, std::memory_order_relaxed);
+			gDiag.voiceReclaimCount.fetch_add(1, std::memory_order_relaxed);
+			return i;
+		}
+	}
+
+	// 4. Priority-aware voice stealing: steal quietest (tie-broken by oldest) active OneShotSfx only.
+	// HARD PROTECTION: Music and LoopingSfx voices are NEVER stolen.
+	constexpr float kGainTieEpsilon = 1e-4F;
+	std::size_t victimSlot = kInvalid;
+	float victimGain = 0.0F;
+	std::uint64_t victimOrder = 0;
+
+	for (std::size_t i = 0; i < rt.voices.size(); ++i) {
+		const auto &voice = rt.voices[i];
+		if (voice.priority != OpenAlVoicePriority::OneShotSfx) {
+			continue;
+		}
+		if (victimSlot == kInvalid
+		    || voice.effectiveGain + kGainTieEpsilon < victimGain
+		    || (std::fabs(voice.effectiveGain - victimGain) <= kGainTieEpsilon && voice.playOrder < victimOrder)) {
+			victimSlot = i;
+			victimGain = voice.effectiveGain;
+			victimOrder = voice.playOrder;
+		}
+	}
+
+	if (victimSlot == kInvalid) {
+		gDiag.voiceAcquireFailCount.fetch_add(1, std::memory_order_relaxed);
+		LogOpenAlErrorThrottled("AcquireVoice", AL_OUT_OF_MEMORY, "no stealable one-shot OpenAL voice available (all voices are protected music/looping SFX)");
+		return kInvalid;
+	}
+
+	auto &voice = rt.voices[victimSlot];
+	if (voice.owner != nullptr) {
+		SoundSample *victim = voice.owner;
+		voice.owner = nullptr;
+		victim->al_voice_slot_ = kInvalid;
+		victim->UnregisterSpatialTrackingLocked(rt);
+		UnregisterActiveStreamingSampleLocked(rt, victim);
+	}
+	ResetPooledSourceLocked(rt, voice);
+	voice.owner = requester;
+	voice.priority = priority;
+	voice.effectiveGain = logicalGain;
+	voice.playOrder = ++rt.nextPlayOrder;
+	voice.inUse = true;
+	gDiag.voiceAcquireCount.fetch_add(1, std::memory_order_relaxed);
+	gDiag.voiceStealCount.fetch_add(1, std::memory_order_relaxed);
+	return victimSlot;
+}
+
+bool SoundSample::RefillOpenAlStreamLocked(OpenAlRuntime &runtime)
+{
+	if (al_stream_ == nullptr || !al_stream_->IsValid() || al_voice_slot_ == kInvalidVoiceSlot
+	    || al_voice_slot_ >= runtime.voices.size() || runtime.voices[al_voice_slot_].owner != this
+	    || !runtime.active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
+		return false;
+	}
+
+	auto &voice = runtime.voices[al_voice_slot_];
+	const ALuint source = voice.sourceId;
+	const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
+
+	alGetError();
+	ALint processed = 0;
+	alGetSourcei(source, AL_BUFFERS_PROCESSED, &processed);
+	const ALenum procErr = alGetError();
+	if (procErr != AL_NO_ERROR) {
+		LogOpenAlErrorThrottled("alGetSourcei(AL_BUFFERS_PROCESSED)", procErr, "failed querying processed OpenAL stream buffers");
+		ReleaseVoiceLocked(runtime, /*clearSpatialTracking=*/true);
+		return false;
+	}
+
+	while (processed > 0) {
+		ALuint bufId = 0;
+		alSourceUnqueueBuffers(source, 1, &bufId);
+		const ALenum unqErr = alGetError();
+		if (unqErr != AL_NO_ERROR) {
+			LogOpenAlErrorThrottled("alSourceUnqueueBuffers", unqErr, "failed unqueueing OpenAL stream buffer");
+			ReleaseVoiceLocked(runtime, /*clearSpatialTracking=*/true);
+			return false;
+		}
+		processed--;
+
+		const int slot = al_stream_->FindBufferSlot(bufId);
+		if (slot >= 0) {
+			al_stream_->completedFrames += al_stream_->bufferFrameCounts[static_cast<std::size_t>(slot)];
+			al_stream_->bufferFrameCounts[static_cast<std::size_t>(slot)] = 0;
+		}
+
+		if (!al_stream_->reachedEof) {
+			const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
+			if (framesRead > 0) {
+				const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
+				alBufferData(bufId, alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
+				alSourceQueueBuffers(source, 1, &bufId);
+				const ALenum qErr = alGetError();
+				if (qErr != AL_NO_ERROR) {
+					LogOpenAlErrorThrottled("alSourceQueueBuffers", qErr, "failed queueing refilled OpenAL stream buffer");
+					ReleaseVoiceLocked(runtime, /*clearSpatialTracking=*/true);
+					return false;
+				}
+				if (slot >= 0) {
+					al_stream_->bufferFrameCounts[static_cast<std::size_t>(slot)] = framesRead;
+				}
+				gDiag.alStreamRefillCount.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+	}
+
+	ALint queued = 0;
+	ALint state = AL_STOPPED;
+	alGetSourcei(source, AL_BUFFERS_QUEUED, &queued);
+	alGetSourcei(source, AL_SOURCE_STATE, &state);
+	if (queued == 0 && al_stream_->reachedEof) {
+		ReleaseVoiceLocked(runtime, /*clearSpatialTracking=*/true);
+		return false;
+	}
+	if (queued > 0 && state != AL_PLAYING) {
+		// Recover cleanly from any brief buffer underrun while stream still has queued chunks.
+		alSourcePlay(source);
+		const ALenum resumeErr = alGetError();
+		if (resumeErr != AL_NO_ERROR) {
+			LogOpenAlErrorThrottled("alSourcePlay(streamResume)", resumeErr, "failed resuming OpenAL stream after refill");
+			ReleaseVoiceLocked(runtime, /*clearSpatialTracking=*/true);
+			return false;
+		}
+	}
+
+	return true;
+}
+
+bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priority)
+{
+	if (al_stream_ == nullptr)
+		return false;
+
+	std::shared_ptr<OpenAlRuntime> rt = al_stream_->runtime;
+	if (rt == nullptr || !rt->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
+		LogOpenAlErrorThrottled("SoundSample::PlayOpenAlStream", AL_INVALID_OPERATION, "OpenAL runtime inactive");
+		return false;
+	}
+
+	if (al_runtime_ != nullptr && al_runtime_ != rt) {
+		ReleaseVoice();
+	}
+
+	std::lock_guard<std::mutex> lock(rt->mutex);
+	if (!rt->active.load(std::memory_order_acquire) || !al_stream_->IsValid() || rt->voices.empty()) {
+		LogOpenAlErrorThrottled("SoundSample::PlayOpenAlStream", AL_INVALID_OPERATION, "OpenAL stream or voice pool invalidated");
+		return false;
+	}
+
+	const float logicalGain = muted_ ? 0.0F : (saved_gain_ * fade_scale_);
+	const std::size_t chosenSlot = OpenAlRuntime::AcquirePooledVoiceSlotLocked(*rt, this, al_voice_slot_, priority, logicalGain);
+	if (chosenSlot == kInvalidVoiceSlot) {
+		return false;
+	}
+
+	al_voice_slot_ = chosenSlot;
+	al_runtime_ = rt;
+
+	auto &voice = rt->voices[chosenSlot];
+	const ALuint source = voice.sourceId;
+
+	alGetError();
+	alSourceStop(source);
+	alSourcei(source, AL_LOOPING, AL_FALSE);
+	if (voice.isStreaming) {
+		UnqueueAllSourceBuffers(source);
+	}
+	alSourcei(source, AL_BUFFER, 0);
+	voice.attachedBuffer = 0;
+	voice.isStreaming = true;
+
+	// Streaming tracks play uncolored 2D direct stereo (no HRTF / no 3D panning).
+	alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
+	if (rt->hasDirectChannelsRemix) {
+		alSourcei(source, AL_DIRECT_CHANNELS_SOFT, (al_stream_->channels == 2) ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+	}
+	if (rt->hasSourceSpatialize) {
+		alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+	}
+	alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
+	alSourcef(source, AL_PITCH, 1.0F);
+
+	voice.lastTileDist = 0.0F;
+	voice.lastUse3DSpatial = false;
+	voice.lastApplyReverb = false;
+	voice.lastOccluded = false;
+	voice.directLowPassEnabled = direct_lowpass_enabled_;
+	voice.directLowPassGain = direct_lowpass_gain_;
+	voice.directLowPassGainHf = direct_lowpass_gainhf_;
+	ApplyOpenAlSourceEfx(
+	    source,
+	    voice.sendFilterId,
+	    voice.directFilterId,
+	    /*use3DSpatial=*/false,
+	    0.0F,
+	    /*applyReverb=*/false,
+	    /*isOccluded=*/false,
+	    direct_lowpass_enabled_,
+	    direct_lowpass_gain_,
+	    direct_lowpass_gainhf_);
+
+	alSourcef(source, AL_GAIN, (muted_ || !sound_is_window_focused()) ? 0.0F : (saved_gain_ * fade_scale_));
+
+	// Position decoder (honoring seek-before-play for Lobby music resume).
+	std::uint64_t startFrame = 0;
+	if (pending_seek_ms_.has_value() && al_stream_->sampleRate > 0) {
+		startFrame = (*pending_seek_ms_ * static_cast<std::uint64_t>(al_stream_->sampleRate)) / 1000ULL;
+		if (al_stream_->totalFrames > 0) {
+			startFrame %= al_stream_->totalFrames;
+		}
+		pending_seek_ms_ = std::nullopt;
+	}
+	al_stream_->SeekDecoderToFrame(startFrame);
+	al_stream_->baseFrameOffset = startFrame;
+	al_stream_->completedFrames = 0;
+	al_stream_->remainingIterations = (numIterations <= 0) ? 0 : numIterations;
+	al_stream_->reachedEof = false;
+	al_stream_->bufferFrameCounts.fill(0);
+
+	const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
+	std::size_t queuedCount = 0;
+	for (std::size_t i = 0; i < kStreamBufferCount; ++i) {
+		if (al_stream_->reachedEof)
+			break;
+		const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
+		if (framesRead == 0)
+			break;
+		const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
+		alBufferData(al_stream_->bufferIds[i], alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
+		alSourceQueueBuffers(source, 1, &al_stream_->bufferIds[i]);
+		al_stream_->bufferFrameCounts[i] = framesRead;
+		queuedCount++;
+	}
+
+	if (queuedCount == 0) {
+		LogOpenAlErrorThrottled("PlayOpenAlStream", AL_INVALID_VALUE, "decoded 0 initial PCM frames for OpenAL stream");
+		ReleaseVoiceLocked(*rt, /*clearSpatialTracking=*/true);
+		return false;
+	}
+
+	alSourcePlay(source);
+	const ALenum playErr = alGetError();
+	if (playErr != AL_NO_ERROR) {
+		LogOpenAlErrorThrottled("alSourcePlay(stream)", playErr, "failed starting OpenAL streaming voice");
+		ReleaseVoiceLocked(*rt, /*clearSpatialTracking=*/true);
+		return false;
+	}
+
+	UnregisterSpatialTrackingLocked(*rt);
+	RegisterActiveStreamingSampleLocked(*rt, this);
+	OpenAlRuntime::EnsureStreamPumpThreadLocked(rt);
+	return true;
+}
+
+bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float posZ, float tileDist, bool applyReverb, bool isOccluded, int numIterations, OpenAlVoicePriority priority, bool trackSpatial, int worldX, int worldY, int userVolume)
+{
+	if (al_buffer_ == nullptr)
+		return false;
+
+	std::shared_ptr<OpenAlRuntime> rt = al_buffer_->runtime;
+	if (rt == nullptr || !rt->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
+		LogOpenAlErrorThrottled("SoundSample::PlayOpenAl", AL_INVALID_OPERATION, "OpenAL runtime inactive");
+		return false;
+	}
+
+	// If this sample held a voice on a stale runtime, clear the old binding first.
+	if (al_runtime_ != nullptr && al_runtime_ != rt) {
+		ReleaseVoice();
+	}
+
+	std::lock_guard<std::mutex> lock(rt->mutex);
+	if (!rt->active.load(std::memory_order_acquire) || !al_buffer_->IsValid() || rt->voices.empty()) {
+		LogOpenAlErrorThrottled("SoundSample::PlayOpenAl", AL_INVALID_OPERATION, "OpenAL buffer or voice pool invalidated");
+		return false;
+	}
+
+	const float logicalGain = muted_ ? 0.0F : (saved_gain_ * fade_scale_);
+	const std::size_t chosenSlot = OpenAlRuntime::AcquirePooledVoiceSlotLocked(*rt, this, al_voice_slot_, priority, logicalGain);
+	if (chosenSlot == kInvalidVoiceSlot) {
+		return false;
+	}
+
+	al_voice_slot_ = chosenSlot;
+	al_runtime_ = rt;
+
+	auto &voice = rt->voices[chosenSlot];
+	const ALuint source = voice.sourceId;
+	const ALuint targetBufferId = al_buffer_->PrimaryId();
+	const bool isStereoBuffer = (al_buffer_->channels == 2);
+
+	alGetError();
+	alSourceStop(source);
+	if (voice.isStreaming) {
+		UnqueueAllSourceBuffers(source);
+		alSourcei(source, AL_BUFFER, 0);
+		voice.attachedBuffer = 0;
+		voice.isStreaming = false;
+	}
+	if (voice.attachedBuffer != targetBufferId) {
+		alSourcei(source, AL_BUFFER, static_cast<ALint>(targetBufferId));
+		voice.attachedBuffer = targetBufferId;
+	}
+
+	if (use3DSpatial) {
+		alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
+		if (rt->hasDirectChannelsRemix) {
+			alSourcei(source, AL_DIRECT_CHANNELS_SOFT, AL_FALSE);
+		}
+		if (rt->hasSourceSpatialize) {
+			alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
+		}
+		alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
+		alSource3f(source, AL_POSITION, posX, posY, posZ);
+	} else {
+		// 2D UI, inventory, town speech, and non-positional loops (e.g. LS_LAVABUBBLES) set
+		// AL_SOURCE_SPATIALIZE_SOFT=AL_FALSE so OpenAL Soft routes both mono and stereo buffers
+		// through CalcNonAttnSourceParams (zero HRTF coloration, zero redundant stereo copy).
+		alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
+		if (rt->hasDirectChannelsRemix) {
+			alSourcei(source, AL_DIRECT_CHANNELS_SOFT, isStereoBuffer ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+		}
+		if (rt->hasSourceSpatialize) {
+			alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+		}
+		alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
+	}
+
+	float wetGain = 0.0F;
+	float wetGainHf = 1.0F;
+	voice.lastTileDist = tileDist;
+	voice.lastUse3DSpatial = use3DSpatial;
+	voice.lastApplyReverb = applyReverb;
+	voice.lastOccluded = isOccluded;
+	voice.directLowPassEnabled = (!use3DSpatial) && direct_lowpass_enabled_;
+	voice.directLowPassGain = direct_lowpass_gain_;
+	voice.directLowPassGainHf = direct_lowpass_gainhf_;
+	ApplyOpenAlSourceEfx(
+	    source,
+	    voice.sendFilterId,
+	    voice.directFilterId,
+	    use3DSpatial,
+	    tileDist,
+	    applyReverb,
+	    isOccluded,
+	    voice.directLowPassEnabled,
+	    voice.directLowPassGain,
+	    voice.directLowPassGainHf,
+	    &wetGain,
+	    &wetGainHf);
+
+	alSourcef(source, AL_PITCH, 1.0F);
+	alSourcef(source, AL_GAIN, (muted_ || !sound_is_window_focused()) ? 0.0F : (saved_gain_ * fade_scale_));
+	alSourcei(source, AL_LOOPING, numIterations == 0 ? AL_TRUE : AL_FALSE);
+
+	if (pending_seek_ms_.has_value()) {
+		alSourcef(source, AL_SEC_OFFSET, static_cast<float>(*pending_seek_ms_) * 0.001F);
+		pending_seek_ms_ = std::nullopt;
+	}
+
+	alSourcePlay(source);
+	const ALenum playErr = alGetError();
+	if (playErr != AL_NO_ERROR) {
+		LogOpenAlErrorThrottled("alSourcePlay", playErr, "failed to start pooled OpenAL voice");
+		ReleaseVoiceLocked(*rt, /*clearSpatialTracking=*/true);
+		return false;
+	}
+
+	if (trackSpatial) {
+		spatial_world_x_ = worldX;
+		spatial_world_y_ = worldY;
+		spatial_user_volume_ = userVolume;
+		spatial_apply_reverb_ = applyReverb;
+		spatial_last_occluded_ = isOccluded;
+		spatial_last_reverb_attached_ = applyReverb && (*sgOptions.Audio.efxReverb != ReverbLevel::Off);
+		spatial_last_wet_gain_ = wetGain;
+		spatial_last_wet_gain_hf_ = wetGainHf;
+		spatial_tracked_ = true;
+		RegisterTrackedSpatialSampleLocked(*rt, this);
+	} else {
+		UnregisterSpatialTrackingLocked(*rt);
+	}
+
+	return true;
+}
+
 bool SoundSample::Play(int numIterations)
 {
-	UnregisterSpatialTracking();
-	if (al_source_ != 0 && al_buffer_ != nullptr && IsOpenAlActive()) {
-		ALint currentBuffer = 0;
-		alGetSourcei(al_source_, AL_BUFFER, &currentBuffer);
-		if (static_cast<ALuint>(currentBuffer) != al_buffer_->stereoId) {
-			alSourceStop(al_source_);
-			alSourcei(al_source_, AL_BUFFER, static_cast<ALint>(al_buffer_->stereoId));
-		}
-		alSourcei(al_source_, AL_SOURCE_RELATIVE, AL_TRUE);
-		alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
-		alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
-		alSource3f(al_source_, AL_POSITION, 0.0F, 0.0F, 0.0F);
-		ApplyOpenAlSourceEfx(al_source_, /*use3DSpatial=*/false, /*applyReverb=*/false, /*isOccluded=*/false);
+	const OpenAlVoicePriority prio = (numIterations == 0)
+	    ? std::max(voice_priority_, OpenAlVoicePriority::LoopingSfx)
+	    : voice_priority_;
+	if (al_stream_ != nullptr) {
+		return PlayOpenAlStream(numIterations, prio);
 	}
-	return PlayInternal(numIterations);
+	if (al_buffer_ != nullptr) {
+		return PlayOpenAl(/*use3DSpatial=*/false, 0.0F, 0.0F, 0.0F, 0.0F, /*applyReverb=*/false, /*isOccluded=*/false,
+		    numIterations, prio, /*trackSpatial=*/false, 0, 0, 0);
+	}
+	UnregisterSpatialTracking();
+	return PlayAulib(numIterations);
 }
 
 bool SoundSample::PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, bool loop, int worldX, int worldY)
@@ -447,132 +2351,224 @@ bool SoundSample::PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, 
 	const int combinedLogVol = logSoundVolume + logUserVolume * (ATTENUATION_MIN / VOLUME_MIN);
 	SetVolume(combinedLogVol, ATTENUATION_MIN, 0);
 
-	if (al_source_ != 0 && al_buffer_ != nullptr && IsOpenAlActive()) {
+	if (al_stream_ != nullptr) {
+		const OpenAlVoicePriority prio = loop
+		    ? std::max(voice_priority_, OpenAlVoicePriority::LoopingSfx)
+		    : voice_priority_;
+		return PlayOpenAlStream(loop ? 0 : 1, prio);
+	}
+
+	if (al_buffer_ != nullptr) {
 		const bool use3DSpatial = isPositional && (deltaX != 0 || deltaY != 0);
-		const ALuint targetBufferId = use3DSpatial ? al_buffer_->monoId : al_buffer_->stereoId;
-
-		ALint currentBuffer = 0;
-		alGetSourcei(al_source_, AL_BUFFER, &currentBuffer);
-		if (static_cast<ALuint>(currentBuffer) != targetBufferId) {
-			alSourceStop(al_source_);
-			alSourcei(al_source_, AL_BUFFER, static_cast<ALint>(targetBufferId));
-		}
-
+		float posX = 0.0F;
+		float posY = 0.0F;
+		float posZ = 0.0F;
+		float tileDist = 0.0F;
 		if (use3DSpatial) {
-			float posX = 0.0F;
-			float posY = 0.0F;
-			float posZ = 0.0F;
-			ComputeOpenAlSpatialPosition(static_cast<float>(deltaX), static_cast<float>(deltaY), posX, posY, posZ);
-
-			alSourcei(al_source_, AL_SOURCE_RELATIVE, AL_TRUE);
-			alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_FALSE);
-			alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
-			alSourcef(al_source_, AL_SOURCE_RADIUS, 0.0F);
-			alSource3f(al_source_, AL_POSITION, posX, posY, posZ);
-		} else {
-			// 2D UI, inventory, town speech, and player-centered sounds (delta == 0,0) use the stereo buffer
-			// with AL_REMIX_UNMATCHED_SOFT and AL_SOURCE_SPATIALIZE_SOFT=AL_FALSE to bypass HRTF coloration completely.
-			alSourcei(al_source_, AL_SOURCE_RELATIVE, AL_TRUE);
-			alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
-			alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
-			alSource3f(al_source_, AL_POSITION, 0.0F, 0.0F, 0.0F);
+			ComputeOpenAlSpatialPosition(static_cast<float>(deltaX), static_cast<float>(deltaY), IsOpenAlHrtfActive(), posX, posY, posZ);
+			tileDist = std::hypot(static_cast<float>(deltaX), static_cast<float>(deltaY));
 		}
-
-		ApplyOpenAlSourceEfx(al_source_, use3DSpatial, applyReverb, isOccluded);
-
-		const bool played = PlayInternal(loop ? 0 : 1);
-		if (played && use3DSpatial && (worldX != 0 || worldY != 0)) {
-			spatial_world_x_ = worldX;
-			spatial_world_y_ = worldY;
-			spatial_user_volume_ = logUserVolume;
-			spatial_apply_reverb_ = applyReverb;
-			spatial_last_occluded_ = isOccluded;
-			spatial_last_reverb_attached_ = applyReverb && (*sgOptions.Audio.efxReverb != ReverbLevel::Off);
-			spatial_tracked_ = true;
-			RegisterTrackedSpatialSample(this);
-		} else {
-			UnregisterSpatialTracking();
-		}
-		return played;
+		const int numIterations = loop ? 0 : 1;
+		const OpenAlVoicePriority prio = loop
+		    ? std::max(voice_priority_, OpenAlVoicePriority::LoopingSfx)
+		    : voice_priority_;
+		const bool trackSpatial = use3DSpatial && (worldX != 0 || worldY != 0);
+		return PlayOpenAl(use3DSpatial, posX, posY, posZ, tileDist, applyReverb, isOccluded, numIterations, prio,
+		    trackSpatial, worldX, worldY, logUserVolume);
 	}
 
 	UnregisterSpatialTracking();
 	SetStereoPosition(logPan);
-	return PlayInternal(loop ? 0 : 1);
+	return PlayAulib(loop ? 0 : 1);
 }
 
-bool SoundSample::UpdateSpatialState(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY))
+void SoundSample::ApplyGainLocked(OpenAlRuntime &runtime)
 {
-	if (!spatial_tracked_ || al_source_ == 0 || !IsOpenAlActive()) {
+	const float effectiveGain = saved_gain_ * fade_scale_;
+	const bool shouldMute = muted_ || !sound_is_window_focused();
+	if (al_voice_slot_ != kInvalidVoiceSlot && al_voice_slot_ < runtime.voices.size()
+	    && runtime.voices[al_voice_slot_].owner == this) {
+		auto &voice = runtime.voices[al_voice_slot_];
+		voice.effectiveGain = muted_ ? 0.0F : effectiveGain;
+		if (runtime.active.load(std::memory_order_acquire) && IsOpenAlActive()) {
+			alSourcef(voice.sourceId, AL_GAIN, shouldMute ? 0.0F : effectiveGain);
+		}
+	}
+}
+
+void SoundSample::ApplyDirectLowPassFilterLocked(OpenAlRuntime &runtime)
+{
+	if (al_voice_slot_ == kInvalidVoiceSlot || al_voice_slot_ >= runtime.voices.size()
+	    || runtime.voices[al_voice_slot_].owner != this) {
+		return;
+	}
+	auto &voice = runtime.voices[al_voice_slot_];
+	if (voice.lastUse3DSpatial) {
+		return;
+	}
+	voice.directLowPassEnabled = direct_lowpass_enabled_;
+	voice.directLowPassGain = direct_lowpass_gain_;
+	voice.directLowPassGainHf = direct_lowpass_gainhf_;
+	if (!runtime.active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
+		return;
+	}
+	if (direct_lowpass_enabled_ && voice.directFilterId != 0) {
+		alFilterf(voice.directFilterId, AL_LOWPASS_GAIN, direct_lowpass_gain_);
+		alFilterf(voice.directFilterId, AL_LOWPASS_GAINHF, direct_lowpass_gainhf_);
+		alSourcei(voice.sourceId, AL_DIRECT_FILTER, static_cast<ALint>(voice.directFilterId));
+	} else {
+		alSourcei(voice.sourceId, AL_DIRECT_FILTER, AL_FILTER_NULL);
+	}
+}
+
+bool SoundSample::SetDirectLowPassFilter(bool enabled, float gain, float gainHf)
+{
+	direct_lowpass_enabled_ = enabled;
+	direct_lowpass_gain_ = std::isfinite(gain) ? clamp(gain, 0.0F, 1.0F) : 1.0F;
+	direct_lowpass_gainhf_ = std::isfinite(gainHf) ? clamp(gainHf, 0.0F, 1.0F) : 1.0F;
+
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		if (rt->active.load(std::memory_order_acquire) && IsOpenAlActive()
+		    && al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
+			ApplyDirectLowPassFilterLocked(*rt);
+			return !enabled || rt->voices[al_voice_slot_].directFilterId != 0;
+		}
+	}
+	return true;
+}
+
+bool SoundSample::UpdateSpatialStateLocked(OpenAlRuntime &runtime, float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY))
+{
+	if (!spatial_tracked_ || al_voice_slot_ == kInvalidVoiceSlot || !runtime.active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
+		spatial_tracked_ = false;
+		return false;
+	}
+	if (al_voice_slot_ >= runtime.voices.size() || runtime.voices[al_voice_slot_].owner != this) {
+		al_voice_slot_ = kInvalidVoiceSlot;
 		spatial_tracked_ = false;
 		return false;
 	}
 
+	auto &voice = runtime.voices[al_voice_slot_];
 	ALint state = AL_STOPPED;
-	alGetSourcei(al_source_, AL_SOURCE_STATE, &state);
+	alGetSourcei(voice.sourceId, AL_SOURCE_STATE, &state);
 	if (state != AL_PLAYING) {
+		ReleaseVoiceLocked(runtime, /*clearSpatialTracking=*/false);
 		spatial_tracked_ = false;
 		return false;
 	}
 
-	const float deltaX = static_cast<float>(spatial_world_x_) - listenerTileX;
-	const float deltaY = static_cast<float>(spatial_world_y_) - listenerTileY;
+	float deltaX = static_cast<float>(spatial_world_x_) - listenerTileX;
+	float deltaY = static_cast<float>(spatial_world_y_) - listenerTileY;
+	if (!std::isfinite(deltaX))
+		deltaX = 0.0F;
+	if (!std::isfinite(deltaY))
+		deltaY = 0.0F;
 
 	float posX = 0.0F;
 	float posY = 0.0F;
 	float posZ = 0.0F;
-	ComputeOpenAlSpatialPosition(deltaX, deltaY, posX, posY, posZ);
-	alSource3f(al_source_, AL_POSITION, posX, posY, posZ);
+	ComputeOpenAlSpatialPosition(deltaX, deltaY, IsOpenAlHrtfActive(), posX, posY, posZ);
+	alSource3f(voice.sourceId, AL_POSITION, posX, posY, posZ);
 
 	const float tileDist = std::hypot(deltaX, deltaY);
-	const int liveSoundVol = static_cast<int>(std::lround(tileDist * -64.0F));
+	const int liveSoundVol = ComputeSoundAttenuationMillibels(deltaX, deltaY);
 	if (liveSoundVol <= ATTENUATION_MIN) {
 		saved_gain_ = 0.0F;
-		alSourcef(al_source_, AL_GAIN, 0.0F);
+		voice.effectiveGain = 0.0F;
+		alSourcef(voice.sourceId, AL_GAIN, 0.0F);
 	} else {
 		const int combinedLogVol = liveSoundVol + spatial_user_volume_ * (ATTENUATION_MIN / VOLUME_MIN);
-		SetVolume(combinedLogVol, ATTENUATION_MIN, 0);
+		saved_gain_ = clamp(VolumeLogToLinear(combinedLogVol, ATTENUATION_MIN, 0), 0.0F, 1.0F);
+		ApplyGainLocked(runtime);
 	}
 
 	const bool wantReverbAttached = spatial_apply_reverb_ && (*sgOptions.Audio.efxReverb != ReverbLevel::Off);
 	const bool liveOccluded = allowOcclusion && (isOccludedAt != nullptr) && (tileDist > 4.0F)
 	    && isOccludedAt(spatial_world_x_, spatial_world_y_);
-	if (liveOccluded != spatial_last_occluded_ || wantReverbAttached != spatial_last_reverb_attached_) {
-		ApplyOpenAlSourceEfx(al_source_, /*use3DSpatial=*/true, spatial_apply_reverb_, liveOccluded);
+	const OpenAlReverbSendParams sendParams = ComputeOpenAlReverbSendParams(tileDist, /*use3DSpatial=*/true, liveOccluded);
+	const bool wetSendChanged = wantReverbAttached
+	    && (std::fabs(sendParams.wetGain - spatial_last_wet_gain_) > 0.01F
+	        || std::fabs(sendParams.wetGainHf - spatial_last_wet_gain_hf_) > 0.01F);
+
+	voice.lastTileDist = tileDist;
+	voice.lastOccluded = liveOccluded;
+
+	if (liveOccluded != spatial_last_occluded_ || wantReverbAttached != spatial_last_reverb_attached_ || wetSendChanged) {
+		float appliedWetGain = 0.0F;
+		float appliedWetGainHf = 1.0F;
+		ApplyOpenAlSourceEfx(
+		    voice.sourceId,
+		    voice.sendFilterId,
+		    voice.directFilterId,
+		    /*use3DSpatial=*/true,
+		    tileDist,
+		    spatial_apply_reverb_,
+		    liveOccluded,
+		    /*directLowPassEnabled=*/false,
+		    1.0F,
+		    1.0F,
+		    &appliedWetGain,
+		    &appliedWetGainHf);
 		spatial_last_occluded_ = liveOccluded;
 		spatial_last_reverb_attached_ = wantReverbAttached;
+		spatial_last_wet_gain_ = appliedWetGain;
+		spatial_last_wet_gain_hf_ = appliedWetGainHf;
 	}
 
 	return true;
 }
 
+bool SoundSample::UpdateSpatialState(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY))
+{
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (rt == nullptr) {
+		spatial_tracked_ = false;
+		return false;
+	}
+	std::lock_guard<std::mutex> lock(rt->mutex);
+	const bool active = UpdateSpatialStateLocked(*rt, listenerTileX, listenerTileY, allowOcclusion, isOccludedAt);
+	if (!active) {
+		UnregisterTrackedSpatialSampleLocked(*rt, this);
+	}
+	return active;
+}
+
 void UpdateOpenAlSpatialSources(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY))
 {
-	if (!IsOpenAlActive() || gTrackedSpatialSamples.empty())
+	auto runtime = GetActiveOpenAlRuntime();
+	if (runtime == nullptr || !IsOpenAlActive())
 		return;
 
-	alDeferUpdatesSOFT();
-	size_t i = 0;
-	while (i < gTrackedSpatialSamples.size()) {
-		SoundSample *sample = gTrackedSpatialSamples[i];
-		if (sample == nullptr || !sample->UpdateSpatialState(listenerTileX, listenerTileY, allowOcclusion, isOccludedAt)) {
-			gTrackedSpatialSamples[i] = gTrackedSpatialSamples.back();
-			gTrackedSpatialSamples.pop_back();
+	std::lock_guard<std::mutex> lock(runtime->mutex);
+	if (!runtime->active.load(std::memory_order_acquire) || runtime->trackedSpatialSamples.empty())
+		return;
+
+	if (runtime->hasDeferredUpdates)
+		alDeferUpdatesSOFT();
+
+	auto &tracked = runtime->trackedSpatialSamples;
+	std::size_t i = 0;
+	while (i < tracked.size()) {
+		SoundSample *sample = tracked[i];
+		if (sample == nullptr || !sample->UpdateSpatialStateLocked(*runtime, listenerTileX, listenerTileY, allowOcclusion, isOccludedAt)) {
+			tracked[i] = tracked.back();
+			tracked.pop_back();
 		} else {
 			++i;
 		}
 	}
-	alProcessUpdatesSOFT();
+
+	if (runtime->hasDeferredUpdates)
+		alProcessUpdatesSOFT();
 }
 
 void SoundSample::Stop()
 {
-	UnregisterSpatialTracking();
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		alSourceStop(al_source_);
-		alSourcei(al_source_, AL_LOOPING, AL_FALSE);
-		return;
-	}
+	ReleaseVoice();
+	pending_seek_ms_ = std::nullopt;
 	if (stream_)
 		stream_->stop();
 }
@@ -580,10 +2576,14 @@ void SoundSample::Stop()
 void SoundSample::Mute()
 {
 	muted_ = true;
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		alSourcef(al_source_, AL_GAIN, 0.0F);
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		ApplyGainLocked(*rt);
 		return;
 	}
+	if (al_buffer_ != nullptr || al_stream_ != nullptr)
+		return;
 	if (stream_)
 		stream_->mute();
 }
@@ -591,64 +2591,50 @@ void SoundSample::Mute()
 void SoundSample::Unmute()
 {
 	muted_ = false;
-	const bool allowAudio = sound_is_window_focused();
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		alSourcef(al_source_, AL_GAIN, allowAudio ? (saved_gain_ * fade_scale_) : 0.0F);
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		ApplyGainLocked(*rt);
 		return;
 	}
+	if (al_buffer_ != nullptr || al_stream_ != nullptr)
+		return;
 	if (stream_) {
-		if (allowAudio)
+		if (sound_is_window_focused())
 			stream_->unmute();
 		else
 			stream_->mute();
 	}
 }
 
-int SoundSample::DuplicateFrom(const SoundSample &other)
+int SoundSample::SetChunkAulibFallback(ArraySharedPtr<std::uint8_t> fileData, std::size_t dwBytes, bool isMp3)
 {
-	if (other.al_buffer_ != nullptr && IsOpenAlActive()) {
-		Release();
-		al_buffer_ = other.al_buffer_;
-		al_source_ = CreateOpenAlSource(al_buffer_->stereoId);
-		if (al_source_ == 0) {
-			al_buffer_ = nullptr;
-			return -1;
-		}
-		return 0;
+	gDiag.aulibFallbackCount.fetch_add(1, std::memory_order_relaxed);
+	isMp3_ = isMp3;
+	file_data_ = std::move(fileData);
+	file_data_size_ = dwBytes;
+	SDL_RWops *buf = SDL_RWFromConstMem(file_data_.get(), static_cast<int>(dwBytes));
+	if (buf == nullptr) {
+		file_data_ = nullptr;
+		file_data_size_ = 0;
+		return -1;
 	}
-	if (other.IsStreaming())
-		return SetChunkStream(other.file_path_, other.isMp3_);
-	return SetChunk(other.file_data_, other.file_data_size_, other.isMp3_);
+
+	stream_ = CreateStream(buf, isMp3_);
+	if (!stream_ || !stream_->open()) {
+		stream_ = nullptr;
+		file_data_ = nullptr;
+		file_data_size_ = 0;
+		LogError(LogCategory::Audio, "Aulib::Stream::open (from SoundSample::SetChunk): {}", SDL_GetError());
+		return -1;
+	}
+
+	return 0;
 }
 
-int SoundSample::SetChunkStream(std::string filePath, bool isMp3, bool logErrors)
+int SoundSample::SetChunkStreamAulibFallback(std::string filePath, bool isMp3, bool logErrors)
 {
-	Release();
-
-	// Decode speech/boss taunt and ambient weather loop streams (< 16 MB) directly into OpenAL Soft
-	if (IsOpenAlActive()) {
-		AssetRef ref = FindAsset(filePath.c_str());
-		if (ref.ok() && ref.size() > 0 && ref.size() <= 16 * 1024 * 1024) {
-			const std::size_t size = ref.size();
-			AssetHandle assetHandle = OpenAsset(std::move(ref));
-			if (assetHandle.ok()) {
-				auto rawData = MakeArraySharedPtr<std::uint8_t>(size);
-				if (assetHandle.read(rawData.get(), size)) {
-					al_buffer_ = DecodeMemoryToOpenAlBuffer(rawData.get(), size, isMp3);
-					if (al_buffer_ != nullptr) {
-						al_source_ = CreateOpenAlSource(al_buffer_->stereoId);
-						if (al_source_ != 0) {
-							file_path_ = std::move(filePath);
-							isMp3_ = isMp3;
-							return 0;
-						}
-						al_buffer_ = nullptr;
-					}
-				}
-			}
-		}
-	}
-
+	gDiag.aulibFallbackCount.fetch_add(1, std::memory_order_relaxed);
 	SDL_RWops *handle = OpenAssetAsSdlRwOps(filePath.c_str(), /*threadsafe=*/true);
 	if (handle == nullptr) {
 		if (logErrors)
@@ -667,38 +2653,104 @@ int SoundSample::SetChunkStream(std::string filePath, bool isMp3, bool logErrors
 	return 0;
 }
 
-int SoundSample::SetChunk(ArraySharedPtr<std::uint8_t> fileData, std::size_t dwBytes, bool isMp3)
+int SoundSample::DuplicateFrom(const SoundSample &other)
 {
-	Release();
-	isMp3_ = isMp3;
+	if (&other == this)
+		return 0;
 
-	if (IsOpenAlActive()) {
-		al_buffer_ = DecodeMemoryToOpenAlBuffer(fileData.get(), dwBytes, isMp3_);
-		if (al_buffer_ != nullptr) {
-			al_source_ = CreateOpenAlSource(al_buffer_->stereoId);
-			if (al_source_ != 0) {
-				return 0;
+	// M2: Share ref-counted OpenAL buffer handles directly — zero decode, zero alGenBuffers, zero alGenSources.
+	if (other.al_buffer_ != nullptr && other.al_buffer_->IsValid() && IsOpenAlActive() && IsOpenAlVoicePoolReady()) {
+		Release();
+		al_buffer_ = other.al_buffer_;
+		file_path_ = other.file_path_;
+		isMp3_ = other.isMp3_;
+		voice_priority_ = other.voice_priority_;
+		return 0;
+	}
+
+	// OpenAL streaming duplicate: open an independent stream decoder on the same asset path.
+	if (other.al_stream_ != nullptr && other.al_stream_->IsValid() && IsOpenAlActive() && IsOpenAlVoicePoolReady()) {
+		Release();
+		voice_priority_ = other.voice_priority_;
+		al_stream_ = OpenFileToOpenAlStream(other.file_path_, other.isMp3_);
+		if (al_stream_ != nullptr) {
+			file_path_ = other.file_path_;
+			isMp3_ = other.isMp3_;
+			return 0;
+		}
+		return -1;
+	}
+
+	// M2: If the base sample is on the non-OpenAL fallback path, stay on Aulib — never retry OpenAL decode or alGenBuffers.
+	if (other.stream_ == nullptr)
+		return -1;
+
+	Release();
+	if (other.IsStreaming())
+		return SetChunkStreamAulibFallback(other.file_path_, other.isMp3_, /*logErrors=*/true);
+	return SetChunkAulibFallback(other.file_data_, other.file_data_size_, other.isMp3_);
+}
+
+int SoundSample::SetChunkStream(std::string filePath, bool isMp3, bool logErrors)
+{
+	const OpenAlVoicePriority preservedPriority = voice_priority_;
+	Release();
+	voice_priority_ = preservedPriority;
+
+	if (IsOpenAlActive() && IsOpenAlVoicePoolReady()) {
+		AssetRef ref = FindAsset(filePath.c_str());
+		if (ref.ok() && ref.size() > 0) {
+			const std::size_t size = ref.size();
+			// Music tracks and large streams (>256 KB, including >16 MB tracks) use incremental
+			// OpenAL queued-buffer streaming (zero whole-file main-thread decode, zero 16 MB cliff).
+			if (voice_priority_ == OpenAlVoicePriority::Music || size > kOpenAlStreamMinFileBytes) {
+				al_stream_ = OpenFileToOpenAlStream(filePath, isMp3);
+				if (al_stream_ != nullptr) {
+					file_path_ = std::move(filePath);
+					isMp3_ = isMp3;
+					return 0;
+				}
+				LogOpenAlErrorThrottled("SetChunkStream", AL_INVALID_OPERATION, "OpenAL queued stream open failed; falling back to Aulib");
+			} else {
+				// Short speech/ambient streams (<=256 KB) decode into a single native-channel OpenAL buffer
+				// so 3D positional NPC/boss voice lines remain spatializable.
+				AssetHandle assetHandle = OpenAsset(std::move(ref));
+				if (assetHandle.ok()) {
+					auto rawData = MakeArraySharedPtr<std::uint8_t>(size);
+					if (assetHandle.read(rawData.get(), size)) {
+						al_buffer_ = DecodeMemoryToOpenAlBuffer(rawData.get(), size, isMp3);
+						if (al_buffer_ != nullptr) {
+							file_path_ = std::move(filePath);
+							isMp3_ = isMp3;
+							return 0;
+						}
+						LogOpenAlErrorThrottled("SetChunkStream", AL_INVALID_OPERATION, "OpenAL stream buffer creation failed; falling back to Aulib");
+					}
+				}
 			}
-			al_buffer_ = nullptr;
 		}
 	}
 
-	file_data_ = std::move(fileData);
-	file_data_size_ = dwBytes;
-	SDL_RWops *buf = SDL_RWFromConstMem(file_data_.get(), static_cast<int>(dwBytes));
-	if (buf == nullptr) {
-		return -1;
+	return SetChunkStreamAulibFallback(std::move(filePath), isMp3, logErrors);
+}
+
+int SoundSample::SetChunk(ArraySharedPtr<std::uint8_t> fileData, std::size_t dwBytes, bool isMp3)
+{
+	const OpenAlVoicePriority preservedPriority = voice_priority_;
+	Release();
+	voice_priority_ = preservedPriority;
+	isMp3_ = isMp3;
+
+	// Readiness check BEFORE decoding; single native-channel AL buffer, no permanent AL source (C1/C2/M2/M3).
+	if (IsOpenAlActive() && IsOpenAlVoicePoolReady()) {
+		al_buffer_ = DecodeMemoryToOpenAlBuffer(fileData.get(), dwBytes, isMp3_);
+		if (al_buffer_ != nullptr) {
+			return 0;
+		}
+		LogOpenAlErrorThrottled("SetChunk", AL_INVALID_OPERATION, "OpenAL buffer creation failed; falling back to Aulib");
 	}
 
-	stream_ = CreateStream(buf, isMp3_);
-	if (!stream_ || !stream_->open()) {
-		stream_ = nullptr;
-		file_data_ = nullptr;
-		LogError(LogCategory::Audio, "Aulib::Stream::open (from SoundSample::SetChunk): {}", SDL_GetError());
-		return -1;
-	}
-
-	return 0;
+	return SetChunkAulibFallback(std::move(fileData), dwBytes, isMp3_);
 }
 
 void SoundSample::SetVolume(int logVolume, int logMin, int logMax)
@@ -706,10 +2758,15 @@ void SoundSample::SetVolume(int logVolume, int logMin, int logMax)
 	saved_gain_ = clamp(VolumeLogToLinear(logVolume, logMin, logMax), 0.0F, 1.0F);
 	const float effectiveGain = saved_gain_ * fade_scale_;
 	const bool shouldMute = muted_ || !sound_is_window_focused();
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		alSourcef(al_source_, AL_GAIN, shouldMute ? 0.0F : effectiveGain);
+
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		ApplyGainLocked(*rt);
 		return;
 	}
+	if (al_buffer_ != nullptr || al_stream_ != nullptr)
+		return;
 	if (stream_) {
 		stream_->setVolume(effectiveGain);
 		if (shouldMute)
@@ -722,10 +2779,15 @@ void SoundSample::SetFadeScale(float fadeScale)
 	fade_scale_ = clamp(fadeScale, 0.0F, 1.0F);
 	const float effectiveGain = saved_gain_ * fade_scale_;
 	const bool shouldMute = muted_ || !sound_is_window_focused();
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		alSourcef(al_source_, AL_GAIN, shouldMute ? 0.0F : effectiveGain);
+
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		ApplyGainLocked(*rt);
 		return;
 	}
+	if (al_buffer_ != nullptr || al_stream_ != nullptr)
+		return;
 	if (stream_) {
 		stream_->setVolume(effectiveGain);
 		if (shouldMute)
@@ -736,36 +2798,50 @@ void SoundSample::SetFadeScale(float fadeScale)
 void SoundSample::SetStereoPosition(int logPan)
 {
 	const float panLinear = PanLogToLinear(logPan);
-	if (al_source_ != 0 && al_buffer_ != nullptr && IsOpenAlActive()) {
-		if (logPan == 0) {
-			ALint currentBuffer = 0;
-			alGetSourcei(al_source_, AL_BUFFER, &currentBuffer);
-			if (static_cast<ALuint>(currentBuffer) != al_buffer_->stereoId) {
-				alSourceStop(al_source_);
-				alSourcei(al_source_, AL_BUFFER, static_cast<ALint>(al_buffer_->stereoId));
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (al_voice_slot_ != kInvalidVoiceSlot && al_buffer_ != nullptr && rt != nullptr) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		if (rt->active.load(std::memory_order_acquire) && IsOpenAlActive()
+		    && al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
+			auto &voice = rt->voices[al_voice_slot_];
+			const ALuint source = voice.sourceId;
+			const ALuint primaryId = al_buffer_->PrimaryId();
+			const bool isStereoBuffer = (al_buffer_->channels == 2);
+			if (voice.attachedBuffer != primaryId) {
+				alSourceStop(source);
+				alSourcei(source, AL_BUFFER, static_cast<ALint>(primaryId));
+				voice.attachedBuffer = primaryId;
 			}
-			alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
-			alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
-			alSource3f(al_source_, AL_POSITION, 0.0F, 0.0F, 0.0F);
-		} else {
-			ALint currentBuffer = 0;
-			alGetSourcei(al_source_, AL_BUFFER, &currentBuffer);
-			if (static_cast<ALuint>(currentBuffer) != al_buffer_->monoId) {
-				alSourceStop(al_source_);
-				alSourcei(al_source_, AL_BUFFER, static_cast<ALint>(al_buffer_->monoId));
+			if (logPan == 0) {
+				if (rt->hasDirectChannelsRemix) {
+					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, isStereoBuffer ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+				}
+				if (rt->hasSourceSpatialize) {
+					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+				}
+				alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
+			} else {
+				if (rt->hasDirectChannelsRemix) {
+					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, AL_FALSE);
+				}
+				if (rt->hasSourceSpatialize) {
+					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
+				}
+				alSource3f(source, AL_POSITION, panLinear * 2.5F, 0.0F, -1.5F);
 			}
-			alSourcei(al_source_, AL_DIRECT_CHANNELS_SOFT, AL_FALSE);
-			alSourcei(al_source_, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
-			alSource3f(al_source_, AL_POSITION, panLinear * 2.5F, 0.0F, -1.5F);
+			return;
 		}
-		return;
 	}
+	if (al_buffer_ != nullptr || al_stream_ != nullptr)
+		return;
 	if (stream_)
 		stream_->setStereoPosition(panLinear);
 }
 
 int SoundSample::GetLength() const
 {
+	if (al_stream_ != nullptr)
+		return al_stream_->durationMs;
 	if (al_buffer_ != nullptr)
 		return al_buffer_->durationMs;
 	if (!stream_)
@@ -775,13 +2851,42 @@ int SoundSample::GetLength() const
 
 std::optional<std::uint64_t> SoundSample::GetPlaybackPositionMs() const
 {
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		ALfloat secOffset = 0.0F;
-		alGetError();
-		alGetSourcef(al_source_, AL_SEC_OFFSET, &secOffset);
-		if (alGetError() == AL_NO_ERROR && secOffset >= 0.0F) {
-			return static_cast<std::uint64_t>(secOffset * 1000.0F);
+	std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+	if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr && IsOpenAlActive()) {
+		std::lock_guard<std::mutex> lock(rt->mutex);
+		if (rt->active.load(std::memory_order_acquire)
+		    && al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
+			if (al_stream_ != nullptr && rt->voices[al_voice_slot_].isStreaming && al_stream_->sampleRate > 0) {
+				ALint sampleOffset = 0;
+				alGetError();
+				alGetSourcei(rt->voices[al_voice_slot_].sourceId, AL_SAMPLE_OFFSET, &sampleOffset);
+				const ALenum err = alGetError();
+				if (err == AL_NO_ERROR) {
+					const std::uint64_t curSample = (sampleOffset > 0) ? static_cast<std::uint64_t>(sampleOffset) : 0ULL;
+					std::uint64_t absFrame = al_stream_->baseFrameOffset + al_stream_->completedFrames + curSample;
+					if (al_stream_->totalFrames > 0) {
+						absFrame %= al_stream_->totalFrames;
+					}
+					return (absFrame * 1000ULL) / static_cast<std::uint64_t>(al_stream_->sampleRate);
+				}
+				LogOpenAlErrorThrottled("alGetSourcei(AL_SAMPLE_OFFSET)", err, "failed querying streaming playback offset");
+				return std::nullopt;
+			}
+
+			ALfloat secOffset = 0.0F;
+			alGetError();
+			alGetSourcef(rt->voices[al_voice_slot_].sourceId, AL_SEC_OFFSET, &secOffset);
+			const ALenum err = alGetError();
+			if (err == AL_NO_ERROR && secOffset >= 0.0F) {
+				return static_cast<std::uint64_t>(secOffset * 1000.0F);
+			}
+			if (err != AL_NO_ERROR) {
+				LogOpenAlErrorThrottled("alGetSourcef(AL_SEC_OFFSET)", err, "failed querying playback offset");
+			}
 		}
+	}
+	if (pending_seek_ms_.has_value()) {
+		return pending_seek_ms_;
 	}
 	return std::nullopt;
 }
@@ -792,10 +2897,78 @@ bool SoundSample::SeekToMs(std::uint64_t posMs)
 	if (lengthMs > 0) {
 		posMs %= static_cast<std::uint64_t>(lengthMs);
 	}
-	if (al_source_ != 0 && IsOpenAlActive()) {
-		alGetError();
-		alSourcef(al_source_, AL_SEC_OFFSET, static_cast<float>(posMs) * 0.001F);
-		return alGetError() == AL_NO_ERROR;
+	if (al_stream_ != nullptr && al_stream_->IsValid() && IsOpenAlActive()) {
+		std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+		if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr) {
+			std::lock_guard<std::mutex> lock(rt->mutex);
+			if (rt->active.load(std::memory_order_acquire)
+			    && al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
+				auto &voice = rt->voices[al_voice_slot_];
+				const ALuint source = voice.sourceId;
+				alGetError();
+				alSourceStop(source);
+				UnqueueAllSourceBuffers(source);
+				alSourcei(source, AL_BUFFER, 0);
+
+				std::uint64_t targetFrame = (posMs * static_cast<std::uint64_t>(al_stream_->sampleRate)) / 1000ULL;
+				if (al_stream_->totalFrames > 0) {
+					targetFrame %= al_stream_->totalFrames;
+				}
+				if (!al_stream_->SeekDecoderToFrame(targetFrame)) {
+					LogOpenAlErrorThrottled("OpenAlStream::SeekToMs", AL_INVALID_VALUE, "failed seeking stream decoder");
+					return false;
+				}
+				al_stream_->baseFrameOffset = targetFrame;
+				al_stream_->completedFrames = 0;
+				al_stream_->reachedEof = false;
+				al_stream_->bufferFrameCounts.fill(0);
+
+				const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
+				for (std::size_t i = 0; i < kStreamBufferCount; ++i) {
+					if (al_stream_->reachedEof)
+						break;
+					const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
+					if (framesRead == 0)
+						break;
+					const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
+					alBufferData(al_stream_->bufferIds[i], alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
+					alSourceQueueBuffers(source, 1, &al_stream_->bufferIds[i]);
+					al_stream_->bufferFrameCounts[i] = framesRead;
+				}
+				alSourcePlay(source);
+				const ALenum seekErr = alGetError();
+				if (seekErr != AL_NO_ERROR) {
+					LogOpenAlErrorThrottled("OpenAlStream::SeekToMs", seekErr, "failed restarting OpenAL stream after seek");
+					return false;
+				}
+				pending_seek_ms_ = std::nullopt;
+				return true;
+			}
+		}
+		// Lazy voice not yet acquired (e.g. music_start_lobby seeks before Play(0)): apply on next Play().
+		pending_seek_ms_ = posMs;
+		return true;
+	}
+	if (al_buffer_ != nullptr && al_buffer_->IsValid() && IsOpenAlActive()) {
+		std::shared_ptr<OpenAlRuntime> rt = al_runtime_;
+		if (al_voice_slot_ != kInvalidVoiceSlot && rt != nullptr) {
+			std::lock_guard<std::mutex> lock(rt->mutex);
+			if (rt->active.load(std::memory_order_acquire)
+			    && al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
+				alGetError();
+				alSourcef(rt->voices[al_voice_slot_].sourceId, AL_SEC_OFFSET, static_cast<float>(posMs) * 0.001F);
+				const ALenum err = alGetError();
+				if (err != AL_NO_ERROR) {
+					LogOpenAlErrorThrottled("alSourcef(AL_SEC_OFFSET)", err, "failed seeking active OpenAL voice");
+					return false;
+				}
+				pending_seek_ms_ = std::nullopt;
+				return true;
+			}
+		}
+		// Lazy voice not yet acquired (e.g. music_start_lobby seeks before Play(0)): apply on next Play().
+		pending_seek_ms_ = posMs;
+		return true;
 	}
 	if (stream_) {
 		return stream_->seekToTime(std::chrono::milliseconds(posMs));

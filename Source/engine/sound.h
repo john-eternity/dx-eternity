@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 
+#include "engine/sound_defs.hpp"
 #include "levels/gendung.h"
 #include "utils/attributes.h"
 
@@ -54,7 +55,11 @@ struct TSnd {
 extern bool gbSndInited;
 extern _music_id sgnMusicTrack;
 
+enum class AudioOutputMode : uint8_t;
+
 bool IsOpenAlActive();
+bool IsOpenAlHrtfActive();
+void BuildOpenAlContextAttributes(AudioOutputMode mode, uint32_t requestedSampleRate, bool hasHrtfExt, bool hasOutputModeExt, int (&attrs)[16]);
 uint32_t GetOpenAlEfxSlot();
 uint32_t GetOpenAlOccludedDirectFilter();
 uint32_t GetOpenAlOccludedSendFilter();
@@ -62,6 +67,47 @@ uint32_t GetOpenAlStereoSendFilter();
 void UpdateSoundEnvironment(dungeon_type dungeonType);
 void ApplyOpenAlReverbOption();
 void ApplyOpenAlHrtfOption();
+
+struct LavaAudioOcclusionState {
+	float currentOcclusion = 0.0F;
+	bool targetOccluded = false;
+	bool pendingOccluded = false;
+	uint8_t pendingTicks = 0;
+	uint32_t lastUpdateTickMs = 0;
+	bool initialized = false;
+	int cachedPlayerX = -1;
+	int cachedPlayerY = -1;
+	int cachedLevel = -1;
+	bool cachedHasLava = false;
+	float cachedNearestUnoccludedDist = -1.0F;
+	float cachedNearestOccludedDist = -1.0F;
+};
+
+struct LavaAudioStepResult {
+	bool shouldPlay = false;
+	int volumeMillibels = ATTENUATION_MIN;
+	float occlusionAmount = 0.0F;
+	bool lowPassEnabled = false;
+	float lowPassGain = 1.0F;
+	float lowPassGainHf = 1.0F;
+	bool allLavaOccluded = false;
+	float effectiveDistTiles = 0.0F;
+};
+
+LavaAudioStepResult EvaluateLavaAudioOcclusionStep(
+    LavaAudioOcclusionState &state,
+    bool hasLavaInRange,
+    float nearestUnoccludedDist,
+    float nearestOccludedDist,
+    uint32_t nowTickMs);
+
+void SetLoopingSfxDirectLowPass(int sfxId, bool enabled, float gain, float gainHf);
+
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+#ifndef NOSOUND
+SoundSample *DuplicateSoundForTest(const SoundSample &sound);
+#endif
+#endif
 
 void ClearDuplicateSounds();
 void snd_play_snd(TSnd *pSnd, int lVolume, int lPan);
