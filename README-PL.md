@@ -74,7 +74,7 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe (w trakcie prac)
-Moc skaluje się wykładniczo wraz z poziomem:
+Moc skaluje się z poziomem:
 | Klasa | Umiejętność | Czas trwania / CD | Efekty |
 | :--- | :--- | :--- | :--- |
 | **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +40% AC, +25% odporności na wszystko (limit 85%), -30% otrzymywanych obrażeń, odbija `2×Poziom` obrażeń w zwarciu |
