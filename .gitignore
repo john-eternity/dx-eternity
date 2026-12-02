@@ -1,6 +1,11 @@
+assets/
+docs/
+misc/
 .aistudio
 work_cache
 .deps
 node_modules
-README*
+README.md
+README-PL.md
 public
+DEVLOG*.md
