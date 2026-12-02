@@ -75,11 +75,14 @@ The **Monk** is also included, rebalanced for vanilla.
 Power scales with level:
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
-| **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +40% AC, +25% All Res (85% cap), -30% damage taken, reflects `2×Lvl` melee damage |
-| **Rogue** | **Deadeye** *(Disarm)* | 10s / 22s | Piercing arrows, 35% crit (2× physical), +50 To-Hit, faster bow speed; traps disarm passively |
-| **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +3 All Spell Levels, -50% mana cost, faster cast, lowers monster immunities to 75% res |
-| **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Unarmed/staff dodge, faster attack & walk speed, life & mana leech |
-| **Slayer** | **Adrenaline** *(Rage)* | 12s / 20s | `+1.5×Lvl` STR & VIT, `+1×Lvl` DEX, Faster Walk (+35%), hit-recovery immunity |
+| **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +35% Armor Class, +20% All Resistances (max 85%), -25% damage taken, Hit-recovery immunity |
+| **Rogue** | **Deadeye** *(Disarm)* | 10s / 22s | +40 Ranged To-Hit, Faster Attack, 20% critical strike chance, Piercing arrows, Passive trap disarming |
+| **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +2 to all spell levels, Faster cast speed, reduces immunities to 75% resistance) |
+| **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Faster attack speed, fast walk speed, +15% dodge chance (unarmed or staff only), 4% life leech on hit, 3% mana leech on hit |
+| **Slayer** | **Adrenaline** *(Rage)* | 12s / 20s | +20% melee damage, faster walk speed, faster hit recovery, +5% max HP restored per melee kill
+ |
+
+
 
 ---
 
