@@ -41,7 +41,7 @@ void MainmenuEsc()
 void MainmenuLoad(const char *name)
 {
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Single Player"), MAINMENU_SINGLE_PLAYER));
-	vecMenuItems.push_back(std::make_unique<UiListItem>("eternal.monster", MAINMENU_CLOSED_REALM));
+	vecMenuItems.push_back(std::make_unique<UiListItem>("dxeternity.net", MAINMENU_CLOSED_REALM));
 	if (*sgOptions.Gameplay.showMpMenu) {
 		vecMenuItems.push_back(std::make_unique<UiListItem>(_("Multi Player"), MAINMENU_MULTIPLAYER));
 	}

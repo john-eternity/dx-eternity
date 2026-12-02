@@ -4157,7 +4157,7 @@ bool DoOil(Player &player, int cii)
 	case IPL_APOCPROC:
 		return _("10% chance: Apocalypse (up to 5 targets)");
 	case IPL_WORLDBREAKER:
-		return _("360 cleave; 10% Stone Curse nova");
+		return _("360 cleave, 10% Stone Curse nova");
 	default:
 		return _("Another ability (NW)");
 	}

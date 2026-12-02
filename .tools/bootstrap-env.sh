@@ -88,9 +88,9 @@ if [[ "${REBUILD_OPENAL}" -eq 1 || ! -f "${SYSROOT}/lib/libOpenAL32.a" || ! -f "
   fi
   rm -rf "${OPENAL_SRC}" "${ROOT}/work_cache/openal-build"
   tar -xzf "${OPENAL_TAR}" -C "${ROOT}/.deps/src"
-  patch -d "${OPENAL_SRC}" -p1 -N < "${ROOT}/tools/patches/openal-soft-1.23.1-eternity.patch"
+  patch -d "${OPENAL_SRC}" -p1 -N < "${ROOT}/.tools/patches/openal-soft-1.23.1-eternity.patch"
   cmake -S "${OPENAL_SRC}" -B "${ROOT}/work_cache/openal-build" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="${ROOT}/tools/toolchain-mingw64.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="${ROOT}/.tools/toolchain-mingw64.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${SYSROOT}" \
     -DLIBTYPE=STATIC \
@@ -114,13 +114,13 @@ if [[ ! -f "${DX_SRC}/CMakeLists.txt" ]]; then
 fi
 
 # 5. Sync DX:Eternity overlay (Source/ and 3rdParty/stb/)
-python3 "${ROOT}/tools/sync-overlay.py"
+python3 "${ROOT}/.tools/sync-overlay.py"
 
 # 6. Configure CMake + Ninja build tree (using persistent .deps/cpm-cache)
 if [[ "${RECONFIGURE}" -eq 1 || ! -f "${DX_BUILD}/build.ninja" ]]; then
   echo "[bootstrap] Configuring CMake Ninja build in ${DX_BUILD}..."
   cmake -S "${DX_SRC}" -B "${DX_BUILD}" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="${ROOT}/tools/toolchain-mingw64.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="${ROOT}/.tools/toolchain-mingw64.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
     -DFETCHCONTENT_BASE_DIR="${CPM_CACHE}" \
     -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON \

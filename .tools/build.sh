@@ -16,11 +16,11 @@ if ! command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1 \
    || [[ ! -f "${ROOT}/work_cache/dx-build/build.ninja" ]] \
    || [[ -e /usr/x86_64-w64-mingw32/lib/libwinpthread.dll.a ]] \
    || [[ -e /usr/x86_64-w64-mingw32/lib/libpthread.dll.a ]]; then
-  bash "${ROOT}/tools/bootstrap-env.sh"
+  bash "${ROOT}/.tools/bootstrap-env.sh"
 fi
 
 # Sync overlay (mtime-preserving for fast incremental Ninja builds)
-python3 "${ROOT}/tools/sync-overlay.py"
+python3 "${ROOT}/.tools/sync-overlay.py"
 
 # Build
 ninja -C "${ROOT}/work_cache/dx-build" -j"$(nproc)" devilutionx
@@ -31,5 +31,5 @@ mkdir -p "$(dirname "${OUT_EXE}")"
 cp -f "${ROOT}/work_cache/dx-build/devilutionx.exe" "${OUT_EXE}"
 
 # Mandatory verification: SHA-256 match, DLL allowlist, embedded version, PE .text hash, parity
-python3 "${ROOT}/tools/verify-binary.py" "${ROOT}/work_cache/dx-build/devilutionx.exe" "${OUT_EXE}"
-python3 "${ROOT}/tools/sync-overlay.py" --check
+python3 "${ROOT}/.tools/verify-binary.py" "${ROOT}/work_cache/dx-build/devilutionx.exe" "${OUT_EXE}"
+python3 "${ROOT}/.tools/sync-overlay.py" --check

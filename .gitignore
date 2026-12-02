@@ -2,3 +2,5 @@
 work_cache
 .deps
 node_modules
+README*
+public

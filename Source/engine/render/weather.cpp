@@ -627,7 +627,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.layer = 0;
 		drop.parallaxScale = 0.58F;
 		drop.speedScale = isRainMode
-		    ? (ComputeRainLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(10)) * 0.01F)
+		    ? (ComputeRainLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(9)) * 0.01F)
 		    : (0.42F + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F);
 		drop.length = static_cast<uint8_t>(9 + NextWeatherCosmeticRnd(5));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 3 + NextWeatherCosmeticRnd(2));
@@ -635,7 +635,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.layer = 1;
 		drop.parallaxScale = 1.00F;
 		drop.speedScale = isRainMode
-		    ? (ComputeRainLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(16)) * 0.01F)
+		    ? (ComputeRainLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(15)) * 0.01F)
 		    : (0.92F + static_cast<float>(NextWeatherCosmeticRnd(22)) * 0.01F);
 		drop.length = static_cast<uint8_t>(17 + NextWeatherCosmeticRnd(8));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 2 + NextWeatherCosmeticRnd(2));
@@ -643,7 +643,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.layer = 2;
 		drop.parallaxScale = 1.65F;
 		drop.speedScale = isRainMode
-		    ? (ComputeRainLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(24)) * 0.01F)
+		    ? (ComputeRainLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(23)) * 0.01F)
 		    : (1.95F + static_cast<float>(NextWeatherCosmeticRnd(45)) * 0.01F);
 		drop.length = static_cast<uint8_t>(32 + NextWeatherCosmeticRnd(14));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_GRAY : PAL16_BLUE) + 2 + NextWeatherCosmeticRnd(2));
@@ -847,7 +847,6 @@ void DrawSingleSettlingSnowFlake(const Surface &out, Point center, uint8_t stage
 			break;
 		default:
 			PlotSnowWhitePx(out, center.x, center.y, sw(24));
-			PlotSnowWhitePx(out, center.x + 1, center.y, sw(14));
 			break;
 		}
 		return;
@@ -1305,8 +1304,8 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
 
 	const float zoomKinScale = curZoom ? 0.62F : 1.00F;
-	// D14b: Snow keeps D14 -20% heavy speed (Light: 145 px/s, Heavy: 160.8 px/s).
-	// Heavy Rain restored to 488 px/s (>= Light Rain 460 px/s) with brisker far layer (>= 0.84x).
+	// D14c: Snow keeps D14 -20% heavy speed (Light: 145 px/s, Heavy: 160.8 px/s).
+	// Rain uses Light 460 px/s, Heavy 488 px/s with distinct 3-layer separation (0.72 / 1.06 / 1.75).
 	const float baseFallSpeed = ComputeWeatherBaseFallSpeed(isSnowMode, gHeavyBlend, curZoom);
 	const int marginX = 144;
 	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
@@ -1346,9 +1345,9 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			vy = (18.0F + thermalBias + eddyY) * (0.78F + 0.12F * static_cast<float>(drop.layer)) * zoomKinScale;
 		}
 
-		// D14b Option 1: Rain & Snow use full horizontal parallax (1.00x) and subtle
-		// vertical tracking (0.18x) so walking east/west moves naturally through rain/snow
-		// without freezing drops while walking south. AshStorm stays 1.00x on both axes.
+		// D14c: Rain & Snow use full horizontal world-anchored parallax (1.00x) and ZERO
+		// vertical tracking (0.00x) so walking east/west moves naturally through rain/snow
+		// while walking north/south never alters fall cadence. AshStorm stays 1.00x on both axes.
 		// Ground splashes, puddles, and settling snow remain world-anchored in DrawWeatherGroundTile().
 		const float camTrackX = isAshMode ? kAirborneAshCamTrackX : kAirborneRainSnowCamTrackX;
 		const float camTrackY = isAshMode ? kAirborneAshCamTrackY : kAirborneRainSnowCamTrackY;
@@ -1614,30 +1613,12 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 		const int x0 = static_cast<int>(drop.x);
 		const int y0 = static_cast<int>(drop.y);
 		if (isSnowMode) {
-			const uint8_t coreW = static_cast<uint8_t>(std::clamp((175 * vis256) >> 8, 0, 240));
-			const uint8_t armW = static_cast<uint8_t>(std::clamp((122 * vis256) >> 8, 0, 240));
-			if (coreW <= 8)
-				continue;
-
-			recordBgEntry(x0, y0, 1U, coreW);
-			if (!isZoomed) {
-				const size_t shape = idx % 3U;
-				if (shape == 0U) {
-					recordBgEntry(x0 - 1, y0, 1U, armW);
-					recordBgEntry(x0 + 1, y0, 1U, armW);
-					recordBgEntry(x0, y0 - 1, 1U, armW);
-					recordBgEntry(x0, y0 + 1, 1U, armW);
-				} else if (shape == 1U) {
-					recordBgEntry(x0 - 1, y0 - 1, 1U, armW);
-					recordBgEntry(x0 + 1, y0 + 1, 1U, armW);
-					recordBgEntry(x0 - 1, y0 + 1, 1U, armW);
-					recordBgEntry(x0 + 1, y0 - 1, 1U, armW);
-				} else {
-					recordBgEntry(x0 - 1, y0, 1U, armW);
-					recordBgEntry(x0 + 1, y0, 1U, armW);
+			const SnowFlakeStamp stamp = GetSnowFlakeStamp(0U, static_cast<uint8_t>(idx % 3U), isZoomed);
+			for (size_t p = 0; p < stamp.count; ++p) {
+				const uint8_t w = static_cast<uint8_t>(std::clamp((static_cast<int>(stamp.pixels[p].weight) * vis256) >> 8, 0, 240));
+				if (w > 8U) {
+					recordBgEntry(x0 + stamp.pixels[p].dx, y0 + stamp.pixels[p].dy, 1U, w);
 				}
-			} else {
-				recordBgEntry(x0 + ((idx & 1U) != 0U ? 1 : 0), y0 + ((idx & 1U) != 0U ? 0 : 1), 1U, armW);
 			}
 			continue;
 		}
@@ -1737,45 +1718,10 @@ void DrawWeatherAir(const Surface &out, Point /*startTilePosition*/, Displacemen
 			if (x0 < -6 || x0 >= viewW + 6 || y0 < -6 || y0 >= viewH + 6)
 				continue;
 
-			auto sw = [&](int w) -> int { return (w * vis256) >> 8; };
-			const size_t shape = idx % 3U;
-
-			if (drop.layer == 1 || isZoomed) {
-				PlotSnowWhitePx(out, x0, y0, sw(215));
-				PlotSnowWhitePx(out, x0 - 1, y0, sw(162));
-				PlotSnowWhitePx(out, x0 + 1, y0, sw(162));
-				PlotSnowWhitePx(out, x0, y0 - 1, sw(162));
-				PlotSnowWhitePx(out, x0, y0 + 1, sw(162));
-				if (shape == 0U && !isZoomed) {
-					PlotSnowWhitePx(out, x0 - 1, y0 - 1, sw(102));
-					PlotSnowWhitePx(out, x0 + 1, y0 - 1, sw(102));
-					PlotSnowWhitePx(out, x0 - 1, y0 + 1, sw(102));
-					PlotSnowWhitePx(out, x0 + 1, y0 + 1, sw(102));
-				} else if (shape == 2U && !isZoomed) {
-					PlotSnowWhitePx(out, x0 - 1, y0 - 1, sw(92));
-					PlotSnowWhitePx(out, x0 + 1, y0 + 1, sw(92));
-				}
-			} else {
-				// Layer 2 near-camera soft snow crystal (3 varied templates)
-				PlotSnowWhitePx(out, x0, y0, sw(228));
-				PlotSnowWhitePx(out, x0 - 1, y0, sw(185));
-				PlotSnowWhitePx(out, x0 + 1, y0, sw(185));
-				PlotSnowWhitePx(out, x0, y0 - 1, sw(185));
-				PlotSnowWhitePx(out, x0, y0 + 1, sw(185));
-				PlotSnowWhitePx(out, x0 - 1, y0 - 1, sw(138));
-				PlotSnowWhitePx(out, x0 + 1, y0 - 1, sw(138));
-				PlotSnowWhitePx(out, x0 - 1, y0 + 1, sw(138));
-				PlotSnowWhitePx(out, x0 + 1, y0 + 1, sw(138));
-				if (shape != 1U) {
-					PlotSnowWhitePx(out, x0 - 2, y0, sw(90));
-					PlotSnowWhitePx(out, x0 + 2, y0, sw(90));
-					PlotSnowWhitePx(out, x0, y0 - 2, sw(90));
-					PlotSnowWhitePx(out, x0, y0 + 2, sw(90));
-				}
-				if (shape == 2U) {
-					PlotSnowWhitePx(out, x0 - 2, y0 - 2, sw(64));
-					PlotSnowWhitePx(out, x0 + 2, y0 + 2, sw(64));
-				}
+			const SnowFlakeStamp stamp = GetSnowFlakeStamp(drop.layer, static_cast<uint8_t>(idx % 3U), isZoomed);
+			for (size_t p = 0; p < stamp.count; ++p) {
+				const int w = (static_cast<int>(stamp.pixels[p].weight) * vis256) >> 8;
+				PlotSnowWhitePx(out, x0 + stamp.pixels[p].dx, y0 + stamp.pixels[p].dy, w);
 			}
 			continue;
 		}
