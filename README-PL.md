@@ -48,8 +48,8 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- **Lęgowisko:** Dostępne przez schody w dół na poziomie 12
-- **Krypta:** Dostępna przez schody w górę na poziomie 14
+- Lęgowisko dostępne przez schody w dół na poziomie 12
+- Krypta dostępna przez schody w górę na poziomie 14
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, ale zachowały ataki i zaklęcia
 - Czyste tabele loota i afiksów z podstawowego _Diablo_ I
 ---
@@ -66,11 +66,11 @@ Pogromczyni to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany m
 - Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
 - Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej)
 
-Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
-
 <div align="center">
 <img src="assets/ss-slayer.png" width="24%" alt="Pogromczyni">
 </div>
+
+Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 
 ---
 
