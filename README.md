@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/eternity-icon2.png" alt="Splash" width="70%">
+  <img src="assets/eternity-icon2.png" alt="Splash" width="40%">
 </p>
 
 # DX:Eternity
