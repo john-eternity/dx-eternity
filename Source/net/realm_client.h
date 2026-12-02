@@ -26,6 +26,7 @@
 #include "levels/gendung.h"
 #include "monster.h"
 #include "net/realm_protocol.hpp"
+#include "net/realm_session_inbox.hpp"
 #include "objects.h"
 #include "pack.h"
 #include "player.h"
@@ -42,6 +43,7 @@ public:
 	RealmClient(const RealmClient &) = delete;
 	RealmClient &operator=(const RealmClient &) = delete;
 
+	static bool ParseRealmHostPort(const std::string &input, uint16_t defaultPort, std::string &outHost, uint16_t &outPort);
 	void SetServerEndpoint(std::string host, uint16_t port = realm::DefaultRealmPort);
 	const std::string &GetHost() const { return serverHost_; }
 	uint16_t GetPort() const { return serverPort_; }
@@ -58,6 +60,9 @@ public:
 	void VerifyLocalPlayerGuardCanaries();
 
 	void Disconnect();
+	void RequestCancelConnect() noexcept;
+	void ClearCancelConnect() noexcept;
+	bool IsConnectCancelRequested() const noexcept;
 
 	bool RegisterAccount(const std::string &username, const std::string &password, std::string &outError);
 	bool LoginAccount(const std::string &username, const std::string &password, std::string &outError);
@@ -65,6 +70,7 @@ public:
 	// Server-Vault Character & Stash Management
 	bool ListHeroes(std::vector<realm::HeroSummaryInfo> &outHeroes, std::string &outError);
 	bool CreateHero(const std::string &heroName, uint8_t heroClass, realm::HeroSummaryInfo &outSummary, PlayerPack &outPack, std::string &outError);
+	std::string GetLastHeroCreateError() const;
 	bool DeleteHero(uint64_t charId, std::string &outError);
 	bool LoadHero(uint64_t charId, PlayerPack &outPack, std::string &outError);
 	bool SaveHero(uint64_t charId, const PlayerPack &pack, std::string &outError);
@@ -88,6 +94,7 @@ public:
 	uint8_t GetActivePlayerSlot() const { return activePlayerSlot_; }
 	uint8_t GetActiveGameDifficulty() const { return activeGameDifficulty_; }
 	uint8_t GetActiveGameTickRate() const { return activeGameTickRate_; }
+	uint8_t GetActiveGameSpeed() const { return activeGameSpeed_; }
 	uint8_t GetActiveGameMaxPlayers() const { return activeGameMaxPlayers_; }
 	bool GetActiveGameIsHellfire() const { return activeGameIsHellfire_; }
 	void WriteLocalCharacterBackup(const PlayerPack &pack);
@@ -97,7 +104,17 @@ public:
 	    std::vector<realm::GameLobbyInfo> &outGames,
 	    std::string &outError,
 	    const realm::GameListFilterRequestPayload *filter = nullptr);
-	bool CreateGame(const std::string &gameName, const std::string &gamePassword, uint8_t difficulty, uint8_t tickRate, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
+	bool CreateGame(
+	    const std::string &gameName,
+	    const std::string &gamePassword,
+	    uint8_t difficulty,
+	    uint8_t tickRate,
+	    realm::GameCreateOrJoinResponsePayload &outResp,
+	    std::string &outError,
+	    uint8_t maxPlayers = static_cast<uint8_t>(realm::MaxPlayersPerGame),
+	    uint8_t gameSpeed = realm::GameSpeedFast,
+	    uint8_t levelDiffEnabled = 0,
+	    uint8_t levelDiffRange = 0);
 	bool JoinGame(const std::string &gameName, const std::string &gamePassword, realm::GameCreateOrJoinResponsePayload &outResp, std::string &outError);
 
 	bool NotifyFloorTransition(uint8_t targetFloor, Point pos);
@@ -211,6 +228,12 @@ public:
 	    std::string_view text,
 	    realm::ChatSendResponsePayload &outResp,
 	    std::string &outError);
+	bool SubmitFeedback(
+	    std::string_view category,
+	    std::string_view message,
+	    std::string &outError,
+	    uint16_t *outStatusCode = nullptr,
+	    uint8_t channelId = realm::CHAT_CHANNEL_PRIVATE_INBOX_ONLY);
 	bool PollChatMessages(
 	    uint8_t channelId,
 	    uint64_t afterMessageId,
@@ -221,6 +244,9 @@ public:
 	bool GetRealmStats(realm::RealmStatsResponsePayload &outStats, std::string *errorOut = nullptr);
 	bool GetChatRosterPings(uint8_t channelId, realm::ChatRosterPingsResponsePayload &outResp, std::string *errorOut = nullptr);
 	bool GetServerTime(realm::ServerTimeResponsePayload &outResp, std::string *errorOut = nullptr);
+	bool GetServerInfo(realm::ServerInfoResponsePayload &outResp, std::string *errorOut = nullptr);
+	std::string GetCachedServerVersion() const;
+	void ClearCachedServerVersion();
 
 	// Task A41: Anonymous Server Polls (0x040C..0x040F)
 	bool GetActivePoll(realm::PollActiveResponsePayload &outPoll, std::string *errorOut = nullptr);
@@ -238,6 +264,8 @@ public:
 	bool PollInGamePrivateInboxNow();
 	void TickInGamePrivateInbox();
 	bool HandleInGameRealmChatCommand(std::string_view rawInput);
+	std::vector<realm::ChatMessageEntry> DrainInGameSessionInbox();
+	void ClearInGameSessionInbox();
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
@@ -409,6 +437,7 @@ private:
 	    std::vector<uint8_t> &outPayload,
 	    std::string &outError);
 	void ApplyPrivateInboxFeed(const realm::ChatChannelFeedResponsePayload &feed);
+	void NotifyInGameSaveRejected(uint16_t statusCode);
 
 	void RecordGroundItemUid(const realm::PkItemStruct &packed, uint64_t itemUid, uint8_t level, Point tile);
 	uint64_t LookupGroundItemUid(uint32_t iSeed, uint16_t idx, uint16_t iCreateInfo, uint8_t level, Point tile) const;
@@ -449,6 +478,7 @@ private:
 	// Cross-thread atomic status flags
 	std::atomic<bool> connected_ { false };
 	std::atomic<bool> authenticated_ { false };
+	std::atomic<bool> connectCancelRequested_ { false };
 	std::atomic<bool> hasResumeTokenAtomic_ { false };
 	std::atomic<uint64_t> activeGameIdAtomic_ { 0 };
 	std::atomic<bool> inGameDisconnectPendingAtomic_ { false };
@@ -460,6 +490,7 @@ private:
 	std::atomic<bool> inGameGuardArmed_ { false };
 	uint64_t lastGuardVerifyTickMs_ = 0;
 	bool guardCanaryViolationLogged_ = false;
+	uint64_t lastSaveRejectWarnMs_ = 0;
 
 	// Worker -> main disconnect handoff (protected by netMutex_)
 	bool workerDisconnectSignaled_ = false;
@@ -482,8 +513,10 @@ private:
 	uint8_t activePlayerSlot_ = 0;
 	uint8_t activeGameDifficulty_ = 0;
 	uint8_t activeGameTickRate_ = realm::DefaultClosedRealmTickRate;
+	uint8_t activeGameSpeed_ = realm::GameSpeedFast;
 	uint8_t activeGameMaxPlayers_ = static_cast<uint8_t>(realm::MaxPlayersPerGame);
 	bool activeGameIsHellfire_ = false;
+	std::string cachedServerVersion_;
 	uint8_t currentServerFloor_ = 0;
 	bool serverFloorSynced_ = false;
 	struct MonsterCombatTrack {
@@ -517,6 +550,7 @@ private:
 	bool hasLatestChatRoster_ = false;
 	uint64_t sharedChatWatermark_ = 0;
 	std::string lastWhisperSender_;
+	InGameSessionInboxBuffer inGameSessionInbox_;
 	std::chrono::steady_clock::time_point lastInGameInboxPollTime_ {};
 	bool hasInGameInboxPollTime_ = false;
 	bool authInFlight_ = false;
@@ -525,6 +559,7 @@ private:
 	bool allowOneShotExitSave_ = false;
 	std::string inGameDisconnectReason_;
 	std::string lastDisconnectError_;
+	std::string lastHeroCreateError_;
 	bool hasStagedExitSave_ = false;
 	bool hasStagedStashExitSave_ = false;
 	uint64_t stagedExitSaveCharId_ = 0;

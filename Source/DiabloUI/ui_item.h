@@ -13,12 +13,15 @@
 
 namespace devilution {
 
+class AnimatedGifAsset;
+
 enum class UiType : uint8_t {
 	Text,
 	ArtText,
 	ArtTextButton,
 	ImageClx,
 	ImageAnimatedClx,
+	ImageAnimatedGif,
 	Button,
 	List,
 	Scrollbar,
@@ -141,6 +144,48 @@ public:
 
 private:
 	ClxSpriteList list_;
+};
+
+//=============================================================================
+class UiImageAnimatedGif : public UiItemBase {
+public:
+	UiImageAnimatedGif(AnimatedGifAsset *gif, int slotOffsetY, int maxWidth, int slotHeight, UiFlags flags = UiFlags::AlignCenter)
+	    : UiItemBase(
+	        UiType::ImageAnimatedGif,
+	        { 0, static_cast<Sint16>(slotOffsetY), static_cast<Uint16>(maxWidth), static_cast<Uint16>(slotHeight) },
+	        flags)
+	    , gif_(gif)
+	    , slotOffsetY_(slotOffsetY)
+	    , maxWidth_(maxWidth)
+	    , slotHeight_(slotHeight)
+	{
+	}
+
+	[[nodiscard]] AnimatedGifAsset *gif() const
+	{
+		return gif_;
+	}
+
+	[[nodiscard]] int slotOffsetY() const
+	{
+		return slotOffsetY_;
+	}
+
+	[[nodiscard]] int maxWidth() const
+	{
+		return maxWidth_;
+	}
+
+	[[nodiscard]] int slotHeight() const
+	{
+		return slotHeight_;
+	}
+
+private:
+	AnimatedGifAsset *gif_;
+	int slotOffsetY_;
+	int maxWidth_;
+	int slotHeight_;
 };
 
 //=============================================================================

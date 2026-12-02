@@ -12,6 +12,7 @@ DST_ROOT = ROOT / "work_cache" / "devilutionx"
 OVERLAY_DIRS = [
     ("Source", "Source"),
     (os.path.join("3rdParty", "stb"), os.path.join("3rdParty", "stb")),
+    (os.path.join("Packaging", "windows"), os.path.join("Packaging", "windows")),
 ]
 
 

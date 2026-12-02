@@ -109,8 +109,9 @@ bool HasCommittedStashSnapshot();
 void RestoreCommittedStashSnapshot(Player &player);
 bool CommitStashSnapshotRemovalForDestination(StashStruct &outCommittedBackup);
 void RollbackStashAfterDestinationFailure(Player &player, const StashStruct &committedBackup);
-bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile);
-bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item);
+bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile, bool syncPutCmd = false);
+bool CommitClosedRealmHeroGroundDrop(Player &player, Point itemTile, bool syncPutCmd = false);
+bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHeroDrop = nullptr);
 bool TryRestoreHoldItemToHero(Player &player);
 void SettleClosedRealmHoldItemForExit(Player &player);
 

@@ -5,12 +5,14 @@
  */
 #include "effects.h"
 
+#include <cmath>
 #include <cstdint>
 
 #include "diablo.h"
 #include "engine/random.hpp"
 #include "engine/sound.h"
 #include "engine/sound_defs.hpp"
+#include "engine/bow_sfx.hpp"
 #include "engine/sound_position.hpp"
 #include "init.h"
 #include "monster.h"
@@ -982,8 +984,71 @@ TSFX sgSFX[] = {
 /*IS_CROPEN*/     { sfx_MISC | sfx_HELLFIRE,   "sfx\\items\\cropen.wav",      nullptr },
 /*IS_CRCLOS*/     { sfx_MISC | sfx_HELLFIRE,   "sfx\\items\\crclos.wav",      nullptr },
 /*IS_CAST5*/      { sfx_MISC,                  "sfx\\misc\\cast5.wav",        nullptr },
+/*PS_BFIRE1*/     { sfx_MISC,                  "sfx\\misc\\Bow01.wav",        nullptr },
+/*PS_BFIRE2*/     { sfx_MISC,                  "sfx\\misc\\Bow02.wav",        nullptr },
+/*PS_BFIRE3*/     { sfx_MISC,                  "sfx\\misc\\Bow03.wav",        nullptr },
+/*PS_BFIRE4*/     { sfx_MISC,                  "sfx\\misc\\Bow04.wav",        nullptr },
+/*PS_BFIRE5*/     { sfx_MISC,                  "sfx\\misc\\Bow05.wav",        nullptr },
 	// clang-format on
 };
+
+BowSfxSelector gBowSfxSelector;
+MonsterBowVolleyThrottle gMonsterBowVolleyThrottle;
+bool gBowVariantsProbed = false;
+
+void LoadBowVariantFallbackPaths()
+{
+	if (!gbSndInited) {
+		return;
+	}
+	for (std::size_t i = 0; i < kBowSfxVariantCount; ++i) {
+		TSFX &sfx = sgSFX[PS_BFIRE1 + i];
+		if (sfx.pSnd == nullptr) {
+			sfx.pSnd = sound_file_load(kBowSfxPathsBackslash[i]);
+		}
+		if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
+			auto slashSnd = sound_file_load(kBowSfxPathsSlash[i]);
+			if (slashSnd != nullptr && slashSnd->DSB.IsLoaded()) {
+				sfx.pSnd = std::move(slashSnd);
+			}
+		}
+	}
+	gBowVariantsProbed = true;
+}
+
+void EnsureBowVariantsLoaded()
+{
+	if (!gBowVariantsProbed) {
+		LoadBowVariantFallbackPaths();
+	}
+}
+
+std::array<bool, kBowSfxVariantCount> CollectLoadedBowVariants()
+{
+	std::array<bool, kBowSfxVariantCount> available {};
+	for (std::size_t i = 0; i < kBowSfxVariantCount; ++i) {
+		const TSFX &sfx = sgSFX[PS_BFIRE1 + i];
+		available[i] = (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded());
+	}
+	return available;
+}
+
+TSFX *PickPlayerBowVariantSfx(std::uint32_t nowTickMs)
+{
+	EnsureBowVariantsLoaded();
+	const auto available = CollectLoadedBowVariants();
+	std::array<bool, kBowSfxVariantCount> preferred {};
+	for (std::size_t i = 0; i < kBowSfxVariantCount; ++i) {
+		if (available[i]) {
+			preferred[i] = (nowTickMs - sgSFX[PS_BFIRE1 + i].pSnd->start_tc) >= kBowSfxDebounceMs;
+		}
+	}
+	const int idx = gBowSfxSelector.PickNext(available, &preferred);
+	if (idx < 0) {
+		return nullptr;
+	}
+	return &sgSFX[PS_BFIRE1 + idx];
+}
 
 void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 0, bool isPositional = false, bool applyReverb = false, bool isOccluded = false, int worldX = 0, int worldY = 0)
 {
@@ -1046,9 +1111,9 @@ void PlaySfxPriv(TSFX *pSFX, bool loc, Point position)
 	const Displacement delta = (loc && gbRunGame && MyPlayer != nullptr) ? (position - playerPos) : Displacement { 0, 0 };
 	const bool isUiOrInvSound = (pSFX->bFlags & sfx_UI) != 0 || (pSFX >= &sgSFX[IS_IANVL] && pSFX <= &sgSFX[IS_ISWORD]);
 	const bool applyReverb = gbRunGame && !isUiOrInvSound;
-	const int tileDist = std::max(std::abs(delta.deltaX), std::abs(delta.deltaY));
+	const float tileDist = std::hypot(static_cast<float>(delta.deltaX), static_cast<float>(delta.deltaY));
 	const bool isOccluded = loc && gbRunGame && currlevel != 0 && leveltype != DTYPE_TOWN && MyPlayer != nullptr
-	    && tileDist > 4
+	    && tileDist > 4.0F
 	    && IsAudioLineOccluded(playerPos, position);
 
 	const int worldX = loc ? position.x : 0;
@@ -1057,6 +1122,12 @@ void PlaySfxPriv(TSFX *pSFX, bool loc, Point position)
 	if ((pSFX->bFlags & sfx_STREAM) != 0) {
 		StreamPlay(pSFX, lVolume, lPan, delta.deltaX, delta.deltaY, loc, applyReverb && currlevel != 0, isOccluded, worldX, worldY);
 		return;
+	}
+
+	if (pSFX == &sgSFX[PS_BFIRE]) {
+		if (TSFX *bowVariant = PickPlayerBowVariantSfx(SDL_GetTicks())) {
+			pSFX = bowVariant;
+		}
 	}
 
 	if (pSFX->pSnd == nullptr)
@@ -1126,6 +1197,10 @@ void PrivSoundInit(uint8_t bLoadMask)
 		}
 
 		sfx.pSnd = sound_file_load(sfx.pszName);
+	}
+
+	if ((bLoadMask & sfx_MISC) != 0) {
+		LoadBowVariantFallbackPaths();
 	}
 }
 
@@ -1213,6 +1288,24 @@ void PlayLoopingSFX(_sfx_id psfx, int lVolume)
 	}
 }
 
+void SetLoopingSfxDirectLowPass(int sfxId, bool enabled, float gain, float gainHf)
+{
+#ifndef NOSOUND
+	if (!gbSndInited || sfxId < 0 || static_cast<size_t>(sfxId) >= (sizeof(sgSFX) / sizeof(sgSFX[0]))) {
+		return;
+	}
+	TSFX &sfx = sgSFX[sfxId];
+	if (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded()) {
+		sfx.pSnd->DSB.SetDirectLowPassFilter(enabled, gain, gainHf);
+	}
+#else
+	(void)sfxId;
+	(void)enabled;
+	(void)gain;
+	(void)gainHf;
+#endif
+}
+
 void StopSFX(_sfx_id psfx)
 {
 	if (!gbSndInited || psfx < 0) {
@@ -1220,6 +1313,7 @@ void StopSFX(_sfx_id psfx)
 	}
 	TSFX &sfx = sgSFX[psfx];
 	if (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded()) {
+		sfx.pSnd->DSB.SetDirectLowPassFilter(false, 1.0F, 1.0F);
 		sfx.pSnd->DSB.Stop();
 	}
 }
@@ -1289,6 +1383,7 @@ void sound_update()
 		StopSFX(LS_LAVABUBBLES);
 	}
 
+	PumpOpenAlStreams();
 	sound_update_spatial();
 	StreamUpdate();
 }
@@ -1299,6 +1394,10 @@ void effects_cleanup_sfx()
 
 	for (auto &sfx : sgSFX)
 		sfx.pSnd = nullptr;
+
+	gBowVariantsProbed = false;
+	gBowSfxSelector.Reset();
+	gMonsterBowVolleyThrottle.Reset();
 }
 
 void sound_init()
@@ -1369,6 +1468,54 @@ int GetSFXLength(int nSFX)
 		sgSFX[nSFX].pSnd = sound_file_load(sgSFX[nSFX].pszName,
 		    /*stream=*/AllowStreaming && (sgSFX[nSFX].bFlags & sfx_STREAM) != 0);
 	return sgSFX[nSFX].pSnd->DSB.GetLength();
+}
+
+TSnd *TryAcquireMonsterBowSfx(int &lVolume, bool &throttled)
+{
+	throttled = false;
+	if (!gbSndInited || !gbSoundOn) {
+		return nullptr;
+	}
+
+	EnsureBowVariantsLoaded();
+	const auto available = CollectLoadedBowVariants();
+	bool anyLoaded = false;
+	for (const bool loaded : available) {
+		if (loaded) {
+			anyLoaded = true;
+			break;
+		}
+	}
+	if (!anyLoaded) {
+		return nullptr;
+	}
+
+	const int trimmedVolume = lVolume + kMonsterBowVolumeTrim;
+	if (trimmedVolume <= ATTENUATION_MIN) {
+		throttled = true;
+		return nullptr;
+	}
+
+	const std::uint32_t nowTickMs = SDL_GetTicks();
+	if (!gMonsterBowVolleyThrottle.TryAcquire(nowTickMs)) {
+		throttled = true;
+		return nullptr;
+	}
+
+	std::array<bool, kBowSfxVariantCount> preferred {};
+	for (std::size_t i = 0; i < kBowSfxVariantCount; ++i) {
+		if (available[i]) {
+			preferred[i] = (nowTickMs - sgSFX[PS_BFIRE1 + i].pSnd->start_tc) >= kBowSfxDebounceMs;
+		}
+	}
+
+	const int idx = gBowSfxSelector.PickNext(available, &preferred);
+	if (idx < 0) {
+		return nullptr;
+	}
+
+	lVolume = trimmedVolume;
+	return sgSFX[PS_BFIRE1 + idx].pSnd.get();
 }
 
 } // namespace devilution

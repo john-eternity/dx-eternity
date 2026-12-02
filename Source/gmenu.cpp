@@ -108,7 +108,7 @@ void GmenuLeftRight(bool isRight)
 		return;
 	if (!sgpCurrItem->isSlider()) {
 		if (sgCurrentMenuIdx > 5 && sgpCurrItem != &sgpCurrentMenu[sgCurrentMenuIdx - 1]) {
-			sgpCurrItem->fnMenu(true);
+			sgpCurrItem->fnMenu(false);
 		}
 		return;
 	}
@@ -252,6 +252,18 @@ void gmenu_set_items(TMenuItem *pItem, void (*gmFunc)())
 	GmenuUpDown(true);
 	if (sgpCurrentMenu == nullptr)
 		SaveOptions();
+}
+
+void gmenu_select_item(TMenuItem *pItem)
+{
+	if (sgpCurrentMenu == nullptr || pItem == nullptr || sgCurrentMenuIdx <= 0)
+		return;
+	if (pItem < sgpCurrentMenu || pItem >= &sgpCurrentMenu[sgCurrentMenuIdx])
+		return;
+	if (!pItem->enabled())
+		return;
+	isDraggingSlider = false;
+	sgpCurrItem = pItem;
 }
 
 void gmenu_draw(const Surface &out)

@@ -1,11 +1,15 @@
 #include "DiabloUI/diabloui.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <string>
 
+#include <fmt/format.h>
+
 #include "DiabloUI/button.h"
 #include "DiabloUI/dialogs.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "DiabloUI/scrollbar.h"
 #include "controls/controller.h"
 #include "controls/devices/kbcontroller.h"
@@ -753,6 +757,84 @@ OptionalOwnedClxSpriteList ArtOnlineFocus;
 AnimatedGifAsset ArtOnlineFocusGif;
 bool ArtOnlineFocusLoaded = false;
 
+AnimatedGifAsset MenuLogoGif;
+AnimatedGifAsset SubMenuLogoGif;
+
+struct PendingGifLogoOverlay {
+	AnimatedGifAsset *gif = nullptr;
+	int slotOffsetY = 0;
+	int maxWidth = 0;
+	int slotHeight = 0;
+};
+std::optional<PendingGifLogoOverlay> PendingGifLogo;
+bool SoftwareMouseDrawnThisFrame = false;
+
+void CompositeSoftwareCursorOverRect(SDL_Surface *outSurface, const SDL_Rect &logoRect)
+{
+	if (!SoftwareMouseDrawnThisFrame || !ArtCursor || outSurface == nullptr || outSurface->pixels == nullptr || outSurface->format == nullptr)
+		return;
+
+	const ClxSprite cursorSprite = (*ArtCursor)[0];
+	const int cw = cursorSprite.width();
+	const int ch = cursorSprite.height();
+	if (cw <= 0 || ch <= 0)
+		return;
+
+	const SDL_Rect cursorRect { MousePosition.x, MousePosition.y, cw, ch };
+	SDL_Rect overlap {};
+	if (SDL_IntersectRect(&cursorRect, &logoRect, &overlap) != SDL_TRUE)
+		return;
+
+	const SDL_Rect screenBounds { 0, 0, outSurface->w, outSurface->h };
+	if (SDL_IntersectRect(&overlap, &screenBounds, &overlap) != SDL_TRUE)
+		return;
+
+	const int bpp = outSurface->format->BytesPerPixel;
+	if (bpp < 2 || bpp > 4)
+		return;
+
+	OwnedSurface cursorBuf(cw, ch);
+	SDL_FillRect(cursorBuf.surface, nullptr, 0);
+	RenderClxSprite(cursorBuf, cursorSprite, { 0, 0 });
+
+	if (SDL_MUSTLOCK(outSurface))
+		SDL_LockSurface(outSurface);
+
+	auto *dstBase = static_cast<uint8_t *>(outSurface->pixels);
+	for (int sy = overlap.y; sy < overlap.y + overlap.h; ++sy) {
+		const int cy = sy - MousePosition.y;
+		uint8_t *dstRow = dstBase + static_cast<std::size_t>(sy) * static_cast<std::size_t>(outSurface->pitch);
+		for (int sx = overlap.x; sx < overlap.x + overlap.w; ++sx) {
+			const int cx = sx - MousePosition.x;
+			const uint8_t palIdx = cursorBuf[{ cx, cy }];
+			if (palIdx == 0)
+				continue;
+			const SDL_Color col = system_palette[palIdx];
+			const uint32_t mapped = SDL_MapRGB(outSurface->format, col.r, col.g, col.b);
+			uint8_t *p = dstRow + sx * bpp;
+			if (bpp == 4) {
+				std::memcpy(p, &mapped, sizeof(mapped));
+			} else if (bpp == 2) {
+				const auto v16 = static_cast<uint16_t>(mapped);
+				std::memcpy(p, &v16, sizeof(v16));
+			} else if (bpp == 3) {
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+				p[0] = static_cast<uint8_t>((mapped >> 16) & 0xFFu);
+				p[1] = static_cast<uint8_t>((mapped >> 8) & 0xFFu);
+				p[2] = static_cast<uint8_t>(mapped & 0xFFu);
+#else
+				p[0] = static_cast<uint8_t>(mapped & 0xFFu);
+				p[1] = static_cast<uint8_t>((mapped >> 8) & 0xFFu);
+				p[2] = static_cast<uint8_t>((mapped >> 16) & 0xFFu);
+#endif
+			}
+		}
+	}
+
+	if (SDL_MUSTLOCK(outSurface))
+		SDL_UnlockSurface(outSurface);
+}
+
 OptionalOwnedClxSpriteList LoadCustomFocusPNG(const char *mpqBackslashPath, const char *slashPath, int maxTargetHeight)
 {
 	auto openValidRw = [](const char *path) -> SDL_RWops * {
@@ -864,6 +946,23 @@ void LoadHeros()
 
 void LoadUiGFX()
 {
+	static constexpr const char *kSubMenuLogoRelCandidates[] = {
+		"ui_art/smlogo.gif",
+		"smlogo.gif",
+	};
+	static constexpr const char *kSubMenuLogoMpqCandidates[] = {
+		"ui_art\\smlogo.gif",
+		"ui_art/smlogo.gif",
+		"smlogo.gif",
+	};
+	if (SubMenuLogoGif.LoadFromOverridePaths(
+	        kSubMenuLogoRelCandidates,
+	        sizeof(kSubMenuLogoRelCandidates) / sizeof(kSubMenuLogoRelCandidates[0]),
+	        kSubMenuLogoMpqCandidates,
+	        sizeof(kSubMenuLogoMpqCandidates) / sizeof(kSubMenuLogoMpqCandidates[0]))) {
+		SubMenuLogoGif.ResetPlayback(SDL_GetTicks());
+	}
+
 	if (gbIsHellfire) {
 		ArtLogo = LoadPcxSpriteList("ui_art\\hf_logo2", /*numFrames=*/16, /*transparentColor=*/0);
 	} else {
@@ -899,6 +998,8 @@ void UnloadUiGFX()
 	ArtOnlineFocus = std::nullopt;
 	ArtOnlineFocusGif.Clear();
 	ArtOnlineFocusLoaded = false;
+	UiFreeMenuLogoOverride();
+	SubMenuLogoGif.Clear();
 	ArtLogo = std::nullopt;
 	DifficultyIndicator = std::nullopt;
 }
@@ -916,6 +1017,7 @@ void UiInitialize()
 
 void UiDestroy()
 {
+	ClearRealmTransitionFadeOut();
 	UnloadFonts();
 	UnloadUiGFX();
 }
@@ -1011,10 +1113,65 @@ void UiAddBackground(std::vector<std::unique_ptr<UiItemBase>> *vecDialog)
 
 void UiAddLogo(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int y)
 {
+	if (SubMenuLogoGif.IsLoaded()) {
+		vecDialog->push_back(std::make_unique<UiImageAnimatedGif>(
+		    &SubMenuLogoGif, y - GetUIRectangle().position.y, /*maxWidth=*/640, /*slotHeight=*/154));
+		return;
+	}
 	if (!ArtLogo)
 		return;
 	vecDialog->push_back(std::make_unique<UiImageAnimatedClx>(
 	    *ArtLogo, MakeSdlRect(0, y, 0, 0), UiFlags::AlignCenter));
+}
+
+bool UiLoadMenuLogoOverride()
+{
+	UiFreeMenuLogoOverride();
+
+	static constexpr const char *kRelSlashCandidates[] = {
+		"ui_art/logo.gif",
+		"logo.gif",
+	};
+	static constexpr const char *kMpqCandidates[] = {
+		"ui_art\\logo.gif",
+		"ui_art/logo.gif",
+		"logo.gif",
+	};
+
+	if (!MenuLogoGif.LoadFromOverridePaths(
+	        kRelSlashCandidates,
+	        sizeof(kRelSlashCandidates) / sizeof(kRelSlashCandidates[0]),
+	        kMpqCandidates,
+	        sizeof(kMpqCandidates) / sizeof(kMpqCandidates[0]))) {
+		return false;
+	}
+
+	MenuLogoGif.ResetPlayback(SDL_GetTicks());
+	return true;
+}
+
+void UiFreeMenuLogoOverride()
+{
+	PendingGifLogo = std::nullopt;
+	SoftwareMouseDrawnThisFrame = false;
+	MenuLogoGif.Clear();
+}
+
+void UiAddMainMenuLogo(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int slotHeight)
+{
+	if (MenuLogoGif.IsLoaded()) {
+		vecDialog->push_back(std::make_unique<UiImageAnimatedGif>(&MenuLogoGif, /*slotOffsetY=*/0, /*maxWidth=*/640, slotHeight));
+		return;
+	}
+	UiAddLogo(vecDialog);
+}
+
+bool UiAddTitleLogoOverride(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int slotOffsetY, int slotHeight)
+{
+	if (!MenuLogoGif.IsLoaded())
+		return false;
+	vecDialog->push_back(std::make_unique<UiImageAnimatedGif>(&MenuLogoGif, slotOffsetY, /*maxWidth=*/640, slotHeight));
+	return true;
 }
 
 void UiFadeIn()
@@ -1036,6 +1193,22 @@ void UiFadeIn()
 
 	if (DiabloUiSurface() == PalSurface)
 		BltFast(nullptr, nullptr);
+
+	if (PendingGifLogo && PendingGifLogo->gif != nullptr && !HeadlessMode) {
+		SDL_Surface *outSurface = GetOutputSurface();
+		const int slotTopY = GetUIRectangle().position.y + PendingGifLogo->slotOffsetY;
+		const SDL_Rect drawnRect = PendingGifLogo->gif->CompositeCurrentFrameToSurface(
+		    outSurface,
+		    slotTopY,
+		    PendingGifLogo->maxWidth,
+		    PendingGifLogo->slotHeight,
+		    static_cast<uint16_t>(std::clamp(fadeValue, 0, 256)));
+		if (drawnRect.w > 0 && drawnRect.h > 0)
+			CompositeSoftwareCursorOverRect(outSurface, drawnRect);
+	}
+	PendingGifLogo = std::nullopt;
+	SoftwareMouseDrawnThisFrame = false;
+
 	RenderPresent();
 }
 
@@ -1160,6 +1333,20 @@ void Render(const UiImageAnimatedClx &uiImage)
 		x += GetCenterOffset(sprite.width(), uiImage.m_rect.w);
 	}
 	RenderClxSprite(Surface(DiabloUiSurface()), sprite, { x, uiImage.m_rect.y });
+}
+
+void Render(const UiImageAnimatedGif &uiGif)
+{
+	AnimatedGifAsset *gif = uiGif.gif();
+	if (gif == nullptr || !gif->IsLoaded())
+		return;
+	gif->Update(SDL_GetTicks());
+	PendingGifLogo = PendingGifLogoOverlay {
+		gif,
+		uiGif.slotOffsetY(),
+		uiGif.maxWidth(),
+		uiGif.slotHeight(),
+	};
 }
 
 void Render(const UiArtTextButton &uiButton)
@@ -1382,6 +1569,9 @@ void UiRenderItem(const UiItemBase &item)
 	case UiType::ImageAnimatedClx:
 		Render(static_cast<const UiImageAnimatedClx &>(item));
 		break;
+	case UiType::ImageAnimatedGif:
+		Render(static_cast<const UiImageAnimatedGif &>(item));
+		break;
 	case UiType::ArtTextButton:
 		Render(static_cast<const UiArtTextButton &>(item));
 		break;
@@ -1488,8 +1678,308 @@ bool UiItemMouseEvents(SDL_Event *event, const std::vector<std::unique_ptr<UiIte
 
 void DrawMouse()
 {
+	SoftwareMouseDrawnThisFrame = false;
 	if (ControlDevice != ControlTypes::KeyboardAndMouse || IsHardwareCursor() || !ArtCursor)
 		return;
 	RenderClxSprite(Surface(DiabloUiSurface()), (*ArtCursor)[0], MousePosition);
+	SoftwareMouseDrawnThisFrame = true;
+}
+
+namespace {
+
+bool gClosedRealmDeleteEndModal = false;
+bool gClosedRealmDeleteConfirmed = false;
+bool gClosedRealmDeleteShowMismatch = false;
+char gClosedRealmDeleteTyped[32] = {};
+std::string gClosedRealmDeleteHeroName;
+
+bool EqualsAsciiCaseInsensitive(string_view a, string_view b)
+{
+	if (a.size() != b.size())
+		return false;
+	for (std::size_t i = 0; i < a.size(); ++i) {
+		const unsigned char ca = static_cast<unsigned char>(a[i]);
+		const unsigned char cb = static_cast<unsigned char>(b[i]);
+		if (std::tolower(ca) != std::tolower(cb))
+			return false;
+	}
+	return true;
+}
+
+string_view TrimAsciiWhitespace(string_view sv)
+{
+	std::size_t start = 0;
+	while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start])) != 0)
+		++start;
+	std::size_t end = sv.size();
+	while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1])) != 0)
+		--end;
+	return sv.substr(start, end - start);
+}
+
+bool IsClosedRealmDeleteConfirmationMatch(string_view typed, string_view heroName)
+{
+	const string_view trimmedTyped = TrimAsciiWhitespace(typed);
+	if (trimmedTyped.empty())
+		return false;
+	if (EqualsAsciiCaseInsensitive(trimmedTyped, "DELETE"))
+		return true;
+	const string_view trimmedHero = TrimAsciiWhitespace(heroName);
+	if (!trimmedHero.empty() && EqualsAsciiCaseInsensitive(trimmedTyped, trimmedHero))
+		return true;
+	return false;
+}
+
+void ClosedRealmDeleteConfirmAction()
+{
+	if (!IsClosedRealmDeleteConfirmationMatch(gClosedRealmDeleteTyped, gClosedRealmDeleteHeroName)) {
+		gClosedRealmDeleteShowMismatch = true;
+		UiPlayMoveSound();
+		return;
+	}
+	UiPlaySelectSound();
+	gClosedRealmDeleteConfirmed = true;
+	gClosedRealmDeleteEndModal = true;
+}
+
+void ClosedRealmDeleteCancelAction()
+{
+	UiPlaySelectSound();
+	gClosedRealmDeleteConfirmed = false;
+	gClosedRealmDeleteEndModal = true;
+}
+
+void ClosedRealmDeleteSelectCallback(int /*value*/)
+{
+	ClosedRealmDeleteConfirmAction();
+}
+
+void ClosedRealmDeleteEscCallback()
+{
+	ClosedRealmDeleteCancelAction();
+}
+
+bool IsGamepadOrJoystickEvent(Uint32 type)
+{
+	switch (type) {
+	case SDL_JOYAXISMOTION:
+	case SDL_JOYBALLMOTION:
+	case SDL_JOYHATMOTION:
+	case SDL_JOYBUTTONDOWN:
+	case SDL_JOYBUTTONUP:
+#ifndef USE_SDL1
+	case SDL_CONTROLLERAXISMOTION:
+	case SDL_CONTROLLERBUTTONDOWN:
+	case SDL_CONTROLLERBUTTONUP:
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+	case SDL_CONTROLLERTOUCHPADDOWN:
+	case SDL_CONTROLLERTOUCHPADMOTION:
+	case SDL_CONTROLLERTOUCHPADUP:
+#endif
+#endif
+		return true;
+	default:
+		return false;
+	}
+}
+
+} // namespace
+
+bool UiConfirmClosedRealmHeroDelete(const char *heroName)
+{
+	if (heroName == nullptr || heroName[0] == '\0')
+		return false;
+
+	// Drain any queued keyboard/mouse/gamepad events before displaying the destructive confirmation modal
+	// so buffered button mashes from Character Select can never open and confirm Delete.
+	if (DrainPendingInputEvents())
+		return false;
+
+	gClosedRealmDeleteEndModal = false;
+	gClosedRealmDeleteConfirmed = false;
+	gClosedRealmDeleteShowMismatch = false;
+	std::memset(gClosedRealmDeleteTyped, 0, sizeof(gClosedRealmDeleteTyped));
+	gClosedRealmDeleteHeroName = heroName;
+
+	std::vector<std::unique_ptr<UiItemBase>> vecDeleteDialog;
+	UiLoadBlackBackground();
+	UiAddBackground(&vecDeleteDialog);
+	UiAddLogo(&vecDeleteDialog);
+
+	const Point uiPosition = GetUIRectangle().position;
+
+	char warningText[256] = {};
+	const std::string rawWarning = fmt::format(
+	    fmt::runtime(_("Permanently delete \"{:s}\"? This cannot be undone.")),
+	    gClosedRealmDeleteHeroName);
+	CopyUtf8(warningText, WordWrapString(rawWarning, 520, GameFont24), sizeof(warningText));
+
+	char promptText[256] = {};
+	const std::string rawPrompt = fmt::format(
+	    fmt::runtime(_("Type \"{:s}\" or DELETE with your keyboard to confirm:")),
+	    gClosedRealmDeleteHeroName);
+	CopyUtf8(promptText, WordWrapString(rawPrompt, 520, GameFont12), sizeof(promptText));
+
+	const std::string statusDefault = WordWrapString(
+	    _("Gamepad confirm is disabled. Press Esc or B to cancel."),
+	    540,
+	    GameFont12);
+	const std::string statusConfirmed = WordWrapString(
+	    _("Match confirmed. Press Enter or click Delete\nto permanently remove hero."),
+	    540,
+	    GameFont12);
+	const std::string statusMismatch = WordWrapString(
+	    _("Name does not match. Type the exact hero name or DELETE."),
+	    540,
+	    GameFont12);
+
+	char statusText[256] = {};
+	CopyUtf8(statusText, statusDefault, sizeof(statusText));
+
+	SDL_Rect titleRect = MakeSdlRect(uiPosition.x + 24, uiPosition.y + 158, 592, 35);
+	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
+	    _("Delete Closed Realm Hero").data(),
+	    titleRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver,
+	    3));
+
+	SDL_Rect warningRect = MakeSdlRect(uiPosition.x + 50, uiPosition.y + 202, 540, 64);
+	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
+	    warningText,
+	    warningRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize24 | UiFlags::ColorUiSilver));
+
+	SDL_Rect promptRect = MakeSdlRect(uiPosition.x + 50, uiPosition.y + 270, 540, 32);
+	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
+	    promptText,
+	    promptRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize12 | UiFlags::ColorWhitegold));
+
+	SDL_Rect editRect = MakeSdlRect(uiPosition.x + 120, uiPosition.y + 306, 400, 33);
+	vecDeleteDialog.push_back(std::make_unique<UiEdit>(
+	    _("Type hero name or DELETE"),
+	    gClosedRealmDeleteTyped,
+	    sizeof(gClosedRealmDeleteTyped) - 1,
+	    true,
+	    editRect,
+	    UiFlags::FontSize24 | UiFlags::ColorUiGold));
+
+	SDL_Rect statusRect = MakeSdlRect(uiPosition.x + 40, uiPosition.y + 352, 560, 44);
+	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
+	    statusText,
+	    statusRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize12 | UiFlags::ColorUiSilverDark));
+
+	SDL_Rect deleteBtnRect = MakeSdlRect(uiPosition.x + 150, uiPosition.y + 412, 155, 35);
+	auto deleteButton = std::make_unique<UiArtTextButton>(
+	    _("Delete"),
+	    &ClosedRealmDeleteConfirmAction,
+	    deleteBtnRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled);
+	UiArtTextButton *deleteButtonPtr = deleteButton.get();
+	vecDeleteDialog.push_back(std::move(deleteButton));
+
+	SDL_Rect cancelBtnRect = MakeSdlRect(uiPosition.x + 335, uiPosition.y + 412, 155, 35);
+	vecDeleteDialog.push_back(std::make_unique<UiArtTextButton>(
+	    _("Cancel"),
+	    &ClosedRealmDeleteCancelAction,
+	    cancelBtnRect,
+	    UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
+
+	UiInitList(nullptr, ClosedRealmDeleteSelectCallback, ClosedRealmDeleteEscCallback, vecDeleteDialog, false);
+
+	auto eventHandler = [&](SDL_Event &event) -> bool {
+		if (event.type == SDL_QUIT) {
+			gClosedRealmDeleteConfirmed = false;
+			gClosedRealmDeleteEndModal = true;
+			return false;
+		}
+
+		// Strictly disable all gamepad/joystick confirm actions; ONLY B/Back cancels cleanly.
+		if (IsGamepadOrJoystickEvent(event.type)) {
+			for (const ControllerButtonEvent ctrlEvent : ToControllerButtonEvents(event)) {
+				if (ctrlEvent.button == ControllerButton_IGNORE || ctrlEvent.up)
+					continue;
+				const ControllerButton translated = TranslateTo(GamepadType, ctrlEvent.button);
+				if (IsAnyOf(translated, ControllerButton_BUTTON_B, ControllerButton_BUTTON_BACK)) {
+					ClosedRealmDeleteCancelAction();
+					break;
+				}
+			}
+			return true;
+		}
+
+		if (event.type == SDL_KEYDOWN) {
+			ControlDevice = ControlTypes::KeyboardAndMouse;
+			const SDL_Keycode sym = event.key.keysym.sym;
+			if (sym == SDLK_ESCAPE) {
+				ClosedRealmDeleteCancelAction();
+				return true;
+			}
+			if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+#ifndef USE_SDL1
+				if (sym == SDLK_RETURN && (SDL_GetModState() & KMOD_ALT) != 0)
+					return false;
+#endif
+				ClosedRealmDeleteConfirmAction();
+				return true;
+			}
+			if (IsAnyOf(sym, SDLK_DELETE, SDLK_TAB, SDLK_UP, SDLK_DOWN, SDLK_PAGEUP, SDLK_PAGEDOWN)) {
+				return true;
+			}
+			gClosedRealmDeleteShowMismatch = false;
+			return false;
+		}
+
+#ifndef USE_SDL1
+		if (event.type == SDL_TEXTINPUT) {
+			ControlDevice = ControlTypes::KeyboardAndMouse;
+			gClosedRealmDeleteShowMismatch = false;
+			return false;
+		}
+#endif
+
+		if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
+			ControlDevice = ControlTypes::KeyboardAndMouse;
+			if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_X1) {
+				ClosedRealmDeleteCancelAction();
+				return true;
+			}
+			return false;
+		}
+
+		return false;
+	};
+
+	while (!gClosedRealmDeleteEndModal) {
+		const bool canDelete = IsClosedRealmDeleteConfirmationMatch(gClosedRealmDeleteTyped, gClosedRealmDeleteHeroName);
+		if (canDelete) {
+			deleteButtonPtr->SetFlags(UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold);
+			CopyUtf8(statusText, statusConfirmed, sizeof(statusText));
+		} else {
+			deleteButtonPtr->SetFlags(UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled);
+			if (gClosedRealmDeleteShowMismatch) {
+				CopyUtf8(statusText, statusMismatch, sizeof(statusText));
+			} else {
+				CopyUtf8(statusText, statusDefault, sizeof(statusText));
+			}
+		}
+
+		UiClearScreen();
+		UiRenderItems(vecDeleteDialog);
+		UiPollAndRender(eventHandler);
+	}
+
+	UiInitList_clear();
+	ArtBackground = std::nullopt;
+	vecDeleteDialog.clear();
+
+	const bool result = gClosedRealmDeleteConfirmed
+	    && IsClosedRealmDeleteConfirmationMatch(gClosedRealmDeleteTyped, gClosedRealmDeleteHeroName);
+	std::memset(gClosedRealmDeleteTyped, 0, sizeof(gClosedRealmDeleteTyped));
+	gClosedRealmDeleteHeroName.clear();
+
+	DrainPendingInputEvents();
+	return result;
 }
 } // namespace devilution

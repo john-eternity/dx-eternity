@@ -40,11 +40,8 @@ void MainmenuEsc()
 
 void MainmenuLoad(const char *name)
 {
-	const UiFlags realmMenuFlags = *sgOptions.Gameplay.showRealmMenu
-	    ? UiFlags::None
-	    : (UiFlags::ColorUiSilver | UiFlags::ElementDisabled);
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Single Player"), MAINMENU_SINGLE_PLAYER));
-	vecMenuItems.push_back(std::make_unique<UiListItem>("eternal.monster", MAINMENU_CLOSED_REALM, realmMenuFlags));
+	vecMenuItems.push_back(std::make_unique<UiListItem>("eternal.monster", MAINMENU_CLOSED_REALM));
 	if (*sgOptions.Gameplay.showMpMenu) {
 		vecMenuItems.push_back(std::make_unique<UiListItem>(_("Multi Player"), MAINMENU_MULTIPLAYER));
 	}
@@ -52,7 +49,7 @@ void MainmenuLoad(const char *name)
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Support"), MAINMENU_SHOW_SUPPORT));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Show Credits"), MAINMENU_SHOW_CREDITS));
 #ifndef NOEXIT
-	vecMenuItems.push_back(std::make_unique<UiListItem>(gbIsHellfire ? _("Exit Hellfire") : _("Exit Diablo"), MAINMENU_EXIT_DIABLO));
+	vecMenuItems.push_back(std::make_unique<UiListItem>(gbIsHellfire ? _("Exit Hellfire") : _("Exit Eternity"), MAINMENU_EXIT_DIABLO));
 #endif
 
 	if (!gbIsSpawn || gbIsHellfire) {
@@ -63,8 +60,11 @@ void MainmenuLoad(const char *name)
 		LoadBackgroundArt("ui_art\\swmmenu");
 	}
 
+	UiLoadMenuLogoOverride();
+	const int logoSlotHeight = (gbIsSpawn && gbIsHellfire) ? 140 : 182;
+
 	UiAddBackground(&vecMainMenuDialog);
-	UiAddLogo(&vecMainMenuDialog);
+	UiAddMainMenuLogo(&vecMainMenuDialog, logoSlotHeight);
 
 	const Point uiPosition = GetUIRectangle().position;
 
@@ -93,7 +93,9 @@ void MainmenuFree()
 	ArtBackgroundWidescreen = std::nullopt;
 	ArtBackground = std::nullopt;
 
+	UiInitList_clear();
 	vecMainMenuDialog.clear();
+	UiFreeMenuLogoOverride();
 
 	vecMenuItems.clear();
 }

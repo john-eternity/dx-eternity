@@ -401,6 +401,10 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 		position = { 75, 68 };
 
 	player = {};
+	std::fill(player._pSplHotKey, player._pSplHotKey + NumHotkeys, SpellID::Invalid);
+	std::fill(player._pSplTHotKey, player._pSplTHotKey + NumHotkeys, SpellType::Invalid);
+	player._pRSpell = SpellID::Invalid;
+	player._pRSplType = SpellType::Invalid;
 	player._pLevel = clamp<int8_t>(packed.pLevel, 1, MaxCharacterLevel);
 	player._pMaxHPBase = SDL_SwapLE32(packed.pMaxHPBase);
 	player._pHPBase = SDL_SwapLE32(packed.pHPBase);
@@ -495,6 +499,9 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 	if (gbIsClosedRealm)
 		RealmTraceLog("[5f] CalcPlrInv");
 	CalcPlrInv(player, false);
+	if (&player == MyPlayer) {
+		LoadHotkeys();
+	}
 	player._pGold = CalculateGold(player);
 	player._pStatPts = std::min(CalcStatDiff(player), player._pStatPts);
 	player.wReflections = SDL_SwapLE16(packed.wReflections);
@@ -682,8 +689,9 @@ bool UnPackNetPlayer(const PlayerNetPack &packed, Player &player)
 	ValidateFields(player._pIFMaxDam, SDL_SwapLE32(packed.pIFMaxDam), player._pIFMaxDam == SDL_SwapLE32(packed.pIFMaxDam));
 	ValidateFields(player._pILMinDam, SDL_SwapLE32(packed.pILMinDam), player._pILMinDam == SDL_SwapLE32(packed.pILMinDam));
 	ValidateFields(player._pILMaxDam, SDL_SwapLE32(packed.pILMaxDam), player._pILMaxDam == SDL_SwapLE32(packed.pILMaxDam));
-	ValidateFields(player._pMaxHPBase, player.calculateBaseLife(), player._pMaxHPBase <= player.calculateBaseLife());
-	ValidateFields(player._pMaxManaBase, player.calculateBaseMana(), player._pMaxManaBase <= player.calculateBaseMana());
+	const int32_t realmBaseSlack = gbIsClosedRealm ? (20 << 6) : 0;
+	ValidateFields(player._pMaxHPBase, player.calculateBaseLife() + realmBaseSlack, player._pMaxHPBase <= player.calculateBaseLife() + realmBaseSlack);
+	ValidateFields(player._pMaxManaBase, player.calculateBaseMana() + realmBaseSlack, player._pMaxManaBase <= player.calculateBaseMana() + realmBaseSlack);
 
 	return true;
 }

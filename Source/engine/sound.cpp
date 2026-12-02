@@ -13,10 +13,13 @@
 #include "engine/sound.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 
 #include <AL/al.h>
 #include <AL/alc.h>
@@ -58,14 +61,15 @@ ALuint gFilterOccludedSend = 0;
 ALuint gFilterStereoSend = 0;
 dungeon_type gActiveReverbDungeon = DTYPE_NONE;
 bool gSoundWindowFocused = true;
+std::atomic<bool> gOpenAlHrtfActive { false };
 
 float GetOpenAlReverbGain()
 {
 	switch (*sgOptions.Audio.efxReverb) {
 	case ReverbLevel::High:
-		return 1.00F;
+		return 0.94F;
 	case ReverbLevel::Normal:
-		return 0.78F;
+		return 0.68F;
 	case ReverbLevel::Off:
 	default:
 		return 0.0F;
@@ -75,10 +79,10 @@ float GetOpenAlReverbGain()
 void LoadEaxReverbPreset(ALuint effect, const EFXEAXREVERBPROPERTIES &preset, float highGainTrim)
 {
 	const bool isHigh = (*sgOptions.Audio.efxReverb == ReverbLevel::High);
-	const float gainScale = isHigh ? (1.18F * highGainTrim) : 1.00F;
-	const float reflScale = isHigh ? 1.25F : 1.00F;
-	const float lateScale = isHigh ? 1.32F : 1.00F;
-	const float decayScale = isHigh ? 1.15F : 0.95F;
+	const float gainScale = isHigh ? (1.12F * highGainTrim) : 0.92F;
+	const float reflScale = isHigh ? 1.15F : 0.95F;
+	const float lateScale = isHigh ? 1.14F : 0.86F;
+	const float decayScale = isHigh ? 1.06F : 0.88F;
 	const float scaledGain = clamp(preset.flGain * gainScale, 0.0F, 1.0F);
 	const float scaledDecayTime = clamp(preset.flDecayTime * decayScale, 0.1F, 20.0F);
 
@@ -128,14 +132,14 @@ void LoadEaxReverbPreset(ALuint effect, const EFXEAXREVERBPROPERTIES &preset, fl
 }
 
 // Bespoke architectural EAX Reverb presets designed per Diablo / Hellfire biome.
-// Baseline values are calibrated for Reverb: Normal (~50% / -6 dB below High) so Normal is
-// unmistakably atmospheric while preserving crisp 3D HRTF localization.
+// Rebalanced for distance-aware wet/dry sends: close melee stays crisp and localized while
+// mid/far dungeon reflections remain cleanly distinct across Off, Normal, and High.
 constexpr EFXEAXREVERBPROPERTIES kBiomePresetTown = {
-	/* flDensity */ 0.65F, /* flDiffusion */ 0.62F, /* flGain */ 0.36F,
-	/* flGainHF */ 0.52F, /* flGainLF */ 0.68F, /* flDecayTime */ 0.85F,
+	/* flDensity */ 0.65F, /* flDiffusion */ 0.62F, /* flGain */ 0.34F,
+	/* flGainHF */ 0.52F, /* flGainLF */ 0.68F, /* flDecayTime */ 0.80F,
 	/* flDecayHFRatio */ 0.48F, /* flDecayLFRatio */ 0.70F,
-	/* flReflectionsGain */ 0.40F, /* flReflectionsDelay */ 0.018F, { 0.0F, 0.0F, 0.0F },
-	/* flLateReverbGain */ 0.44F, /* flLateReverbDelay */ 0.028F, { 0.0F, 0.0F, 0.0F },
+	/* flReflectionsGain */ 0.38F, /* flReflectionsDelay */ 0.018F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.40F, /* flLateReverbDelay */ 0.028F, { 0.0F, 0.0F, 0.0F },
 	/* flEchoTime */ 0.190F, /* flEchoDepth */ 0.10F,
 	/* flModulationTime */ 0.25F, /* flModulationDepth */ 0.00F,
 	/* flAirAbsorptionGainHF */ 0.992F, /* flHFReference */ 5000.0F, /* flLFReference */ 250.0F,
@@ -143,11 +147,11 @@ constexpr EFXEAXREVERBPROPERTIES kBiomePresetTown = {
 };
 
 constexpr EFXEAXREVERBPROPERTIES kBiomePresetCathedral = {
-	/* flDensity */ 1.00F, /* flDiffusion */ 0.94F, /* flGain */ 0.66F,
-	/* flGainHF */ 0.76F, /* flGainLF */ 0.88F, /* flDecayTime */ 2.45F,
-	/* flDecayHFRatio */ 0.74F, /* flDecayLFRatio */ 1.04F,
-	/* flReflectionsGain */ 0.68F, /* flReflectionsDelay */ 0.022F, { 0.0F, 0.0F, 0.0F },
-	/* flLateReverbGain */ 1.18F, /* flLateReverbDelay */ 0.032F, { 0.0F, 0.0F, 0.0F },
+	/* flDensity */ 1.00F, /* flDiffusion */ 0.94F, /* flGain */ 0.58F,
+	/* flGainHF */ 0.74F, /* flGainLF */ 0.88F, /* flDecayTime */ 2.15F,
+	/* flDecayHFRatio */ 0.72F, /* flDecayLFRatio */ 1.02F,
+	/* flReflectionsGain */ 0.64F, /* flReflectionsDelay */ 0.022F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.96F, /* flLateReverbDelay */ 0.032F, { 0.0F, 0.0F, 0.0F },
 	/* flEchoTime */ 0.250F, /* flEchoDepth */ 0.00F,
 	/* flModulationTime */ 0.25F, /* flModulationDepth */ 0.00F,
 	/* flAirAbsorptionGainHF */ 0.994F, /* flHFReference */ 5000.0F, /* flLFReference */ 250.0F,
@@ -155,11 +159,11 @@ constexpr EFXEAXREVERBPROPERTIES kBiomePresetCathedral = {
 };
 
 constexpr EFXEAXREVERBPROPERTIES kBiomePresetCatacombs = {
-	/* flDensity */ 0.86F, /* flDiffusion */ 0.76F, /* flGain */ 0.68F,
-	/* flGainHF */ 0.64F, /* flGainLF */ 0.95F, /* flDecayTime */ 1.65F,
-	/* flDecayHFRatio */ 0.60F, /* flDecayLFRatio */ 1.10F,
-	/* flReflectionsGain */ 0.92F, /* flReflectionsDelay */ 0.010F, { 0.0F, 0.0F, 0.0F },
-	/* flLateReverbGain */ 1.02F, /* flLateReverbDelay */ 0.018F, { 0.0F, 0.0F, 0.0F },
+	/* flDensity */ 0.86F, /* flDiffusion */ 0.76F, /* flGain */ 0.60F,
+	/* flGainHF */ 0.62F, /* flGainLF */ 0.92F, /* flDecayTime */ 1.50F,
+	/* flDecayHFRatio */ 0.58F, /* flDecayLFRatio */ 1.06F,
+	/* flReflectionsGain */ 0.84F, /* flReflectionsDelay */ 0.010F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.86F, /* flLateReverbDelay */ 0.018F, { 0.0F, 0.0F, 0.0F },
 	/* flEchoTime */ 0.140F, /* flEchoDepth */ 0.08F,
 	/* flModulationTime */ 0.25F, /* flModulationDepth */ 0.00F,
 	/* flAirAbsorptionGainHF */ 0.990F, /* flHFReference */ 5000.0F, /* flLFReference */ 220.0F,
@@ -167,35 +171,35 @@ constexpr EFXEAXREVERBPROPERTIES kBiomePresetCatacombs = {
 };
 
 constexpr EFXEAXREVERBPROPERTIES kBiomePresetCaves = {
-	/* flDensity */ 0.92F, /* flDiffusion */ 0.68F, /* flGain */ 0.62F,
-	/* flGainHF */ 0.68F, /* flGainLF */ 0.96F, /* flDecayTime */ 2.65F,
-	/* flDecayHFRatio */ 0.66F, /* flDecayLFRatio */ 1.24F,
-	/* flReflectionsGain */ 0.74F, /* flReflectionsDelay */ 0.028F, { 0.0F, 0.0F, 0.0F },
-	/* flLateReverbGain */ 1.08F, /* flLateReverbDelay */ 0.036F, { 0.0F, 0.0F, 0.0F },
-	/* flEchoTime */ 0.210F, /* flEchoDepth */ 0.24F,
+	/* flDensity */ 0.92F, /* flDiffusion */ 0.68F, /* flGain */ 0.56F,
+	/* flGainHF */ 0.66F, /* flGainLF */ 0.94F, /* flDecayTime */ 2.30F,
+	/* flDecayHFRatio */ 0.64F, /* flDecayLFRatio */ 1.18F,
+	/* flReflectionsGain */ 0.68F, /* flReflectionsDelay */ 0.028F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.92F, /* flLateReverbDelay */ 0.036F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.210F, /* flEchoDepth */ 0.22F,
 	/* flModulationTime */ 0.35F, /* flModulationDepth */ 0.04F,
 	/* flAirAbsorptionGainHF */ 0.986F, /* flHFReference */ 4800.0F, /* flLFReference */ 200.0F,
 	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
 };
 
 constexpr EFXEAXREVERBPROPERTIES kBiomePresetHell = {
-	/* flDensity */ 1.00F, /* flDiffusion */ 0.84F, /* flGain */ 0.64F,
-	/* flGainHF */ 0.52F, /* flGainLF */ 1.00F, /* flDecayTime */ 3.25F,
-	/* flDecayHFRatio */ 0.56F, /* flDecayLFRatio */ 1.32F,
-	/* flReflectionsGain */ 0.58F, /* flReflectionsDelay */ 0.036F, { 0.0F, 0.0F, 0.0F },
-	/* flLateReverbGain */ 1.15F, /* flLateReverbDelay */ 0.046F, { 0.0F, 0.0F, 0.0F },
-	/* flEchoTime */ 0.240F, /* flEchoDepth */ 0.20F,
+	/* flDensity */ 1.00F, /* flDiffusion */ 0.84F, /* flGain */ 0.58F,
+	/* flGainHF */ 0.52F, /* flGainLF */ 0.96F, /* flDecayTime */ 2.75F,
+	/* flDecayHFRatio */ 0.54F, /* flDecayLFRatio */ 1.24F,
+	/* flReflectionsGain */ 0.54F, /* flReflectionsDelay */ 0.036F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.96F, /* flLateReverbDelay */ 0.046F, { 0.0F, 0.0F, 0.0F },
+	/* flEchoTime */ 0.240F, /* flEchoDepth */ 0.18F,
 	/* flModulationTime */ 1.40F, /* flModulationDepth */ 0.12F,
 	/* flAirAbsorptionGainHF */ 0.978F, /* flHFReference */ 4200.0F, /* flLFReference */ 180.0F,
 	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
 };
 
 constexpr EFXEAXREVERBPROPERTIES kBiomePresetNest = {
-	/* flDensity */ 0.74F, /* flDiffusion */ 0.72F, /* flGain */ 0.62F,
-	/* flGainHF */ 0.36F, /* flGainLF */ 0.94F, /* flDecayTime */ 1.35F,
-	/* flDecayHFRatio */ 0.34F, /* flDecayLFRatio */ 1.16F,
-	/* flReflectionsGain */ 0.78F, /* flReflectionsDelay */ 0.009F, { 0.0F, 0.0F, 0.0F },
-	/* flLateReverbGain */ 0.92F, /* flLateReverbDelay */ 0.017F, { 0.0F, 0.0F, 0.0F },
+	/* flDensity */ 0.74F, /* flDiffusion */ 0.72F, /* flGain */ 0.56F,
+	/* flGainHF */ 0.36F, /* flGainLF */ 0.92F, /* flDecayTime */ 1.25F,
+	/* flDecayHFRatio */ 0.34F, /* flDecayLFRatio */ 1.12F,
+	/* flReflectionsGain */ 0.72F, /* flReflectionsDelay */ 0.009F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.80F, /* flLateReverbDelay */ 0.017F, { 0.0F, 0.0F, 0.0F },
 	/* flEchoTime */ 0.120F, /* flEchoDepth */ 0.05F,
 	/* flModulationTime */ 0.95F, /* flModulationDepth */ 0.14F,
 	/* flAirAbsorptionGainHF */ 0.972F, /* flHFReference */ 3600.0F, /* flLFReference */ 240.0F,
@@ -203,76 +207,221 @@ constexpr EFXEAXREVERBPROPERTIES kBiomePresetNest = {
 };
 
 constexpr EFXEAXREVERBPROPERTIES kBiomePresetCrypt = {
-	/* flDensity */ 1.00F, /* flDiffusion */ 0.92F, /* flGain */ 0.66F,
-	/* flGainHF */ 0.88F, /* flGainLF */ 0.82F, /* flDecayTime */ 2.95F,
-	/* flDecayHFRatio */ 0.92F, /* flDecayLFRatio */ 0.92F,
-	/* flReflectionsGain */ 0.72F, /* flReflectionsDelay */ 0.024F, { 0.0F, 0.0F, 0.0F },
-	/* flLateReverbGain */ 1.16F, /* flLateReverbDelay */ 0.034F, { 0.0F, 0.0F, 0.0F },
+	/* flDensity */ 1.00F, /* flDiffusion */ 0.92F, /* flGain */ 0.58F,
+	/* flGainHF */ 0.84F, /* flGainLF */ 0.82F, /* flDecayTime */ 2.50F,
+	/* flDecayHFRatio */ 0.88F, /* flDecayLFRatio */ 0.92F,
+	/* flReflectionsGain */ 0.66F, /* flReflectionsDelay */ 0.024F, { 0.0F, 0.0F, 0.0F },
+	/* flLateReverbGain */ 0.95F, /* flLateReverbDelay */ 0.034F, { 0.0F, 0.0F, 0.0F },
 	/* flEchoTime */ 0.220F, /* flEchoDepth */ 0.10F,
 	/* flModulationTime */ 0.25F, /* flModulationDepth */ 0.00F,
 	/* flAirAbsorptionGainHF */ 0.996F, /* flHFReference */ 5500.0F, /* flLFReference */ 250.0F,
 	/* flRoomRolloffFactor */ 0.0F, /* iDecayHFLimit */ 1
 };
 
-void BuildOpenAlContextAttrs(ALCdevice *device, ALCint (&attrs)[10])
+const char *AlcErrorToString(ALCenum err)
 {
-	const ALCint sampleRate = static_cast<ALCint>(std::max<std::uint32_t>(*sgOptions.Audio.sampleRate, 48000U));
-	const bool enableHrtf = *sgOptions.Audio.hrtf;
-	size_t idx = 0;
-	attrs[idx++] = ALC_FREQUENCY;
-	attrs[idx++] = sampleRate;
-	attrs[idx++] = ALC_MAX_AUXILIARY_SENDS;
-	attrs[idx++] = 2;
-	if (alcIsExtensionPresent(device, "ALC_SOFT_HRTF") == ALC_TRUE) {
-		attrs[idx++] = ALC_HRTF_SOFT;
-		attrs[idx++] = enableHrtf ? ALC_TRUE : ALC_FALSE;
+	switch (err) {
+	case ALC_NO_ERROR:
+		return "ALC_NO_ERROR";
+	case ALC_INVALID_DEVICE:
+		return "ALC_INVALID_DEVICE";
+	case ALC_INVALID_CONTEXT:
+		return "ALC_INVALID_CONTEXT";
+	case ALC_INVALID_ENUM:
+		return "ALC_INVALID_ENUM";
+	case ALC_INVALID_VALUE:
+		return "ALC_INVALID_VALUE";
+	case ALC_OUT_OF_MEMORY:
+		return "ALC_OUT_OF_MEMORY";
+	default:
+		return "ALC_UNKNOWN_ERROR";
 	}
-	if (alcIsExtensionPresent(device, "ALC_SOFT_output_mode") == ALC_TRUE) {
-		attrs[idx++] = ALC_OUTPUT_MODE_SOFT;
-		attrs[idx++] = enableHrtf ? ALC_STEREO_HRTF_SOFT : ALC_ANY_SOFT;
-	}
-	attrs[idx++] = 0;
-	attrs[idx] = 0;
 }
 
-void LogOpenAlHrtfStatus(ALCdevice *device)
+const char *OutputModeToString(ALCint mode)
 {
-	if (device == nullptr || alcIsExtensionPresent(device, "ALC_SOFT_HRTF") != ALC_TRUE)
+	switch (mode) {
+	case ALC_ANY_SOFT:
+		return "ALC_ANY_SOFT";
+	case ALC_MONO_SOFT:
+		return "ALC_MONO_SOFT";
+	case ALC_STEREO_SOFT:
+		return "ALC_STEREO_SOFT";
+	case ALC_STEREO_BASIC_SOFT:
+		return "ALC_STEREO_BASIC_SOFT";
+	case ALC_STEREO_UHJ_SOFT:
+		return "ALC_STEREO_UHJ_SOFT";
+	case ALC_STEREO_HRTF_SOFT:
+		return "ALC_STEREO_HRTF_SOFT";
+	case ALC_QUAD_SOFT:
+		return "ALC_QUAD_SOFT";
+	case ALC_SURROUND_5_1_SOFT:
+		return "ALC_SURROUND_5_1_SOFT";
+	case ALC_SURROUND_6_1_SOFT:
+		return "ALC_SURROUND_6_1_SOFT";
+	case ALC_SURROUND_7_1_SOFT:
+		return "ALC_SURROUND_7_1_SOFT";
+	default:
+		return "UNKNOWN";
+	}
+}
+
+const char *HrtfStatusToString(ALCint status)
+{
+	switch (status) {
+	case ALC_HRTF_DISABLED_SOFT:
+		return "DISABLED";
+	case ALC_HRTF_ENABLED_SOFT:
+		return "ENABLED";
+	case ALC_HRTF_DENIED_SOFT:
+		return "DENIED";
+	case ALC_HRTF_REQUIRED_SOFT:
+		return "REQUIRED";
+	case ALC_HRTF_HEADPHONES_DETECTED_SOFT:
+		return "HEADPHONES_DETECTED";
+	case ALC_HRTF_UNSUPPORTED_FORMAT_SOFT:
+		return "UNSUPPORTED_FORMAT";
+	default:
+		return "UNKNOWN";
+	}
+}
+
+const char *AudioOutputModeToString(AudioOutputMode mode)
+{
+	switch (mode) {
+	case AudioOutputMode::Auto:
+		return "Auto";
+	case AudioOutputMode::Speakers:
+		return "Speakers";
+	case AudioOutputMode::Headphones:
+		return "Headphones";
+	default:
+		return "Auto";
+	}
+}
+
+void BuildOpenAlContextAttrs(ALCdevice *device, ALCint (&attrs)[16])
+{
+	const bool hasHrtfExt = (alcIsExtensionPresent(device, "ALC_SOFT_HRTF") == ALC_TRUE);
+	const bool hasOutputModeExt = (alcIsExtensionPresent(device, "ALC_SOFT_output_mode") == ALC_TRUE);
+	BuildOpenAlContextAttributes(*sgOptions.Audio.audioOutput, *sgOptions.Audio.sampleRate, hasHrtfExt, hasOutputModeExt, attrs);
+}
+
+void RefreshOpenAlHrtfStatus(ALCdevice *device)
+{
+	if (device == nullptr || alcIsExtensionPresent(device, "ALC_SOFT_HRTF") != ALC_TRUE) {
+		gOpenAlHrtfActive.store(false, std::memory_order_release);
 		return;
+	}
 	ALCint hrtfStatus = ALC_HRTF_DISABLED_SOFT;
 	alcGetIntegerv(device, ALC_HRTF_STATUS_SOFT, 1, &hrtfStatus);
-	const ALCchar *specifier = alcGetString(device, ALC_HRTF_SPECIFIER_SOFT);
-	LogVerbose(LogCategory::Audio, "OpenAL HRTF status={} specifier={}", hrtfStatus, specifier != nullptr ? specifier : "(none)");
+	const bool active = (hrtfStatus == ALC_HRTF_ENABLED_SOFT
+	    || hrtfStatus == ALC_HRTF_REQUIRED_SOFT
+	    || hrtfStatus == ALC_HRTF_HEADPHONES_DETECTED_SOFT);
+	gOpenAlHrtfActive.store(active, std::memory_order_release);
 }
+
+void LogOpenAlNegotiatedCaps(ALCdevice *device)
+{
+	if (device == nullptr)
+		return;
+
+	const ALCchar *deviceName = nullptr;
+	if (alcIsExtensionPresent(nullptr, "ALC_ENUMERATE_ALL_EXT") == ALC_TRUE) {
+		deviceName = alcGetString(device, ALC_ALL_DEVICES_SPECIFIER);
+	}
+	if (deviceName == nullptr) {
+		deviceName = alcGetString(device, ALC_DEVICE_SPECIFIER);
+	}
+
+	ALCint freq = 0;
+	ALCint monoSources = 0;
+	ALCint stereoSources = 0;
+	ALCint maxAuxSends = 0;
+	alcGetIntegerv(device, ALC_FREQUENCY, 1, &freq);
+	alcGetIntegerv(device, ALC_MONO_SOURCES, 1, &monoSources);
+	alcGetIntegerv(device, ALC_STEREO_SOURCES, 1, &stereoSources);
+	alcGetIntegerv(device, ALC_MAX_AUXILIARY_SENDS, 1, &maxAuxSends);
+
+	const char *outputModeStr = "UNSUPPORTED";
+	ALCint outputMode = 0;
+	if (alcIsExtensionPresent(device, "ALC_SOFT_output_mode") == ALC_TRUE) {
+		alcGetIntegerv(device, ALC_OUTPUT_MODE_SOFT, 1, &outputMode);
+		outputModeStr = OutputModeToString(outputMode);
+	}
+
+	const char *hrtfStatusStr = "UNSUPPORTED";
+	const ALCchar *hrtfSpecifier = nullptr;
+	if (alcIsExtensionPresent(device, "ALC_SOFT_HRTF") == ALC_TRUE) {
+		ALCint hrtfStatus = ALC_HRTF_DISABLED_SOFT;
+		alcGetIntegerv(device, ALC_HRTF_STATUS_SOFT, 1, &hrtfStatus);
+		hrtfStatusStr = HrtfStatusToString(hrtfStatus);
+		hrtfSpecifier = alcGetString(device, ALC_HRTF_SPECIFIER_SOFT);
+	}
+
+	LogInfo(LogCategory::Audio,
+	    "OpenAL initialized: device='{}' requestedMode={} voicePool={} caps(mono={} stereo={} freq={}Hz auxSends={}) outputMode={} (0x{:x}) hrtf={} specifier='{}'",
+	    deviceName != nullptr ? deviceName : "(unknown)",
+	    AudioOutputModeToString(*sgOptions.Audio.audioOutput),
+	    GetOpenAlVoicePoolSize(),
+	    monoSources,
+	    stereoSources,
+	    freq,
+	    maxAuxSends,
+	    outputModeStr,
+	    static_cast<unsigned int>(outputMode),
+	    hrtfStatusStr,
+	    hrtfSpecifier != nullptr ? hrtfSpecifier : "(none)");
+}
+
+void DeinitOpenAl();
 
 void InitOpenAl()
 {
+	ResetOpenAlErrorThrottle();
+
 	const std::string devOpt = *sgOptions.Audio.device;
 	gAlDevice = alcOpenDevice(devOpt.empty() ? nullptr : devOpt.c_str());
 	if (gAlDevice == nullptr && !devOpt.empty()) {
+		LogWarn(LogCategory::Audio, "Failed to open requested OpenAL device '{}'; falling back to default device", devOpt);
 		gAlDevice = alcOpenDevice(nullptr);
 	}
 	if (gAlDevice == nullptr) {
-		LogError(LogCategory::Audio, "Failed to open OpenAL audio device");
+		LogError(LogCategory::Audio, "Failed to open OpenAL audio device (requested='{}'); falling back to Aulib", devOpt.empty() ? "default" : devOpt);
 		return;
 	}
 
-	ALCint attrs[10] {};
+	ALCint attrs[16] {};
 	BuildOpenAlContextAttrs(gAlDevice, attrs);
 
+	alcGetError(gAlDevice);
 	gAlContext = alcCreateContext(gAlDevice, attrs);
-	if (gAlContext == nullptr || alcMakeContextCurrent(gAlContext) == ALC_FALSE) {
-		LogError(LogCategory::Audio, "Failed to create or activate OpenAL context");
-		if (gAlContext != nullptr) {
-			alcDestroyContext(gAlContext);
-			gAlContext = nullptr;
-		}
+	const ALCenum createErr = alcGetError(gAlDevice);
+	if (gAlContext == nullptr) {
+		LogError(LogCategory::Audio, "Failed to create OpenAL context: {} (0x{:x}); falling back to Aulib",
+		    AlcErrorToString(createErr), static_cast<unsigned int>(createErr));
 		alcCloseDevice(gAlDevice);
 		gAlDevice = nullptr;
 		return;
 	}
 
-	LogOpenAlHrtfStatus(gAlDevice);
+	alcGetError(gAlDevice);
+	if (alcMakeContextCurrent(gAlContext) == ALC_FALSE) {
+		const ALCenum makeErr = alcGetError(gAlDevice);
+		LogError(LogCategory::Audio, "Failed to activate OpenAL context: {} (0x{:x}); falling back to Aulib",
+		    AlcErrorToString(makeErr), static_cast<unsigned int>(makeErr));
+		alcDestroyContext(gAlContext);
+		gAlContext = nullptr;
+		alcCloseDevice(gAlDevice);
+		gAlDevice = nullptr;
+		return;
+	}
+
+	if (!InitOpenAlVoicePool(kDefaultOpenAlVoicePoolSize)) {
+		LogError(LogCategory::Audio, "Failed to initialize OpenAL voice pool (0 sources available); disabling OpenAL and falling back to Aulib");
+		DeinitOpenAl();
+		return;
+	}
 
 	alDopplerFactor(0.0F);
 	const ALfloat listenerOri[] = { 0.0F, 0.0F, -1.0F, 0.0F, 1.0F, 0.0F };
@@ -284,7 +433,9 @@ void InitOpenAl()
 	if (alcIsExtensionPresent(gAlDevice, "ALC_EXT_EFX") == ALC_TRUE) {
 		alGetError();
 		alGenAuxiliaryEffectSlots(1, &gEfxSlot);
-		if (alGetError() != AL_NO_ERROR) {
+		const ALenum slotErr = alGetError();
+		if (slotErr != AL_NO_ERROR || gEfxSlot == 0) {
+			LogOpenAlErrorThrottled("alGenAuxiliaryEffectSlots", slotErr != AL_NO_ERROR ? slotErr : AL_OUT_OF_MEMORY, "EFX reverb slot unavailable");
 			if (gEfxSlot != 0) {
 				alDeleteAuxiliaryEffectSlots(1, &gEfxSlot);
 				gEfxSlot = 0;
@@ -293,7 +444,9 @@ void InitOpenAl()
 
 		alGetError();
 		alGenEffects(1, &gEfxEffect);
-		if (alGetError() != AL_NO_ERROR) {
+		const ALenum effErr = alGetError();
+		if (effErr != AL_NO_ERROR || gEfxEffect == 0) {
+			LogOpenAlErrorThrottled("alGenEffects", effErr != AL_NO_ERROR ? effErr : AL_OUT_OF_MEMORY, "EFX reverb effect unavailable");
 			if (gEfxEffect != 0) {
 				alDeleteEffects(1, &gEfxEffect);
 				gEfxEffect = 0;
@@ -316,11 +469,13 @@ void InitOpenAl()
 
 		alGetError();
 		alGenFilters(1, &gFilterOccludedDirect);
-		if (alGetError() == AL_NO_ERROR && gFilterOccludedDirect != 0) {
+		const ALenum fDirectErr = alGetError();
+		if (fDirectErr == AL_NO_ERROR && gFilterOccludedDirect != 0) {
 			alFilteri(gFilterOccludedDirect, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
 			alFilterf(gFilterOccludedDirect, AL_LOWPASS_GAIN, 0.72F);
 			alFilterf(gFilterOccludedDirect, AL_LOWPASS_GAINHF, 0.48F);
 		} else {
+			LogOpenAlErrorThrottled("alGenFilters(occludedDirect)", fDirectErr != AL_NO_ERROR ? fDirectErr : AL_OUT_OF_MEMORY, "EFX direct occlusion filter unavailable");
 			if (gFilterOccludedDirect != 0) {
 				alDeleteFilters(1, &gFilterOccludedDirect);
 				gFilterOccludedDirect = 0;
@@ -329,11 +484,13 @@ void InitOpenAl()
 
 		alGetError();
 		alGenFilters(1, &gFilterOccludedSend);
-		if (alGetError() == AL_NO_ERROR && gFilterOccludedSend != 0) {
+		const ALenum fSendErr = alGetError();
+		if (fSendErr == AL_NO_ERROR && gFilterOccludedSend != 0) {
 			alFilteri(gFilterOccludedSend, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
 			alFilterf(gFilterOccludedSend, AL_LOWPASS_GAIN, 0.85F);
 			alFilterf(gFilterOccludedSend, AL_LOWPASS_GAINHF, 0.55F);
 		} else {
+			LogOpenAlErrorThrottled("alGenFilters(occludedSend)", fSendErr != AL_NO_ERROR ? fSendErr : AL_OUT_OF_MEMORY, "EFX send occlusion filter unavailable");
 			if (gFilterOccludedSend != 0) {
 				alDeleteFilters(1, &gFilterOccludedSend);
 				gFilterOccludedSend = 0;
@@ -342,28 +499,41 @@ void InitOpenAl()
 
 		alGetError();
 		alGenFilters(1, &gFilterStereoSend);
-		if (alGetError() == AL_NO_ERROR && gFilterStereoSend != 0) {
+		const ALenum fStereoErr = alGetError();
+		if (fStereoErr == AL_NO_ERROR && gFilterStereoSend != 0) {
 			alFilteri(gFilterStereoSend, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
 			alFilterf(gFilterStereoSend, AL_LOWPASS_GAIN, 0.50F);
 			alFilterf(gFilterStereoSend, AL_LOWPASS_GAINHF, 1.00F);
 		} else {
+			LogOpenAlErrorThrottled("alGenFilters(stereoSend)", fStereoErr != AL_NO_ERROR ? fStereoErr : AL_OUT_OF_MEMORY, "EFX stereo send filter unavailable");
 			if (gFilterStereoSend != 0) {
 				alDeleteFilters(1, &gFilterStereoSend);
 				gFilterStereoSend = 0;
 			}
 		}
 
-		alGetError();
+		const ALenum efxConfigErr = alGetError();
+		if (efxConfigErr != AL_NO_ERROR) {
+			LogOpenAlErrorThrottled("InitOpenAl(EFX)", efxConfigErr, "error configuring EFX filters/slots");
+		}
 		gActiveReverbDungeon = DTYPE_NONE;
 		UpdateSoundEnvironment(DTYPE_TOWN);
 	}
+
+	RefreshOpenAlHrtfStatus(gAlDevice);
+	LogOpenAlNegotiatedCaps(gAlDevice);
 }
 
 void DeinitOpenAl()
 {
+	// Always stop/detach/delete all pooled voices and registered OpenAL buffers BEFORE deleting EFX or context.
+	DeinitOpenAlVoicePool();
+	gOpenAlHrtfActive.store(false, std::memory_order_release);
+
 	if (gAlContext == nullptr && gAlDevice == nullptr)
 		return;
 
+	alGetError();
 	if (gFilterOccludedDirect != 0) {
 		alDeleteFilters(1, &gFilterOccludedDirect);
 		gFilterOccludedDirect = 0;
@@ -384,6 +554,10 @@ void DeinitOpenAl()
 	if (gEfxEffect != 0) {
 		alDeleteEffects(1, &gEfxEffect);
 		gEfxEffect = 0;
+	}
+	const ALenum teardownErr = alGetError();
+	if (teardownErr != AL_NO_ERROR) {
+		LogOpenAlErrorThrottled("DeinitOpenAl(EFX)", teardownErr, "error deleting EFX objects during teardown");
 	}
 
 	alcMakeContextCurrent(nullptr);
@@ -477,19 +651,28 @@ bool LoadAudioFile(const char *path, bool stream, bool errorDialog, SoundSample 
 
 std::list<std::unique_ptr<SoundSample>> duplicateSounds;
 std::optional<SdlMutex> duplicateSoundsMutex;
+std::unordered_map<const void *, uint32_t> duplicateSampleLastTick;
 constexpr size_t MaxActiveDuplicateSounds = 32;
 constexpr size_t MaxPooledDuplicateSounds = 64;
-uint32_t lastDuplicateTick = 0;
+constexpr uint32_t PerSampleDuplicateThrottleMs = 25;
 
 SoundSample *DuplicateSound(const SoundSample &sound)
 {
-	const uint32_t tc = SDL_GetTicks();
-	if (tc - lastDuplicateTick < 5) {
+	if (!duplicateSoundsMutex)
 		return nullptr;
-	}
+
+	const uint32_t tc = SDL_GetTicks();
+	const void *throttleKey = sound.GetThrottleKey();
 
 	{
 		const std::lock_guard<SdlMutex> lock(*duplicateSoundsMutex);
+		if (throttleKey != nullptr) {
+			const auto it = duplicateSampleLastTick.find(throttleKey);
+			if (it != duplicateSampleLastTick.end() && (tc - it->second) < PerSampleDuplicateThrottleMs) {
+				return nullptr;
+			}
+		}
+
 		SoundSample *reusable = nullptr;
 		size_t activeCount = 0;
 		for (auto &dup : duplicateSounds) {
@@ -505,7 +688,9 @@ SoundSample *DuplicateSound(const SoundSample &sound)
 		}
 
 		if (reusable != nullptr) {
-			lastDuplicateTick = tc;
+			if (throttleKey != nullptr) {
+				duplicateSampleLastTick[throttleKey] = tc;
+			}
 			return reusable;
 		}
 
@@ -525,9 +710,11 @@ SoundSample *DuplicateSound(const SoundSample &sound)
 	auto *result = duplicate.get();
 	{
 		const std::lock_guard<SdlMutex> lock(*duplicateSoundsMutex);
+		if (throttleKey != nullptr) {
+			duplicateSampleLastTick[throttleKey] = tc;
+		}
 		duplicateSounds.push_back(std::move(duplicate));
 	}
-	lastDuplicateTick = tc;
 	return result;
 }
 
@@ -568,6 +755,55 @@ bool IsOpenAlActive()
 	return gAlContext != nullptr;
 }
 
+bool IsOpenAlHrtfActive()
+{
+	return IsOpenAlActive() && gOpenAlHrtfActive.load(std::memory_order_acquire);
+}
+
+void BuildOpenAlContextAttributes(AudioOutputMode mode, uint32_t requestedSampleRate, bool hasHrtfExt, bool hasOutputModeExt, int (&attrs)[16])
+{
+	static_assert(sizeof(int) == sizeof(ALCint), "ALCint must match int");
+	const ALCint sampleRate = static_cast<ALCint>(std::max<std::uint32_t>(requestedSampleRate, 48000U));
+	size_t idx = 0;
+	attrs[idx++] = ALC_FREQUENCY;
+	attrs[idx++] = sampleRate;
+	attrs[idx++] = ALC_MONO_SOURCES;
+	attrs[idx++] = 256;
+	attrs[idx++] = ALC_STEREO_SOURCES;
+	attrs[idx++] = 64;
+	attrs[idx++] = ALC_MAX_AUXILIARY_SENDS;
+	attrs[idx++] = 2;
+
+	ALCint hrtfReq = ALC_DONT_CARE_SOFT;
+	ALCint outModeReq = ALC_ANY_SOFT;
+	switch (mode) {
+	case AudioOutputMode::Speakers:
+		hrtfReq = ALC_FALSE;
+		outModeReq = ALC_STEREO_BASIC_SOFT;
+		break;
+	case AudioOutputMode::Headphones:
+		hrtfReq = ALC_TRUE;
+		outModeReq = ALC_STEREO_HRTF_SOFT;
+		break;
+	case AudioOutputMode::Auto:
+	default:
+		hrtfReq = ALC_DONT_CARE_SOFT;
+		outModeReq = ALC_ANY_SOFT;
+		break;
+	}
+
+	if (hasHrtfExt) {
+		attrs[idx++] = ALC_HRTF_SOFT;
+		attrs[idx++] = hrtfReq;
+	}
+	if (hasOutputModeExt) {
+		attrs[idx++] = ALC_OUTPUT_MODE_SOFT;
+		attrs[idx++] = outModeReq;
+	}
+	attrs[idx++] = 0;
+	attrs[idx] = 0;
+}
+
 uint32_t GetOpenAlEfxSlot()
 {
 	return gEfxSlot;
@@ -595,21 +831,29 @@ void ApplyOpenAlReverbOption()
 	const dungeon_type targetDungeon = (gActiveReverbDungeon != DTYPE_NONE) ? gActiveReverbDungeon : DTYPE_TOWN;
 	gActiveReverbDungeon = DTYPE_NONE;
 	UpdateSoundEnvironment(targetDungeon);
+	RefreshOpenAlActiveVoicesReverb();
 }
 
 void ApplyOpenAlHrtfOption()
 {
 	if (!IsOpenAlActive() || gAlDevice == nullptr)
 		return;
-	if (alcIsExtensionPresent(gAlDevice, "ALC_SOFT_HRTF") != ALC_TRUE)
-		return;
-	ALCint attrs[10] {};
-	BuildOpenAlContextAttrs(gAlDevice, attrs);
-	if (alcResetDeviceSOFT(gAlDevice, attrs) == ALC_FALSE) {
-		LogError(LogCategory::Audio, "OpenAL alcResetDeviceSOFT failed when toggling HRTF");
+	if (alcIsExtensionPresent(gAlDevice, "ALC_SOFT_HRTF") != ALC_TRUE
+	    && alcIsExtensionPresent(gAlDevice, "ALC_SOFT_output_mode") != ALC_TRUE) {
 		return;
 	}
-	LogOpenAlHrtfStatus(gAlDevice);
+	ALCint attrs[16] {};
+	BuildOpenAlContextAttrs(gAlDevice, attrs);
+	alcGetError(gAlDevice);
+	if (alcResetDeviceSOFT(gAlDevice, attrs) == ALC_FALSE) {
+		const ALCenum resetErr = alcGetError(gAlDevice);
+		LogError(LogCategory::Audio, "OpenAL alcResetDeviceSOFT failed when changing Audio Output mode ({}): {} (0x{:x})",
+		    AudioOutputModeToString(*sgOptions.Audio.audioOutput), AlcErrorToString(resetErr), static_cast<unsigned int>(resetErr));
+		RefreshOpenAlHrtfStatus(gAlDevice);
+		return;
+	}
+	RefreshOpenAlHrtfStatus(gAlDevice);
+	LogOpenAlNegotiatedCaps(gAlDevice);
 }
 
 void UpdateSoundEnvironment(dungeon_type dungeonType)
@@ -658,12 +902,103 @@ void UpdateSoundEnvironment(dungeon_type dungeonType)
 	alAuxiliaryEffectSlotf(gEfxSlot, AL_EFFECTSLOT_GAIN, GetOpenAlReverbGain());
 }
 
+LavaAudioStepResult EvaluateLavaAudioOcclusionStep(
+    LavaAudioOcclusionState &state,
+    bool hasLavaInRange,
+    float nearestUnoccludedDist,
+    float nearestOccludedDist,
+    uint32_t nowTickMs)
+{
+	LavaAudioStepResult out {};
+	if (!hasLavaInRange) {
+		state.currentOcclusion = 0.0F;
+		state.targetOccluded = false;
+		state.pendingOccluded = false;
+		state.pendingTicks = 0;
+		state.initialized = false;
+		state.lastUpdateTickMs = nowTickMs;
+		return out;
+	}
+
+	const bool hasUnoccluded = std::isfinite(nearestUnoccludedDist) && nearestUnoccludedDist >= 0.0F;
+	const bool rawOccluded = !hasUnoccluded;
+
+	if (!state.initialized) {
+		state.initialized = true;
+		state.targetOccluded = rawOccluded;
+		state.pendingOccluded = rawOccluded;
+		state.pendingTicks = 0;
+		state.currentOcclusion = rawOccluded ? 1.0F : 0.0F;
+		state.lastUpdateTickMs = nowTickMs;
+	} else {
+		// 2-tick hysteresis: target occlusion state must hold for 2 consecutive ticks before flipping.
+		if (rawOccluded == state.targetOccluded) {
+			state.pendingOccluded = rawOccluded;
+			state.pendingTicks = 0;
+		} else {
+			if (state.pendingOccluded == rawOccluded) {
+				if (state.pendingTicks < 255)
+					state.pendingTicks++;
+			} else {
+				state.pendingOccluded = rawOccluded;
+				state.pendingTicks = 1;
+			}
+			if (state.pendingTicks >= 2) {
+				state.targetOccluded = rawOccluded;
+				state.pendingTicks = 0;
+			}
+		}
+
+		// Smooth 300ms ramp between clear (0.0) and occluded (1.0).
+		constexpr float kRampDurationMs = 300.0F;
+		const uint32_t elapsed = nowTickMs - state.lastUpdateTickMs;
+		state.lastUpdateTickMs = nowTickMs;
+		const float dtMs = static_cast<float>(std::min<uint32_t>(elapsed, 100U));
+		const float maxStep = dtMs / kRampDurationMs;
+		const float goal = state.targetOccluded ? 1.0F : 0.0F;
+		if (state.currentOcclusion < goal) {
+			state.currentOcclusion = std::min(goal, state.currentOcclusion + maxStep);
+		} else if (state.currentOcclusion > goal) {
+			state.currentOcclusion = std::max(goal, state.currentOcclusion - maxStep);
+		}
+	}
+
+	constexpr float kMaxHearRadius = 15.0F;
+	constexpr float kMaxOcclusionPenaltyMb = 1500.0F;
+	const float effectiveDist = hasUnoccluded
+	    ? nearestUnoccludedDist
+	    : ((std::isfinite(nearestOccludedDist) && nearestOccludedDist >= 0.0F) ? nearestOccludedDist : kMaxHearRadius);
+	const float normDist = clamp(effectiveDist / kMaxHearRadius, 0.0F, 1.0F);
+	const float smoothCurve = normDist * (0.45F + 0.55F * normDist);
+	const int baseVolume = -150 - static_cast<int>(smoothCurve * 2200.0F);
+	const int occlusionPenalty = static_cast<int>(std::lround(state.currentOcclusion * kMaxOcclusionPenaltyMb));
+	const int finalVolume = baseVolume - occlusionPenalty;
+
+	out.allLavaOccluded = rawOccluded;
+	out.effectiveDistTiles = effectiveDist;
+	out.occlusionAmount = state.currentOcclusion;
+	out.volumeMillibels = finalVolume;
+	out.shouldPlay = (finalVolume > ATTENUATION_MIN);
+	out.lowPassEnabled = (state.currentOcclusion > 0.005F);
+	out.lowPassGain = clamp(1.0F - 0.55F * state.currentOcclusion, 0.45F, 1.0F);
+	out.lowPassGainHf = clamp(1.0F - 0.85F * state.currentOcclusion, 0.15F, 1.0F);
+	return out;
+}
+
+#ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
+SoundSample *DuplicateSoundForTest(const SoundSample &sound)
+{
+	return DuplicateSound(sound);
+}
+#endif
+
 void ClearDuplicateSounds()
 {
 	if (!duplicateSoundsMutex)
 		return;
 	const std::lock_guard<SdlMutex> lock(*duplicateSoundsMutex);
 	duplicateSounds.clear();
+	duplicateSampleLastTick.clear();
 }
 
 void snd_play_snd_ex(TSnd *pSnd, int lVolume, int lPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, int worldX, int worldY)
@@ -811,6 +1146,7 @@ bool music_is_lobby_fading()
 
 bool music_update_lobby_fade()
 {
+	PumpOpenAlStreams();
 	if (!gLobbyMusicFadeActive)
 		return false;
 	if (!gbSndInited || !gbMusicOn || sgnMusicTrack != TMUSIC_LOBBY || !music.IsLoaded()) {
@@ -888,6 +1224,7 @@ bool music_start_lobby(bool resumeWithFadeIn)
 #else
 	const bool stream = true;
 #endif
+	music.SetVoicePriority(OpenAlVoicePriority::Music);
 	if (stream) {
 		loaded = (music.SetChunkStream(foundPath, foundIsMp3, /*logErrors=*/false) == 0);
 	} else {
@@ -919,6 +1256,7 @@ bool music_start_lobby(bool resumeWithFadeIn)
 		music.SeekToMs(appliedOffsetMs);
 	}
 
+	music.SetVoicePriority(OpenAlVoicePriority::Music);
 	music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
 	music.SetFadeScale(shouldResume ? 0.0F : 1.0F);
 	if (!gSoundWindowFocused || !diablo_is_focused())
@@ -962,16 +1300,18 @@ void music_start(_music_id nTrack)
 #else
 	const bool stream = true;
 #endif
+	music.SetVoicePriority(OpenAlVoicePriority::Music);
 	if (!LoadAudioFile(trackPath, stream, /*errorDialog=*/false, music)) {
 		music_stop();
 		return;
 	}
 
+	music.SetVoicePriority(OpenAlVoicePriority::Music);
 	music.SetVolume(*sgOptions.Audio.musicVolume, VOLUME_MIN, VOLUME_MAX);
 	if (!gSoundWindowFocused || !diablo_is_focused())
 		music_mute();
 	if (!music.Play(/*numIterations=*/0)) {
-		LogError(LogCategory::Audio, "Aulib::Stream::play (from music_start): {}", SDL_GetError());
+		LogError(LogCategory::Audio, "music.Play failed (from music_start): {}", SDL_GetError());
 		music_stop();
 		return;
 	}

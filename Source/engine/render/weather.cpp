@@ -6,8 +6,16 @@
  *   locked per game session; periodic transitions only change intensity (Light <-> Heavy)
  *   or turn off/on to Clear within that locked family.
  * - Smooth 10.0s Weather <-> Clear fades and 5.0s Light <-> Heavy intensity transitions
- *   with continuous velocity, density, ground-spawn, and audio crossfading.
- * - Pauses particle simulation and stops weather audio loops when the in-game ESC menu is open.
+ *   with continuous velocity, density, opacity, ground-spawn, and audio crossfading.
+ * - Area-normalized particle counts, Zoom-aware sizing/kinematics, panel-shift camera guard,
+ *   sparse dirty-block Layer-0 mask clearing, Wu subpixel rain streaks, river/pond Layer-0
+ *   raindrop ripples, precomputed snow LUT + 3 crystal templates, smooth cyclic volcanic
+ *   AshStorm + glowing ember sparks, 280ms exponential lightning sparing open UI panels,
+ *   and OpenAL millibel caching.
+ *
+ * MULTIPLAYER DETERMINISM INVARIANT:
+ * Uses strictly isolated client-side cosmetic randomness (cosmetic_rng.hpp). Never calls
+ * the core gameplay LCG and never mutates any gameplay, network, or save tables.
  */
 #include "engine/render/weather.h"
 
@@ -20,10 +28,13 @@
 
 #include <SDL.h>
 
+#include "control.h"
 #include "diablo.h"
 #include "effects.h"
+#include "engine/backbuffer_state.hpp"
 #include "engine/palette.h"
-#include "engine/random.hpp"
+#include "engine/render/cosmetic_rng.hpp"
+#include "engine/render/day_night.h"
 #include "engine/sound.h"
 #include "gmenu.h"
 #include "levels/gendung.h"
@@ -31,25 +42,21 @@
 #include "net/realm_client.h"
 #include "options.h"
 #include "player.h"
+#include "stores.h"
+#include "utils/display.h"
 #include "utils/stdcompat/algorithm.hpp"
 
 namespace devilution {
 
 namespace {
 
-constexpr size_t MaxRainDrops = 1150;
+constexpr size_t MaxRainDrops = 2048;
 constexpr size_t LightRainDropCount = 160;
 constexpr size_t HeavyRainDropCount = 420;
-constexpr size_t LightSnowDropCount = 380; // Visibly boosted Light Snow density
-constexpr size_t HeavySnowDropCount = 850; // Visibly boosted Heavy Blizzard density
-constexpr size_t LightAshDropCount = 513;  // +35% Light AshStorm density (380 * 1.35)
-constexpr size_t HeavyAshDropCount = 1148; // +35% Heavy AshStorm density (850 * 1.35)
-
-constexpr size_t MaxSteamFogBanks = 14;
-constexpr size_t LightRainFogBankCount = 9;
-constexpr size_t HeavyRainFogBankCount = 14;
-constexpr int FogWorldWrapW = 1560;
-constexpr int FogWorldWrapH = 1040;
+constexpr size_t LightSnowDropCount = 380;
+constexpr size_t HeavySnowDropCount = 850;
+constexpr size_t LightAshDropCount = 513;
+constexpr size_t HeavyAshDropCount = 1148;
 
 constexpr uint32_t MinDungeonTimeForWeatherChangeMs = 60000;
 constexpr uint64_t ClosedRealmWeatherPeriodSeconds = 240ULL; // 4-minute synchronized UTC weather cycle
@@ -65,43 +72,11 @@ struct RainDrop {
 	uint8_t colorIndex = PAL16_BLUE + 4;
 };
 
-struct SteamFogBank {
-	float worldX = 0.0F;
-	float worldY = 0.0F;
-	float phase = 0.0F;
-	float phaseSpeed = 0.50F;
-	float speedMultX = 1.0F;
-	float driftVelY = -4.0F;
-	float swayAmpY = 14.0F;
-	float swayFreq = 0.35F;
-	int16_t boundRx = 88;
-	int16_t boundRy = 56;
-	int16_t puffRx[4] = { 42, 54, 48, 40 };
-	int16_t puffRy[4] = { 30, 38, 34, 28 };
-	int8_t puffOffX[4] = { -22, -4, 14, 24 };
-	int8_t puffOffY[4] = { 8, -10, 10, -6 };
-	uint8_t colorIndex = PAL16_GRAY + 6;
-};
-
-struct DrawnFogRect {
-	int cx;
-	int cy;
-	int rx;
-	int ry;
-};
-
-enum class TownWeatherKind : uint8_t {
-	Clear,
-	Rain,
-	Snow,
-	AshStorm,
-};
-
 bool gWeatherInitialized = false;
 bool gHasGameRainRoll = false;
-TownWeatherKind gSessionWeatherFamily = TownWeatherKind::Clear; // Locked weather family for the entire game session
-TownWeatherKind gTownWeatherKind = TownWeatherKind::Clear;      // Target active weather kind (either gSessionWeatherFamily or Clear)
-TownWeatherKind gRenderWeatherKind = TownWeatherKind::Clear;    // Currently fading/rendered weather kind
+TownWeatherKind gSessionWeatherFamily = TownWeatherKind::Clear;
+TownWeatherKind gTownWeatherKind = TownWeatherKind::Clear;
+TownWeatherKind gRenderWeatherKind = TownWeatherKind::Clear;
 RainMode gCurrentRainMode = RainMode::Light;
 float gHeavyBlend = 0.0F;        // 0.0 = Light, 1.0 = Heavy
 float gWeatherVisibility = 0.0F; // 0.0 = Clear/faded out, 1.0 = Full active precipitation
@@ -112,32 +87,61 @@ uint32_t gNextSinglePlayerPhaseTick = 0;
 bool gInDungeon = false;
 uint32_t gDungeonEnterTick = 0;
 uint32_t gAccumulatedDungeonMs = 0;
-uint32_t gClosedRealmCosmeticPrng = 0x6D2B79F5U;
+CosmeticPrng gWeatherCosmeticPrng;
+bool gWeatherPrngSeeded = false;
 uint64_t gLastClosedRealmLightningSec = 0xFFFFFFFFFFFFFFFFULL;
 uint32_t gLastSyncedGameLoops = 0xFFFFFFFFU;
 uint32_t gLastClosedRealmSyncTick = 0;
 
 bool gLightningFlashActiveOnPalette = false;
 uint8_t gActiveAppliedStrength = 0;
+bool gActiveFlashUiProtected = false;
 uint32_t gFlashStartTick = 0;
-uint32_t gFlashPeakEndTick = 0;
 uint32_t gFlashTotalEndTick = 0;
 uint8_t gFlashPeakStrength = 0;
 uint32_t gNextLightningTick = 0;
 uint32_t gSecondaryFlashTick = 0;
 uint8_t gPendingFlashStrength = 0;
 
+uint32_t gCachedSnowLutPaletteVersion = 0xFFFFFFFFU;
+std::array<std::array<uint8_t, 256>, 16> gSnowBlendLut;
+
 uint32_t gPendingThunderTick = 0;
 _sfx_id gPendingThunderSfx = SFX_NONE;
 int gPendingThunderVolume = 0;
 
+enum WeatherLoopSlot : size_t {
+	LoopRainLight = 0,
+	LoopRainHeavy = 1,
+	LoopSnowLight = 2,
+	LoopSnowHeavy = 3,
+	LoopAshLight = 4,
+	LoopAshHeavy = 5,
+	WeatherLoopCount = 6
+};
+
+constexpr std::array<_sfx_id, WeatherLoopCount> kWeatherLoopSfx = {
+	LS_RAINLIGHT,
+	LS_RAINHEAVY,
+	LS_SNOWLIGHT,
+	LS_SNOWHEAVY,
+	LS_ASHSTORMLIGHT,
+	LS_ASHSTORMHEAVY,
+};
+
+std::array<int, WeatherLoopCount> gLastAppliedLoopVol = {
+	INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN
+};
+
 bool gHasPrevCamPos = false;
 Point gCamWorldPixel { 0, 0 };
+bool gPrevLeftPanelOpen = false;
+bool gPrevRightPanelOpen = false;
+bool gPrevZoomActive = false;
 int gLastViewportW = 0;
 int gLastViewportH = 0;
 
 std::array<RainDrop, MaxRainDrops> gRainDrops;
-std::array<SteamFogBank, MaxSteamFogBanks> gSteamFogBanks;
 
 std::vector<uint16_t> gBgRainMask;
 std::vector<uint8_t> gBgRainBlockGrid;
@@ -146,7 +150,12 @@ int gBgRainMaskH = 0;
 int gBgRainBlockCols = 0;
 int gBgRainBlockRows = 0;
 
-inline size_t GetActiveWeatherDropCount()
+inline int GetEffectiveWeatherViewportW(int rawViewW)
+{
+	return (*sgOptions.Graphics.zoom) ? ((rawViewW + 1) / 2) : rawViewW;
+}
+
+inline size_t GetActiveWeatherDropCount(int viewW, int viewH)
 {
 	if (gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F)
 		return 0;
@@ -160,8 +169,17 @@ inline size_t GetActiveWeatherDropCount()
 		lightCount = static_cast<float>(LightAshDropCount);
 		heavyCount = static_cast<float>(HeavyAshDropCount);
 	}
-	const float rawCount = (lightCount + (heavyCount - lightCount) * gHeavyBlend) * gWeatherVisibility;
+
+	const int effW = GetEffectiveWeatherViewportW(viewW);
+	const float areaRatio = (static_cast<float>(effW) * static_cast<float>(viewH)) / (640.0F * 352.0F);
+	const float areaScale = std::clamp(areaRatio, 0.25F, 2.25F);
+	const float rawCount = (lightCount + (heavyCount - lightCount) * gHeavyBlend) * gWeatherVisibility * areaScale;
 	return std::min<size_t>(MaxRainDrops, static_cast<size_t>(std::max(0.0F, rawCount)));
+}
+
+inline float GetVisibilityAlphaScale()
+{
+	return std::clamp(gWeatherVisibility * 1.25F, 0.0F, 1.0F);
 }
 
 inline float GetLayerBaseSlant(uint8_t layer, float heavyBlend)
@@ -171,22 +189,6 @@ inline float GetLayerBaseSlant(uint8_t layer, float heavyBlend)
 	if (layer == 1)
 		return -(0.21F + 0.08F * heavyBlend);
 	return -(0.31F + 0.10F * heavyBlend);
-}
-
-inline uint32_t FastHash(uint32_t x)
-{
-	x ^= x >> 16;
-	x *= 0x7feb352dU;
-	x ^= x >> 15;
-	x *= 0x846ca68bU;
-	x ^= x >> 16;
-	return x;
-}
-
-inline int PositiveMod(int value, int mod)
-{
-	const int r = value % mod;
-	return r < 0 ? r + mod : r;
 }
 
 inline uint8_t Blend50(uint8_t fg, uint8_t bg)
@@ -232,79 +234,67 @@ inline uint8_t Blend6(uint8_t fg, uint8_t bg)
 	return paletteTransparencyLookup[bg][eighth];
 }
 
-inline void PlotBlended75(const Surface &out, int x, int y, uint8_t fg)
+inline void PlotBlendedWeight(const Surface &out, int x, int y, uint8_t fg, int weight64)
 {
-	if (x >= 0 && x < out.w() && y >= 0 && y < out.h()) {
-		uint8_t &px = out[{ x, y }];
+	if (weight64 < 4 || x < 0 || x >= out.w() || y < 0 || y >= out.h())
+		return;
+	uint8_t &px = out[{ x, y }];
+	if (weight64 >= 54) {
 		px = Blend75(fg, px);
-	}
-}
-
-inline void PlotBlended50(const Surface &out, int x, int y, uint8_t fg)
-{
-	if (x >= 0 && x < out.w() && y >= 0 && y < out.h()) {
-		uint8_t &px = out[{ x, y }];
+	} else if (weight64 >= 42) {
 		px = Blend50(fg, px);
-	}
-}
-
-inline void PlotBlended37(const Surface &out, int x, int y, uint8_t fg)
-{
-	if (x >= 0 && x < out.w() && y >= 0 && y < out.h()) {
-		uint8_t &px = out[{ x, y }];
+	} else if (weight64 >= 30) {
 		px = Blend37(fg, px);
-	}
-}
-
-inline void PlotBlended25(const Surface &out, int x, int y, uint8_t fg)
-{
-	if (x >= 0 && x < out.w() && y >= 0 && y < out.h()) {
-		uint8_t &px = out[{ x, y }];
+	} else if (weight64 >= 20) {
 		px = Blend25(fg, px);
-	}
-}
-
-inline void PlotBlended19(const Surface &out, int x, int y, uint8_t fg)
-{
-	if (x >= 0 && x < out.w() && y >= 0 && y < out.h()) {
-		uint8_t &px = out[{ x, y }];
+	} else if (weight64 >= 13) {
 		px = Blend19(fg, px);
-	}
-}
-
-inline void PlotBlended12(const Surface &out, int x, int y, uint8_t fg)
-{
-	if (x >= 0 && x < out.w() && y >= 0 && y < out.h()) {
-		uint8_t &px = out[{ x, y }];
+	} else if (weight64 >= 7) {
 		px = Blend12(fg, px);
+	} else {
+		px = Blend6(fg, px);
 	}
 }
 
 /**
- * Pure neutral white/silver-gray snow blend:
- * In Tristram's town.pal, averaging PAL16_GRAY or PAL16_BLUE with brown/tan dirt pixels
- * via unconstrained paletteTransparencyLookup matches warm salmon/pinkish-orange entries
- * in PAL16_BEIGE. To guarantee snowflakes on the ground and in the air are 100% pure white
- * and neutral silver-gray, we blend the background pixel's luminance toward snow white (242)
- * and quantize strictly within PAL16_GRAY + 1 .. PAL16_GRAY + 13 (where R == G == B).
+ * Precomputes pure neutral snow-white lookup table gSnowBlendLut[alphaStep 0..15][bg 0..255]
+ * whenever the Town palette changes, avoiding per-pixel RGB math while keeping snow
+ * 100% neutral white (never pinkish-beige on brown Town dirt).
  */
-inline uint8_t BlendSnowWhitePx(uint8_t bg, int whiteWeight256)
+void EnsureSnowBlendLutUpdated()
 {
-	const SDL_Color &c = orig_palette[bg];
-	const int bgLum = (static_cast<int>(c.r) * 77 + static_cast<int>(c.g) * 150 + static_cast<int>(c.b) * 29) >> 8;
-	const int w = std::clamp(whiteWeight256, 0, 256);
-	const int targetLum = (bgLum * (256 - w) + 244 * w) >> 8;
-	// PAL16_GRAY + 1 is brightest white (~242), PAL16_GRAY + 14 is darkest slate gray (~18)
-	const int grayStep = std::clamp(14 - ((targetLum * 13 + 120) / 244), 1, 14);
-	return static_cast<uint8_t>(PAL16_GRAY + grayStep);
+	if (gCachedSnowLutPaletteVersion == pal_surface_palette_version)
+		return;
+	gCachedSnowLutPaletteVersion = pal_surface_palette_version;
+
+	for (int step = 0; step < 16; step++) {
+		const int w = (step * 240) / 15;
+		for (int bg = 0; bg < 256; bg++) {
+			if (step == 0) {
+				gSnowBlendLut[step][bg] = static_cast<uint8_t>(bg);
+				continue;
+			}
+			const SDL_Color &c = orig_palette[bg];
+			const int bgLum = (static_cast<int>(c.r) * 77 + static_cast<int>(c.g) * 150 + static_cast<int>(c.b) * 29) >> 8;
+			const int targetLum = (bgLum * (256 - w) + 244 * w) >> 8;
+			const int grayStep = std::clamp(14 - ((targetLum * 13 + 120) / 244), 1, 14);
+			gSnowBlendLut[step][bg] = static_cast<uint8_t>(PAL16_GRAY + grayStep);
+		}
+	}
+}
+
+inline uint8_t LookupSnowWhitePx(uint8_t bg, int whiteWeight256)
+{
+	const int step = std::clamp((whiteWeight256 * 15 + 120) / 240, 0, 15);
+	return gSnowBlendLut[step][bg];
 }
 
 inline void PlotSnowWhitePx(const Surface &out, int x, int y, int whiteWeight256)
 {
-	if (x >= 0 && x < out.w() && y >= 0 && y < out.h()) {
-		uint8_t &px = out[{ x, y }];
-		px = BlendSnowWhitePx(px, whiteWeight256);
-	}
+	if (whiteWeight256 <= 8 || x < 0 || x >= out.w() || y < 0 || y >= out.h())
+		return;
+	uint8_t &px = out[{ x, y }];
+	px = LookupSnowWhitePx(px, whiteWeight256);
 }
 
 uint32_t NextWeatherEntropy()
@@ -317,10 +307,8 @@ uint32_t NextWeatherEntropy()
 	} else {
 		sState ^= static_cast<uint64_t>(SDL_GetPerformanceCounter()) * 0xBF58476D1CE4E5B9ULL;
 	}
-	uint64_t z = (sState += 0x9E3779B97F4A7C15ULL);
-	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-	z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-	return static_cast<uint32_t>((z ^ (z >> 31)) & 0xFFFFFFFFULL);
+	sState += 0x9E3779B97F4A7C15ULL;
+	return static_cast<uint32_t>(CosmeticSplitMix64(sState) & 0xFFFFFFFFULL);
 }
 
 inline Point CalcCameraWorldPixel(Point startTilePosition, Displacement offset)
@@ -337,9 +325,55 @@ bool IsOutdoorWalkableGround(Point tile)
 	const int piece = dPiece[tile.x][tile.y];
 	if (piece <= 0)
 		return false;
-	if (TileHasAny(piece, TileProperties::Solid))
+	if (TileHasAny(piece, TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile))
 		return false;
+	if (dSpecial[tile.x][tile.y] != 0)
+		return false;
+	if (dObject[tile.x][tile.y] != 0)
+		return false;
+	// Strictly require open floor-only tiles (no wall/roof/fence/overhang microtiles in mt[2..15]).
+	const MICROS &micros = DPieceMicros[piece];
+	for (int i = 2; i < MicroTileLen; ++i) {
+		if (micros.mt[i] != 0)
+			return false;
+	}
 	return true;
+}
+
+/**
+ * Identifies flat outdoor Solid tiles in Tristram (river water, stream, bridge curbs,
+ * Pepin's pond) that have NO tall wall/roof/tree microtiles in mt[4..15], allowing
+ * Layer 0 precipitation and rain water ripples over water without bleeding onto roofs.
+ */
+bool IsTownWaterOrLowSolidTile(Point tile)
+{
+	if (!InDungeonBounds(tile))
+		return false;
+	const int piece = dPiece[tile.x][tile.y];
+	if (piece <= 0 || !TileHasAny(piece, TileProperties::Solid))
+		return false;
+
+	const MICROS &micros = DPieceMicros[piece];
+	if (micros.mt[0] == 0 && micros.mt[1] == 0)
+		return false;
+	for (int i = 4; i < MicroTileLen; ++i) {
+		if (micros.mt[i] != 0)
+			return false;
+	}
+	return true;
+}
+
+void ClearLightningStateWithoutPaletteUpdate()
+{
+	gLightningFlashActiveOnPalette = false;
+	gActiveAppliedStrength = 0;
+	gActiveFlashUiProtected = false;
+	gFlashStartTick = 0;
+	gFlashTotalEndTick = 0;
+	gFlashPeakStrength = 0;
+	gSecondaryFlashTick = 0;
+	gPendingFlashStrength = 0;
+	gPendingThunderTick = 0;
 }
 
 void RestoreNormalTownPalette()
@@ -348,56 +382,62 @@ void RestoreNormalTownPalette()
 		return;
 	gLightningFlashActiveOnPalette = false;
 	gActiveAppliedStrength = 0;
+	gActiveFlashUiProtected = false;
 	if (IsPaletteFadedIn()) {
-		ApplyGamma(system_palette, logical_palette, 256);
-		palette_update(0, 256);
+		ComposeTownSystemPalette(0, false);
 	}
 }
 
 void ApplyLightningPaletteBoost(uint8_t strength)
 {
-	if (!IsPaletteFadedIn() || strength == 0)
+	if (!IsPaletteFadedIn())
 		return;
-	if (gLightningFlashActiveOnPalette && gActiveAppliedStrength == strength)
+	if (strength == 0) {
+		RestoreNormalTownPalette();
 		return;
-
-	ApplyGamma(system_palette, logical_palette, 256);
-
-	const int addR = (58 * static_cast<int>(strength)) / 100;
-	const int addG = (70 * static_cast<int>(strength)) / 100;
-	const int addB = (98 * static_cast<int>(strength)) / 100;
-	const int multNum = 256 + static_cast<int>(strength);
-
-	for (int i = 1; i < 255; i++) {
-		const int r = (static_cast<int>(system_palette[i].r) * multNum) >> 8;
-		const int g = (static_cast<int>(system_palette[i].g) * multNum) >> 8;
-		const int b = (static_cast<int>(system_palette[i].b) * multNum) >> 8;
-
-		system_palette[i].r = static_cast<Uint8>(std::min(255, r + addR));
-		system_palette[i].g = static_cast<Uint8>(std::min(255, g + addG));
-		system_palette[i].b = static_cast<Uint8>(std::min(255, b + addB));
 	}
 
-	palette_update(0, 256);
+	const bool anyUiPanelOpen = IsLeftPanelOpen() || IsRightPanelOpen() || spselflag || stextflag != TalkID::None;
+	if (gLightningFlashActiveOnPalette && gActiveAppliedStrength == strength && gActiveFlashUiProtected == anyUiPanelOpen)
+		return;
+
+	ComposeTownSystemPalette(strength, anyUiPanelOpen);
 	gLightningFlashActiveOnPalette = true;
 	gActiveAppliedStrength = strength;
+	gActiveFlashUiProtected = anyUiPanelOpen;
+}
+
+uint8_t EvaluateLightningEnvelope(uint32_t nowTick)
+{
+	if (nowTick >= gFlashTotalEndTick || gFlashPeakStrength == 0)
+		return 0;
+
+	const uint32_t elapsedMs = nowTick - gFlashStartTick;
+	float env = 0.0F;
+	if (elapsedMs < 25U) {
+		// Fast 25ms leader stroke attack
+		env = static_cast<float>(elapsedMs + 4U) / 25.0F;
+	} else if (elapsedMs < 70U) {
+		// Jagged storm-arc plateau (85%..100%)
+		const bool dip = (((elapsedMs - 25U) / 15U) == 1U);
+		env = dip ? 0.85F : 1.00F;
+	} else {
+		// Smooth 210ms exponential decay tail
+		env = std::exp(-static_cast<float>(elapsedMs - 70U) / 65.0F);
+	}
+
+	const int rawStrength = static_cast<int>(std::lround(static_cast<float>(gFlashPeakStrength) * std::clamp(env, 0.0F, 1.0F)));
+	// Quantize to steps of 4 so palette_update runs at most ~12 times across the 280ms flash
+	const int quantized = (rawStrength >= 4) ? ((rawStrength + 2) & ~3) : 0;
+	return static_cast<uint8_t>(std::clamp(quantized, 0, 255));
 }
 
 void TriggerLightningStrike(uint32_t nowTick, uint8_t strength)
 {
 	gFlashStartTick = nowTick;
-	gFlashPeakEndTick = nowTick + 60;
-	gFlashTotalEndTick = nowTick + 115;
+	gFlashTotalEndTick = nowTick + 280U;
 	gFlashPeakStrength = strength;
 	ApplyLightningPaletteBoost(strength);
-}
-
-inline uint64_t SplitMix64(uint64_t x)
-{
-	x += 0x9E3779B97F4A7C15ULL;
-	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
-	x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
-	return x ^ (x >> 31);
 }
 
 uint32_t GetClosedRealmWeatherSeed()
@@ -409,46 +449,27 @@ uint32_t GetClosedRealmWeatherSeed()
 	return seed;
 }
 
-uint64_t GetClosedRealmWeatherSessionKey()
-{
-	const uint64_t gameId = GetRealmClient().GetActiveGameId();
-	const uint64_t seed = static_cast<uint64_t>(GetClosedRealmWeatherSeed());
-	return SplitMix64((seed << 32) ^ seed ^ (gameId * 0x9E3779B97F4A7C15ULL) ^ 0x44584557544852ULL);
-}
-
 uint64_t GetCurrentUtcEpochSeconds()
 {
 	const std::time_t now = std::time(nullptr);
 	return (now > 0) ? static_cast<uint64_t>(now) : 0ULL;
 }
 
-/**
- * Exact per-game Tristram weather family probability table (0..99):
- *   0..19  (20%): Clear (stays Clear for the whole game)
- *   20..49 (30%): Rain (transitions only between Light Rain, Heavy Rain, and Clear)
- *   50..79 (30%): Snow (transitions only between Light Snow, Heavy Snow, and Clear)
- *   80..99 (20%): AshStorm (transitions only between Light Ash, Heavy Ash, and Clear)
- */
 TownWeatherKind SelectSessionWeatherFamily(uint32_t roll100)
 {
 	const uint32_t bucket = roll100 % 100U;
-	if (bucket < 20U) {
-		return TownWeatherKind::Clear;
+	if (bucket < 15U) {
+		return TownWeatherKind::Clear; // 15% (0..14)
 	}
 	if (bucket < 50U) {
-		return TownWeatherKind::Rain;
+		return TownWeatherKind::Rain; // 35% (15..49)
 	}
 	if (bucket < 80U) {
-		return TownWeatherKind::Snow;
+		return TownWeatherKind::Snow; // 30% (50..79)
 	}
-	return TownWeatherKind::AshStorm;
+	return TownWeatherKind::AshStorm; // 20% (80..99)
 }
 
-/**
- * Selects the active weather phase strictly within the game's locked weather family:
- * - Clear family always stays Clear.
- * - Non-Clear family transitions only between Clear (off), Light, and Heavy of that same family.
- */
 void SelectWeatherPhaseForFamily(
     TownWeatherKind family,
     uint32_t phaseRoll100,
@@ -480,27 +501,36 @@ void SelectWeatherPhaseForFamily(
 	}
 }
 
+void EnsureWeatherCosmeticPrngSeeded()
+{
+	if (gWeatherPrngSeeded)
+		return;
+	uint64_t seedVal = 0;
+	if (gbIsClosedRealm) {
+		seedVal = static_cast<uint64_t>(GetClosedRealmWeatherSeed()) ^ 0x6D2B79F5A341316CULL;
+	} else if (gbIsMultiplayer) {
+		seedVal = static_cast<uint64_t>(glSeedTbl[0]) ^ 0x6D2B79F5A341316CULL;
+	} else {
+		seedVal = (static_cast<uint64_t>(NextWeatherEntropy()) << 32) | static_cast<uint64_t>(NextWeatherEntropy());
+	}
+	gWeatherCosmeticPrng.seed(CosmeticSplitMix64(seedVal));
+	gWeatherPrngSeeded = true;
+}
+
 int NextWeatherCosmeticRnd(int maxVal)
 {
-	if (maxVal <= 1)
-		return 0;
-	if (!gbIsClosedRealm)
-		return GenerateRnd(maxVal);
-	gClosedRealmCosmeticPrng = FastHash(gClosedRealmCosmeticPrng + 0x9E3779B9U);
-	return static_cast<int>(gClosedRealmCosmeticPrng % static_cast<uint32_t>(maxVal));
+	EnsureWeatherCosmeticPrngSeeded();
+	return gWeatherCosmeticPrng.nextBounded(maxVal);
 }
 
 void SyncClosedRealmWeather(bool snapBlend)
 {
-	// Deterministic sync across all players (including late joiners):
-	// 1. Locked session weather family derived purely from SplitMix64(sessionKey) (constant for entire game).
-	// 2. Current phase (Clear / Light / Heavy) within that locked family derived from 4-minute UTC time buckets.
 	const uint64_t sessionKey = GetClosedRealmWeatherSessionKey();
-	const uint64_t familyHash = SplitMix64(sessionKey ^ 0x46414D494C59ULL);
+	const uint64_t familyHash = CosmeticSplitMix64(sessionKey ^ 0x46414D494C59ULL);
 	gSessionWeatherFamily = SelectSessionWeatherFamily(static_cast<uint32_t>(familyHash % 100ULL));
 
 	const uint64_t timeBucket = GetCurrentUtcEpochSeconds() / ClosedRealmWeatherPeriodSeconds;
-	const uint64_t phaseHash = SplitMix64(sessionKey ^ SplitMix64(timeBucket ^ 0x5048415345ULL));
+	const uint64_t phaseHash = CosmeticSplitMix64(sessionKey ^ CosmeticSplitMix64(timeBucket ^ 0x5048415345ULL));
 	SelectWeatherPhaseForFamily(
 	    gSessionWeatherFamily,
 	    static_cast<uint32_t>(phaseHash % 100ULL),
@@ -522,7 +552,7 @@ void ScheduleNextLightning(uint32_t nowTick)
 		gNextLightningTick = 0;
 		return;
 	}
-	gNextLightningTick = nowTick + 30000U + static_cast<uint32_t>(GenerateRnd(30001));
+	gNextLightningTick = nowTick + 30000U + static_cast<uint32_t>(NextWeatherCosmeticRnd(30001));
 }
 
 void RollSessionWeatherFamily(bool snapBlend = true)
@@ -577,10 +607,10 @@ void RollSessionWeatherPhase(bool snapBlend = false)
 
 void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 {
+	const int effW = GetEffectiveWeatherViewportW(viewW);
 	const int marginX = 144;
-	drop.x = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewW + marginX * 2)) - marginX);
+	drop.x = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, effW + marginX * 2)) - marginX);
 	if (gRenderWeatherKind == TownWeatherKind::AshStorm) {
-		// In AshStorm (horizontal whirlwind), particles enter across the full vertical height
 		drop.y = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH)));
 	} else {
 		drop.y = randomY
@@ -589,106 +619,56 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 	}
 
 	const int roll = NextWeatherCosmeticRnd(100);
-	// Give Snow and AshStorm a full 40% Layer 0 background share (matching Rain's 42%)
-	// so Layer 0 snow/ash has rich, unmistakable building/roof/tree occlusion just like rain.
-	const int layer0Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 42 : 40;
-	const int layer1Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 84 : 80;
+	const int layer0Cutoff = 40;
+	const int layer1Cutoff = (gRenderWeatherKind == TownWeatherKind::Rain) ? 78 : 80;
 	if (roll < layer0Cutoff) {
 		drop.layer = 0;
 		drop.parallaxScale = 0.58F;
-		drop.speedScale = 0.55F + static_cast<float>(NextWeatherCosmeticRnd(18)) * 0.01F;
+		drop.speedScale = 0.42F + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F;
 		drop.length = static_cast<uint8_t>(9 + NextWeatherCosmeticRnd(5));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 3 + NextWeatherCosmeticRnd(2));
 	} else if (roll < layer1Cutoff) {
 		drop.layer = 1;
 		drop.parallaxScale = 1.00F;
-		drop.speedScale = 0.95F + static_cast<float>(NextWeatherCosmeticRnd(24)) * 0.01F;
+		drop.speedScale = 0.92F + static_cast<float>(NextWeatherCosmeticRnd(22)) * 0.01F;
 		drop.length = static_cast<uint8_t>(17 + NextWeatherCosmeticRnd(8));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 2 + NextWeatherCosmeticRnd(2));
 	} else {
 		drop.layer = 2;
 		drop.parallaxScale = 1.65F;
-		drop.speedScale = 1.65F + static_cast<float>(NextWeatherCosmeticRnd(50)) * 0.01F;
-		drop.length = static_cast<uint8_t>(34 + NextWeatherCosmeticRnd(15));
+		drop.speedScale = 1.95F + static_cast<float>(NextWeatherCosmeticRnd(45)) * 0.01F;
+		drop.length = static_cast<uint8_t>(32 + NextWeatherCosmeticRnd(14));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_GRAY : PAL16_BLUE) + 2 + NextWeatherCosmeticRnd(2));
 	}
 }
 
-void InitSteamFogBank(SteamFogBank &bank, size_t index)
+void StopWeatherLoopSlot(WeatherLoopSlot slot)
 {
-	const int slotX = static_cast<int>((index * 5U + 2U) % MaxSteamFogBanks);
-	const int slotY = static_cast<int>((index * 9U + 3U) % MaxSteamFogBanks);
-	const int stepX = FogWorldWrapW / static_cast<int>(MaxSteamFogBanks);
-	const int stepY = FogWorldWrapH / static_cast<int>(MaxSteamFogBanks);
-
-	bank.worldX = static_cast<float>((slotX * stepX + NextWeatherCosmeticRnd(std::max(1, stepX))) % FogWorldWrapW);
-	bank.worldY = static_cast<float>((slotY * stepY + NextWeatherCosmeticRnd(std::max(1, stepY))) % FogWorldWrapH);
-	bank.phase = static_cast<float>(NextWeatherCosmeticRnd(628)) * 0.01F;
-	bank.phaseSpeed = 0.42F + static_cast<float>(NextWeatherCosmeticRnd(48)) * 0.01F;
-
-	bank.speedMultX = 0.64F + static_cast<float>(NextWeatherCosmeticRnd(79)) * 0.01F;
-	bank.driftVelY = -9.5F + static_cast<float>(NextWeatherCosmeticRnd(165)) * 0.1F;
-	bank.swayAmpY = 10.0F + static_cast<float>(NextWeatherCosmeticRnd(140)) * 0.1F;
-	bank.swayFreq = 0.26F + static_cast<float>(NextWeatherCosmeticRnd(32)) * 0.01F;
-
-	const int shapeRoll = NextWeatherCosmeticRnd(100);
-	int baseRx = 48;
-	int baseRy = 34;
-	if (shapeRoll < 48) {
-		baseRx = 38 + NextWeatherCosmeticRnd(17);
-		baseRy = 29 + NextWeatherCosmeticRnd(14);
-	} else if (shapeRoll < 82) {
-		baseRx = 46 + NextWeatherCosmeticRnd(19);
-		baseRy = 26 + NextWeatherCosmeticRnd(12);
-	} else {
-		baseRx = 54 + NextWeatherCosmeticRnd(20);
-		baseRy = 22 + NextWeatherCosmeticRnd(10);
+	const size_t idx = static_cast<size_t>(slot);
+	if (gLastAppliedLoopVol[idx] != INT32_MIN || effect_is_playing(kWeatherLoopSfx[idx])) {
+		StopSFX(kWeatherLoopSfx[idx]);
+		gLastAppliedLoopVol[idx] = INT32_MIN;
 	}
+}
 
-	const int spreadX = (baseRx * 42) / 100;
-	const int spreadY = (baseRy * 38) / 100;
-
-	bank.puffOffX[0] = static_cast<int8_t>(-spreadX - NextWeatherCosmeticRnd(7));
-	bank.puffOffY[0] = static_cast<int8_t>(NextWeatherCosmeticRnd(spreadY + 1) - (spreadY / 2));
-
-	bank.puffOffX[1] = static_cast<int8_t>(-(spreadX / 4) + NextWeatherCosmeticRnd(9) - 4);
-	bank.puffOffY[1] = static_cast<int8_t>(-spreadY - NextWeatherCosmeticRnd(5));
-
-	bank.puffOffX[2] = static_cast<int8_t>((spreadX / 4) + NextWeatherCosmeticRnd(9) - 4);
-	bank.puffOffY[2] = static_cast<int8_t>(spreadY + NextWeatherCosmeticRnd(5));
-
-	bank.puffOffX[3] = static_cast<int8_t>(spreadX + NextWeatherCosmeticRnd(7));
-	bank.puffOffY[3] = static_cast<int8_t>(NextWeatherCosmeticRnd(spreadY + 1) - (spreadY / 2));
-
-	int maxExtentX = 24;
-	int maxExtentY = 20;
-	for (int i = 0; i < 4; ++i) {
-		const int pctX = (i == 1 || i == 2) ? (88 + NextWeatherCosmeticRnd(20)) : (74 + NextWeatherCosmeticRnd(22));
-		const int pctY = (i == 1 || i == 2) ? (92 + NextWeatherCosmeticRnd(22)) : (78 + NextWeatherCosmeticRnd(22));
-		bank.puffRx[i] = static_cast<int16_t>(std::max(14, (baseRx * pctX) / 100));
-		bank.puffRy[i] = static_cast<int16_t>(std::max(12, (baseRy * pctY) / 100));
-
-		maxExtentX = std::max(maxExtentX, std::abs(static_cast<int>(bank.puffOffX[i])) + static_cast<int>(bank.puffRx[i]) + 8);
-		maxExtentY = std::max(maxExtentY, std::abs(static_cast<int>(bank.puffOffY[i])) + static_cast<int>(bank.puffRy[i]) + 8);
+void SetWeatherLoopSlotVolume(WeatherLoopSlot slot, int targetMillibel)
+{
+	const size_t idx = static_cast<size_t>(slot);
+	const _sfx_id sfx = kWeatherLoopSfx[idx];
+	if (!effect_is_playing(sfx) || gLastAppliedLoopVol[idx] == INT32_MIN || std::abs(targetMillibel - gLastAppliedLoopVol[idx]) >= 8) {
+		PlayLoopingSFX(sfx, targetMillibel);
+		gLastAppliedLoopVol[idx] = targetMillibel;
 	}
-	bank.boundRx = static_cast<int16_t>(maxExtentX);
-	bank.boundRy = static_cast<int16_t>(maxExtentY);
-
-	const bool coolTint = (NextWeatherCosmeticRnd(3) == 0);
-	bank.colorIndex = static_cast<uint8_t>((coolTint ? PAL16_BLUE : PAL16_GRAY) + 6 + NextWeatherCosmeticRnd(2));
 }
 
 void StopAllTownWeatherLoops()
 {
-	StopSFX(LS_RAINLIGHT);
-	StopSFX(LS_RAINHEAVY);
-	StopSFX(LS_SNOWLIGHT);
-	StopSFX(LS_SNOWHEAVY);
-	StopSFX(LS_ASHSTORMLIGHT);
-	StopSFX(LS_ASHSTORMHEAVY);
+	for (size_t i = 0; i < WeatherLoopCount; ++i) {
+		StopWeatherLoopSlot(static_cast<WeatherLoopSlot>(i));
+	}
 }
 
-void PlayCrossfadedWeatherLoops(_sfx_id lightSfx, _sfx_id heavySfx)
+void PlayCrossfadedWeatherLoops(WeatherLoopSlot lightSlot, WeatherLoopSlot heavySlot)
 {
 	const float vis = std::clamp(gWeatherVisibility, 0.0F, 1.0F);
 	const float heavy = std::clamp(gHeavyBlend, 0.0F, 1.0F);
@@ -702,15 +682,15 @@ void PlayCrossfadedWeatherLoops(_sfx_id lightSfx, _sfx_id heavySfx)
 	};
 
 	if (lightGain <= 0.02F) {
-		StopSFX(lightSfx);
+		StopWeatherLoopSlot(lightSlot);
 	} else {
-		PlayLoopingSFX(lightSfx, -300 + gainToMillibel(lightGain));
+		SetWeatherLoopSlotVolume(lightSlot, -300 + gainToMillibel(lightGain));
 	}
 
 	if (heavyGain <= 0.02F) {
-		StopSFX(heavySfx);
+		StopWeatherLoopSlot(heavySlot);
 	} else {
-		PlayLoopingSFX(heavySfx, -200 + gainToMillibel(heavyGain));
+		SetWeatherLoopSlotVolume(heavySlot, -200 + gainToMillibel(heavyGain));
 	}
 }
 
@@ -728,31 +708,30 @@ void SyncWeatherAudio()
 		return;
 	}
 
-	// Smoothly crossfade Light <-> Heavy and ramp ambient volume over the 10s Weather <-> Clear fade
 	if (gRenderWeatherKind == TownWeatherKind::Rain) {
-		StopSFX(LS_SNOWLIGHT);
-		StopSFX(LS_SNOWHEAVY);
-		StopSFX(LS_ASHSTORMLIGHT);
-		StopSFX(LS_ASHSTORMHEAVY);
-		PlayCrossfadedWeatherLoops(LS_RAINLIGHT, LS_RAINHEAVY);
+		StopWeatherLoopSlot(LoopSnowLight);
+		StopWeatherLoopSlot(LoopSnowHeavy);
+		StopWeatherLoopSlot(LoopAshLight);
+		StopWeatherLoopSlot(LoopAshHeavy);
+		PlayCrossfadedWeatherLoops(LoopRainLight, LoopRainHeavy);
 	} else if (gRenderWeatherKind == TownWeatherKind::Snow) {
-		StopSFX(LS_RAINLIGHT);
-		StopSFX(LS_RAINHEAVY);
-		StopSFX(LS_ASHSTORMLIGHT);
-		StopSFX(LS_ASHSTORMHEAVY);
-		PlayCrossfadedWeatherLoops(LS_SNOWLIGHT, LS_SNOWHEAVY);
+		StopWeatherLoopSlot(LoopRainLight);
+		StopWeatherLoopSlot(LoopRainHeavy);
+		StopWeatherLoopSlot(LoopAshLight);
+		StopWeatherLoopSlot(LoopAshHeavy);
+		PlayCrossfadedWeatherLoops(LoopSnowLight, LoopSnowHeavy);
 	} else {
-		StopSFX(LS_RAINLIGHT);
-		StopSFX(LS_RAINHEAVY);
-		StopSFX(LS_SNOWLIGHT);
-		StopSFX(LS_SNOWHEAVY);
-		PlayCrossfadedWeatherLoops(LS_ASHSTORMLIGHT, LS_ASHSTORMHEAVY);
+		StopWeatherLoopSlot(LoopRainLight);
+		StopWeatherLoopSlot(LoopRainHeavy);
+		StopWeatherLoopSlot(LoopSnowLight);
+		StopWeatherLoopSlot(LoopSnowHeavy);
+		PlayCrossfadedWeatherLoops(LoopAshLight, LoopAshHeavy);
 	}
 }
 
-void DrawSinglePuddleSplash(const Surface &out, Point center, uint8_t stage, uint8_t variant)
+void DrawSinglePuddleSplash(const Surface &out, Point center, uint8_t stage, uint8_t variant, int visWeight64)
 {
-	if (center.x < -10 || center.x >= out.w() + 10 || center.y < -10 || center.y >= out.h() + 10)
+	if (center.x < -8 || center.x >= out.w() + 8 || center.y < -6 || center.y >= out.h() + 6)
 		return;
 
 	const uint8_t specCol = static_cast<uint8_t>(PAL16_GRAY + 1 + (variant & 1));
@@ -760,324 +739,217 @@ void DrawSinglePuddleSplash(const Surface &out, Point center, uint8_t stage, uin
 	const uint8_t midCol = static_cast<uint8_t>(PAL16_BLUE + 3 + (variant & 1));
 	const uint8_t ringCol = static_cast<uint8_t>(PAL16_GRAY + 3 + (variant & 1));
 
+	auto scW = [&](int base64) -> int { return (base64 * visWeight64) >> 6; };
+
 	switch (stage) {
-	case 0: {
-		PlotBlended50(out, center.x, center.y, specCol);
-		PlotBlended25(out, center.x - 1, center.y, brightCol);
-		PlotBlended25(out, center.x + 1, center.y, brightCol);
-		PlotBlended25(out, center.x - 1, center.y - 2, specCol);
-		PlotBlended25(out, center.x + 1, center.y - 2, specCol);
+	case 0:
+		PlotBlendedWeight(out, center.x, center.y, specCol, scW(48));
+		PlotBlendedWeight(out, center.x, center.y - 1, brightCol, scW(42));
+		PlotBlendedWeight(out, center.x - 1, center.y, brightCol, scW(32));
+		PlotBlendedWeight(out, center.x + 1, center.y, brightCol, scW(32));
 		break;
-	}
 	case 1: {
-		PlotBlended50(out, center.x - 1, center.y - 1, specCol);
-		PlotBlended50(out, center.x, center.y - 1, specCol);
-		PlotBlended50(out, center.x + 1, center.y - 1, specCol);
+		PlotBlendedWeight(out, center.x - 2, center.y - 1, specCol, scW(42));
+		PlotBlendedWeight(out, center.x, center.y - 2, specCol, scW(32));
+		PlotBlendedWeight(out, center.x + 2, center.y - 1, specCol, scW(42));
 
-		PlotBlended50(out, center.x - 2, center.y, brightCol);
-		PlotBlended50(out, center.x + 2, center.y, brightCol);
-
-		PlotBlended25(out, center.x - 1, center.y + 1, midCol);
-		PlotBlended25(out, center.x, center.y + 1, midCol);
-		PlotBlended25(out, center.x + 1, center.y + 1, midCol);
+		PlotBlendedWeight(out, center.x - 2, center.y, brightCol, scW(36));
+		PlotBlendedWeight(out, center.x + 2, center.y, brightCol, scW(36));
+		PlotBlendedWeight(out, center.x - 1, center.y + 1, midCol, scW(20));
+		PlotBlendedWeight(out, center.x, center.y + 1, midCol, scW(20));
+		PlotBlendedWeight(out, center.x + 1, center.y + 1, midCol, scW(20));
 		break;
 	}
 	case 2: {
 		const int rx = 3 + static_cast<int>(variant & 1);
-		PlotBlended50(out, center.x - 1, center.y - 1, brightCol);
-		PlotBlended25(out, center.x, center.y - 2, brightCol);
-		PlotBlended50(out, center.x + 1, center.y - 1, brightCol);
+		PlotBlendedWeight(out, center.x - 1, center.y - 1, brightCol, scW(34));
+		PlotBlendedWeight(out, center.x, center.y - 2, brightCol, scW(22));
+		PlotBlendedWeight(out, center.x + 1, center.y - 1, brightCol, scW(34));
 
-		PlotBlended50(out, center.x - rx, center.y, brightCol);
-		PlotBlended50(out, center.x + rx, center.y, midCol);
-		PlotBlended25(out, center.x - (rx - 1), center.y - 1, midCol);
-		PlotBlended25(out, center.x + (rx - 1), center.y - 1, midCol);
+		PlotBlendedWeight(out, center.x - rx, center.y, brightCol, scW(32));
+		PlotBlendedWeight(out, center.x + rx, center.y, midCol, scW(32));
+		PlotBlendedWeight(out, center.x - (rx - 1), center.y - 1, midCol, scW(20));
+		PlotBlendedWeight(out, center.x + (rx - 1), center.y - 1, midCol, scW(20));
 
-		PlotBlended25(out, center.x - (rx - 1), center.y + 1, midCol);
-		PlotBlended25(out, center.x + (rx - 1), center.y + 1, midCol);
-		PlotBlended25(out, center.x, center.y + 1, ringCol);
+		PlotBlendedWeight(out, center.x - (rx - 1), center.y + 1, midCol, scW(18));
+		PlotBlendedWeight(out, center.x + (rx - 1), center.y + 1, midCol, scW(18));
+		PlotBlendedWeight(out, center.x, center.y + 1, ringCol, scW(16));
 		break;
 	}
 	case 3: {
 		const int rx = 4 + static_cast<int>(variant & 1);
-		PlotBlended25(out, center.x - 2, center.y - 2, midCol);
-		PlotBlended25(out, center.x, center.y - 2, brightCol);
-		PlotBlended25(out, center.x + 2, center.y - 2, midCol);
+		PlotBlendedWeight(out, center.x - 2, center.y - 2, midCol, scW(18));
+		PlotBlendedWeight(out, center.x, center.y - 2, brightCol, scW(20));
+		PlotBlendedWeight(out, center.x + 2, center.y - 2, midCol, scW(18));
 
-		PlotBlended25(out, center.x - (rx - 1), center.y - 1, midCol);
-		PlotBlended25(out, center.x + (rx - 1), center.y - 1, midCol);
+		PlotBlendedWeight(out, center.x - (rx - 1), center.y - 1, midCol, scW(18));
+		PlotBlendedWeight(out, center.x + (rx - 1), center.y - 1, midCol, scW(18));
 
-		PlotBlended25(out, center.x - rx, center.y, midCol);
-		PlotBlended25(out, center.x + rx, center.y, ringCol);
+		PlotBlendedWeight(out, center.x - rx, center.y, midCol, scW(18));
+		PlotBlendedWeight(out, center.x + rx, center.y, ringCol, scW(18));
 
-		PlotBlended25(out, center.x - (rx - 1), center.y + 1, ringCol);
-		PlotBlended25(out, center.x + (rx - 1), center.y + 1, ringCol);
+		PlotBlendedWeight(out, center.x - (rx - 1), center.y + 1, ringCol, scW(16));
+		PlotBlendedWeight(out, center.x + (rx - 1), center.y + 1, ringCol, scW(16));
 
-		PlotBlended12(out, center.x - 1, center.y + 2, ringCol);
-		PlotBlended12(out, center.x + 1, center.y + 2, ringCol);
+		PlotBlendedWeight(out, center.x - 1, center.y + 2, ringCol, scW(10));
+		PlotBlendedWeight(out, center.x + 1, center.y + 2, ringCol, scW(10));
 		break;
 	}
 	default: {
 		const int rx = 5 + static_cast<int>(variant & 1);
 		const int ry = 2 + static_cast<int>(variant & 1);
-		PlotBlended25(out, center.x - 2, center.y - ry, ringCol);
-		PlotBlended25(out, center.x + 2, center.y - ry, ringCol);
+		PlotBlendedWeight(out, center.x - 2, center.y - ry, ringCol, scW(16));
+		PlotBlendedWeight(out, center.x + 2, center.y - ry, ringCol, scW(16));
 
-		PlotBlended25(out, center.x - rx, center.y, ringCol);
-		PlotBlended25(out, center.x + rx, center.y, ringCol);
+		PlotBlendedWeight(out, center.x - rx, center.y, ringCol, scW(16));
+		PlotBlendedWeight(out, center.x + rx, center.y, ringCol, scW(16));
 
-		PlotBlended12(out, center.x - (rx - 1), center.y - 1, ringCol);
-		PlotBlended12(out, center.x + (rx - 1), center.y - 1, ringCol);
-		PlotBlended12(out, center.x - (rx - 1), center.y + 1, ringCol);
-		PlotBlended12(out, center.x + (rx - 1), center.y + 1, ringCol);
+		PlotBlendedWeight(out, center.x - (rx - 1), center.y - 1, ringCol, scW(10));
+		PlotBlendedWeight(out, center.x + (rx - 1), center.y - 1, ringCol, scW(10));
+		PlotBlendedWeight(out, center.x - (rx - 1), center.y + 1, ringCol, scW(10));
+		PlotBlendedWeight(out, center.x + (rx - 1), center.y + 1, ringCol, scW(10));
 
-		PlotBlended12(out, center.x, center.y + ry, ringCol);
+		PlotBlendedWeight(out, center.x, center.y + ry, ringCol, scW(10));
 		break;
 	}
 	}
 }
 
-void DrawSingleSettlingSnowFlake(const Surface &out, Point center, uint8_t stage, uint32_t progressPermille, uint8_t variant)
+void DrawSingleSettlingSnowFlake(const Surface &out, Point center, uint8_t stage, uint32_t progressPermille, uint8_t variant, int visWeight256)
 {
 	if (center.x < -8 || center.x >= out.w() + 8 || center.y < -8 || center.y >= out.h() + 8)
 		return;
 
 	if (gRenderWeatherKind == TownWeatherKind::Snow) {
-		// Pure neutral snow white (never pinky-orange on brown Town dirt!)
-		// ~55-60% more transparent than falling snow (74.2%..94.5% transparent across stages 0..4)
-		// so settled/melting ground flakes sit subtly on the ground and never blend with airborne snowflakes:
+		auto sw = [&](int w) -> int { return (w * visWeight256) >> 8; };
 		switch (stage) {
 		case 0:
 		case 1:
 		case 2:
-			PlotSnowWhitePx(out, center.x, center.y, 66);      // 25.8% opaque / 74.2% transparent (+18% more transparent)
-			PlotSnowWhitePx(out, center.x - 1, center.y, 38);  // 14.8% opaque / 85.2% transparent
-			PlotSnowWhitePx(out, center.x + 1, center.y, 38);
-			PlotSnowWhitePx(out, center.x, center.y - 1, 28);  // 10.9% opaque / 89.1% transparent
-			PlotSnowWhitePx(out, center.x, center.y + 1, 28);
+			PlotSnowWhitePx(out, center.x, center.y, sw(66));
+			PlotSnowWhitePx(out, center.x - 1, center.y, sw(38));
+			PlotSnowWhitePx(out, center.x + 1, center.y, sw(38));
+			PlotSnowWhitePx(out, center.x, center.y - 1, sw(28));
+			PlotSnowWhitePx(out, center.x, center.y + 1, sw(28));
 			break;
 		case 3:
-			PlotSnowWhitePx(out, center.x, center.y, 44);      // 17.2% opaque / 82.8% transparent
-			PlotSnowWhitePx(out, center.x - 1, center.y, 24);  // 9.4% opaque / 90.6% transparent
-			PlotSnowWhitePx(out, center.x + 1, center.y, 24);
+			PlotSnowWhitePx(out, center.x, center.y, sw(44));
+			PlotSnowWhitePx(out, center.x - 1, center.y, sw(24));
+			PlotSnowWhitePx(out, center.x + 1, center.y, sw(24));
 			break;
 		default:
-			PlotSnowWhitePx(out, center.x, center.y, 24);      // 9.4% opaque / 90.6% transparent
-			PlotSnowWhitePx(out, center.x + 1, center.y, 14);  // 5.5% opaque / 94.5% transparent
+			PlotSnowWhitePx(out, center.x, center.y, sw(24));
+			PlotSnowWhitePx(out, center.x + 1, center.y, sw(14));
 			break;
 		}
 		return;
 	}
 
-	// AshStorm mode: smooth continuous wind-swept ground skittering ash/sand cluster (~110..177 px/s)
+	// AshStorm mode: wind-swept ground skittering volcanic soot & glowing ember sparks
 	const int dirY = ((variant & 1U) != 0) ? 1 : -1;
 	const float t = static_cast<float>(progressPermille) * 0.001F;
 	const float sweepDistX = 48.0F + static_cast<float>((variant >> 2) & 3U) * 10.0F;
 	const float driftY = static_cast<float>(dirY) * (t * (8.0F + static_cast<float>((variant >> 4) & 3U) * 3.0F));
 	const int skitterX = center.x - static_cast<int>(std::lround(t * sweepDistX));
 	const int skitterY = center.y + static_cast<int>(std::lround(driftY));
-	const bool isEmber = ((variant & 15U) == 0U);
-	const bool isSand = ((variant & 3U) != 0U);
-	const uint8_t headCol = isEmber
-	    ? static_cast<uint8_t>(PAL16_ORANGE + 2 + (variant & 1U))
-	    : (isSand
-	            ? static_cast<uint8_t>(PAL16_YELLOW + 11 + (variant & 1U))
-	            : static_cast<uint8_t>(PAL16_GRAY + 5 + (variant & 1U)));
-	const uint8_t tailCol = isEmber
-	    ? static_cast<uint8_t>(PAL16_RED + 4 + (variant & 1U))
-	    : (isSand
-	            ? static_cast<uint8_t>(PAL16_BEIGE + 9 + (variant & 1U))
-	            : static_cast<uint8_t>(PAL16_GRAY + 8 + (variant & 1U)));
+	const int vis64 = std::clamp(visWeight256 >> 2, 0, 64);
+
+	const bool isEmber = ((variant % 10U) == 0U);
+	if (isEmber) {
+		// Compact bright skittering ember spark with trailing red cinder wake
+		const uint8_t sparkCore = static_cast<uint8_t>(((variant & 2U) != 0U) ? (PAL16_YELLOW + 1) : (PAL16_ORANGE + 1));
+		const uint8_t sparkMid = static_cast<uint8_t>(PAL16_ORANGE + 3 + (variant & 1U));
+		const uint8_t sparkTail = static_cast<uint8_t>(PAL16_RED + 4 + (variant & 3U));
+		const int fade64 = (stage <= 2) ? vis64 : ((stage == 3) ? ((vis64 * 3) >> 2) : (vis64 >> 1));
+		PlotBlendedWeight(out, skitterX, skitterY, sparkCore, (56 * fade64) >> 6);
+		PlotBlendedWeight(out, skitterX + 1, skitterY, sparkMid, (42 * fade64) >> 6);
+		PlotBlendedWeight(out, skitterX + 2, skitterY, sparkTail, (26 * fade64) >> 6);
+		PlotBlendedWeight(out, skitterX + 3, skitterY - dirY, sparkTail, (14 * fade64) >> 6);
+		return;
+	}
+
+	const bool isScorchedCinder = ((variant % 5U) == 1U);
+	const uint8_t headCol = isScorchedCinder
+	    ? static_cast<uint8_t>(PAL16_BEIGE + 9 + (variant & 3U))
+	    : static_cast<uint8_t>(PAL16_GRAY + 6 + (variant & 3U));
+	const uint8_t tailCol = isScorchedCinder
+	    ? static_cast<uint8_t>(PAL16_BEIGE + 11 + (variant & 3U))
+	    : static_cast<uint8_t>(PAL16_GRAY + 9 + (variant & 3U));
+
+	auto aw = [&](int base64) -> int { return (base64 * vis64) >> 6; };
 
 	if (stage <= 2) {
-		PlotBlended50(out, skitterX, skitterY, headCol);
-		PlotBlended37(out, skitterX + 1, skitterY, headCol);
-		PlotBlended25(out, skitterX - 1, skitterY, headCol);
-		PlotBlended25(out, skitterX, skitterY + dirY, headCol);
-		PlotBlended25(out, skitterX, skitterY - dirY, headCol);
-		PlotBlended25(out, skitterX + 2, skitterY, tailCol);
-		PlotBlended19(out, skitterX + 1, skitterY + dirY, tailCol);
-		PlotBlended19(out, skitterX + 1, skitterY - dirY, tailCol);
-		PlotBlended19(out, skitterX + 2, skitterY - dirY, tailCol);
-		PlotBlended12(out, skitterX + 3, skitterY, tailCol);
-		PlotBlended12(out, skitterX - 1, skitterY + dirY, tailCol);
+		PlotBlendedWeight(out, skitterX, skitterY, headCol, aw(34));
+		PlotBlendedWeight(out, skitterX + 1, skitterY, headCol, aw(24));
+		PlotBlendedWeight(out, skitterX - 1, skitterY, headCol, aw(18));
+		PlotBlendedWeight(out, skitterX, skitterY + dirY, headCol, aw(18));
+		PlotBlendedWeight(out, skitterX + 2, skitterY, tailCol, aw(16));
+		PlotBlendedWeight(out, skitterX + 1, skitterY - dirY, tailCol, aw(12));
+		PlotBlendedWeight(out, skitterX + 3, skitterY, tailCol, aw(9));
 	} else if (stage == 3) {
-		PlotBlended37(out, skitterX, skitterY, headCol);
-		PlotBlended25(out, skitterX + 1, skitterY, headCol);
-		PlotBlended25(out, skitterX - 1, skitterY, tailCol);
-		PlotBlended19(out, skitterX, skitterY + dirY, tailCol);
-		PlotBlended19(out, skitterX, skitterY - dirY, tailCol);
-		PlotBlended12(out, skitterX + 1, skitterY + dirY, tailCol);
-		PlotBlended12(out, skitterX + 2, skitterY, tailCol);
-		PlotBlended12(out, skitterX + 2, skitterY - dirY, tailCol);
+		PlotBlendedWeight(out, skitterX, skitterY, headCol, aw(24));
+		PlotBlendedWeight(out, skitterX + 1, skitterY, tailCol, aw(18));
+		PlotBlendedWeight(out, skitterX, skitterY + dirY, tailCol, aw(12));
+		PlotBlendedWeight(out, skitterX + 2, skitterY, tailCol, aw(9));
 	} else {
-		PlotBlended19(out, skitterX, skitterY, tailCol);
-		PlotBlended19(out, skitterX + 1, skitterY, tailCol);
-		PlotBlended12(out, skitterX - 1, skitterY, tailCol);
-		PlotBlended12(out, skitterX, skitterY + dirY, tailCol);
-		PlotBlended12(out, skitterX + 1, skitterY - dirY, tailCol);
+		PlotBlendedWeight(out, skitterX, skitterY, tailCol, aw(14));
+		PlotBlendedWeight(out, skitterX + 1, skitterY, tailCol, aw(9));
 	}
 }
 
-void DrawGroundSteamWisp(const Surface &out, Point basePos, uint32_t progressPermille, uint8_t variant)
+void ClearDirtyBgRainBlocks()
 {
-	if (basePos.x < -24 || basePos.x >= out.w() + 24 || basePos.y < -8 || basePos.y >= out.h() + 24)
+	if (gBgRainMask.empty() || gBgRainBlockGrid.empty() || gBgRainMaskW <= 0 || gBgRainMaskH <= 0)
 		return;
 
-	const uint8_t coreCol = static_cast<uint8_t>(PAL16_GRAY + 2 + (variant & 1));
-	const uint8_t haloCol = static_cast<uint8_t>(((variant & 2) != 0 ? PAL16_BLUE : PAL16_GRAY) + 3 + (variant & 1));
-	const float phaseBase = static_cast<float>(variant) * 0.85F + static_cast<float>(progressPermille) * 0.00628F;
-
-	for (int p = 0; p < 5; ++p) {
-		const int puffProgress = static_cast<int>(progressPermille) - p * 120;
-		if (puffProgress <= 0 || puffProgress >= 880)
-			continue;
-
-		const float t = static_cast<float>(puffProgress) / 880.0F;
-		const float swayX = std::sin(phaseBase + t * 4.2F) * (2.2F + t * 2.9F) - t * 7.1F;
-		const float riseY = -t * 18.2F;
-
-		const int cx = basePos.x + static_cast<int>(swayX);
-		const int cy = basePos.y + static_cast<int>(riseY);
-
-		const float env = (t < 0.30F) ? (t / 0.30F) : ((1.0F - t) / 0.70F);
-		const int rx = std::max(1, static_cast<int>((2.6F + t * 3.9F) * (0.55F + 0.45F * env)));
-		const int ry = std::max(1, static_cast<int>((1.3F + t * 2.2F) * (0.55F + 0.45F * env)));
-
-		const int yStart = std::max(0, cy - ry);
-		const int yEnd = std::min(out.h() - 1, cy + ry);
-		const int xStart = std::max(0, cx - rx);
-		const int xEnd = std::min(out.w() - 1, cx + rx);
-		const int invRx2 = std::max(1, rx * rx);
-		const int invRy2 = std::max(1, ry * ry);
-		const bool hasDenseCore = (env > 0.50F);
-
-		for (int y = yStart; y <= yEnd; ++y) {
-			const int dy = y - cy;
-			const int dyNorm256 = (dy * dy * 256) / invRy2;
-			if (dyNorm256 >= 256)
+	for (int by = 0; by < gBgRainBlockRows; ++by) {
+		const size_t rowBlockOff = static_cast<size_t>(by) * static_cast<size_t>(gBgRainBlockCols);
+		for (int bx = 0; bx < gBgRainBlockCols; ++bx) {
+			uint8_t &flag = gBgRainBlockGrid[rowBlockOff + static_cast<size_t>(bx)];
+			if (flag == 0U)
 				continue;
+			flag = 0U;
 
-			for (int x = xStart; x <= xEnd; ++x) {
-				const int dx = x - cx;
-				const int d2 = (dx * dx * 256) / invRx2 + dyNorm256;
-				if (d2 >= 256)
-					continue;
-
-				uint8_t &px = out[{ x, y }];
-				if (hasDenseCore && d2 < 92) {
-					px = Blend12(coreCol, px);
-				} else {
-					px = Blend6(haloCol, px);
-				}
-			}
-		}
-	}
-}
-
-void DrawSingleSteamFogBank(
-    const Surface &out,
-    const SteamFogBank &bank,
-    int screenCx,
-    int screenCy,
-    std::array<DrawnFogRect, 32> &drawnRects,
-    size_t &drawnCount)
-{
-	int puffCx[4];
-	int puffCy[4];
-	int invRx2[4];
-	int invRy2[4];
-	int rawMinX = out.w();
-	int rawMaxX = -1;
-	int rawMinY = out.h();
-	int rawMaxY = -1;
-
-	for (int i = 0; i < 4; ++i) {
-		const float angle = bank.phase + static_cast<float>(i) * 1.5707963F;
-		const float breathX = std::sin(angle);
-		const float breathY = std::cos(angle * 0.85F);
-		puffCx[i] = screenCx + static_cast<int>(bank.puffOffX[i]) + static_cast<int>(breathX * 5.0F);
-		puffCy[i] = screenCy + static_cast<int>(bank.puffOffY[i]) + static_cast<int>(breathY * 4.5F);
-
-		const int prx = std::max(12, static_cast<int>(bank.puffRx[i]) + static_cast<int>(breathY * 3.0F));
-		const int pry = std::max(10, static_cast<int>(bank.puffRy[i]) + static_cast<int>(breathX * 2.5F));
-		invRx2[i] = prx * prx;
-		invRy2[i] = pry * pry;
-
-		rawMinX = std::min(rawMinX, puffCx[i] - prx);
-		rawMaxX = std::max(rawMaxX, puffCx[i] + prx);
-		rawMinY = std::min(rawMinY, puffCy[i] - pry - 4);
-		rawMaxY = std::max(rawMaxY, puffCy[i] + pry + 4);
-	}
-
-	const int minX = std::max(0, rawMinX);
-	const int maxX = std::min(out.w() - 1, rawMaxX);
-	const int minY = std::max(0, rawMinY);
-	const int maxY = std::min(out.h() - 1, rawMaxY);
-	if (minX > maxX || minY > maxY)
-		return;
-
-	const int bankCx = (rawMinX + rawMaxX) / 2;
-	const int bankCy = (rawMinY + rawMaxY) / 2;
-	const int bankRx = std::max(16, (rawMaxX - rawMinX) / 2);
-	const int bankRy = std::max(14, (rawMaxY - rawMinY) / 2);
-
-	for (size_t r = 0; r < drawnCount; ++r) {
-		const float dx = static_cast<float>(bankCx - drawnRects[r].cx);
-		const float dy = static_cast<float>(bankCy - drawnRects[r].cy);
-		const float sumRx = static_cast<float>(bankRx + drawnRects[r].rx + 8);
-		const float sumRy = static_cast<float>(bankRy + drawnRects[r].ry + 8);
-		if ((dx * dx) / (sumRx * sumRx) + (dy * dy) / (sumRy * sumRy) < 1.0F) {
-			return;
-		}
-	}
-	if (drawnCount < drawnRects.size()) {
-		drawnRects[drawnCount++] = DrawnFogRect { bankCx, bankCy, bankRx, bankRy };
-	}
-
-	const float pulse = 0.85F + 0.15F * std::sin(bank.phase);
-	const int coreCutoff = static_cast<int>(64.0F * pulse);
-
-	for (int y = minY; y <= maxY; ++y) {
-		for (int x = minX; x <= maxX; ++x) {
-			const int waveOffsetY = (((x - screenCx) * 3 + (y - screenCy) * 2) >> 5) & 1;
-			const int wy = y + waveOffsetY;
-
-			int minD2 = 256;
-			int secondMinD2 = 256;
-			for (int i = 0; i < 4; ++i) {
-				const int dy = wy - puffCy[i];
-				const int dyNorm = (dy * dy * 256) / invRy2[i];
-				if (dyNorm >= secondMinD2)
-					continue;
-				const int dx = x - puffCx[i];
-				const int d2 = (dx * dx * 256) / invRx2[i] + dyNorm;
-				if (d2 < minD2) {
-					secondMinD2 = minD2;
-					minD2 = d2;
-				} else if (d2 < secondMinD2) {
-					secondMinD2 = d2;
-				}
-			}
-
-			if (secondMinD2 < 256) {
-				minD2 = std::max(0, minD2 - ((256 - secondMinD2) >> 3));
-			}
-
-			if (minD2 >= 256)
-				continue;
-
-			uint8_t &px = out[{ x, y }];
-			if (minD2 < coreCutoff) {
-				px = Blend12(bank.colorIndex, px);
-			} else {
-				px = Blend6(bank.colorIndex, px);
+			const int x0 = bx << 4;
+			const int x1 = std::min(gBgRainMaskW, x0 + 16);
+			const int y0 = by << 4;
+			const int y1 = std::min(gBgRainMaskH, y0 + 16);
+			for (int y = y0; y < y1; ++y) {
+				uint16_t *rowPtr = &gBgRainMask[static_cast<size_t>(y) * static_cast<size_t>(gBgRainMaskW) + static_cast<size_t>(x0)];
+				std::fill(rowPtr, rowPtr + (x1 - x0), static_cast<uint16_t>(0xFFFFU));
 			}
 		}
 	}
 }
 
 } // namespace
+
+uint64_t GetClosedRealmWeatherSessionKey()
+{
+	const uint64_t gameId = GetRealmClient().GetActiveGameId();
+	const uint64_t seed = static_cast<uint64_t>(GetClosedRealmWeatherSeed());
+	return CosmeticSplitMix64((seed << 32) ^ seed ^ (gameId * 0x9E3779B97F4A7C15ULL) ^ 0x44584557544852ULL);
+}
+
+void GetWeatherOvercastState(
+    TownWeatherKind &outKind,
+    float &outVisibility,
+    float &outHeavyBlend,
+    uint8_t &outLightningStrength)
+{
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized) {
+		outKind = TownWeatherKind::Clear;
+		outVisibility = 0.0F;
+		outHeavyBlend = 0.0F;
+		outLightningStrength = 0;
+		return;
+	}
+
+	outKind = gRenderWeatherKind;
+	outVisibility = std::clamp(gWeatherVisibility, 0.0F, 1.0F);
+	outHeavyBlend = std::clamp(gHeavyBlend, 0.0F, 1.0F);
+	outLightningStrength = gLightningFlashActiveOnPalette ? gActiveAppliedStrength : 0;
+}
 
 void OnWeatherNewGame()
 {
@@ -1097,12 +969,19 @@ void OnWeatherNewGame()
 	gLastClosedRealmLightningSec = 0xFFFFFFFFFFFFFFFFULL;
 	gLastSyncedGameLoops = 0xFFFFFFFFU;
 	gLastClosedRealmSyncTick = 0;
-	gClosedRealmCosmeticPrng = FastHash(GetClosedRealmWeatherSeed() ^ 0x6D2B79F5U);
+	gWeatherPrngSeeded = false;
+	EnsureWeatherCosmeticPrngSeeded();
 }
 
 void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 {
 	const uint32_t nowTick = SDL_GetTicks();
+
+	// LoadGameLevel() runs while ShowProgress() displays the loading cutscreen.
+	// Clear lightning state cleanly WITHOUT calling palette_update() so the live
+	// cutscreen palette is never overwritten and destination PaletteFadeIn() uploads
+	// the clean next-level palette.
+	ClearLightningStateWithoutPaletteUpdate();
 
 	if (gbIsClosedRealm) {
 		SyncClosedRealmWeather(/*snapBlend=*/true);
@@ -1110,17 +989,14 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 		gDungeonEnterTick = 0;
 		gAccumulatedDungeonMs = 0;
 		if (levelType != DTYPE_TOWN || setlevel) {
-			RestoreNormalTownPalette();
 			StopAllTownWeatherLoops();
 			StopSFX(LS_THUNDERA);
 			StopSFX(LS_THUNDERB);
 			gHasPrevCamPos = false;
-			gSecondaryFlashTick = 0;
-			gPendingThunderTick = 0;
 		} else {
 			StopSFX(LS_LAVABUBBLES);
+			gCachedSnowLutPaletteVersion = 0xFFFFFFFFU;
 			gHasPrevCamPos = false;
-			gPendingThunderTick = 0;
 			gNextLightningTick = 0;
 		}
 		return;
@@ -1138,13 +1014,10 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 	}
 
 	if (levelType != DTYPE_TOWN || setlevel) {
-		RestoreNormalTownPalette();
 		StopAllTownWeatherLoops();
 		StopSFX(LS_THUNDERA);
 		StopSFX(LS_THUNDERB);
 		gHasPrevCamPos = false;
-		gSecondaryFlashTick = 0;
-		gPendingThunderTick = 0;
 
 		if (!gInDungeon) {
 			gInDungeon = true;
@@ -1152,6 +1025,7 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 		}
 	} else {
 		StopSFX(LS_LAVABUBBLES);
+		gCachedSnowLutPaletteVersion = 0xFFFFFFFFU;
 		if (gInDungeon) {
 			gAccumulatedDungeonMs += (nowTick - gDungeonEnterTick);
 			gInDungeon = false;
@@ -1161,7 +1035,6 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 			gAccumulatedDungeonMs = 0;
 		}
 		gHasPrevCamPos = false;
-		gPendingThunderTick = 0;
 		ScheduleNextLightning(nowTick);
 	}
 }
@@ -1173,7 +1046,8 @@ void OnWeatherGameTick()
 
 	SyncClosedRealmWeather(/*snapBlend=*/false);
 
-	if (leveltype != DTYPE_TOWN || setlevel
+	if (!*sgOptions.Graphics.weatherEffects
+	    || leveltype != DTYPE_TOWN || setlevel
 	    || gTownWeatherKind != TownWeatherKind::Rain
 	    || gRenderWeatherKind != TownWeatherKind::Rain
 	    || gWeatherVisibility < 0.65F) {
@@ -1185,14 +1059,15 @@ void OnWeatherGameTick()
 	const uint64_t windowIdx = utcNowSec / ClosedRealmLightningWindowSeconds;
 	constexpr uint64_t minOffsetSec = 15ULL;
 	constexpr uint64_t spanSec = ClosedRealmLightningWindowSeconds - minOffsetSec;
-	const uint64_t strikeHash = SplitMix64(sessionKey ^ SplitMix64(windowIdx ^ 0x4C544E47ULL));
+	const uint64_t strikeHash = CosmeticSplitMix64(sessionKey ^ CosmeticSplitMix64(windowIdx ^ 0x4C544E47ULL));
 	const uint64_t strikeSec = windowIdx * ClosedRealmLightningWindowSeconds + minOffsetSec + (strikeHash % spanSec);
 
-	if (utcNowSec == strikeSec && gLastClosedRealmLightningSec != strikeSec) {
+	// 3-second tolerance window guarantees brief hitches never drop a synchronized lightning strike
+	if (utcNowSec >= strikeSec && utcNowSec <= strikeSec + 2ULL && gLastClosedRealmLightningSec != strikeSec) {
 		gLastClosedRealmLightningSec = strikeSec;
 		const uint32_t nowTick = SDL_GetTicks();
 		const bool isHeavy = (gCurrentRainMode == RainMode::Heavy);
-		const uint32_t detailHash = static_cast<uint32_t>(SplitMix64(strikeHash ^ 0x27D4EB2DULL));
+		const uint32_t detailHash = static_cast<uint32_t>(CosmeticSplitMix64(strikeHash ^ 0x27D4EB2DULL));
 		const uint8_t flashStrength = isHeavy
 		    ? static_cast<uint8_t>(135U + (detailHash % 36U))
 		    : static_cast<uint8_t>(100U + (detailHash % 31U));
@@ -1230,26 +1105,27 @@ void ResetWeatherState()
 
 void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacement offset)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel) {
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel) {
 		ResetWeatherState();
 		return;
 	}
 
-	const int viewW = out.w();
-	const int viewH = out.h();
 	const uint32_t nowTick = SDL_GetTicks();
 
-	if (!gWeatherInitialized || gLastViewportW != viewW || gLastViewportH != viewH) {
+	EnsureSnowBlendLutUpdated();
+
+	const int viewW = out.w();
+	const int viewH = out.h();
+	const int effViewW = GetEffectiveWeatherViewportW(viewW);
+
+	if (!gWeatherInitialized || gLastViewportW != effViewW || gLastViewportH != viewH) {
 		if (!gHasGameRainRoll) {
 			RollSessionWeatherFamily(/*snapBlend=*/true);
 		}
 		if (!gWeatherInitialized) {
 			ScheduleNextLightning(nowTick);
-			for (size_t i = 0; i < gSteamFogBanks.size(); ++i) {
-				InitSteamFogBank(gSteamFogBanks[i], i);
-			}
 		}
-		gLastViewportW = viewW;
+		gLastViewportW = effViewW;
 		gLastViewportH = viewH;
 		for (auto &drop : gRainDrops) {
 			InitRainDrop(drop, viewW, viewH, /*randomY=*/true);
@@ -1262,18 +1138,18 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	}
 
 	if (gLightningFlashActiveOnPalette) {
-		if (nowTick >= gFlashTotalEndTick) {
+		const uint8_t curStrength = EvaluateLightningEnvelope(nowTick);
+		if (curStrength == 0) {
 			RestoreNormalTownPalette();
-		} else if (nowTick >= gFlashPeakEndTick) {
-			const uint8_t afterglowStrength = static_cast<uint8_t>((static_cast<uint32_t>(gFlashPeakStrength) * 45U) / 100U);
-			ApplyLightningPaletteBoost(afterglowStrength);
+		} else {
+			ApplyLightningPaletteBoost(curStrength);
 		}
 	}
 
 	uint32_t dtMs = nowTick - gLastWeatherTick;
 	gLastWeatherTick = nowTick;
-	if (dtMs > 100) {
-		dtMs = 33;
+	if (dtMs > 100U) {
+		dtMs = 33U;
 	}
 
 	if (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active())) {
@@ -1304,7 +1180,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	}
 	const float dt = static_cast<float>(dtMs) * 0.001F;
 
-	// Longer smooth transitions:
+	// Smooth transitions:
 	// - Weather <-> Clear: 10.0 seconds (0.10F / sec)
 	// - Light <-> Heavy intensity within locked family: 5.0 seconds (0.20F / sec)
 	const float visStep = dt * 0.10F;
@@ -1338,7 +1214,6 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			gWeatherVisibility = std::max(targetVis, gWeatherVisibility - visStep);
 		}
 
-		// Smooth 5.0s Light <-> Heavy intensity ramp for both Closed Realm and Single Player
 		const float intensityStep = dt * 0.20F;
 		if (gHeavyBlend < targetHeavy) {
 			gHeavyBlend = std::min(targetHeavy, gHeavyBlend + intensityStep);
@@ -1361,23 +1236,23 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		} else if (!gbIsClosedRealm && nowTick >= gNextLightningTick) {
 			const bool isHeavy = (gHeavyBlend >= 0.5F);
 			const uint8_t flashStrength = isHeavy
-			    ? static_cast<uint8_t>(135 + GenerateRnd(36))
-			    : static_cast<uint8_t>(100 + GenerateRnd(31));
+			    ? static_cast<uint8_t>(135 + NextWeatherCosmeticRnd(36))
+			    : static_cast<uint8_t>(100 + NextWeatherCosmeticRnd(31));
 			TriggerLightningStrike(nowTick, flashStrength);
 
 			if (isHeavy) {
 				gPendingThunderSfx = LS_THUNDERB;
-				gPendingThunderTick = nowTick + 608 + static_cast<uint32_t>(GenerateRnd(608));
+				gPendingThunderTick = nowTick + 608U + static_cast<uint32_t>(NextWeatherCosmeticRnd(608));
 				gPendingThunderVolume = -80;
 			} else {
 				gPendingThunderSfx = LS_THUNDERA;
-				gPendingThunderTick = nowTick + 1553 + static_cast<uint32_t>(GenerateRnd(945));
+				gPendingThunderTick = nowTick + 1553U + static_cast<uint32_t>(NextWeatherCosmeticRnd(945));
 				gPendingThunderVolume = -180;
 			}
 
 			const int doubleStrikeChance = isHeavy ? 50 : 25;
-			if (GenerateRnd(100) < doubleStrikeChance) {
-				gSecondaryFlashTick = nowTick + 125 + static_cast<uint32_t>(GenerateRnd(45));
+			if (NextWeatherCosmeticRnd(100) < doubleStrikeChance) {
+				gSecondaryFlashTick = nowTick + 125U + static_cast<uint32_t>(NextWeatherCosmeticRnd(45));
 				gPendingFlashStrength = static_cast<uint8_t>((static_cast<uint32_t>(flashStrength) * 80U) / 100U);
 			}
 			ScheduleNextLightning(nowTick);
@@ -1388,17 +1263,29 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	}
 
 	const Point newCamWorldPixel = CalcCameraWorldPixel(startTilePosition, offset);
+	const bool curLeftPanel = IsLeftPanelOpen();
+	const bool curRightPanel = IsRightPanelOpen();
+	const bool curZoom = *sgOptions.Graphics.zoom;
+
 	int camDeltaX = 0;
 	int camDeltaY = 0;
 	if (gHasPrevCamPos) {
-		camDeltaX = newCamWorldPixel.x - gCamWorldPixel.x;
-		camDeltaY = newCamWorldPixel.y - gCamWorldPixel.y;
-		if (std::abs(camDeltaX) > 256 || std::abs(camDeltaY) > 256) {
-			camDeltaX = 0;
-			camDeltaY = 0;
+		const bool panelOrZoomShifted = (curLeftPanel != gPrevLeftPanelOpen)
+		    || (curRightPanel != gPrevRightPanelOpen)
+		    || (curZoom != gPrevZoomActive);
+		if (!panelOrZoomShifted) {
+			camDeltaX = newCamWorldPixel.x - gCamWorldPixel.x;
+			camDeltaY = newCamWorldPixel.y - gCamWorldPixel.y;
+			if (std::abs(camDeltaX) > 256 || std::abs(camDeltaY) > 256) {
+				camDeltaX = 0;
+				camDeltaY = 0;
+			}
 		}
 	}
 	gCamWorldPixel = newCamWorldPixel;
+	gPrevLeftPanelOpen = curLeftPanel;
+	gPrevRightPanelOpen = curRightPanel;
+	gPrevZoomActive = curZoom;
 	gHasPrevCamPos = true;
 
 	if (gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F) {
@@ -1409,94 +1296,16 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
 
-	const float baseFogWindX = isAshMode
-	    ? -(62.0F + 42.0F * gHeavyBlend)
-	    : -(15.0F + 11.0F * gHeavyBlend);
-	const float wrapW = static_cast<float>(FogWorldWrapW);
-	const float wrapH = static_cast<float>(FogWorldWrapH);
-	const float halfW = wrapW * 0.5F;
-	const float halfH = wrapH * 0.5F;
-
-	for (size_t i = 0; i < gSteamFogBanks.size(); ++i) {
-		SteamFogBank &bank = gSteamFogBanks[i];
-		bank.phase += bank.phaseSpeed * dt;
-		if (bank.phase > 6.2831853F) {
-			bank.phase -= 6.2831853F;
-		}
-
-		const float waveVelY = isAshMode
-		    ? (std::sin(bank.phase * bank.swayFreq + static_cast<float>(i) * 1.3F) * bank.swayAmpY * 1.45F
-		        + std::cos(bank.phase * 2.3F + static_cast<float>(i) * 2.1F) * 18.0F)
-		    : (std::sin(bank.phase * bank.swayFreq + static_cast<float>(i) * 1.1F) * bank.swayAmpY);
-		const float waveVelX = isAshMode
-		    ? (std::cos(bank.phase * 0.9F + static_cast<float>(i) * 0.7F) * 26.0F
-		        + std::sin(bank.phase * 2.1F + static_cast<float>(i) * 1.7F) * 19.0F)
-		    : (std::cos(bank.phase * 0.5F + static_cast<float>(i) * 0.7F) * 3.5F);
-
-		bank.worldX += (baseFogWindX * bank.speedMultX + waveVelX) * dt;
-		bank.worldY += (bank.driftVelY + waveVelY) * dt;
-	}
-
-	for (int pass = 0; pass < 2; ++pass) {
-		for (size_t i = 0; i < gSteamFogBanks.size(); ++i) {
-			for (size_t j = i + 1; j < gSteamFogBanks.size(); ++j) {
-				SteamFogBank &a = gSteamFogBanks[i];
-				SteamFogBank &b = gSteamFogBanks[j];
-
-				float dx = a.worldX - b.worldX;
-				if (dx > halfW)
-					dx -= wrapW;
-				else if (dx < -halfW)
-					dx += wrapW;
-
-				float dy = a.worldY - b.worldY;
-				if (dy > halfH)
-					dy -= wrapH;
-				else if (dy < -halfH)
-					dy += wrapH;
-
-				const float minSepX = static_cast<float>(a.boundRx + b.boundRx + 26);
-				const float minSepY = static_cast<float>(a.boundRy + b.boundRy + 24);
-				const float nx = dx / minSepX;
-				const float ny = dy / minSepY;
-				const float distSq = nx * nx + ny * ny;
-
-				if (distSq < 1.0F) {
-					const float dist = std::sqrt(std::max(0.0001F, distSq));
-					const float overlap = 1.0F - dist;
-					float dirX = nx / dist;
-					float dirY = ny / dist;
-					if (std::abs(dirY) < 0.35F) {
-						dirY = (dirY >= 0.0F) ? 0.55F : -0.55F;
-					}
-					const float pushX = dirX * overlap * minSepX * 0.52F;
-					const float pushY = dirY * overlap * minSepY * 0.58F;
-					a.worldX += pushX;
-					a.worldY += pushY;
-					b.worldX -= pushX;
-					b.worldY -= pushY;
-				}
-			}
-		}
-	}
-
-	for (auto &bank : gSteamFogBanks) {
-		while (bank.worldX < 0.0F)
-			bank.worldX += wrapW;
-		while (bank.worldX >= wrapW)
-			bank.worldX -= wrapW;
-		while (bank.worldY < 0.0F)
-			bank.worldY += wrapH;
-		while (bank.worldY >= wrapH)
-			bank.worldY -= wrapH;
-	}
-
-	// Smoothly interpolate Snow fall speed (145 -> 268 px/s) and wind slant via gHeavyBlend (zero binary snaps)
-	const float baseFallSpeed = isSnowMode
-	    ? (145.0F + 123.0F * gHeavyBlend)
-	    : (460.0F + 190.0F * gHeavyBlend);
+	const float zoomKinScale = curZoom ? 0.62F : 1.00F;
+	// Heavy-only -25% (keeps Light speeds unchanged):
+	// - Heavy Snow: 268 -> 201 px/s (145 + 56)
+	// - Heavy Rain: 650 -> 488 px/s (460 + 28)
+	const float baseFallSpeed = (isSnowMode
+	                                ? (145.0F + 56.0F * gHeavyBlend)
+	                                : (460.0F + 28.0F * gHeavyBlend))
+	    * zoomKinScale;
 	const int marginX = 144;
-	const size_t activeDropCount = GetActiveWeatherDropCount();
+	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
 	const float simSec = static_cast<float>(gWeatherSimTick) * 0.001F;
 
 	for (size_t i = 0; i < activeDropCount; ++i) {
@@ -1504,20 +1313,18 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		float vy = baseFallSpeed * drop.speedScale;
 		float vx = vy * GetLayerBaseSlant(drop.layer, gHeavyBlend);
 		if (isSnowMode) {
-			const float lightSway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (24.0F * drop.parallaxScale);
+			const float lightSway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (24.0F * drop.parallaxScale * zoomKinScale);
 			const float lightVx = vx * 0.45F + lightSway;
 			const float gust = 1.0F + 0.22F * std::sin(simSec * 2.8F + static_cast<float>(i) * 0.19F);
-			const float heavySway = std::sin(simSec * 2.2F + static_cast<float>(i) * 0.37F) * (18.0F * drop.parallaxScale);
+			const float heavySway = std::sin(simSec * 2.2F + static_cast<float>(i) * 0.37F) * (18.0F * drop.parallaxScale * zoomKinScale);
 			const float heavyVx = -vy * (0.56F + 0.11F * static_cast<float>(drop.layer)) * gust + heavySway;
 			vx = lightVx + (heavyVx - lightVx) * gHeavyBlend;
 		} else if (isAshMode) {
-			// Chaotic horizontal whirlwind / sandstorm kinematics with balanced, non-stalling speeds across all 3 layers
-			const uint32_t h = FastHash(static_cast<uint32_t>(i * 0x9E3779B9U));
+			const uint32_t h = CosmeticFastHash32(static_cast<uint32_t>(i * 0x9E3779B9U));
 			const float indivSpeed = 0.82F + 0.42F * (static_cast<float>(h & 63U) / 63.0F);
 			const float freqJitter = 0.78F + 0.50F * (static_cast<float>((h >> 6) & 31U) / 31.0F);
 			const float phaseJitter = static_cast<float>((h >> 11) & 255U) * 0.0246399F;
 
-			// Boosted Layer 0 multiplier (0.74 -> 0.86) and tighter gust floor (0.42 -> 0.68) so no layer ever stalls/crawls
 			const float layerSpeedMult = (drop.layer == 0)
 			    ? 0.86F
 			    : ((drop.layer == 1) ? 1.00F : 1.14F);
@@ -1526,21 +1333,20 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			const float gust2 = std::sin(simSec * (6.1F * freqJitter) - drop.x * 0.012F + phaseJitter * 1.7F);
 			const float chaoticGust = std::clamp(1.0F + 0.32F * gust1 + 0.22F * gust2, 0.68F, 1.48F);
 
-			vx = -(285.0F + 125.0F * gHeavyBlend) * indivSpeed * layerSpeedMult * chaoticGust;
+			vx = -(285.0F + 125.0F * gHeavyBlend) * indivSpeed * layerSpeedMult * chaoticGust * zoomKinScale;
 
-			// Multi-octave vertical eddies + per-particle thermal updraft/downdraft bias so flakes cross paths chaotically
 			const float vortexPhase1 = simSec * (4.7F * freqJitter) + drop.x * 0.013F - drop.y * 0.011F + phaseJitter;
 			const float vortexPhase2 = simSec * (8.3F * freqJitter) - drop.x * 0.019F + drop.y * 0.017F - phaseJitter * 1.3F;
 			const float thermalBias = (static_cast<float>(static_cast<int>((h >> 19) & 63U) - 26) / 37.0F) * 68.0F;
 			const float eddyY = (std::sin(vortexPhase1) * 135.0F + std::cos(vortexPhase2) * 78.0F) * (0.75F + 0.25F * gHeavyBlend);
-			vy = (18.0F + thermalBias + eddyY) * (0.78F + 0.12F * static_cast<float>(drop.layer));
+			vy = (18.0F + thermalBias + eddyY) * (0.78F + 0.12F * static_cast<float>(drop.layer)) * zoomKinScale;
 		}
 
 		drop.x += vx * dt - static_cast<float>(camDeltaX) * drop.parallaxScale;
 		drop.y += vy * dt - static_cast<float>(camDeltaY) * drop.parallaxScale;
 
 		const float minX = static_cast<float>(-marginX);
-		const float maxX = static_cast<float>(viewW + marginX);
+		const float maxX = static_cast<float>(effViewW + marginX);
 		const float spanX = std::max(1.0F, maxX - minX);
 		if (drop.x < minX) {
 			drop.x += spanX;
@@ -1565,82 +1371,81 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 
 void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetBufferPosition)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
 	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F)
 		return;
-	if (!IsOutdoorWalkableGround(tilePosition))
+
+	const bool isWalkableGround = IsOutdoorWalkableGround(tilePosition);
+	const bool isWaterOrLowSolid = (!isWalkableGround && IsTownWaterOrLowSolidTile(tilePosition));
+	if (!isWalkableGround && !isWaterOrLowSolid)
 		return;
 
-	const uint32_t tileSeed = FastHash(static_cast<uint32_t>(tilePosition.x * 73856093 ^ tilePosition.y * 19349663));
+	const int viewW = out.w();
+	const int viewH = out.h();
 	const uint32_t nowTick = gWeatherSimTick;
+	const int tileShade = GetTownTileLight(tilePosition);
 
-	if (gRenderWeatherKind == TownWeatherKind::Rain && gWeatherVisibility >= 0.35F && (tileSeed & 7U) == 0U) {
-		const uint8_t wispVariant = static_cast<uint8_t>((tileSeed >> 4) & 3U);
-		const uint32_t wispPeriodMs = 3000U + ((tileSeed >> 8) % 900U);
-		const uint32_t wispPhaseMs = (nowTick + (tileSeed % wispPeriodMs)) % wispPeriodMs;
-		const uint32_t activeWindowMs = (wispPeriodMs * 72U) / 100U;
-		if (wispPhaseMs < activeWindowMs) {
-			const uint32_t progressPermille = (wispPhaseMs * 1000U) / activeWindowMs;
-			const int localX = 24 + static_cast<int>((tileSeed >> 12) % 17U);
-			const int localY = -12 - static_cast<int>((tileSeed >> 17) % 9U);
-			const Point basePos { targetBufferPosition.x + localX, targetBufferPosition.y + localY };
-			DrawGroundSteamWisp(out, basePos, progressPermille, wispVariant);
-		}
-	}
+	const uint32_t tileSeed = CosmeticFastHash32(static_cast<uint32_t>(tilePosition.x * 73856093 ^ tilePosition.y * 19349663));
+	const float visAlpha = GetVisibilityAlphaScale();
+	const int visWeight64 = std::clamp(static_cast<int>(visAlpha * 64.0F + 0.5F), 0, 64);
+	const int rawVis256 = std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256);
+	// Settling snow gleams brightly inside lantern pools (tileShade <= 1) and softens to moonlit silver in dark snowfields
+	const int groundSnowScale = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 32)
+	    ? 256
+	    : std::clamp(256 - std::max(0, tileShade - 1) * 22, 140, 256);
+	const int visWeight256 = (rawVis256 * groundSnowScale) >> 8;
 
 	const bool isSnow = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAsh = (gRenderWeatherKind == TownWeatherKind::AshStorm);
-	// Continuously interpolated ground spawn probability (matches Light & Heavy totals with zero 0.5F snap)
-	const int maxSlots = isAsh ? 7 : (isSnow ? 5 : 2);
-	const float baseSpawnThresholdF = isAsh
-	    ? (216.0F + 486.0F * gHeavyBlend)
-	    : (isSnow ? (168.0F + 352.0F * gHeavyBlend) : (60.0F + 200.0F * gHeavyBlend));
-	const uint32_t spawnThresholdPermille = static_cast<uint32_t>(
-	    std::max(0.0F, baseSpawnThresholdF * gWeatherVisibility));
+	// Strictly walkable unobstructed Town ground ONLY — never on buildings, roofs, walls, fences, trees, barrels, or water/props.
+	if (isWalkableGround) {
+		const int maxSlots = isAsh ? 7 : (isSnow ? 5 : 2);
+		const float baseSpawnThresholdF = isAsh
+		    ? (216.0F + 486.0F * gHeavyBlend)
+		    : (isSnow ? (168.0F + 352.0F * gHeavyBlend) : (68.0F + 210.0F * gHeavyBlend));
+		const uint32_t baseThresholdPermille = static_cast<uint32_t>(
+		    std::max(0.0F, baseSpawnThresholdF * gWeatherVisibility));
 
-	// Longer-lingering ground snowflakes (2200 ms); brisk wind-swept AshStorm skittering (440 ms)
-	const uint32_t cycleDurationMs = isSnow
-	    ? 2500U
-	    : (isAsh ? 640U : 520U);
-	const uint32_t animDurationMs = isSnow
-	    ? 2200U
-	    : (isAsh ? 440U : 260U);
+		const uint32_t cycleDurationMs = isSnow
+		    ? 2500U
+		    : (isAsh ? 640U : 520U);
+		const uint32_t animDurationMs = isSnow
+		    ? 2200U
+		    : (isAsh ? 440U : 260U);
 
-	for (int slot = 0; slot < maxSlots; ++slot) {
-		const uint32_t slotSeed = FastHash(tileSeed ^ static_cast<uint32_t>(slot * 0x9e3779b9U));
-		const uint32_t cycleIdx = (nowTick + (slotSeed % cycleDurationMs)) / cycleDurationMs;
-		const uint32_t cycleRoll = FastHash(slotSeed ^ (cycleIdx * 0x85ebca6bU));
+		for (int slot = 0; slot < maxSlots; ++slot) {
+			const uint32_t slotSeed = CosmeticFastHash32(tileSeed ^ static_cast<uint32_t>(slot * 0x9E3779B9U));
+			const uint32_t cycleIdx = (nowTick + (slotSeed % cycleDurationMs)) / cycleDurationMs;
+			const uint32_t cycleRoll = CosmeticFastHash32(slotSeed ^ (cycleIdx * 0x85EBCA6BU));
 
-		if ((cycleRoll % 1000U) >= spawnThresholdPermille)
-			continue;
+			const int localX = 20 + static_cast<int>((cycleRoll >> 14) % 25U);
+			const int localY = -10 - static_cast<int>((cycleRoll >> 20) % 13U);
+			const Point splashCenter {
+				targetBufferPosition.x + localX,
+				targetBufferPosition.y + localY
+			};
 
-		const uint32_t elapsedInCycle = (nowTick + (slotSeed % cycleDurationMs)) % cycleDurationMs;
-		if (elapsedInCycle >= animDurationMs)
-			continue;
+			if ((cycleRoll % 1000U) >= baseThresholdPermille)
+				continue;
 
-		const uint32_t progressPermille = (elapsedInCycle * 1000U) / animDurationMs;
-		const uint8_t stage = static_cast<uint8_t>((elapsedInCycle * 5U) / animDurationMs);
-		const uint8_t variant = static_cast<uint8_t>((cycleRoll >> 10) & 3U);
+			const uint32_t elapsedInCycle = (nowTick + (slotSeed % cycleDurationMs)) % cycleDurationMs;
+			if (elapsedInCycle >= animDurationMs)
+				continue;
 
-		const int localX = 20 + static_cast<int>((cycleRoll >> 14) % 25U);
-		const int localY = -10 - static_cast<int>((cycleRoll >> 20) % 13U);
+			const uint32_t progressPermille = (elapsedInCycle * 1000U) / animDurationMs;
+			const uint8_t stage = static_cast<uint8_t>((elapsedInCycle * 5U) / animDurationMs);
+			const uint8_t variant = static_cast<uint8_t>((cycleRoll >> 10) & 3U);
 
-		const Point splashCenter {
-			targetBufferPosition.x + localX,
-			targetBufferPosition.y + localY
-		};
-		if (gRenderWeatherKind == TownWeatherKind::Rain) {
-			DrawSinglePuddleSplash(out, splashCenter, stage, variant);
-		} else {
-			DrawSingleSettlingSnowFlake(out, splashCenter, stage, progressPermille, static_cast<uint8_t>((cycleRoll >> 8) & 0xFFU));
+			if (gRenderWeatherKind == TownWeatherKind::Rain) {
+				DrawSinglePuddleSplash(out, splashCenter, stage, variant, visWeight64);
+			} else {
+				DrawSingleSettlingSnowFlake(out, splashCenter, stage, progressPermille, static_cast<uint8_t>((cycleRoll >> 8) & 0xFFU), visWeight256);
+			}
 		}
 	}
 
-	// Composite Layer 0 background weather (Snow, Rain, AshStorm) onto this walkable ground tile's
-	// isometric floor diamond right before mt[2..15] (roofs, walls, arches, trees) and closer solid
-	// building tiles/entities are rendered on top, guaranteeing full building occlusion for Layer 0.
-	const int viewW = out.w();
-	const int viewH = out.h();
+	// Composite Layer 0 background weather onto both walkable ground AND flat river/pond tiles
+	// right before mt[2..15] roofs/walls/trees and closer buildings occlude it in 3D.
 	if (gBgRainMaskW == viewW && gBgRainMaskH == viewH && gBgRainMask.size() == static_cast<size_t>(viewW) * static_cast<size_t>(viewH)) {
 		const int yTop = std::max(0, targetBufferPosition.y - 31);
 		const int yBot = std::min(viewH - 1, targetBufferPosition.y);
@@ -1680,7 +1485,7 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 						uint8_t &curPx = out[{ px, py }];
 						switch (mode) {
 						case 1:
-							curPx = BlendSnowWhitePx(curPx, payload);
+							curPx = LookupSnowWhitePx(curPx, payload);
 							break;
 						case 2:
 							curPx = Blend12(payload, curPx);
@@ -1697,6 +1502,9 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 						case 6:
 							curPx = Blend50(payload, curPx);
 							break;
+						case 7:
+							curPx = Blend6(payload, curPx);
+							break;
 						default:
 							break;
 						}
@@ -1710,11 +1518,9 @@ void DrawWeatherGroundTile(const Surface &out, Point tilePosition, Point targetB
 
 void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Displacement /*offset*/)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
 	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F) {
-		if (!gBgRainBlockGrid.empty()) {
-			std::fill(gBgRainBlockGrid.begin(), gBgRainBlockGrid.end(), 0U);
-		}
+		ClearDirtyBgRainBlocks();
 		return;
 	}
 
@@ -1724,27 +1530,33 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 		return;
 
 	const size_t pixelCount = static_cast<size_t>(viewW) * static_cast<size_t>(viewH);
-	if (gBgRainMask.size() != pixelCount || gBgRainMaskW != viewW || gBgRainMaskH != viewH) {
-		gBgRainMaskW = viewW;
-		gBgRainMaskH = viewH;
-		gBgRainMask.assign(pixelCount, 0xFFFFU);
-	} else {
-		std::fill(gBgRainMask.begin(), gBgRainMask.end(), static_cast<uint16_t>(0xFFFFU));
-	}
-
 	gBgRainBlockCols = (viewW + 15) >> 4;
 	gBgRainBlockRows = (viewH + 15) >> 4;
 	const size_t blockCount = static_cast<size_t>(gBgRainBlockCols) * static_cast<size_t>(gBgRainBlockRows);
-	if (gBgRainBlockGrid.size() != blockCount) {
+
+	if (gBgRainMask.size() != pixelCount || gBgRainMaskW != viewW || gBgRainMaskH != viewH || gBgRainBlockGrid.size() != blockCount) {
+		gBgRainMaskW = viewW;
+		gBgRainMaskH = viewH;
+		gBgRainMask.assign(pixelCount, 0xFFFFU);
 		gBgRainBlockGrid.assign(blockCount, 0U);
 	} else {
-		std::fill(gBgRainBlockGrid.begin(), gBgRainBlockGrid.end(), 0U);
+		// Sparse O(dirty_blocks) reset — avoids memsetting 1-2 MB every rendered frame!
+		ClearDirtyBgRainBlocks();
 	}
 
 	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
+	const bool isZoomed = *sgOptions.Graphics.zoom;
 	const float slant0 = GetLayerBaseSlant(0, gHeavyBlend);
-	const size_t activeDropCount = GetActiveWeatherDropCount();
+	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
+	const float visAlpha = GetVisibilityAlphaScale();
+	const int vis64 = std::clamp(static_cast<int>(visAlpha * 64.0F + 0.5F), 0, 64);
+	const int ambientShade = GetTownAmbientShade();
+	const int nightSnowScale = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 32)
+	    ? 256
+	    : std::clamp(256 - std::max(0, ambientShade - 1) * 22, 144, 256);
+	const int vis256 = (std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256) * nightSnowScale) >> 8;
+	const int nightAshShift = (ambientShade >= 3) ? 2 : 0;
 
 	auto recordBgEntry = [&](int px, int py, uint8_t mode, uint8_t payload) {
 		if (px < 0 || px >= viewW || py < 0 || py >= viewH)
@@ -1754,6 +1566,27 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 		gBgRainBlockGrid[static_cast<size_t>(py >> 4) * static_cast<size_t>(gBgRainBlockCols) + static_cast<size_t>(px >> 4)] = 1U;
 	};
 
+	auto recordBgWeight = [&](int px, int py, uint8_t col, int weight64) {
+		if (weight64 < 4)
+			return;
+		uint8_t mode = 7U; // Blend6
+		if (weight64 >= 42)
+			mode = 6U; // Blend50
+		else if (weight64 >= 30)
+			mode = 5U; // Blend37
+		else if (weight64 >= 20)
+			mode = 4U; // Blend25
+		else if (weight64 >= 13)
+			mode = 3U; // Blend19
+		else if (weight64 >= 7)
+			mode = 2U; // Blend12
+		recordBgEntry(px, py, mode, col);
+	};
+
+	static constexpr int kRotX[4] = { 1, -1, -1, 1 };
+	static constexpr int kRotY[4] = { 1, 1, -1, -1 };
+	const uint32_t tumbleStep = gWeatherSimTick / 96U;
+
 	for (size_t idx = 0; idx < activeDropCount; ++idx) {
 		const RainDrop &drop = gRainDrops[idx];
 		if (drop.layer != 0)
@@ -1762,57 +1595,86 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 		const int x0 = static_cast<int>(drop.x);
 		const int y0 = static_cast<int>(drop.y);
 		if (isSnowMode) {
-			// Layer 0 building-occluded symmetric snow crystal (5px distant flake, no whip tail)
-			recordBgEntry(x0, y0, 1U, 175U);
-			recordBgEntry(x0 - 1, y0, 1U, 125U);
-			recordBgEntry(x0 + 1, y0, 1U, 125U);
-			recordBgEntry(x0, y0 - 1, 1U, 125U);
-			recordBgEntry(x0, y0 + 1, 1U, 125U);
-			continue;
-		}
+			const uint8_t coreW = static_cast<uint8_t>(std::clamp((175 * vis256) >> 8, 0, 240));
+			const uint8_t armW = static_cast<uint8_t>(std::clamp((122 * vis256) >> 8, 0, 240));
+			if (coreW <= 8)
+				continue;
 
-		if (isAshMode) {
-			// Additional +30% larger (9-10px 2D cluster), +15% more transparent Layer 0 tumbling ash & sand flake (no whip ribbon)
-			const uint32_t h = FastHash(static_cast<uint32_t>(idx * 0x9E3779B9U) ^ ((gWeatherSimTick >> 6) * 0x85EBCA6BU));
-			const bool isEmber = ((idx & 15U) == 0U);
-			const bool isSand = ((idx & 3U) != 0U);
-			const uint8_t col = isEmber
-			    ? static_cast<uint8_t>(PAL16_ORANGE + 3 + (idx & 1U))
-			    : (isSand
-			            ? static_cast<uint8_t>(PAL16_YELLOW + 12 + (idx & 1U))
-			            : static_cast<uint8_t>(PAL16_GRAY + 7 + (idx & 1U)));
-			const uint8_t coreMode = isEmber ? 5U : 4U; // Blend37 ember core, Blend25 ash/sand core (+15% transparency)
-			const uint8_t subCoreMode = isEmber ? 4U : 3U;
-			const int flipX = ((h & 1U) != 0U) ? 1 : -1;
-			const int flipY = ((h & 2U) != 0U) ? 1 : -1;
-			recordBgEntry(x0, y0, coreMode, col);
-			recordBgEntry(x0 + flipX, y0, subCoreMode, col);
-			recordBgEntry(x0 - flipX, y0, 3U, col);
-			recordBgEntry(x0, y0 + flipY, 3U, col);
-			recordBgEntry(x0, y0 - flipY, 3U, col);
-			recordBgEntry(x0 + flipX, y0 + flipY, 3U, col);
-			recordBgEntry(x0 - flipX, y0 - flipY, 2U, col);
-			recordBgEntry(x0 + 2 * flipX, y0, 2U, col);
-			recordBgEntry(x0 - flipX, y0 + flipY, 2U, col);
-			if ((h & 4U) != 0U) {
-				recordBgEntry(x0, y0 + 2 * flipY, 2U, col);
+			recordBgEntry(x0, y0, 1U, coreW);
+			if (!isZoomed) {
+				const size_t shape = idx % 3U;
+				if (shape == 0U) {
+					recordBgEntry(x0 - 1, y0, 1U, armW);
+					recordBgEntry(x0 + 1, y0, 1U, armW);
+					recordBgEntry(x0, y0 - 1, 1U, armW);
+					recordBgEntry(x0, y0 + 1, 1U, armW);
+				} else if (shape == 1U) {
+					recordBgEntry(x0 - 1, y0 - 1, 1U, armW);
+					recordBgEntry(x0 + 1, y0 + 1, 1U, armW);
+					recordBgEntry(x0 - 1, y0 + 1, 1U, armW);
+					recordBgEntry(x0 + 1, y0 - 1, 1U, armW);
+				} else {
+					recordBgEntry(x0 - 1, y0, 1U, armW);
+					recordBgEntry(x0 + 1, y0, 1U, armW);
+				}
+			} else {
+				recordBgEntry(x0 + ((idx & 1U) != 0U ? 1 : 0), y0 + ((idx & 1U) != 0U ? 0 : 1), 1U, armW);
 			}
 			continue;
 		}
 
-		const int len = static_cast<int>(drop.length);
+		if (isAshMode) {
+			const bool isEmber = ((idx % 10U) == 0U);
+			if (isEmber) {
+				// Compact Layer-0 distant glowing cinder spark (stays 100% vivid at night!)
+				const uint8_t coreCol = static_cast<uint8_t>(PAL16_ORANGE + 1 + (idx & 1U));
+				const uint8_t tailCol = static_cast<uint8_t>(PAL16_RED + 4 + (idx & 1U));
+				recordBgWeight(x0, y0, coreCol, (46 * vis64) >> 6);
+				recordBgWeight(x0 + 1, y0, tailCol, (28 * vis64) >> 6);
+				if (!isZoomed) {
+					recordBgWeight(x0 + 2, y0, tailCol, (14 * vis64) >> 6);
+				}
+				continue;
+			}
+
+			// Cyclic 96ms 4-step tumbling volcanic charcoal & scorched ash platelets (zero 31 Hz strobe)
+			const uint32_t rot = (tumbleStep + static_cast<uint32_t>(idx)) & 3U;
+			const int sx = kRotX[rot];
+			const int sy = kRotY[rot];
+			const bool isScorched = ((idx % 5U) == 1U);
+			const uint8_t col = isScorched
+			    ? static_cast<uint8_t>(PAL16_BEIGE + std::min<int>(15, 9 + nightAshShift + static_cast<int>(idx & 3U)))
+			    : static_cast<uint8_t>(PAL16_GRAY + std::min<int>(15, 7 + nightAshShift + static_cast<int>(idx & 3U)));
+			recordBgWeight(x0, y0, col, (24 * vis64) >> 6);
+			recordBgWeight(x0 + sx, y0, col, (16 * vis64) >> 6);
+			recordBgWeight(x0, y0 + sy, col, (14 * vis64) >> 6);
+			if (!isZoomed) {
+				recordBgWeight(x0 - sx, y0, col, (12 * vis64) >> 6);
+				recordBgWeight(x0 + sx, y0 + sy, col, (10 * vis64) >> 6);
+				recordBgWeight(x0 - sx, y0 - sy, col, (7 * vis64) >> 6);
+			}
+			continue;
+		}
+
+		// Layer 0 Wu subpixel anti-aliased rain streak
+		const int rawLen = static_cast<int>(drop.length);
+		const int len = isZoomed ? std::max(4, (rawLen * 17) >> 5) : rawLen;
 		for (int i = 0; i < len; ++i) {
-			const int px = x0 + static_cast<int>(static_cast<float>(i) * slant0);
+			const float fx = drop.x + static_cast<float>(i) * slant0;
+			const float fxFloor = std::floor(fx);
+			const int ix = static_cast<int>(fxFloor);
+			const int frac64 = static_cast<int>((fx - fxFloor) * 64.0F);
 			const int py = y0 + i;
-			const uint8_t rainMode = (i * 3 < len) ? 2U : 4U; // Blend12 top third, Blend25 lower two-thirds
-			recordBgEntry(px, py, rainMode, drop.colorIndex);
+			const int baseW = ((i * 3 < len) ? 12 : 24) * vis64 >> 6;
+			recordBgWeight(ix, py, drop.colorIndex, (baseW * (64 - frac64)) >> 6);
+			recordBgWeight(ix + 1, py, drop.colorIndex, (baseW * frac64) >> 6);
 		}
 	}
 }
 
-void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement offset)
+void DrawWeatherAir(const Surface &out, Point /*startTilePosition*/, Displacement /*offset*/)
 {
-	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
+	if (!*sgOptions.Graphics.weatherEffects || !gbRunGame || leveltype != DTYPE_TOWN || setlevel || !gWeatherInitialized
 	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.001F)
 		return;
 
@@ -1821,46 +1683,26 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 	if (viewW <= 0 || viewH <= 0)
 		return;
 
-	// 1. Non-overlapping drifting precipitation/steam fog banks (Rain ONLY — removed from Snow, AshStorm, and Clear)
-	if (gRenderWeatherKind == TownWeatherKind::Rain) {
-		const Point camWorld = CalcCameraWorldPixel(startTilePosition, offset);
-		const float rawFogBanks = (static_cast<float>(LightRainFogBankCount)
-		    + static_cast<float>(HeavyRainFogBankCount - LightRainFogBankCount) * gHeavyBlend)
-		    * gWeatherVisibility;
-		const size_t activeFogBanks = std::min<size_t>(
-		    MaxSteamFogBanks,
-		    static_cast<size_t>(std::max(0.0F, rawFogBanks + 0.5F)));
-
-		std::array<DrawnFogRect, 32> drawnFogRects {};
-		size_t drawnFogCount = 0;
-
-		for (size_t i = 0; i < activeFogBanks; ++i) {
-			const SteamFogBank &bank = gSteamFogBanks[i];
-			const int baseScreenX = PositiveMod(static_cast<int>(bank.worldX) - camWorld.x, FogWorldWrapW);
-			const int baseScreenY = PositiveMod(static_cast<int>(bank.worldY) - camWorld.y, FogWorldWrapH);
-
-			for (int ox = -FogWorldWrapW; ox <= FogWorldWrapW; ox += FogWorldWrapW) {
-				const int sx = baseScreenX + ox;
-				if (sx + bank.boundRx < 0 || sx - bank.boundRx >= viewW)
-					continue;
-
-				for (int oy = -FogWorldWrapH; oy <= FogWorldWrapH; oy += FogWorldWrapH) {
-					const int sy = baseScreenY + oy;
-					if (sy + bank.boundRy < 0 || sy - bank.boundRy >= viewH)
-						continue;
-
-					DrawSingleSteamFogBank(out, bank, sx, sy, drawnFogRects, drawnFogCount);
-				}
-			}
-		}
-	}
-
-	// 2. Midground (Layer 1) and Near-Camera DoF Blurred Foreground (Layer 2)
+	// Midground (Layer 1) and Near-Camera DoF Foreground (Layer 2)
 	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
+	const bool isZoomed = *sgOptions.Graphics.zoom;
 	const float slant1 = GetLayerBaseSlant(1, gHeavyBlend);
 	const float slant2 = GetLayerBaseSlant(2, gHeavyBlend);
-	const size_t activeDropCount = GetActiveWeatherDropCount();
+	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
+	const float visAlpha = GetVisibilityAlphaScale();
+	const int vis64 = std::clamp(static_cast<int>(visAlpha * 64.0F + 0.5F), 0, 64);
+	const int ambientShade = GetTownAmbientShade();
+	const int nightSnowScale = (gLightningFlashActiveOnPalette && gActiveAppliedStrength >= 32)
+	    ? 256
+	    : std::clamp(256 - std::max(0, ambientShade - 1) * 22, 148, 256);
+	const int vis256 = (std::clamp(static_cast<int>(visAlpha * 256.0F + 0.5F), 0, 256) * nightSnowScale) >> 8;
+	const int nightAshShift = (ambientShade >= 3) ? 2 : 0;
+	const float simSec = static_cast<float>(gWeatherSimTick) * 0.001F;
+
+	static constexpr int kRotX[4] = { 1, -1, -1, 1 };
+	static constexpr int kRotY[4] = { 1, 1, -1, -1 };
+	const uint32_t tumbleStep = gWeatherSimTick / 96U;
 
 	for (size_t idx = 0; idx < activeDropCount; ++idx) {
 		const RainDrop &drop = gRainDrops[idx];
@@ -1869,38 +1711,52 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 
 		const int x0 = static_cast<int>(drop.x);
 		const int y0 = static_cast<int>(drop.y);
-		const int len = static_cast<int>(drop.length);
+		const int rawLen = static_cast<int>(drop.length);
+		const int len = isZoomed ? std::max(5, (rawLen * 17) >> 5) : rawLen;
 
 		if (isSnowMode) {
 			if (x0 < -6 || x0 >= viewW + 6 || y0 < -6 || y0 >= viewH + 6)
 				continue;
 
-			if (drop.layer == 1) {
-				// +30% larger Layer 1 falling snowflake (9px crisp symmetric crystal, no whip tail)
-				PlotSnowWhitePx(out, x0, y0, 215);
-				PlotSnowWhitePx(out, x0 - 1, y0, 165);
-				PlotSnowWhitePx(out, x0 + 1, y0, 165);
-				PlotSnowWhitePx(out, x0, y0 - 1, 165);
-				PlotSnowWhitePx(out, x0, y0 + 1, 165);
-				PlotSnowWhitePx(out, x0 - 1, y0 - 1, 105);
-				PlotSnowWhitePx(out, x0 + 1, y0 - 1, 105);
-				PlotSnowWhitePx(out, x0 - 1, y0 + 1, 105);
-				PlotSnowWhitePx(out, x0 + 1, y0 + 1, 105);
+			auto sw = [&](int w) -> int { return (w * vis256) >> 8; };
+			const size_t shape = idx % 3U;
+
+			if (drop.layer == 1 || isZoomed) {
+				PlotSnowWhitePx(out, x0, y0, sw(215));
+				PlotSnowWhitePx(out, x0 - 1, y0, sw(162));
+				PlotSnowWhitePx(out, x0 + 1, y0, sw(162));
+				PlotSnowWhitePx(out, x0, y0 - 1, sw(162));
+				PlotSnowWhitePx(out, x0, y0 + 1, sw(162));
+				if (shape == 0U && !isZoomed) {
+					PlotSnowWhitePx(out, x0 - 1, y0 - 1, sw(102));
+					PlotSnowWhitePx(out, x0 + 1, y0 - 1, sw(102));
+					PlotSnowWhitePx(out, x0 - 1, y0 + 1, sw(102));
+					PlotSnowWhitePx(out, x0 + 1, y0 + 1, sw(102));
+				} else if (shape == 2U && !isZoomed) {
+					PlotSnowWhitePx(out, x0 - 1, y0 - 1, sw(92));
+					PlotSnowWhitePx(out, x0 + 1, y0 + 1, sw(92));
+				}
 			} else {
-				// +30% larger Layer 2 near-camera DoF snowflake (13px soft symmetric crystal, no whip tail)
-				PlotSnowWhitePx(out, x0, y0, 230);
-				PlotSnowWhitePx(out, x0 - 1, y0, 190);
-				PlotSnowWhitePx(out, x0 + 1, y0, 190);
-				PlotSnowWhitePx(out, x0, y0 - 1, 190);
-				PlotSnowWhitePx(out, x0, y0 + 1, 190);
-				PlotSnowWhitePx(out, x0 - 1, y0 - 1, 145);
-				PlotSnowWhitePx(out, x0 + 1, y0 - 1, 145);
-				PlotSnowWhitePx(out, x0 - 1, y0 + 1, 145);
-				PlotSnowWhitePx(out, x0 + 1, y0 + 1, 145);
-				PlotSnowWhitePx(out, x0 - 2, y0, 95);
-				PlotSnowWhitePx(out, x0 + 2, y0, 95);
-				PlotSnowWhitePx(out, x0, y0 - 2, 95);
-				PlotSnowWhitePx(out, x0, y0 + 2, 95);
+				// Layer 2 near-camera soft snow crystal (3 varied templates)
+				PlotSnowWhitePx(out, x0, y0, sw(228));
+				PlotSnowWhitePx(out, x0 - 1, y0, sw(185));
+				PlotSnowWhitePx(out, x0 + 1, y0, sw(185));
+				PlotSnowWhitePx(out, x0, y0 - 1, sw(185));
+				PlotSnowWhitePx(out, x0, y0 + 1, sw(185));
+				PlotSnowWhitePx(out, x0 - 1, y0 - 1, sw(138));
+				PlotSnowWhitePx(out, x0 + 1, y0 - 1, sw(138));
+				PlotSnowWhitePx(out, x0 - 1, y0 + 1, sw(138));
+				PlotSnowWhitePx(out, x0 + 1, y0 + 1, sw(138));
+				if (shape != 1U) {
+					PlotSnowWhitePx(out, x0 - 2, y0, sw(90));
+					PlotSnowWhitePx(out, x0 + 2, y0, sw(90));
+					PlotSnowWhitePx(out, x0, y0 - 2, sw(90));
+					PlotSnowWhitePx(out, x0, y0 + 2, sw(90));
+				}
+				if (shape == 2U) {
+					PlotSnowWhitePx(out, x0 - 2, y0 - 2, sw(64));
+					PlotSnowWhitePx(out, x0 + 2, y0 + 2, sw(64));
+				}
 			}
 			continue;
 		}
@@ -1909,108 +1765,113 @@ void DrawWeatherAir(const Surface &out, Point startTilePosition, Displacement of
 			if (x0 < -10 || x0 >= viewW + 10 || y0 < -10 || y0 >= viewH + 10)
 				continue;
 
-			// Compact additional +30% larger irregular tumbling 2D ash flake / sand cluster (no whip ribbons)
-			// with +15% additional transparency across all layers
-			const uint32_t h = FastHash(static_cast<uint32_t>(idx * 0x9E3779B9U) ^ ((gWeatherSimTick >> 5) * 0x85EBCA6BU));
-			const bool isEmber = ((idx % 9U) == 0U);
-			const bool isFineSand = ((idx % 3U) != 0U);
-			const uint8_t headCol = isEmber
-			    ? static_cast<uint8_t>(PAL16_ORANGE + 2 + (idx & 1U))
-			    : (isFineSand
-			            ? static_cast<uint8_t>(PAL16_YELLOW + 11 + (idx & 3U))
-			            : static_cast<uint8_t>(PAL16_BEIGE + 8 + (idx & 3U)));
-			const uint8_t tailCol = isEmber
-			    ? static_cast<uint8_t>(PAL16_RED + 4 + (idx & 1U))
-			    : (isFineSand
-			            ? static_cast<uint8_t>(PAL16_BEIGE + 10 + (idx & 3U))
-			            : static_cast<uint8_t>(PAL16_GRAY + 7 + (idx & 3U)));
+			const bool isEmber = ((idx % 10U) == 0U);
+			if (isEmber) {
+				// Compact glowing ember spark + wind-aligned red cinder tail (stays vivid at night!)
+				const float pulse = 0.82F + 0.18F * std::sin(simSec * 9.0F + static_cast<float>(idx) * 1.3F);
+				const int eW = static_cast<int>(static_cast<float>(vis64) * pulse);
+				const uint8_t sparkBright = static_cast<uint8_t>(((idx & 2U) != 0U) ? (PAL16_YELLOW + 1) : (PAL16_ORANGE + 1));
+				const uint8_t sparkMid = static_cast<uint8_t>(PAL16_ORANGE + 2 + (idx & 1U));
+				const uint8_t sparkTail = static_cast<uint8_t>(PAL16_RED + 3 + (idx & 3U));
 
-			const int sx = ((h & 1U) != 0U) ? 1 : -1;
-			const int sy = ((h & 2U) != 0U) ? 1 : -1;
-
-			if (drop.layer == 1) {
-				// Layer 1 midground tumbling ash/sand flake (+30% larger: ~15-16px irregular 2D cluster)
-				if (isEmber) {
-					PlotBlended50(out, x0, y0, headCol);
-					PlotBlended37(out, x0 + sx, y0, headCol);
-				} else {
-					PlotBlended37(out, x0, y0, headCol);
-					PlotBlended25(out, x0 + sx, y0, headCol);
+				PlotBlendedWeight(out, x0, y0, sparkBright, (58 * eW) >> 6);
+				PlotBlendedWeight(out, x0 + 1, y0, sparkMid, (44 * eW) >> 6);
+				PlotBlendedWeight(out, x0, y0 + ((idx & 1U) != 0U ? 1 : -1), sparkMid, (28 * eW) >> 6);
+				PlotBlendedWeight(out, x0 + 2, y0, sparkTail, (28 * eW) >> 6);
+				if (!isZoomed) {
+					PlotBlendedWeight(out, x0 + 3, y0, sparkTail, (18 * eW) >> 6);
+					if (drop.layer == 2) {
+						PlotBlendedWeight(out, x0 + 4, y0 - 1, sparkTail, (11 * eW) >> 6);
+						PlotBlendedWeight(out, x0 - 1, y0, sparkMid, (24 * eW) >> 6);
+					}
 				}
-				PlotBlended25(out, x0 - sx, y0, headCol);
-				PlotBlended25(out, x0, y0 + sy, headCol);
-				PlotBlended25(out, x0, y0 - sy, headCol);
-				PlotBlended25(out, x0 + sx, y0 + sy, headCol);
-				PlotBlended19(out, x0 - sx, y0 - sy, tailCol);
-				PlotBlended19(out, x0 + sx, y0 - sy, tailCol);
-				PlotBlended19(out, x0 - sx, y0 + sy, tailCol);
-				PlotBlended19(out, x0 + 2 * sx, y0, tailCol);
-				PlotBlended19(out, x0, y0 + 2 * sy, tailCol);
-				PlotBlended12(out, x0 - 2 * sx, y0, tailCol);
-				PlotBlended12(out, x0 + 2 * sx, y0 + sy, tailCol);
-				PlotBlended12(out, x0 - sx, y0 - 2 * sy, tailCol);
-				if ((h & 4U) != 0U) {
-					PlotBlended12(out, x0 + sx, y0 + 2 * sy, tailCol);
-					PlotBlended12(out, x0 - 2 * sx, y0 - sy, tailCol);
+				continue;
+			}
+
+			// Cyclic 96ms 4-orientation tumbling volcanic charcoal & scorched ash platelets
+			const uint32_t rot = (tumbleStep + static_cast<uint32_t>(idx)) & 3U;
+			const int sx = kRotX[rot];
+			const int sy = kRotY[rot];
+			const bool isScorched = ((idx % 5U) == 1U);
+			const uint8_t headCol = isScorched
+			    ? static_cast<uint8_t>(PAL16_BEIGE + std::min<int>(15, 9 + nightAshShift + static_cast<int>(idx & 3U)))
+			    : static_cast<uint8_t>(PAL16_GRAY + std::min<int>(15, 6 + nightAshShift + static_cast<int>(idx & 3U)));
+			const uint8_t tailCol = isScorched
+			    ? static_cast<uint8_t>(PAL16_BEIGE + std::min<int>(15, 11 + nightAshShift + static_cast<int>(idx & 3U)))
+			    : static_cast<uint8_t>(PAL16_GRAY + std::min<int>(15, 9 + nightAshShift + static_cast<int>(idx & 3U)));
+
+			auto aw = [&](int base64) -> int { return (base64 * vis64) >> 6; };
+
+			if (drop.layer == 1 || isZoomed) {
+				PlotBlendedWeight(out, x0, y0, headCol, aw(30));
+				PlotBlendedWeight(out, x0 + sx, y0, headCol, aw(22));
+				PlotBlendedWeight(out, x0 - sx, y0, headCol, aw(18));
+				PlotBlendedWeight(out, x0, y0 + sy, headCol, aw(18));
+				PlotBlendedWeight(out, x0, y0 - sy, tailCol, aw(15));
+				PlotBlendedWeight(out, x0 + sx, y0 + sy, tailCol, aw(15));
+				if (!isZoomed) {
+					PlotBlendedWeight(out, x0 - sx, y0 - sy, tailCol, aw(12));
+					PlotBlendedWeight(out, x0 + 2 * sx, y0, tailCol, aw(12));
+					PlotBlendedWeight(out, x0, y0 + 2 * sy, tailCol, aw(10));
+					PlotBlendedWeight(out, x0 - 2 * sx, y0, tailCol, aw(8));
 				}
 			} else {
-				// Layer 2 near-camera DoF tumbling ash/sand flake (+30% larger: ~23px soft 2D cluster)
-				if (isEmber) {
-					PlotBlended50(out, x0, y0, headCol);
-					PlotBlended37(out, x0 + sx, y0, headCol);
-					PlotBlended37(out, x0, y0 + sy, headCol);
-				} else {
-					PlotBlended37(out, x0, y0, headCol);
-					PlotBlended25(out, x0 + sx, y0, headCol);
-					PlotBlended25(out, x0, y0 + sy, headCol);
-				}
-				PlotBlended25(out, x0 - sx, y0, headCol);
-				PlotBlended25(out, x0, y0 - sy, headCol);
-				PlotBlended25(out, x0 + sx, y0 + sy, headCol);
-				PlotBlended25(out, x0 - sx, y0 - sy, headCol);
-				PlotBlended25(out, x0 + sx, y0 - sy, headCol);
-				PlotBlended25(out, x0 - sx, y0 + sy, tailCol);
-				PlotBlended19(out, x0 + 2 * sx, y0, headCol);
-				PlotBlended19(out, x0 - 2 * sx, y0, tailCol);
-				PlotBlended19(out, x0, y0 + 2 * sy, headCol);
-				PlotBlended19(out, x0, y0 - 2 * sy, tailCol);
-				PlotBlended19(out, x0 + 2 * sx, y0 + sy, tailCol);
-				PlotBlended19(out, x0 - 2 * sx, y0 - sy, tailCol);
-				PlotBlended19(out, x0 + sx, y0 + 2 * sy, tailCol);
-				PlotBlended12(out, x0 - sx, y0 - 2 * sy, tailCol);
-				PlotBlended12(out, x0 + 2 * sx, y0 - sy, tailCol);
-				PlotBlended12(out, x0 - 2 * sx, y0 + sy, tailCol);
-				PlotBlended12(out, x0 + 3 * sx, y0, tailCol);
-				PlotBlended12(out, x0 - 3 * sx, y0, tailCol);
-				PlotBlended12(out, x0, y0 + 3 * sy, tailCol);
-				PlotBlended12(out, x0 + 3 * sx, y0 + sy, tailCol);
+				// Layer 2 foreground soft tumbling ash cluster
+				PlotBlendedWeight(out, x0, y0, headCol, aw(28));
+				PlotBlendedWeight(out, x0 + sx, y0, headCol, aw(22));
+				PlotBlendedWeight(out, x0, y0 + sy, headCol, aw(22));
+				PlotBlendedWeight(out, x0 - sx, y0, headCol, aw(18));
+				PlotBlendedWeight(out, x0, y0 - sy, headCol, aw(18));
+				PlotBlendedWeight(out, x0 + sx, y0 + sy, headCol, aw(16));
+				PlotBlendedWeight(out, x0 - sx, y0 - sy, tailCol, aw(14));
+				PlotBlendedWeight(out, x0 + sx, y0 - sy, tailCol, aw(14));
+				PlotBlendedWeight(out, x0 - sx, y0 + sy, tailCol, aw(14));
+				PlotBlendedWeight(out, x0 + 2 * sx, y0, tailCol, aw(12));
+				PlotBlendedWeight(out, x0 - 2 * sx, y0, tailCol, aw(10));
+				PlotBlendedWeight(out, x0, y0 + 2 * sy, tailCol, aw(10));
+				PlotBlendedWeight(out, x0, y0 - 2 * sy, tailCol, aw(9));
+				PlotBlendedWeight(out, x0 + 2 * sx, y0 + sy, tailCol, aw(8));
 			}
 			continue;
 		}
 
-		if (drop.layer == 1) {
-			for (int i = 0; i < len; ++i) {
-				const int px = x0 + static_cast<int>(static_cast<float>(i) * slant1);
-				const int py = y0 + i;
-				if (i * 3 < len) {
-					PlotBlended25(out, px, py, drop.colorIndex);
-				} else {
-					PlotBlended50(out, px, py, drop.colorIndex);
-				}
-			}
-		} else {
-			for (int i = 0; i < len; ++i) {
-				const int px = x0 + static_cast<int>(static_cast<float>(i) * slant2);
-				const int py = y0 + i;
+		// Layer 1 & Layer 2 Wu subpixel anti-aliased rain streaks + specular leading droplet tip
+		const float slant = (drop.layer == 1) ? slant1 : slant2;
+		const uint8_t tipSpecCol = static_cast<uint8_t>(PAL16_GRAY + 2);
+		for (int i = 0; i < len; ++i) {
+			const float fx = drop.x + static_cast<float>(i) * slant;
+			const float fxFloor = std::floor(fx);
+			const int ix = static_cast<int>(fxFloor);
+			const int frac64 = static_cast<int>((fx - fxFloor) * 64.0F);
+			const int py = y0 + i;
 
-				if (i * 4 < len || i * 4 > len * 3) {
-					PlotBlended12(out, px, py, drop.colorIndex);
-					PlotBlended12(out, px + 1, py, drop.colorIndex);
-				} else {
-					PlotBlended25(out, px, py, drop.colorIndex);
-					PlotBlended12(out, px - 1, py, drop.colorIndex);
-					PlotBlended12(out, px + 1, py, drop.colorIndex);
+			const bool isTip = (i >= len - 2);
+			const uint8_t streakCol = isTip ? tipSpecCol : drop.colorIndex;
+
+			if (drop.layer == 1) {
+				int baseW = 32;
+				if (isTip) {
+					baseW = 42;
+				} else if (i * 3 < len) {
+					baseW = 10 + (18 * i * 3) / std::max(1, len);
 				}
+				const int scaledW = (baseW * vis64) >> 6;
+				PlotBlendedWeight(out, ix, py, streakCol, (scaledW * (64 - frac64)) >> 6);
+				PlotBlendedWeight(out, ix + 1, py, streakCol, (scaledW * frac64) >> 6);
+			} else {
+				// Layer 2 near-camera soft DoF 2px-wide subpixel streak
+				int centerW = 28;
+				if (isTip) {
+					centerW = 36;
+				} else if (i * 4 < len) {
+					centerW = 10 + (18 * i * 4) / std::max(1, len);
+				} else if (i * 5 > len * 4) {
+					centerW = 21;
+				}
+				const int scaledW = (centerW * vis64) >> 6;
+				PlotBlendedWeight(out, ix - 1, py, streakCol, (scaledW * (64 - frac64)) >> 7);
+				PlotBlendedWeight(out, ix, py, streakCol, scaledW);
+				PlotBlendedWeight(out, ix + 1, py, streakCol, (scaledW * (32 + (frac64 >> 1))) >> 6);
 			}
 		}
 	}

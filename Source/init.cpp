@@ -311,27 +311,17 @@ void LoadGameArchives()
 			InsertCDDlg(_("diabdat.mpq or spawn.mpq"));
 		}
 	}
+	// Hellfire GAME MODE is unconditionally hard-blocked in DX:Eternity (gbIsHellfire stays false).
+	// Still mount optional hellfire data silently when present so Vanilla Crypt (21-24) and Hive (17-20)
+	// load their cutscenes (nlevels\cutl5.cel, nlevels\cutl6.cel), tilesets, monsters, and audio.
 	hellfire_data_path = FindUnpackedMpqData(paths, "hellfire");
-	if (hellfire_data_path)
-		gbIsHellfire = true;
-	if (forceHellfire && !hellfire_data_path)
-		InsertCDDlg("hellfire");
-
-	const bool hasMonk = FileExists(*hellfire_data_path + "plrgfx/monk/mha/mhaas.clx");
-	const bool hasMusic = FileExists(*hellfire_data_path + "music/dlvlf.wav")
-	    || FileExists(*hellfire_data_path + "music/dlvlf.mp3");
-	const bool hasVoice = FileExists(*hellfire_data_path + "sfx/hellfire/cowsut1.wav")
-	    || FileExists(*hellfire_data_path + "sfx/hellfire/cowsut1.mp3");
+	forceHellfire = false;
+	gbIsHellfire = false;
 
 	// Bard and barbarian are not currently supported in unpacked mode
 	// because they use the same paths as rogue and warrior.
 	gbBard = false;
 	gbBarbarian = false;
-
-	if (gbIsHellfire && (!hasMonk || !hasMusic || !hasVoice)) {
-		UiErrorOkDialog(_("Some Hellfire MPQs are missing"), _("Not all Hellfire MPQs were found.\nPlease copy all the hf*.mpq files."));
-		diablo_quit(1);
-	}
 #else // !UNPACKED_MPQS
 	if (!dx_eternity_mpq) {
 		dx_eternity_mpq = LoadMPQ(paths, "dx-eternity.mpq");
@@ -359,32 +349,56 @@ void LoadGameArchives()
 		}
 	}
 
+	// Hellfire GAME MODE is unconditionally hard-blocked in DX:Eternity (gbIsHellfire stays false).
+	// Silently mount hellfire.mpq / hf*.mpq as optional read-only fallback asset archives when present
+	// on disk so DX:Eternity's Vanilla Crypt (21-24) and Hive (17-20) dungeon branches can load their
+	// cutscenes (nlevels\cutl5.cel, nlevels\cutl6.cel), tilesets, monsters, and audio. Never show
+	// InsertCDDlg("hellfire*") or abort if any Hellfire archive is absent.
 	hellfire_mpq = LoadMPQ(paths, "hellfire.mpq");
-	if (hellfire_mpq)
-		gbIsHellfire = true;
-	if (forceHellfire && !hellfire_mpq)
-		InsertCDDlg("hellfire.mpq");
-
+	if (!hellfire_mpq) {
+		hellfire_mpq = LoadMPQ(paths, "HELLFIRE.MPQ");
+	}
 	hfmonk_mpq = LoadMPQ(paths, "hfmonk.mpq");
+	if (!hfmonk_mpq) {
+		hfmonk_mpq = LoadMPQ(paths, "HFMONK.MPQ");
+	}
+	hfmusic_mpq = LoadMPQ(paths, "hfmusic.mpq");
+	if (!hfmusic_mpq) {
+		hfmusic_mpq = LoadMPQ(paths, "HFMUSIC.MPQ");
+	}
+	hfvoice_mpq = LoadMPQ(paths, "hfvoice.mpq");
+	if (!hfvoice_mpq) {
+		hfvoice_mpq = LoadMPQ(paths, "HFVOICE.MPQ");
+	}
+	forceHellfire = false;
+	gbIsHellfire = false;
+
 	hfbard_mpq = LoadMPQ(paths, "hfbard.mpq");
 	if (hfbard_mpq)
 		gbBard = true;
 	hfbarb_mpq = LoadMPQ(paths, "hfbarb.mpq");
 	if (hfbarb_mpq)
 		gbBarbarian = true;
-	hfmusic_mpq = LoadMPQ(paths, "hfmusic.mpq");
-	hfvoice_mpq = LoadMPQ(paths, "hfvoice.mpq");
-
-	if (gbIsHellfire && (!hfmonk_mpq || !hfmusic_mpq || !hfvoice_mpq)) {
-		UiErrorOkDialog(_("Some Hellfire MPQs are missing"), _("Not all Hellfire MPQs were found.\nPlease copy all the hf*.mpq files."));
-		diablo_quit(1);
-	}
 #endif
+}
+
+bool HasCryptHiveAssets(int targetLevel)
+{
+	if (targetLevel < 17)
+		return true;
+	if (!HaveHellfireAssets())
+		return false;
+	const bool isCrypt = targetLevel >= 21;
+	const bool hasCutscene = isCrypt
+	    ? (FindAsset("nlevels\\cutl5.clx").ok() || FindAsset("nlevels\\cutl5.cel").ok())
+	    : (FindAsset("nlevels\\cutl6.clx").ok() || FindAsset("nlevels\\cutl6.cel").ok());
+	const bool hasTileset = FindAsset(isCrypt ? "nlevels\\l5data\\l5.cel" : "nlevels\\l6data\\l6.cel").ok();
+	return hasCutscene && hasTileset;
 }
 
 void init_create_window()
 {
-	if (!SpawnWindow(PROJECT_NAME))
+	if (!SpawnWindow("Eternity"))
 		app_fatal(_("Unable to create main window"));
 	dx_init();
 	gbActive = true;

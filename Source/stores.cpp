@@ -179,8 +179,11 @@ void SetRealmShopErrorMessage(uint16_t statusCode, const std::string &serverErro
 
 bool StoreAutoPlace(Item &item, bool persistItem);
 
+bool sPendingShopStashGoldSync = false;
+
 bool ExecuteClosedRealmShopBuy(const Item &vendorItem, Item &outPurchasedItem)
 {
+	sPendingShopStashGoldSync = false;
 	Item probeItem = vendorItem;
 	probeItem._iStatFlag = MyPlayer->CanUseItem(probeItem);
 	if (!StoreAutoPlace(probeItem, false)) {
@@ -198,20 +201,31 @@ bool ExecuteClosedRealmShopBuy(const Item &vendorItem, Item &outPurchasedItem)
 		SetRealmShopErrorMessage(statusCode, errMsg, IsStatElixir(vendorItem), false);
 		return false;
 	}
-	const bool spentFromStash = DeductClosedRealmGold(*MyPlayer, static_cast<int>(goldCost));
-	if (spentFromStash)
-		sfile_write_stash();
+	sPendingShopStashGoldSync = DeductClosedRealmGold(*MyPlayer, static_cast<int>(goldCost));
 	return true;
 }
 
 void PlaceClosedRealmPurchasedItem(Item &purchased)
 {
 	Player &player = *MyPlayer;
-	if (StoreAutoPlace(purchased, true))
+	const bool syncStashAfterPlace = sPendingShopStashGoldSync;
+	sPendingShopStashGoldSync = false;
+	auto flushStashGoldSync = [&]() {
+		if (syncStashAfterPlace) {
+			pfile_write_hero_sync(false);
+			sfile_write_stash_sync(true);
+		}
+	};
+	if (StoreAutoPlace(purchased, true)) {
+		flushStashGoldSync();
 		return;
-	if (AutoPlaceItemInInventory(player, purchased, true))
+	}
+	if (AutoPlaceItemInInventory(player, purchased, true)) {
+		flushStashGoldSync();
 		return;
+	}
 	Log("Closed Realm shop purchase placement failed after pre-check for item idx={}", static_cast<int>(purchased.IDidx));
+	flushStashGoldSync();
 }
 
 /** Number of text lines in the current dialog */
@@ -1582,8 +1596,10 @@ void ExecuteSmithRepairEquipped()
 			uint16_t statusCode = 0;
 			std::string errMsg;
 			if (!GetRealmClient().RequestItemRepair(targetItem, true, repairedItem, goldCost, remainingGold, statusCode, errMsg)) {
-				if (anySpentFromStash)
-					sfile_write_stash();
+				if (anySpentFromStash) {
+					pfile_write_hero_sync(false);
+					sfile_write_stash_sync(true);
+				}
 				if (anyRepaired)
 					CalcPlrInv(myPlayer, false);
 				SetRealmShopErrorMessage(statusCode, errMsg, false, true);
@@ -1599,8 +1615,10 @@ void ExecuteSmithRepairEquipped()
 				anySpentFromStash = true;
 			anyRepaired = true;
 		}
-		if (anySpentFromStash)
-			sfile_write_stash();
+		if (anySpentFromStash) {
+			pfile_write_hero_sync(false);
+			sfile_write_stash_sync(true);
+		}
 		if (anyRepaired) {
 			PlaySFX(IS_REPAIR);
 			CalcPlrInv(myPlayer, false);
@@ -1940,8 +1958,10 @@ bool SmithRepairItem(int price)
 		storehold[idx]._iDurability = storehold[idx]._iMaxDur;
 
 		const bool spentFromStash = DeductClosedRealmGold(myPlayer, static_cast<int>(goldCost));
-		if (spentFromStash)
-			sfile_write_stash();
+		if (spentFromStash) {
+			pfile_write_hero_sync(false);
+			sfile_write_stash_sync(true);
+		}
 		return true;
 	}
 
@@ -3105,8 +3125,10 @@ void StoreNext()
 void TakePlrsMoney(int cost)
 {
 	if (gbIsClosedRealm) {
-		if (DeductClosedRealmGold(*MyPlayer, cost))
-			sfile_write_stash();
+		if (DeductClosedRealmGold(*MyPlayer, cost)) {
+			pfile_write_hero_sync(false);
+			sfile_write_stash_sync(true);
+		}
 		return;
 	}
 

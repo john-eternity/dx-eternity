@@ -24,6 +24,7 @@
 #include "minitext.h"
 #include "missiles.h"
 #include "monster.h"
+#include "net/realm_client.h"
 #include "options.h"
 #include "panels/ui_panels.hpp"
 #include "stores.h"
@@ -445,15 +446,7 @@ void CheckQuestKill(const Monster &monster, bool sendmsg)
 		diabloQuest._qactive = QUEST_ACTIVE;
 
 		if (UseMultiplayerQuests()) {
-			for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
-				for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
-					if (dPiece[i][j] == 369) {
-						trigs[numtrigs].position = { i, j };
-						trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
-						numtrigs++;
-					}
-				}
-			}
+			EnsureLevel15DiabloTrigger();
 		} else {
 			InitVPTriggers();
 			betrayerQuest._qvar2 = 4;
@@ -939,11 +932,15 @@ void SetMultiQuest(int q, quest_state s, bool log, int v1, int v2, int16_t qmsg)
 			UpdateGirlAnimAfterQuestComplete();
 		if (quest._qidx == Q_JERSEY && questGotCompleted && MyPlayer->isOnLevel(0))
 			UpdateCowFarmerAnimAfterQuestComplete();
+	} else if (quest._qidx == Q_BETRAYER && quest._qactive == QUEST_DONE && currlevel == 15 && !setlevel) {
+		EnsureLevel15DiabloTrigger();
 	}
 }
 
 bool UseMultiplayerQuests()
 {
+	if (gbIsClosedRealm)
+		return true;
 	return sgGameInitInfo.fullQuests == 0;
 }
 

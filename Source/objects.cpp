@@ -1985,8 +1985,11 @@ void OperateBook(Player &player, Object &book, bool sendmsg)
 		if (sendmsg) {
 			uint8_t newSpellLevel = player._pSplLvl[static_cast<int8_t>(SpellID::Guardian)] + 1;
 			if (newSpellLevel <= MaxSpellLevel) {
+				player._pMemSpells |= GetSpellBitmask(SpellID::Guardian);
 				player._pSplLvl[static_cast<int8_t>(SpellID::Guardian)] = newSpellLevel;
-				NetSendCmdParam2(true, CMD_CHANGE_SPELL_LEVEL, static_cast<uint16_t>(SpellID::Guardian), newSpellLevel);
+				if (!gbIsClosedRealm) {
+					NetSendCmdParam2(true, CMD_CHANGE_SPELL_LEVEL, static_cast<uint16_t>(SpellID::Guardian), newSpellLevel);
+				}
 			}
 
 			if (&player == MyPlayer) {
@@ -2732,12 +2735,14 @@ void OperateShrineDivine(Player &player, Point spawnPosition)
 	if (&player != MyPlayer)
 		return;
 
-	if (currlevel < 4) {
-		CreateTypeItem(spawnPosition, false, ItemType::Misc, IMISC_FULLMANA, false, false, true);
-		CreateTypeItem(spawnPosition, false, ItemType::Misc, IMISC_FULLHEAL, false, false, true);
-	} else {
-		CreateTypeItem(spawnPosition, false, ItemType::Misc, IMISC_FULLREJUV, false, false, true);
-		CreateTypeItem(spawnPosition, false, ItemType::Misc, IMISC_FULLREJUV, false, false, true);
+	if (!gbIsClosedRealm) {
+		if (currlevel < 4) {
+			CreateTypeItem(spawnPosition, false, ItemType::Misc, IMISC_FULLMANA, false, false, true);
+			CreateTypeItem(spawnPosition, false, ItemType::Misc, IMISC_FULLHEAL, false, false, true);
+		} else {
+			CreateTypeItem(spawnPosition, false, ItemType::Misc, IMISC_FULLREJUV, false, false, true);
+			CreateTypeItem(spawnPosition, false, ItemType::Misc, IMISC_FULLREJUV, false, false, true);
+		}
 	}
 
 	player._pMana = player._pMaxMana;
@@ -3164,7 +3169,10 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineReligious(player);
 		break;
 	case ShrineEnchanted:
-		OperateShrineEnchanted(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_ENCHANTED);
+		else
+			OperateShrineEnchanted(player);
 		break;
 	case ShrineThaumaturgic:
 		OperateShrineThaumaturgic(player);
@@ -3179,7 +3187,10 @@ void OperateShrine(Player &player, Object &shrine, _sfx_id sType)
 		OperateShrineCryptic(player);
 		break;
 	case ShrineEldritch:
-		OperateShrineEldritch(player);
+		if (gbIsClosedRealm)
+			OperateClosedRealmSafeShrine(player, EMSG_SHRINE_ELDRITCH);
+		else
+			OperateShrineEldritch(player);
 		break;
 	case ShrineEerie:
 		if (gbIsClosedRealm)

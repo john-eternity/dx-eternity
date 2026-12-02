@@ -10,6 +10,7 @@
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/dialogs.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "DiabloUI/hero/selhero.h"
 #include "DiabloUI/scrollbar.h"
 #include "DiabloUI/selok.h"
@@ -452,7 +453,8 @@ void selgame_GameSelection_Select(int value)
 		SDL_Rect rect4 = { (Sint16)(uiPosition.x + 299), (Sint16)(uiPosition.y + 211), 295, 35 };
 		vecSelGameDialog.push_back(std::make_unique<UiArtText>(_("Select Difficulty").data(), rect4, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
-		const UiFlags tormentFlags = (heroRank >= 3) ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver;
+		const bool tormentUnlocked = (heroRank >= 3) && (!selhero_isMultiPlayer || heroLevel >= 33);
+		const UiFlags tormentFlags = tormentUnlocked ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver;
 		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Normal"), DIFF_NORMAL, UiFlags::ColorUiGold));
 		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Nightmare"), DIFF_NIGHTMARE, UiFlags::ColorUiGold));
 		vecSelGameDlgItems.push_back(std::make_unique<UiListItem>(_("Hell"), DIFF_HELL, UiFlags::ColorUiGold));
@@ -533,8 +535,8 @@ void selgame_Diff_Focus(int value)
 		break;
 	case DIFF_TORMENT:
 		CopyUtf8(selgame_Label, _("Torment"), sizeof(selgame_Label));
-		if (heroRank < 3) {
-			CopyUtf8(selgame_Description, _("Torment Difficulty (Locked)\nYour character must defeat Diablo on Hell difficulty to unlock Torment.\n\nThe forces of Hell have been empowered beyond mortal comprehension, but the spoils of battle roll their maximum potential."), sizeof(selgame_Description));
+		if (heroRank < 3 || (selhero_isMultiPlayer && heroLevel < 33)) {
+			CopyUtf8(selgame_Description, _("Torment Difficulty (Locked)\nYour character must reach level 33 and defeat Diablo on Hell difficulty to unlock Torment.\n\nThe forces of Hell have been empowered beyond mortal comprehension, but the spoils of battle roll their maximum potential."), sizeof(selgame_Description));
 		} else {
 			CopyUtf8(selgame_Description, _("Torment Difficulty\nThe forces of Hell have been empowered beyond mortal comprehension, but the spoils of battle roll their maximum potential."), sizeof(selgame_Description));
 		}
@@ -552,7 +554,7 @@ bool IsDifficultyAllowed(int value)
 		return false;
 	}
 
-	if (!selhero_isMultiPlayer || value == 0 || (value == 1 && heroLevel >= 20) || (value == 2 && heroLevel >= 30) || (value == 3 && heroLevel >= 35)) {
+	if (!selhero_isMultiPlayer || value == 0 || (value == 1 && heroLevel >= 20) || (value == 2 && heroLevel >= 30) || (value == 3 && heroLevel >= 33)) {
 		return true;
 	}
 
@@ -563,7 +565,7 @@ bool IsDifficultyAllowed(int value)
 	if (value == 2)
 		UiSelOkDialog(title, _("Your character must reach level 30 before you can enter a multiplayer game of Hell difficulty.").data(), false);
 	if (value == 3)
-		UiSelOkDialog(title, _("Your character must reach level 35 before you can enter a multiplayer game of Torment difficulty.").data(), false);
+		UiSelOkDialog(title, _("Your character must reach level 33 before you can enter a multiplayer game of Torment difficulty.").data(), false);
 
 	selgame_Init();
 
@@ -766,7 +768,7 @@ void selgame_RealmGameName_Select(int /*value*/)
 	if (!IsValidRealmLobbyGameName(selgame_Ip)) {
 		selgame_Free();
 		UiSelOkDialog(
-		    _("Closed Realm (DX:Eternity)").data(),
+		    _("Closed Realm").data(),
 		    _("Game name must be 2 to 28 characters and contain only letters, numbers, spaces, '-' or '_'.").data(),
 		    false);
 		selgame_Init();
@@ -868,21 +870,29 @@ void selgame_Password_Select(int /*value*/)
 			RealmTraceLog("[JoinGame] Attempting JoinGame name='%s'", selgame_Ip);
 			realm::GameCreateOrJoinResponsePayload joinResp {};
 			std::string errMsg;
-			if (!GetRealmClient().JoinGame(selgame_Ip, gamePassword != nullptr ? gamePassword : "", joinResp, errMsg)) {
+			bool joinOk = false;
+			selgame_Free();
+			RunRealmTransitionOverlay("Joining Game", [&]() {
+				joinOk = GetRealmClient().JoinGame(selgame_Ip, gamePassword != nullptr ? gamePassword : "", joinResp, errMsg);
+			});
+			if (!joinOk) {
+				ClearRealmTransitionFadeOut();
 				InitGameInfo();
-				selgame_Free();
 				if (errMsg.empty())
 					errMsg = "Could not join Closed Realm game.";
-				UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
+				UiSelOkDialog(_("Closed Realm").data(), errMsg.c_str(), false);
 				selgame_Init();
 				UiInitGameSelectionList("");
 				return;
 			}
 			m_game_data->dwSeed = joinResp.terrainInitSeed;
 			m_game_data->nDifficulty = static_cast<_difficulty>(joinResp.difficulty);
-			m_game_data->nTickRate = (joinResp.tickRate >= realm::MinClosedRealmTickRate && joinResp.tickRate <= realm::MaxClosedRealmTickRate)
-			    ? joinResp.tickRate
-			    : realm::DefaultClosedRealmTickRate;
+			const uint8_t joinAuthSpeed = (joinResp.gameSpeed <= realm::GameSpeedMaxValid)
+			    ? joinResp.gameSpeed
+			    : ((joinResp.tickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast);
+			m_game_data->nTickRate = (joinAuthSpeed == realm::GameSpeedFast)
+			    ? realm::MaxClosedRealmTickRate
+			    : realm::MinClosedRealmTickRate;
 			m_game_data->bRunInTown = 1;
 			m_game_data->bTheoQuest = 1;
 			m_game_data->bCowQuest = 1;
@@ -892,7 +902,7 @@ void selgame_Password_Select(int /*value*/)
 			} else {
 				InitGameInfo();
 				selgame_Free();
-				UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), _("Failed to initialize Realm session.").data(), false);
+				UiSelOkDialog(_("Closed Realm").data(), _("Failed to initialize Realm session.").data(), false);
 				selgame_Init();
 				UiInitGameSelectionList("");
 			}
@@ -902,7 +912,7 @@ void selgame_Password_Select(int /*value*/)
 		if (!IsValidRealmLobbyGameName(selgame_Ip)) {
 			selgame_Free();
 			UiSelOkDialog(
-			    _("Closed Realm (DX:Eternity)").data(),
+			    _("Closed Realm").data(),
 			    _("Game name must be 2 to 28 characters and contain only letters, numbers, spaces, '-' or '_'.").data(),
 			    false);
 			selgame_Init();
@@ -910,21 +920,30 @@ void selgame_Password_Select(int /*value*/)
 			return;
 		}
 
-		RealmTraceLog("[CreateGame] Attempting CreateGame name='%s' diff=%d tickRate=%d",
-		    selgame_Ip, static_cast<int>(nDifficulty), nTickRate);
+		const uint8_t reqSpeed = (nTickRate == realm::MinClosedRealmTickRate) ? realm::GameSpeedNormal : realm::GameSpeedFast;
+		const uint8_t reqTick = (reqSpeed == realm::GameSpeedFast) ? realm::MaxClosedRealmTickRate : realm::MinClosedRealmTickRate;
+		RealmTraceLog("[CreateGame] Attempting CreateGame name='%s' diff=%d tickRate=%u speed=%u",
+		    selgame_Ip, static_cast<int>(nDifficulty), reqTick, reqSpeed);
 		realm::GameCreateOrJoinResponsePayload createResp {};
 		std::string errMsg;
-		if (!GetRealmClient().CreateGame(
-		        selgame_Ip,
-		        gamePassword != nullptr ? gamePassword : "",
-		        static_cast<uint8_t>(nDifficulty),
-		        static_cast<uint8_t>(nTickRate),
-		        createResp,
-		        errMsg)) {
-			selgame_Free();
+		bool createOk = false;
+		selgame_Free();
+		RunRealmTransitionOverlay("Creating Game", [&]() {
+			createOk = GetRealmClient().CreateGame(
+			    selgame_Ip,
+			    gamePassword != nullptr ? gamePassword : "",
+			    static_cast<uint8_t>(nDifficulty),
+			    reqTick,
+			    createResp,
+			    errMsg,
+			    static_cast<uint8_t>(realm::MaxPlayersPerGame),
+			    reqSpeed);
+		});
+		if (!createOk) {
+			ClearRealmTransitionFadeOut();
 			if (errMsg.empty())
 				errMsg = "Failed to create game on Closed Realm.";
-			UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), errMsg.c_str(), false);
+			UiSelOkDialog(_("Closed Realm").data(), errMsg.c_str(), false);
 			selgame_Init();
 			UiInitGameSelectionList("");
 			return;
@@ -932,9 +951,12 @@ void selgame_Password_Select(int /*value*/)
 
 		m_game_data->dwSeed = createResp.terrainInitSeed;
 		m_game_data->nDifficulty = nDifficulty;
-		m_game_data->nTickRate = (createResp.tickRate >= realm::MinClosedRealmTickRate && createResp.tickRate <= realm::MaxClosedRealmTickRate)
-		    ? createResp.tickRate
-		    : ((nTickRate >= realm::MinClosedRealmTickRate && nTickRate <= realm::MaxClosedRealmTickRate) ? nTickRate : realm::DefaultClosedRealmTickRate);
+		const uint8_t createAuthSpeed = (createResp.gameSpeed <= realm::GameSpeedMaxValid)
+		    ? createResp.gameSpeed
+		    : reqSpeed;
+		m_game_data->nTickRate = (createAuthSpeed == realm::GameSpeedFast)
+		    ? realm::MaxClosedRealmTickRate
+		    : realm::MinClosedRealmTickRate;
 		m_game_data->bRunInTown = *sgOptions.Gameplay.runInTown ? 1 : 0;
 		m_game_data->bTheoQuest = *sgOptions.Gameplay.theoQuest ? 1 : 0;
 		m_game_data->bCowQuest = *sgOptions.Gameplay.cowQuest ? 1 : 0;
@@ -946,7 +968,7 @@ void selgame_Password_Select(int /*value*/)
 			selgame_endMenu = true;
 		} else {
 			selgame_Free();
-			UiSelOkDialog(_("Closed Realm (DX:Eternity)").data(), _("Failed to start game.").data(), false);
+			UiSelOkDialog(_("Closed Realm").data(), _("Failed to start game.").data(), false);
 			selgame_Init();
 			UiInitGameSelectionList("");
 		}

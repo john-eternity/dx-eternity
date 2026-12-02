@@ -2,19 +2,25 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <limits>
+#include <mutex>
 #include <random>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/lobby_text_utils.hpp"
 #include "DiabloUI/settingsmenu.h"
 #include "diablo.h"
 #include "effects.h"
@@ -30,7 +36,9 @@
 #include "hwcursor.hpp"
 #include "menu.h"
 #include "net/realm_client.h"
+#include "net/realm_session_inbox.hpp"
 #include "options.h"
+#include "plrmsg.h"
 #include "utils/class_color_spans.hpp"
 #include "utils/display.h"
 #include "utils/paths.h"
@@ -78,6 +86,81 @@ int ClampInt(int v, int lo, int hi)
 int ClampRound(float v, int lo, int hi)
 {
 	return ClampInt(static_cast<int>(std::lround(v)), lo, hi);
+}
+
+// Global minimum readable font size floor matching the left-rail stats labels
+// ("Players Online:" / "Active games:"): 18px at 640x480/800x600/1280x720, 21px at 1920x1080.
+int ComputeLobbyMinFontFloor(int viewportW)
+{
+	const float vw = static_cast<float>(std::max(640, viewportW));
+	const int baseTiny = ClampRound(vw * 0.0085f, 12, 14);
+	return ClampRound(static_cast<float>(baseTiny) * 1.50f, 17, 23);
+}
+
+struct ButtonPcxPixels {
+	bool attempted = false;
+	bool valid = false;
+	int w = 0;
+	int h = 0;
+	std::vector<uint8_t> rgba;
+};
+
+// Loads ui_art\button.pcx ONCE with its native palette and caches a clean interior stone slab
+// shared by both the reddish Diablo transition title fill and the charcoal Lobby button texture.
+const ButtonPcxPixels &GetSharedButtonPcxPixels()
+{
+	static ButtonPcxPixels cache;
+	if (cache.attempted)
+		return cache;
+	cache.attempted = true;
+
+	SDL_Color pal[256] {};
+	auto pcx = LoadPcx("ui_art\\button", std::nullopt, pal, /*logError=*/false);
+	if (!pcx)
+		return cache;
+
+	const ClxSprite sprite = (*pcx)[0];
+	const int fullW = static_cast<int>(sprite.width());
+	const int fullH = static_cast<int>(sprite.height());
+	if (fullW <= 0 || fullH <= 0)
+		return cache;
+
+	OwnedSurface indexedSurf(fullW, fullH);
+	std::memset(indexedSurf.begin(), 0, static_cast<size_t>(indexedSurf.pitch()) * static_cast<size_t>(fullH));
+	ClxDraw(indexedSurf, { 0, fullH - 1 }, sprite);
+
+	// If ui_art\button.pcx is a 3-state vertical strip (e.g. 189x108), sample the top frame interior
+	// to avoid dark bevel/seam lines when tiling across transition glyphs or Lobby buttons.
+	const int frameH = (fullH >= 60 && (fullH % 3) == 0 && fullW >= fullH) ? (fullH / 3) : fullH;
+	int x0 = (fullW > 24) ? 5 : 0;
+	int x1 = (fullW > 24) ? (fullW - 5) : fullW;
+	int y0 = (frameH > 16) ? 4 : 0;
+	int y1 = (frameH > 16) ? (frameH - 4) : frameH;
+	if ((x1 - x0) < 8 || (y1 - y0) < 8) {
+		x0 = 0;
+		x1 = fullW;
+		y0 = 0;
+		y1 = fullH;
+	}
+
+	const int cw = x1 - x0;
+	const int ch = y1 - y0;
+	cache.rgba.resize(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u);
+	for (int y = 0; y < ch; ++y) {
+		for (int x = 0; x < cw; ++x) {
+			const uint8_t idx = indexedSurf[{ x0 + x, y0 + y }];
+			const SDL_Color &c = pal[idx];
+			const size_t outIdx = (static_cast<size_t>(y) * static_cast<size_t>(cw) + static_cast<size_t>(x)) * 4u;
+			cache.rgba[outIdx + 0] = c.r;
+			cache.rgba[outIdx + 1] = c.g;
+			cache.rgba[outIdx + 2] = c.b;
+			cache.rgba[outIdx + 3] = 255;
+		}
+	}
+	cache.w = cw;
+	cache.h = ch;
+	cache.valid = (cw > 0 && ch > 0);
+	return cache;
 }
 
 bool PointInRect(int x, int y, const SDL_Rect &r)
@@ -728,6 +811,16 @@ public:
 		renderer_ = nullptr;
 	}
 
+	void DetachTextures() noexcept
+	{
+		cache_.clear();
+		fontBytes_.clear();
+		boldBytes_.clear();
+		loaded_ = false;
+		boldLoaded_ = false;
+		renderer_ = nullptr;
+	}
+
 	void EvictIfOversized()
 	{
 		if (cache_.size() <= 28)
@@ -825,6 +918,132 @@ public:
 		return (pf != nullptr) ? pf->lineHeight : (pixelSize + 4);
 	}
 
+	// Rasterizes crisp anti-aliased glyph coverage alpha directly via stb_truetype (no outline fattening)
+	// for textured + exterior-only bordered Diablo transition titles.
+	bool RasterizeTextAlpha(
+	    int pixelSize,
+	    const std::string &text,
+	    bool bold,
+	    int pad,
+	    std::vector<uint8_t> &outAlpha,
+	    int &outW,
+	    int &outH,
+	    int &outAscent,
+	    int &outDescent,
+	    int &outOffsetX,
+	    int &outOffsetY) const
+	{
+		outAlpha.clear();
+		outW = 0;
+		outH = 0;
+		outAscent = 0;
+		outDescent = 0;
+		outOffsetX = 0;
+		outOffsetY = 0;
+		if (!loaded_ || text.empty())
+			return false;
+
+		const int clampedSize = ClampInt(pixelSize, 10, 72);
+		const bool useTrueBold = bold && boldLoaded_;
+		const stbtt_fontinfo &info = useTrueBold ? boldInfo_ : fontInfo_;
+		const float scale = stbtt_ScaleForPixelHeight(&info, static_cast<float>(clampedSize));
+		if (scale <= 0.0f)
+			return false;
+
+		int rawAscent = 0;
+		int rawDescent = 0;
+		int rawLineGap = 0;
+		stbtt_GetFontVMetrics(&info, &rawAscent, &rawDescent, &rawLineGap);
+		outAscent = static_cast<int>(std::ceil(static_cast<float>(rawAscent) * scale));
+		outDescent = static_cast<int>(std::floor(static_cast<float>(rawDescent) * scale));
+
+		int minX = INT_MAX;
+		int minY = INT_MAX;
+		int maxX = INT_MIN;
+		int maxY = INT_MIN;
+
+		struct GlyphPlacement {
+			int cp = 0;
+			int ix0 = 0;
+			int iy0 = 0;
+			int ix1 = 0;
+			int iy1 = 0;
+			int penIntX = 0;
+			float shiftX = 0.0f;
+		};
+		std::vector<GlyphPlacement> glyphs;
+		glyphs.reserve(text.size());
+
+		float penX = 0.0f;
+		int prevCp = 0;
+		for (unsigned char rawCh : text) {
+			const int cp = (rawCh >= kFirstChar && rawCh < kFirstChar + kCharCount) ? static_cast<int>(rawCh) : static_cast<int>('?');
+			if (prevCp != 0) {
+				penX += static_cast<float>(stbtt_GetCodepointKernAdvance(&info, prevCp, cp)) * scale;
+			}
+			const int penIntX = static_cast<int>(std::floor(penX));
+			const float shiftX = penX - static_cast<float>(penIntX);
+			int ix0 = 0;
+			int iy0 = 0;
+			int ix1 = 0;
+			int iy1 = 0;
+			stbtt_GetCodepointBitmapBoxSubpixel(&info, cp, scale, scale, shiftX, 0.0f, &ix0, &iy0, &ix1, &iy1);
+			if (ix1 > ix0 && iy1 > iy0) {
+				minX = std::min(minX, penIntX + ix0);
+				minY = std::min(minY, iy0);
+				maxX = std::max(maxX, penIntX + ix1);
+				maxY = std::max(maxY, iy1);
+				glyphs.push_back(GlyphPlacement { cp, ix0, iy0, ix1, iy1, penIntX, shiftX });
+			}
+			int adv = 0;
+			int lsb = 0;
+			stbtt_GetCodepointHMetrics(&info, cp, &adv, &lsb);
+			penX += static_cast<float>(adv) * scale;
+			prevCp = cp;
+		}
+
+		if (glyphs.empty() || maxX <= minX || maxY <= minY)
+			return false;
+
+		const int safePad = std::max(0, pad);
+		outW = (maxX - minX) + safePad * 2;
+		outH = (maxY - minY) + safePad * 2;
+		outOffsetX = minX - safePad;
+		outOffsetY = minY - safePad;
+		outAlpha.assign(static_cast<size_t>(outW) * static_cast<size_t>(outH), 0);
+
+		std::vector<unsigned char> tmpGlyph;
+		for (const GlyphPlacement &gp : glyphs) {
+			const int gw = gp.ix1 - gp.ix0;
+			const int gh = gp.iy1 - gp.iy0;
+			if (gw <= 0 || gh <= 0)
+				continue;
+			tmpGlyph.assign(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
+			stbtt_MakeCodepointBitmapSubpixel(&info, tmpGlyph.data(), gw, gh, gw, scale, scale, gp.shiftX, 0.0f, gp.cp);
+			const int dstBaseX = (gp.penIntX + gp.ix0) - minX + safePad;
+			const int dstBaseY = gp.iy0 - minY + safePad;
+			for (int gy = 0; gy < gh; ++gy) {
+				const int dy = dstBaseY + gy;
+				if (dy < 0 || dy >= outH)
+					continue;
+				for (int gx = 0; gx < gw; ++gx) {
+					const int dx = dstBaseX + gx;
+					if (dx < 0 || dx >= outW)
+						continue;
+					const uint8_t rawA = tmpGlyph[static_cast<size_t>(gy) * static_cast<size_t>(gw) + static_cast<size_t>(gx)];
+					if (rawA == 0)
+						continue;
+					const float aNorm = static_cast<float>(rawA) / 255.0f;
+					const uint8_t liftedA = static_cast<uint8_t>(ClampRound(std::pow(aNorm, 0.85f) * 255.0f, 0, 255));
+					uint8_t &dst = outAlpha[static_cast<size_t>(dy) * static_cast<size_t>(outW) + static_cast<size_t>(dx)];
+					if (liftedA > dst)
+						dst = liftedA;
+				}
+			}
+		}
+		return true;
+	}
+
 	int DrawText(int pixelSize, int x, int topY, const std::string &text, SDL_Color color, bool bold = false, bool dropShadow = false)
 	{
 		const PackedFont *pf = GetFont(pixelSize, bold);
@@ -871,6 +1090,43 @@ public:
 			blitPass(0.6f, 0.0f, color);
 		}
 		return static_cast<int>(std::ceil(endX)) - x;
+	}
+
+	int GetAscent(int pixelSize, bool bold = false)
+	{
+		const PackedFont *pf = GetFont(pixelSize, bold);
+		return (pf != nullptr) ? pf->ascent : static_cast<int>(std::ceil(static_cast<float>(pixelSize) * 0.80f));
+	}
+
+	int GetDescent(int pixelSize, bool bold = false)
+	{
+		const PackedFont *pf = GetFont(pixelSize, bold);
+		return (pf != nullptr) ? pf->descent : -static_cast<int>(std::ceil(static_cast<float>(pixelSize) * 0.20f));
+	}
+
+	float GetDigitVisualHeight(int pixelSize, bool bold = false)
+	{
+		const PackedFont *pf = GetFont(pixelSize, bold);
+		if (pf == nullptr)
+			return static_cast<float>(pixelSize) * 0.72f;
+		float maxH = 0.0f;
+		for (unsigned char ch = '0'; ch <= '9'; ++ch) {
+			if (ch < kFirstChar || ch >= kFirstChar + kCharCount)
+				continue;
+			const stbtt_packedchar &g = pf->glyphs[ch - kFirstChar];
+			const float h = g.yoff2 - g.yoff;
+			if (h > maxH)
+				maxH = h;
+		}
+		if (maxH <= 0.5f)
+			return static_cast<float>(pf->ascent);
+		return maxH;
+	}
+
+	int DrawTextAtBaseline(int pixelSize, int x, int baselineY, const std::string &text, SDL_Color color, bool bold = false, bool dropShadow = false)
+	{
+		const int topY = baselineY - GetAscent(pixelSize, bold);
+		return DrawText(pixelSize, x, topY, text, color, bold, dropShadow);
 	}
 
 	void DrawTextCentered(int pixelSize, const SDL_Rect &rect, const std::string &text, SDL_Color color, bool bold = false, bool dropShadow = false)
@@ -1055,50 +1311,69 @@ public:
 		Clear();
 	}
 
-	void Init(SDL_Renderer *sdlRenderer)
+	void Init(SDL_Renderer *sdlRenderer, bool allowPaletteMutation = true)
 	{
 		Clear();
 		renderer_ = sdlRenderer;
 
-		// Highest priority: TrueType Diablo Exocet font (assets/fonts/excocet.ttf) from dx-eternity.mpq or disk
+		// Highest priority: TrueType Diablo Exocet font (assets/fonts/excocet.ttf / Exocet.ttf) from dx-eternity.mpq or disk
 		const std::vector<std::string> mpqCandidates = {
 			"assets\\fonts\\excocet.ttf",
 			"assets/fonts/excocet.ttf",
+			"assets\\fonts\\Excocet.ttf",
+			"assets/fonts/Excocet.ttf",
 			"assets\\fonts\\exocet.ttf",
 			"assets/fonts/exocet.ttf",
+			"assets\\fonts\\Exocet.ttf",
+			"assets/fonts/Exocet.ttf",
 			"fonts\\excocet.ttf",
 			"fonts/excocet.ttf",
 			"fonts\\exocet.ttf",
 			"fonts/exocet.ttf",
+			"fonts\\Exocet.ttf",
+			"fonts/Exocet.ttf",
 		};
 		std::vector<std::string> diskCandidates = {
 			"assets/fonts/excocet.ttf",
+			"assets/fonts/Excocet.ttf",
 			"assets/fonts/exocet.ttf",
+			"assets/fonts/Exocet.ttf",
 			"misc/assets/fonts/excocet.ttf",
+			"misc/assets/fonts/Excocet.ttf",
 			"misc/assets/fonts/exocet.ttf",
+			"misc/assets/fonts/Exocet.ttf",
 		};
 		if (!paths::BasePath().empty()) {
 			diskCandidates.push_back(paths::BasePath() + "assets/fonts/excocet.ttf");
+			diskCandidates.push_back(paths::BasePath() + "assets/fonts/Excocet.ttf");
 			diskCandidates.push_back(paths::BasePath() + "assets/fonts/exocet.ttf");
+			diskCandidates.push_back(paths::BasePath() + "assets/fonts/Exocet.ttf");
 			diskCandidates.push_back(paths::BasePath() + "fonts/excocet.ttf");
+			diskCandidates.push_back(paths::BasePath() + "fonts/Exocet.ttf");
 		}
 		if (!paths::AssetsPath().empty()) {
 			diskCandidates.push_back(paths::AssetsPath() + "assets/fonts/excocet.ttf");
+			diskCandidates.push_back(paths::AssetsPath() + "assets/fonts/Excocet.ttf");
 			diskCandidates.push_back(paths::AssetsPath() + "assets/fonts/exocet.ttf");
+			diskCandidates.push_back(paths::AssetsPath() + "assets/fonts/Exocet.ttf");
 			diskCandidates.push_back(paths::AssetsPath() + "fonts/excocet.ttf");
+			diskCandidates.push_back(paths::AssetsPath() + "fonts/Exocet.ttf");
 		}
 		exocetTtf_.InitFromCustomPaths(sdlRenderer, mpqCandidates, diskCandidates);
 
 		// Ensure orig_palette has a valid bright UI palette for PCX fallback luminance extraction
-		bool paletteBright = false;
-		for (int i = 192; i < 256; ++i) {
-			if (orig_palette[i].r > 80 || orig_palette[i].g > 80 || orig_palette[i].b > 80) {
-				paletteBright = true;
-				break;
+		// when running inside DiabloUI/Lobby (NEVER mutate the live 8-bit gameplay palette in-game).
+		if (allowPaletteMutation) {
+			bool paletteBright = false;
+			for (int i = 192; i < 256; ++i) {
+				if (orig_palette[i].r > 80 || orig_palette[i].g > 80 || orig_palette[i].b > 80) {
+					paletteBright = true;
+					break;
+				}
 			}
-		}
-		if (!paletteBright) {
-			UiLoadDefaultPalette();
+			if (!paletteBright) {
+				UiLoadDefaultPalette();
+			}
 		}
 	}
 
@@ -1112,6 +1387,23 @@ public:
 			}
 		}
 		cache_.clear();
+		for (auto &kv : transitionCache_) {
+			if (kv.second.texture != nullptr) {
+				SDL_DestroyTexture(kv.second.texture);
+				kv.second.texture = nullptr;
+			}
+		}
+		transitionCache_.clear();
+		refCapH_ = 0;
+		refTopY_ = 0;
+		renderer_ = nullptr;
+	}
+
+	void DetachTextures() noexcept
+	{
+		exocetTtf_.DetachTextures();
+		cache_.clear();
+		transitionCache_.clear();
 		refCapH_ = 0;
 		refTopY_ = 0;
 		renderer_ = nullptr;
@@ -1126,10 +1418,10 @@ public:
 	    bool dropShadow = true)
 	{
 		if (exocetTtf_.IsLoaded()) {
-			const int maxW = std::max(12, rect.w - 12);
-			const int maxPx = ClampInt(std::min(ClampRound(static_cast<float>(targetHeight) * 1.22f, 14, 48), std::max(14, rect.h - 6)), 12, 48);
+			const int maxW = std::max(12, rect.w - 10);
+			const int maxPx = ClampInt(std::min(ClampRound(static_cast<float>(targetHeight) * 1.22f, 16, 48), std::max(16, rect.h - 4)), 16, 48);
 			int px = maxPx;
-			while (px > 12 && exocetTtf_.MeasureText(px, text, false) > maxW) {
+			while (px > 16 && exocetTtf_.MeasureText(px, text, false) > maxW) {
 				--px;
 			}
 			const std::string fitted = exocetTtf_.Ellipsize(px, text, maxW, false);
@@ -1194,9 +1486,9 @@ public:
 	{
 		if (exocetTtf_.IsLoaded()) {
 			const int safeMaxW = std::max(12, maxWidth);
-			const int maxPx = ClampInt(std::min(ClampRound(static_cast<float>(targetHeight) * 1.20f, 14, 48), std::max(14, rect.h - 6)), 12, 48);
+			const int maxPx = ClampInt(std::min(ClampRound(static_cast<float>(targetHeight) * 1.20f, 16, 48), std::max(16, rect.h - 4)), 16, 48);
 			int px = maxPx;
-			while (px > 12 && exocetTtf_.MeasureText(px, text, false) > safeMaxW) {
+			while (px > 16 && exocetTtf_.MeasureText(px, text, false) > safeMaxW) {
 				--px;
 			}
 			const std::string fitted = exocetTtf_.Ellipsize(px, text, safeMaxW, false);
@@ -1261,9 +1553,9 @@ public:
 	{
 		if (exocetTtf_.IsLoaded()) {
 			const int safeMaxW = std::max(12, maxWidth);
-			const int maxPx = ClampInt(std::min(ClampRound(static_cast<float>(targetHeight) * 1.20f, 14, 48), std::max(14, rect.h - 4)), 11, 48);
+			const int maxPx = ClampInt(std::min(ClampRound(static_cast<float>(targetHeight) * 1.20f, 16, 48), std::max(16, rect.h - 4)), 16, 48);
 			int px = maxPx;
-			while (px > 10 && exocetTtf_.MeasureText(px, text, false) > safeMaxW) {
+			while (px > 16 && exocetTtf_.MeasureText(px, text, false) > safeMaxW) {
 				--px;
 			}
 			const int tw = exocetTtf_.MeasureText(px, text, false);
@@ -1324,58 +1616,184 @@ public:
 	    int targetHeight,
 	    const std::string &label,
 	    const std::string &hhmmss,
-	    SDL_Color tint,
-	    bool dropShadow = true)
+	    SDL_Color labelTint,
+	    SDL_Color clockTint,
+	    bool dropShadow = true,
+	    const std::string &versionPrefix = {},
+	    SDL_Color versionTint = LobbyPalette::TextMuted)
 	{
-		LobbyFontCache &font = exocetTtf_.IsLoaded() ? exocetTtf_ : fallback;
-		const bool useBold = !exocetTtf_.IsLoaded();
+		LobbyFontCache &clockFont = exocetTtf_.IsLoaded() ? exocetTtf_ : fallback;
+		const bool clockBold = !exocetTtf_.IsLoaded();
+		LobbyFontCache &versionFont = fallback;
+		constexpr bool versionBold = false;
 		const int rightPad = 4;
 		const int leftPad = 2;
 		const int safeMaxW = std::max(40, rect.w - rightPad - leftPad);
+		const bool hasVersion = !versionPrefix.empty();
+		const std::string sepText = "  |  ";
+		const int maxVerPx = std::max(10, rect.h - 4);
 
 		int px = exocetTtf_.IsLoaded()
 		    ? ClampInt(std::min(ClampRound(static_cast<float>(targetHeight) * 1.20f, 14, 48), std::max(14, rect.h - 4)), 11, 48)
 		    : ClampInt(std::min(targetHeight, std::max(12, rect.h - 4)), 10, 48);
 
-		auto computeFixedLayout = [&](int sizePx, int &outLabelW, int &outGapW, int &outDigitW, int &outColonW, int &outClockW) {
-			outLabelW = font.MeasureText(sizePx, label, useBold);
-			outGapW = std::max(6, font.MeasureText(sizePx, " ", useBold) + 2);
+		auto matchVersionPixelSize = [&](int clockPx) -> int {
+			if (!hasVersion)
+				return clockPx;
+			const float targetDigitH = clockFont.GetDigitVisualHeight(clockPx, clockBold);
+			const float probeDigitH = std::max(1.0f, versionFont.GetDigitVisualHeight(clockPx, versionBold));
+			int bestPx = ClampInt(ClampRound(static_cast<float>(clockPx) * (targetDigitH / probeDigitH), 10, maxVerPx), 10, maxVerPx);
+			float bestErr = std::fabs(versionFont.GetDigitVisualHeight(bestPx, versionBold) - targetDigitH);
+			for (int delta = -2; delta <= 2; ++delta) {
+				const int cand = ClampInt(bestPx + delta, 10, maxVerPx);
+				const float err = std::fabs(versionFont.GetDigitVisualHeight(cand, versionBold) - targetDigitH);
+				if (err < bestErr) {
+					bestErr = err;
+					bestPx = cand;
+				}
+			}
+			return bestPx;
+		};
+
+		auto computeFixedLayout = [&](int sizePx, int &outVerPx, int &outVerW, int &outSepW, int &outLabelW, int &outGapW, int &outDigitW, int &outColonW, int &outClockW) {
+			outVerPx = matchVersionPixelSize(sizePx);
+			outVerW = hasVersion ? versionFont.MeasureText(outVerPx, versionPrefix, versionBold) : 0;
+			outSepW = hasVersion ? versionFont.MeasureText(outVerPx, sepText, versionBold) : 0;
+			outLabelW = clockFont.MeasureText(sizePx, label, clockBold);
+			outGapW = std::max(6, clockFont.MeasureText(sizePx, " ", clockBold) + 2);
 			outDigitW = 1;
 			for (char d = '0'; d <= '9'; ++d) {
 				const std::string s(1, d);
-				outDigitW = std::max(outDigitW, font.MeasureText(sizePx, s, useBold));
+				outDigitW = std::max(outDigitW, clockFont.MeasureText(sizePx, s, clockBold));
 			}
-			outColonW = std::max(3, font.MeasureText(sizePx, ":", useBold));
+			outColonW = std::max(3, clockFont.MeasureText(sizePx, ":", clockBold));
 			outClockW = 6 * outDigitW + 2 * outColonW;
 		};
 
+		int verPx = px;
+		int verW = 0;
+		int sepW = 0;
 		int labelW = 0;
 		int gapW = 0;
 		int digitW = 0;
 		int colonW = 0;
 		int clockW = 0;
-		computeFixedLayout(px, labelW, gapW, digitW, colonW, clockW);
-		while (px > 10 && (labelW + gapW + clockW) > safeMaxW) {
+		computeFixedLayout(px, verPx, verW, sepW, labelW, gapW, digitW, colonW, clockW);
+		while (px > 15 && (verW + sepW + labelW + gapW + clockW) > safeMaxW) {
 			--px;
-			computeFixedLayout(px, labelW, gapW, digitW, colonW, clockW);
+			computeFixedLayout(px, verPx, verW, sepW, labelW, gapW, digitW, colonW, clockW);
 		}
 
-		// Decoupled static label anchor + fixed-width right-aligned tabular HH:MM:SS box
-		const int rightX = rect.x + rect.w - rightPad;
-		const int clockStartX = std::max(rect.x + leftPad + labelW + gapW, rightX - clockW);
-		const int labelX = std::max(rect.x + leftPad, clockStartX - gapW - labelW);
+		// Shared exact pixel baseline anchored on the vertically centered clock digits
+		const int clockAscent = clockFont.GetAscent(px, clockBold);
+		const int clockDescent = clockFont.GetDescent(px, clockBold);
+		const int clockTopY = rect.y + (rect.h - (clockAscent - clockDescent)) / 2;
+		const int sharedBaselineY = clockTopY + clockAscent;
 
-		font.DrawTextVertCentered(px, labelX, rect, label, tint, useBold, dropShadow);
+		// Decoupled static lobby.ttf version + Exocet label anchor + fixed-width right-aligned tabular HH:MM:SS box
+		const int rightX = rect.x + rect.w - rightPad;
+		const int prefixTotalW = verW + sepW + labelW + gapW;
+		const int clockStartX = std::max(rect.x + leftPad + prefixTotalW, rightX - clockW);
+		const int labelX = std::max(rect.x + leftPad + verW + sepW, clockStartX - gapW - labelW);
+
+		if (hasVersion) {
+			const int sepX = std::max(rect.x + leftPad + verW, labelX - sepW);
+			const int verX = std::max(rect.x + leftPad, sepX - verW);
+			versionFont.DrawTextAtBaseline(verPx, verX, sharedBaselineY, versionPrefix, versionTint, versionBold, dropShadow);
+			versionFont.DrawTextAtBaseline(verPx, sepX, sharedBaselineY, sepText, LobbyPalette::TextDim, versionBold, dropShadow);
+		}
+		clockFont.DrawTextAtBaseline(px, labelX, sharedBaselineY, label, labelTint, clockBold, dropShadow);
 
 		int slotX = clockStartX;
 		for (size_t i = 0; i < hhmmss.size(); ++i) {
 			const char ch = hhmmss[i];
 			const std::string glyph(1, ch);
 			const int slotW = (ch == ':') ? colonW : digitW;
-			const int glyphW = font.MeasureText(px, glyph, useBold);
+			const int glyphW = clockFont.MeasureText(px, glyph, clockBold);
 			const int glyphX = slotX + (slotW - glyphW) / 2;
-			font.DrawTextVertCentered(px, glyphX, rect, glyph, tint, useBold, dropShadow);
+			clockFont.DrawTextAtBaseline(px, glyphX, sharedBaselineY, glyph, clockTint, clockBold, dropShadow);
 			slotX += slotW;
+		}
+	}
+
+	void DrawTransitionStatus(
+	    LobbyFontCache &fallback,
+	    int vpW,
+	    int vpH,
+	    const std::string &baseText,
+	    unsigned dotCount,
+	    uint8_t alpha = 255,
+	    const std::string &subtitleText = {})
+	{
+		if (alpha == 0)
+			return;
+		const int safeW = std::max(320, vpW);
+		const int safeH = std::max(240, vpH);
+		const int maxTextW = std::max(160, safeW - 64);
+		const unsigned clampedDots = static_cast<unsigned>(ClampInt(static_cast<int>(dotCount), 1, 3));
+		const std::string fullRef = baseText + "...";
+		std::string label = baseText;
+		label.append(clampedDots, '.');
+
+		const bool useExocet = exocetTtf_.IsLoaded();
+		LobbyFontCache &titleFont = useExocet ? exocetTtf_ : fallback;
+		const bool titleBold = !useExocet;
+
+		int px = ClampInt(ClampRound(static_cast<float>(safeH) * 0.048f, 32, 52), 28, 56);
+		const int minTitlePx = useExocet ? 24 : 22;
+		while (px > minTitlePx && titleFont.MeasureText(px, fullRef, titleBold) > maxTextW) {
+			--px;
+		}
+		const int fullW = titleFont.MeasureText(px, fullRef, titleBold);
+		const int textX = std::max(16, (safeW - fullW) / 2);
+
+		const TransitionTitleTex *cached = GetOrBuildTransitionTexture(titleFont, px, titleBold, useExocet, label);
+		if (cached != nullptr && cached->texture != nullptr && cached->w > 0 && cached->h > 0) {
+			const int th = std::max(1, cached->ascent - cached->descent);
+			const int baselineY = (safeH - th) / 2 + cached->ascent;
+			SDL_Rect dst {
+				textX + cached->offsetX,
+				baselineY + cached->offsetY,
+				cached->w,
+				cached->h
+			};
+			// Subtle dark drop shadow behind textured + gold-bordered glyphs over #000000
+			const uint8_t shadowAlpha = static_cast<uint8_t>((195u * static_cast<unsigned>(alpha)) / 255u);
+			SDL_Rect shadowDst { dst.x + 2, dst.y + 3, dst.w, dst.h };
+			SDL_SetTextureColorMod(cached->texture, 18, 4, 4);
+			SDL_SetTextureAlphaMod(cached->texture, shadowAlpha);
+			SDL_RenderCopy(renderer_, cached->texture, nullptr, &shadowDst);
+
+			SDL_SetTextureColorMod(cached->texture, 255, 255, 255);
+			SDL_SetTextureAlphaMod(cached->texture, alpha);
+			SDL_RenderCopy(renderer_, cached->texture, nullptr, &dst);
+		} else {
+			// Fallback if rasterization failed: classic Diablo crimson (~15% darker) + shadow
+			const uint8_t outerAlpha = static_cast<uint8_t>((200u * static_cast<unsigned>(alpha)) / 255u);
+			const SDL_Color shadowOuter { 38, 6, 6, outerAlpha };
+			const SDL_Color shadowInner { 76, 12, 12, alpha };
+			const SDL_Color diabloRed { 182, 32, 29, alpha };
+			const SDL_Rect centerRect { 0, 0, safeW, safeH };
+			const SDL_Rect shadowOuterRect { 3, 3, safeW, safeH };
+			const SDL_Rect shadowInnerRect { 2, 2, safeW, safeH };
+			titleFont.DrawTextVertCentered(px, textX + 3, shadowOuterRect, label, shadowOuter, titleBold, /*dropShadow=*/false);
+			titleFont.DrawTextVertCentered(px, textX + 2, shadowInnerRect, label, shadowInner, titleBold, /*dropShadow=*/false);
+			titleFont.DrawTextVertCentered(px, textX, centerRect, label, diabloRed, titleBold, /*dropShadow=*/false);
+		}
+
+		if (!subtitleText.empty()) {
+			// Enforce global minimum readable font floor (18px @ 480p..720p, 21px @ 1080p)
+			const int minFloor = ComputeLobbyMinFontFloor(safeW);
+			const int subPx = std::max(minFloor, ClampInt(ClampRound(static_cast<float>(px) * 0.42f, minFloor, 22), minFloor, 24));
+			const int subOffsetY = px + 30;
+			const SDL_Rect subRect { 0, subOffsetY, safeW, safeH };
+			const SDL_Rect subShadowRect { 1, subOffsetY + 1, safeW, safeH };
+			const SDL_Color subShadow { 16, 4, 4, static_cast<uint8_t>((190u * static_cast<unsigned>(alpha)) / 255u) };
+			const SDL_Color subColor { 168, 156, 140, static_cast<uint8_t>((210u * static_cast<unsigned>(alpha)) / 255u) };
+			const int subW = fallback.MeasureText(subPx, subtitleText, false);
+			const int subX = std::max(16, (safeW - subW) / 2);
+			fallback.DrawTextVertCentered(subPx, subX + 1, subShadowRect, subtitleText, subShadow, /*bold=*/false, /*dropShadow=*/false);
+			fallback.DrawTextVertCentered(subPx, subX, subRect, subtitleText, subColor, /*bold=*/false, /*dropShadow=*/false);
 		}
 	}
 
@@ -1519,25 +1937,160 @@ private:
 		return &insertedIt->second;
 	}
 
+	struct TransitionTitleTex {
+		SDL_Texture *texture = nullptr;
+		int w = 0;
+		int h = 0;
+		int ascent = 0;
+		int descent = 0;
+		int offsetX = 0;
+		int offsetY = 0;
+	};
+
+	const TransitionTitleTex *GetOrBuildTransitionTexture(
+	    const LobbyFontCache &srcFont,
+	    int px,
+	    bool bold,
+	    bool useExocet,
+	    const std::string &label)
+	{
+		if (renderer_ == nullptr || label.empty())
+			return nullptr;
+		const std::string key = label + "|" + std::to_string(px) + "|" + (bold ? "B" : "R") + "|" + (useExocet ? "E" : "F");
+		auto it = transitionCache_.find(key);
+		if (it != transitionCache_.end())
+			return &it->second;
+
+		if (transitionCache_.size() >= 48) {
+			for (auto &kv : transitionCache_) {
+				if (kv.second.texture != nullptr)
+					SDL_DestroyTexture(kv.second.texture);
+			}
+			transitionCache_.clear();
+		}
+
+		std::vector<uint8_t> glyphAlpha;
+		int w = 0;
+		int h = 0;
+		int ascent = 0;
+		int descent = 0;
+		int offX = 0;
+		int offY = 0;
+		if (!srcFont.RasterizeTextAlpha(px, label, bold, /*pad=*/3, glyphAlpha, w, h, ascent, descent, offX, offY) || w <= 0 || h <= 0) {
+			return nullptr;
+		}
+
+		// Crisp 1-2px exterior-only morphological border kernel (radius 2 circular disk).
+		// Composited strictly BEHIND glyph interior (interior OVER exterior) so glyph strokes never thicken.
+		std::vector<float> borderAlpha(static_cast<size_t>(w) * static_cast<size_t>(h), 0.0f);
+		for (int y = 0; y < h; ++y) {
+			for (int x = 0; x < w; ++x) {
+				float maxA = 0.0f;
+				for (int dy = -2; dy <= 2; ++dy) {
+					const int ny = y + dy;
+					if (ny < 0 || ny >= h)
+						continue;
+					for (int dx = -2; dx <= 2; ++dx) {
+						const int d2 = dx * dx + dy * dy;
+						if (d2 == 0 || d2 > 4)
+							continue;
+						const int nx = x + dx;
+						if (nx < 0 || nx >= w)
+							continue;
+						const uint8_t na = glyphAlpha[static_cast<size_t>(ny) * static_cast<size_t>(w) + static_cast<size_t>(nx)];
+						if (na == 0)
+							continue;
+						const float weight = (d2 <= 2) ? 1.0f : 0.70f;
+						const float cand = (static_cast<float>(na) / 255.0f) * weight;
+						if (cand > maxA)
+							maxA = cand;
+					}
+				}
+				borderAlpha[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = maxA;
+			}
+		}
+
+		const ButtonPcxPixels &btnPcx = GetSharedButtonPcxPixels();
+		std::vector<uint8_t> rgba(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+
+		for (int y = 0; y < h; ++y) {
+			const float vFrac = (h > 1) ? (static_cast<float>(y) / static_cast<float>(h - 1)) : 0.5f;
+			// Warm Diablo gold/bronze vertical gradient for exterior outline
+			const float bdR = 216.0f + (168.0f - 216.0f) * vFrac;
+			const float bdG = 172.0f + (122.0f - 172.0f) * vFrac;
+			const float bdB = 96.0f + (56.0f - 96.0f) * vFrac;
+
+			for (int x = 0; x < w; ++x) {
+				const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x);
+				const float fgA = static_cast<float>(glyphAlpha[idx]) / 255.0f;
+				const float bdA = borderAlpha[idx];
+				if (fgA <= 1e-4f && bdA <= 1e-4f)
+					continue;
+
+				float fgR = 214.0f;
+				float fgG = 38.0f;
+				float fgB = 34.0f;
+				if (btnPcx.valid && btnPcx.w > 0 && btnPcx.h > 0) {
+					const int tx = x % btnPcx.w;
+					const int ty = y % btnPcx.h;
+					const size_t pIdx = (static_cast<size_t>(ty) * static_cast<size_t>(btnPcx.w) + static_cast<size_t>(tx)) * 4u;
+					const float sr = static_cast<float>(btnPcx.rgba[pIdx + 0]);
+					const float sg = static_cast<float>(btnPcx.rgba[pIdx + 1]);
+					const float sb = static_cast<float>(btnPcx.rgba[pIdx + 2]);
+					// Brightness/contrast lift preserving reddish ui_art\button.pcx texture over #000000
+					fgR = std::clamp(sr * 1.48f + 30.0f, 0.0f, 255.0f);
+					fgG = std::clamp(sg * 1.12f + 6.0f, 0.0f, 255.0f);
+					fgB = std::clamp(sb * 1.08f + 4.0f, 0.0f, 255.0f);
+				}
+				// Darken interior crimson stone by ~15% so letters read deeper/richer over #000000
+				// while preserving the crisp exterior-only warm gold/bronze outline untouched.
+				constexpr float kTransitionInteriorDarken = 0.85f;
+				fgR *= kTransitionInteriorDarken;
+				fgG *= kTransitionInteriorDarken;
+				fgB *= kTransitionInteriorDarken;
+
+				const float outA = fgA + bdA * (1.0f - fgA);
+				if (outA <= 1e-4f)
+					continue;
+				const float invA = 1.0f / outA;
+				const float outR = (fgR * fgA + bdR * bdA * (1.0f - fgA)) * invA;
+				const float outG = (fgG * fgA + bdG * bdA * (1.0f - fgA)) * invA;
+				const float outB = (fgB * fgA + bdB * bdA * (1.0f - fgA)) * invA;
+
+				const size_t outIdx = idx * 4u;
+				rgba[outIdx + 0] = static_cast<uint8_t>(ClampRound(outR, 0, 255));
+				rgba[outIdx + 1] = static_cast<uint8_t>(ClampRound(outG, 0, 255));
+				rgba[outIdx + 2] = static_cast<uint8_t>(ClampRound(outB, 0, 255));
+				rgba[outIdx + 3] = static_cast<uint8_t>(ClampRound(outA * 255.0f, 0, 255));
+			}
+		}
+
+		TransitionTitleTex result;
+		result.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+		if (result.texture == nullptr)
+			return nullptr;
+		SDL_UpdateTexture(result.texture, nullptr, rgba.data(), w * 4);
+		SDL_SetTextureBlendMode(result.texture, SDL_BLENDMODE_BLEND);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+		SDL_SetTextureScaleMode(result.texture, SDL_ScaleModeLinear);
+#endif
+		result.w = w;
+		result.h = h;
+		result.ascent = ascent;
+		result.descent = descent;
+		result.offsetX = offX;
+		result.offsetY = offY;
+
+		auto [insertedIt, _] = transitionCache_.emplace(key, result);
+		return &insertedIt->second;
+	}
+
 	SDL_Renderer *renderer_ = nullptr;
 	std::unordered_map<std::string, DiabloTextTex> cache_;
+	std::unordered_map<std::string, TransitionTitleTex> transitionCache_;
 };
 
-struct LobbyTexture {
-	SDL_Texture *tex = nullptr;
-	int w = 0;
-	int h = 0;
-
-	void Destroy()
-	{
-		if (tex != nullptr) {
-			SDL_DestroyTexture(tex);
-			tex = nullptr;
-		}
-		w = 0;
-		h = 0;
-	}
-};
+using LobbyTexture = ManagedTextureHandle<SDL_Texture *, SDL_DestroyTexture>;
 
 struct LobbyVisualAsset {
 	AnimatedGifAsset gif;
@@ -1547,6 +2100,12 @@ struct LobbyVisualAsset {
 	{
 		gif.Clear();
 		staticTex.Destroy();
+	}
+
+	void DetachTextures() noexcept
+	{
+		gif.DetachTextures();
+		staticTex.Detach();
 	}
 
 	bool IsLoaded() const
@@ -1597,13 +2156,79 @@ struct LobbyAssets {
 	LobbyVisualAsset logo;
 	LobbyVisualAsset chatBg;
 	LobbyTexture heroPortrait;
+	LobbyTexture stoneBtnTex;
 	std::string loadedPortraitClass;
 
-	~LobbyAssets()
+	void Destroy()
 	{
 		logo.Destroy();
 		chatBg.Destroy();
 		heroPortrait.Destroy();
+		stoneBtnTex.Destroy();
+	}
+
+	void DetachTextures() noexcept
+	{
+		logo.DetachTextures();
+		chatBg.DetachTextures();
+		heroPortrait.Detach();
+		stoneBtnTex.Detach();
+	}
+
+	~LobbyAssets()
+	{
+		Destroy();
+	}
+
+	// Builds one cached dark-grey/charcoal carved-stone SDL_Texture from the shared ui_art\button.pcx slab,
+	// recoloring its luminance grain onto a low-contrast slate ramp (~#1E1E22..#36363C) so labels stay crisp.
+	static LobbyTexture BuildStoneButtonTexture(SDL_Renderer *r)
+	{
+		LobbyTexture out;
+		if (r == nullptr)
+			return out;
+		const ButtonPcxPixels &pcx = GetSharedButtonPcxPixels();
+		if (!pcx.valid || pcx.w <= 0 || pcx.h <= 0)
+			return out;
+
+		const size_t pxCount = static_cast<size_t>(pcx.w) * static_cast<size_t>(pcx.h);
+		std::vector<float> luma(pxCount, 0.0f);
+		float minL = 255.0f;
+		float maxL = 0.0f;
+		for (size_t i = 0; i < pxCount; ++i) {
+			const float sr = static_cast<float>(pcx.rgba[i * 4u + 0]);
+			const float sg = static_cast<float>(pcx.rgba[i * 4u + 1]);
+			const float sb = static_cast<float>(pcx.rgba[i * 4u + 2]);
+			const float lum = 0.299f * sr + 0.587f * sg + 0.114f * sb;
+			luma[i] = lum;
+			if (lum < minL)
+				minL = lum;
+			if (lum > maxL)
+				maxL = lum;
+		}
+		const float range = std::max(1.0f, maxL - minL);
+
+		std::vector<uint8_t> slateRgba(pxCount * 4u, 255);
+		for (size_t i = 0; i < pxCount; ++i) {
+			const float t = std::clamp((luma[i] - minL) / range, 0.0f, 1.0f);
+			// Dark charcoal/slate ramp #1E1E22 (30,30,34) -> #36363C (54,54,60)
+			slateRgba[i * 4u + 0] = static_cast<uint8_t>(ClampRound(30.0f + t * 24.0f, 30, 54));
+			slateRgba[i * 4u + 1] = static_cast<uint8_t>(ClampRound(30.0f + t * 24.0f, 30, 54));
+			slateRgba[i * 4u + 2] = static_cast<uint8_t>(ClampRound(34.0f + t * 26.0f, 34, 60));
+			slateRgba[i * 4u + 3] = 255;
+		}
+
+		out.tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, pcx.w, pcx.h);
+		if (out.tex != nullptr) {
+			SDL_UpdateTexture(out.tex, nullptr, slateRgba.data(), pcx.w * 4);
+			SDL_SetTextureBlendMode(out.tex, SDL_BLENDMODE_BLEND);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+			SDL_SetTextureScaleMode(out.tex, SDL_ScaleModeLinear);
+#endif
+			out.w = pcx.w;
+			out.h = pcx.h;
+		}
+		return out;
 	}
 
 	static LobbyTexture LoadPngFromMpqOrDisk(SDL_Renderer *r, const char *mpqBackslashPath, const char *slashPath)
@@ -1807,6 +2432,7 @@ struct LobbyAssets {
 		logo.Destroy();
 		chatBg.Destroy();
 		heroPortrait.Destroy();
+		stoneBtnTex.Destroy();
 		loadedPortraitClass = heroCls;
 		InitPNG();
 		LoadGifOrPng(
@@ -1824,6 +2450,7 @@ struct LobbyAssets {
 		    "assets\\chat-bg.png",
 		    "assets/chat-bg.png");
 		heroPortrait = LoadHeroPortraitTexture(r, loadedPortraitClass);
+		stoneBtnTex = BuildStoneButtonTexture(r);
 	}
 
 	void ReloadTextures(SDL_Renderer *r)
@@ -1849,6 +2476,8 @@ struct LobbyAssets {
 		}
 		heroPortrait.Destroy();
 		heroPortrait = LoadHeroPortraitTexture(r, loadedPortraitClass);
+		stoneBtnTex.Destroy();
+		stoneBtnTex = BuildStoneButtonTexture(r);
 	}
 
 	void ResetPlayback(uint32_t nowTicksMs)
@@ -1928,6 +2557,24 @@ struct FriendRowHit {
 	SDL_Rect removeBtnRect {};
 };
 
+struct ChatVisualSeg {
+	size_t msgIndex = 0;
+	size_t charStart = 0;
+	size_t charLen = 0;
+	std::string text;
+	int x = 0;
+	int y = 0;
+	int w = 0;
+	int h = 0;
+	int fontSize = 18;
+	bool bold = false;
+};
+
+struct ChatSelectableMsg {
+	size_t msgIndex = 0;
+	std::string fullText;
+};
+
 struct LobbyHitRegions {
 	std::vector<TabHit> tabs;
 	SDL_Rect addTabRect {};
@@ -1936,6 +2583,8 @@ struct LobbyHitRegions {
 
 	std::vector<SenderHit> chatSenders;
 	std::vector<ChatMsgHit> chatMessages;
+	std::vector<ChatVisualSeg> chatVisSegs;
+	std::vector<ChatSelectableMsg> chatSelectableMsgs;
 	int chatContentHeight = 0;
 	int chatViewHeight = 0;
 
@@ -1961,6 +2610,9 @@ struct LobbyHitRegions {
 	SDL_Rect cgPassInputRect {};
 	std::array<SDL_Rect, 4> cgDiffBtns {};
 	std::array<SDL_Rect, 3> cgPlayerBtns {};
+	std::array<SDL_Rect, 2> cgSpeedBtns {};
+	SDL_Rect cgLevelDiffToggleRect {};
+	SDL_Rect cgLevelDiffInputRect {};
 	SDL_Rect cgCancelBtnRect {};
 	SDL_Rect cgSubmitBtnRect {};
 
@@ -1978,6 +2630,8 @@ struct LobbyHitRegions {
 	// Feedback drawer
 	std::array<SDL_Rect, 4> fbCatBtns {};
 	SDL_Rect fbInputRect {};
+	SDL_Rect fbInputInnerRect {};
+	int fbLineHeight = 20;
 	SDL_Rect fbCancelBtnRect {};
 	SDL_Rect fbSubmitBtnRect {};
 
@@ -1996,6 +2650,8 @@ struct LobbyHitRegions {
 		pollOptionBtns.clear();
 		chatSenders.clear();
 		chatMessages.clear();
+		chatVisSegs.clear();
+		chatSelectableMsgs.clear();
 		rosterRows.clear();
 		drawerRect = {};
 		drawerCloseRect = {};
@@ -2008,6 +2664,9 @@ struct LobbyHitRegions {
 		cgPassInputRect = {};
 		cgDiffBtns = {};
 		cgPlayerBtns = {};
+		cgSpeedBtns = {};
+		cgLevelDiffToggleRect = {};
+		cgLevelDiffInputRect = {};
 		cgCancelBtnRect = {};
 		cgSubmitBtnRect = {};
 		joinFilterInputRect = {};
@@ -2019,6 +2678,8 @@ struct LobbyHitRegions {
 		joinSubmitBtnRect = {};
 		fbCatBtns = {};
 		fbInputRect = {};
+		fbInputInnerRect = {};
+		fbLineHeight = 20;
 		fbCancelBtnRect = {};
 		fbSubmitBtnRect = {};
 		friendsAddInputRect = {};
@@ -2027,6 +2688,59 @@ struct LobbyHitRegions {
 		friendsRows.clear();
 	}
 };
+
+// ============================================================================
+// CREATE GAME PERSISTENCE (A63) & LOBBY TRANSITION HELPERS
+// ============================================================================
+
+using LobbyTransitionRunner = std::function<void(const std::string &, const std::function<void()> &)>;
+
+int CreateGameDifficultyToIndex(const std::string &diff)
+{
+	if (diff == "Nightmare")
+		return 1;
+	if (diff == "Hell")
+		return 2;
+	if (diff == "Torment")
+		return 3;
+	return 0; // Normal
+}
+
+std::string CreateGameDifficultyFromIndex(int idx)
+{
+	switch (ClampInt(idx, 0, 3)) {
+	case 1:
+		return "Nightmare";
+	case 2:
+		return "Hell";
+	case 3:
+		return "Torment";
+	case 0:
+	default:
+		return "Normal";
+	}
+}
+
+void PersistCreateGameSettings(const LobbyState &state)
+{
+	sgOptions.Network.lastCreateGameDifficulty = ClampInt(CreateGameDifficultyToIndex(state.createDifficulty), 0, 3);
+	sgOptions.Network.lastCreateGameMaxPlayers = ClampInt(state.createMaxPlayers, 2, 4);
+	sgOptions.Network.lastCreateGameSpeed = ClampInt(static_cast<int>(state.createGameSpeed), 0, 1);
+	SaveOptions();
+}
+
+std::vector<const LobbyGame *> GetFilteredJoinGames(const LobbyState &state)
+{
+	const std::string q = ToLowerAscii(TrimAscii(state.joinFilterText));
+	std::vector<const LobbyGame *> filtered;
+	filtered.reserve(state.games.size());
+	for (const LobbyGame &g : state.games) {
+		if (q.empty() || ToLowerAscii(g.name).find(q) != std::string::npos || ToLowerAscii(g.difficulty).find(q) != std::string::npos) {
+			filtered.push_back(&g);
+		}
+	}
+	return filtered;
+}
 
 // ============================================================================
 // DEFAULT LOBBY STATE (GENERAL CHANNEL ONLY FOR NOW)
@@ -2058,8 +2772,10 @@ LobbyState CreateDefaultLobbyState(const LobbyPlayer *initialSelf, bool isClosed
 
 	s.openTabs = { "General" };
 	s.activeChannel = "General";
-	s.createDifficulty = isClosedRealmLive ? "Normal" : "Torment";
-	s.createMaxPlayers = 4;
+	// A63 + A54: Restore last non-secret Create Game settings (strictly clamped to valid bounds; never passwords)
+	s.createDifficulty = CreateGameDifficultyFromIndex(ClampInt(sgOptions.Network.lastCreateGameDifficulty, 0, 3));
+	s.createMaxPlayers = ClampInt(sgOptions.Network.lastCreateGameMaxPlayers, 2, 4);
+	s.createGameSpeed = static_cast<uint8_t>(ClampInt(sgOptions.Network.lastCreateGameSpeed, 0, 1));
 
 	if (isClosedRealmLive) {
 		LobbyChannel genCh;
@@ -2082,14 +2798,14 @@ LobbyState CreateDefaultLobbyState(const LobbyPlayer *initialSelf, bool isClosed
 			    { "Harrow", 47, "Rogue", 29, false, 0, 0 },
 			},
 			{
-			    { LobbyMessageType::System, "16:02", "", "Joining channel: #General (eternal.monster Closed Realm)", "", realm::CHAT_FLAG_SYSTEM, 0, 0 },
-			    { LobbyMessageType::System, "16:02", "", "Type /help for available chat commands.", "", realm::CHAT_FLAG_SYSTEM, 0, 0 },
-			    { LobbyMessageType::Player, "16:03", "Valkor", "LF1M Mage or Monk for Torment Sanctum clears.", "Warrior", realm::CHAT_FLAG_TORMENT_CROWN, 3, 0 },
-			    { LobbyMessageType::Player, "16:04", "Sera_Ash", "On my way, repairing gear in Tristram first.", "Mage", 0, 0, 0 },
-			    { LobbyMessageType::Player, "16:04", "Mordecai", "Count me in, bringing healing aura.", "Monk", 0, 0, 0 },
-			    { LobbyMessageType::Player, "16:05", "Grimjaw", "Slayer ready to tank the front line.", "Slayer", 0, 0, 0 },
-			    { LobbyMessageType::Player, "16:05", "Harrow", "Hosted \"Torment Vaults 04\" - password is ash.", "Rogue", 0, 0, 0 },
-			    { LobbyMessageType::Whisper, "16:06", "Sera_Ash", "From [Sera_Ash]: Ready when you are!", "Mage", realm::CHAT_FLAG_WHISPER, 0, 0 },
+			    { LobbyMessageType::System, "16:02", "", "Joining channel: #General (eternal.monster Closed Realm)", "", realm::CHAT_FLAG_SYSTEM, 0, 0, 0 },
+			    { LobbyMessageType::System, "16:02", "", "Type /help for available chat commands.", "", realm::CHAT_FLAG_SYSTEM, 0, 0, 0 },
+			    { LobbyMessageType::Player, "16:03", "Valkor", "LF1M Mage or Monk for Torment Sanctum clears.", "Warrior", realm::CHAT_FLAG_TORMENT_CROWN, 3, 0, 0 },
+			    { LobbyMessageType::Player, "16:04", "Sera_Ash", "On my way, repairing gear in Tristram first.", "Mage", 0, 0, 0, 0 },
+			    { LobbyMessageType::Player, "16:04", "Mordecai", "Count me in, bringing healing aura.", "Monk", 0, 0, 0, 0 },
+			    { LobbyMessageType::Player, "16:05", "Grimjaw", "Slayer ready to tank the front line.", "Slayer", 0, 0, 0, 0 },
+			    { LobbyMessageType::Player, "16:05", "Harrow", "Hosted \"Torment Vaults 04\" - password is ash.", "Rogue", 0, 0, 0, 0 },
+			    { LobbyMessageType::Whisper, "16:06", "Sera_Ash", "From [Sera_Ash]: Ready when you are!", "Mage", realm::CHAT_FLAG_WHISPER, 0, 0, 0 },
 			},
 			0,
 			0,
@@ -2114,6 +2830,19 @@ LobbyState CreateDefaultLobbyState(const LobbyPlayer *initialSelf, bool isClosed
 // STATE MUTATIONS, LIVE REALM CHAT/ROSTER SYNC & COMMAND PARSER
 // ============================================================================
 
+void ClearChatSelection(LobbyState &state)
+{
+	state.chatSelActive = false;
+	state.chatSelDragging = false;
+	state.chatSelChannel.clear();
+	state.chatSelAnchorMsg = 0;
+	state.chatSelAnchorChar = 0;
+	state.chatSelFocusMsg = 0;
+	state.chatSelFocusChar = 0;
+	state.chatSelDragged = false;
+	state.pendingSenderClick.clear();
+}
+
 void AppendMessage(
     LobbyState &state,
     const std::string &channelName,
@@ -2123,15 +2852,19 @@ void AppendMessage(
     const std::string &senderClass = "",
     uint8_t flags = 0,
     uint8_t senderKillLevel = 0,
-    uint64_t messageId = 0)
+    uint64_t messageId = 0,
+    uint8_t senderRole = 0)
 {
 	auto it = state.channels.find(channelName);
 	if (it == state.channels.end())
 		return;
 	it->second.messages.push_back(LobbyMessage {
-	    type, NowTimestamp(), sender, text, senderClass, flags, senderKillLevel, messageId });
+	    type, NowTimestamp(), sender, text, senderClass, flags, senderKillLevel, senderRole, messageId });
 	if (it->second.messages.size() > 300) {
 		it->second.messages.erase(it->second.messages.begin());
+		if (state.chatSelActive && state.chatSelChannel == channelName) {
+			ClearChatSelection(state);
+		}
 	}
 	if (channelName != state.activeChannel) {
 		it->second.unread = true;
@@ -2145,6 +2878,7 @@ LobbyMessage ConvertWireChatMessage(const realm::ChatMessageEntry &entry)
 	m.ts = FormatUnixTimestampHHMM(entry.timestampSec);
 	m.flags = entry.flags;
 	m.senderKillLevel = entry.senderKillLevel;
+	m.senderRole = entry.senderRole;
 	m.sender = entry.senderName;
 	m.senderClass = HeroClassNameFromWire(entry.senderClass);
 	m.text = entry.text;
@@ -2217,6 +2951,9 @@ bool AppendLiveFeedMessages(
 	const size_t msgCount = std::min<size_t>(feed.messageCount, realm::MaxChatHistoryBatch);
 	if (replaceHistory) {
 		ch.messages.clear();
+		if (state.chatSelActive && state.chatSelChannel == channelName) {
+			ClearChatSelection(state);
+		}
 		ch.lastMessageId = hasClearedWatermark ? clearedWatermark : 0ULL;
 		for (size_t i = 0; i < msgCount; ++i) {
 			const realm::ChatMessageEntry &wire = feed.messages[i];
@@ -2263,13 +3000,86 @@ bool AppendLiveFeedMessages(
 		ch.lastMessageId = feed.latestMessageId;
 	GetRealmClient().AdvanceSharedChatWatermark(ch.lastMessageId);
 
+	bool trimmed = false;
 	while (ch.messages.size() > 300) {
 		ch.messages.erase(ch.messages.begin());
+		trimmed = true;
+	}
+	if (trimmed && state.chatSelActive && state.chatSelChannel == channelName) {
+		ClearChatSelection(state);
 	}
 	if (changed && channelName != state.activeChannel) {
 		ch.unread = true;
 	}
 	return changed;
+}
+
+bool MergeInGameSessionInbox(LobbyState &state, const std::string &channelName)
+{
+	const std::vector<realm::ChatMessageEntry> buffered = GetRealmClient().DrainInGameSessionInbox();
+	if (buffered.empty())
+		return false;
+
+	auto it = state.channels.find(channelName);
+	if (it == state.channels.end())
+		return false;
+	LobbyChannel &ch = it->second;
+
+	const int chIdx = ChannelIdFromName(channelName);
+	const bool hasClearedWatermark = (chIdx >= 0 && chIdx < 4) && gChannelClearedInSession[static_cast<size_t>(chIdx)];
+	const uint64_t clearedWatermark = hasClearedWatermark ? gClearedBeforeMessageId[static_cast<size_t>(chIdx)] : 0ULL;
+
+	std::vector<uint64_t> existingIds;
+	existingIds.reserve(ch.messages.size());
+	for (const LobbyMessage &m : ch.messages) {
+		if (m.messageId != 0)
+			existingIds.push_back(m.messageId);
+	}
+
+	const std::vector<realm::ChatMessageEntry> toMerge = FilterSessionInboxForLobbyMerge(
+	    buffered, existingIds, hasClearedWatermark, clearedWatermark);
+	if (toMerge.empty())
+		return false;
+
+	for (const realm::ChatMessageEntry &wire : toMerge) {
+		if ((wire.flags & realm::CHAT_FLAG_WHISPER) != 0 && std::strncmp(wire.text, "From ", 5) == 0) {
+			if (wire.senderName[0] != '\0') {
+				GetRealmClient().SetLastWhisperSender(wire.senderName);
+			} else {
+				std::string_view tv(wire.text);
+				const size_t colonPos = tv.find(':', 5);
+				if (colonPos != std::string_view::npos && colonPos > 5) {
+					GetRealmClient().SetLastWhisperSender(tv.substr(5, colonPos - 5));
+				}
+			}
+		}
+
+		if (wire.messageId > ch.lastMessageId)
+			ch.lastMessageId = wire.messageId;
+		if (wire.messageId != 0)
+			GetRealmClient().AdvanceSharedChatWatermark(wire.messageId);
+
+		LobbyMessage converted = ConvertWireChatMessage(wire);
+		if (converted.messageId == 0 || ch.messages.empty()
+		    || ch.messages.back().messageId == 0 || converted.messageId >= ch.messages.back().messageId) {
+			ch.messages.push_back(std::move(converted));
+		} else {
+			auto insertPos = std::find_if(ch.messages.begin(), ch.messages.end(), [&](const LobbyMessage &existing) {
+				return existing.messageId != 0 && existing.messageId > converted.messageId;
+			});
+			ch.messages.insert(insertPos, std::move(converted));
+		}
+	}
+
+	bool trimmed = false;
+	while (ch.messages.size() > 300) {
+		ch.messages.erase(ch.messages.begin());
+		trimmed = true;
+	}
+	if (trimmed && state.chatSelActive && state.chatSelChannel == channelName) {
+		ClearChatSelection(state);
+	}
+	return true;
 }
 
 bool ApplyRosterPayloadToState(LobbyState &state, const realm::ChatChannelRosterNotifyPayload &roster)
@@ -2343,18 +3153,10 @@ uint16_t ResolvePlayerRosterPingMs(const LobbyState &state, const LobbyPlayer &p
 	return 0xFFFFu;
 }
 
-bool PollLiveRosterPings(LobbyState &state)
+bool ApplyLiveRosterPings(LobbyState &state, uint8_t targetChId, const realm::ChatRosterPingsResponsePayload &resp)
 {
-	if (!state.isClosedRealmLive)
-		return false;
-
 	const auto chIt = state.channels.find(state.activeChannel);
-	const uint8_t chId = (chIt != state.channels.end())
-	    ? chIt->second.channelId
-	    : static_cast<uint8_t>(realm::RealmChatChannel::General);
-
-	realm::ChatRosterPingsResponsePayload resp {};
-	if (!GetRealmClient().GetChatRosterPings(chId, resp))
+	if (chIt != state.channels.end() && chIt->second.channelId != targetChId)
 		return false;
 
 	std::unordered_map<std::string, uint16_t> nextPings;
@@ -2391,6 +3193,23 @@ bool PollLiveRosterPings(LobbyState &state)
 
 	state.rosterPingsByLowerName = std::move(nextPings);
 	return tierChanged;
+}
+
+bool PollLiveRosterPings(LobbyState &state)
+{
+	if (!state.isClosedRealmLive)
+		return false;
+
+	const auto chIt = state.channels.find(state.activeChannel);
+	const uint8_t chId = (chIt != state.channels.end())
+	    ? chIt->second.channelId
+	    : static_cast<uint8_t>(realm::RealmChatChannel::General);
+
+	realm::ChatRosterPingsResponsePayload resp {};
+	if (!GetRealmClient().GetChatRosterPings(chId, resp))
+		return false;
+
+	return ApplyLiveRosterPings(state, chId, resp);
 }
 
 bool SyncJoinLiveChannel(LobbyState &state, uint8_t targetChannelId)
@@ -2457,15 +3276,8 @@ bool PollLiveActiveChannel(LobbyState &state)
 	return changed;
 }
 
-bool PollLiveRealmStats(LobbyState &state)
+bool ApplyLiveRealmStats(LobbyState &state, const realm::RealmStatsResponsePayload &stats)
 {
-	if (!state.isClosedRealmLive)
-		return false;
-
-	realm::RealmStatsResponsePayload stats {};
-	if (!GetRealmClient().GetRealmStats(stats))
-		return false;
-
 	const bool changed = !state.hasRealmStats
 	    || state.realmPlayersOnline != stats.playersOnline
 	    || state.realmPlayersInGame != stats.playersInGame
@@ -2475,6 +3287,18 @@ bool PollLiveRealmStats(LobbyState &state)
 	state.realmPlayersInGame = stats.playersInGame;
 	state.realmActiveGames = stats.activeGames;
 	return changed;
+}
+
+bool PollLiveRealmStats(LobbyState &state)
+{
+	if (!state.isClosedRealmLive)
+		return false;
+
+	realm::RealmStatsResponsePayload stats {};
+	if (!GetRealmClient().GetRealmStats(stats))
+		return false;
+
+	return ApplyLiveRealmStats(state, stats);
 }
 
 LobbyActivePoll ConvertWirePollPayload(const realm::PollActiveResponsePayload &wire)
@@ -2505,15 +3329,8 @@ LobbyActivePoll ConvertWirePollPayload(const realm::PollActiveResponsePayload &w
 	return out;
 }
 
-bool PollLiveActivePoll(LobbyState &state)
+bool ApplyLiveActivePoll(LobbyState &state, const realm::PollActiveResponsePayload &wire)
 {
-	if (!state.isClosedRealmLive)
-		return false;
-
-	realm::PollActiveResponsePayload wire {};
-	if (!GetRealmClient().GetActivePoll(wire))
-		return false;
-
 	LobbyActivePoll next = ConvertWirePollPayload(wire);
 	const bool changed = (next != state.activePoll);
 	state.activePoll = std::move(next);
@@ -2522,20 +3339,12 @@ bool PollLiveActivePoll(LobbyState &state)
 	return changed;
 }
 
-bool SyncLiveServerTime(LobbyState &state)
+void ApplyLiveServerTime(LobbyState &state, const realm::ServerTimeResponsePayload &wire)
 {
-	if (!state.isClosedRealmLive)
-		return false;
-
-	realm::ServerTimeResponsePayload wire {};
-	if (!GetRealmClient().GetServerTime(wire))
-		return false;
-
 	state.hasServerTimeSync = true;
 	state.serverTimeBaseUnixSec = wire.serverUnixUtcSeconds;
 	state.serverTimeUtcOffsetMin = wire.utcOffsetMinutes;
 	state.serverTimeSyncSteady = std::chrono::steady_clock::now();
-	return true;
 }
 
 int64_t ComputeDisplayServerSecOfDay(const LobbyState &state)
@@ -2601,15 +3410,8 @@ bool VoteOnActivePoll(LobbyState &state, uint8_t optionIndex)
 	return true;
 }
 
-bool PollLiveFriendsList(LobbyState &state)
+bool ApplyLiveFriendsList(LobbyState &state, const realm::FriendListResponsePayload &wire)
 {
-	if (!state.isClosedRealmLive)
-		return false;
-
-	realm::FriendListResponsePayload wire {};
-	if (!GetRealmClient().GetFriendsList(wire))
-		return false;
-
 	std::vector<LobbyFriendEntry> next;
 	const size_t count = std::min<size_t>(wire.friendCount, 32u);
 	next.reserve(count);
@@ -2638,6 +3440,18 @@ bool PollLiveFriendsList(LobbyState &state)
 	const bool changed = (next != state.friends);
 	state.friends = std::move(next);
 	return changed;
+}
+
+bool PollLiveFriendsList(LobbyState &state)
+{
+	if (!state.isClosedRealmLive)
+		return false;
+
+	realm::FriendListResponsePayload wire {};
+	if (!GetRealmClient().GetFriendsList(wire))
+		return false;
+
+	return ApplyLiveFriendsList(state, wire);
 }
 
 void SubmitAddFriend(LobbyState &state)
@@ -2691,6 +3505,7 @@ void RemoveFriend(LobbyState &state, const std::string &targetName)
 
 void SwitchChannel(LobbyState &state, const std::string &channelName)
 {
+	ClearChatSelection(state);
 	if (state.isClosedRealmLive) {
 		const int chId = ChannelIdFromName(channelName);
 		if (chId >= 0) {
@@ -2806,6 +3621,9 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 	const LobbyDrawerType next = (state.activeDrawer == drawer) ? LobbyDrawerType::None : drawer;
 	state.activeDrawer = next;
 	state.draggingInputSel = false;
+	ClearChatSelection(state);
+	state.kbPresetIdx = 0;
+	state.kbFriendIdx = 0;
 	if (next != LobbyDrawerType::None) {
 		state.renderedDrawer = next;
 	}
@@ -2813,6 +3631,7 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 	if (next == LobbyDrawerType::Channels) {
 		state.channelError.clear();
 		state.focus = LobbyFocusField::ChannelsCustomInput;
+		state.kbFocus = LobbyKbFocus::ChCustomInput;
 		state.inputCaret = state.customChannelInputText.size();
 		state.inputSelAnchor = state.inputCaret;
 		state.inputAllSelected = false;
@@ -2823,6 +3642,7 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 			state.createNameText = GenerateRandomLobbyGameName(state.games);
 		}
 		state.focus = LobbyFocusField::CreateNameInput;
+		state.kbFocus = LobbyKbFocus::CgNameInput;
 		// Select the default game name immediately so typing replaces it right away
 		state.inputSelAnchor = 0;
 		state.inputCaret = state.createNameText.size();
@@ -2832,6 +3652,7 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 		state.joinError.clear();
 		RefreshLobbyGames(state, callbacks);
 		state.focus = LobbyFocusField::JoinFilterInput;
+		state.kbFocus = LobbyKbFocus::JoinFilterInput;
 		state.inputCaret = state.joinFilterText.size();
 		state.inputSelAnchor = state.inputCaret;
 		state.inputAllSelected = false;
@@ -2839,6 +3660,7 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 	} else if (next == LobbyDrawerType::Feedback) {
 		state.feedbackError.clear();
 		state.focus = LobbyFocusField::FeedbackInput;
+		state.kbFocus = LobbyKbFocus::FbTextInput;
 		state.inputCaret = state.feedbackText.size();
 		state.inputSelAnchor = state.inputCaret;
 		state.inputAllSelected = false;
@@ -2847,6 +3669,7 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 		state.friendsStatusMsg.clear();
 		state.friendsStatusIsError = false;
 		state.focus = LobbyFocusField::FriendsAddInput;
+		state.kbFocus = LobbyKbFocus::FriendsAddInput;
 		state.inputCaret = state.friendsAddInputText.size();
 		state.inputSelAnchor = state.inputCaret;
 		state.inputAllSelected = false;
@@ -2854,6 +3677,7 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 		PollLiveFriendsList(state);
 	} else {
 		state.focus = LobbyFocusField::ChatInput;
+		state.kbFocus = LobbyKbFocus::None;
 		state.inputCaret = state.chatInputText.size();
 		state.inputSelAnchor = state.inputCaret;
 		state.inputAllSelected = false;
@@ -2866,6 +3690,13 @@ std::string GetChatInputPrefix(const LobbyState &state)
 	if (state.activeWhisperTarget.empty())
 		return {};
 	return "Whispering " + state.activeWhisperTarget + ": ";
+}
+
+std::string FormatWhisperTargetToken(const std::string &target)
+{
+	if (target.find(' ') != std::string::npos)
+		return "\"" + target + "\"";
+	return target;
 }
 
 bool TryActivateWhisperModeFromInput(LobbyState &state)
@@ -2891,15 +3722,75 @@ bool TryActivateWhisperModeFromInput(LobbyState &state)
 	if (pos >= buf.size())
 		return false;
 
-	const size_t nameStart = pos;
-	while (pos < buf.size() && !std::isspace(static_cast<unsigned char>(buf[pos])))
-		++pos;
-	const size_t nameLen = pos - nameStart;
-	if (nameLen == 0 || pos >= buf.size() || !std::isspace(static_cast<unsigned char>(buf[pos])))
-		return false;
+	std::string target;
+	std::string remainder;
+	if (buf[pos] == '"') {
+		// Quoted target for spaced hero names: /w "Sir John" <space>
+		const size_t nameStart = pos + 1;
+		const size_t closeQuote = buf.find('"', nameStart);
+		if (closeQuote == std::string::npos || closeQuote == nameStart)
+			return false;
+		const size_t afterQuote = closeQuote + 1;
+		if (afterQuote >= buf.size() || !std::isspace(static_cast<unsigned char>(buf[afterQuote])))
+			return false;
+		target = TrimAscii(buf.substr(nameStart, closeQuote - nameStart));
+		if (target.empty())
+			return false;
+		if (target.size() > 31u)
+			target.resize(31u);
+		remainder = buf.substr(afterQuote + 1);
+	} else {
+		const size_t nameStart = pos;
+		while (pos < buf.size() && !std::isspace(static_cast<unsigned char>(buf[pos])))
+			++pos;
+		const size_t nameLen = pos - nameStart;
+		if (nameLen == 0 || pos >= buf.size() || !std::isspace(static_cast<unsigned char>(buf[pos])))
+			return false;
 
-	std::string target = buf.substr(nameStart, std::min<size_t>(nameLen, 31u));
-	std::string remainder = buf.substr(pos + 1); // preserve any text pasted after the triggering space
+		const std::string tok1 = buf.substr(nameStart, std::min<size_t>(nameLen, 31u));
+		const std::string tok1Lower = ToLowerAscii(tok1);
+		const std::string tok1SpacedPrefix = tok1Lower + " ";
+
+		bool hasExactSingleMatch = false;
+		bool hasSpacedPrefixMatch = false;
+		auto checkCandidateName = [&](const std::string &cand) {
+			const std::string lower = ToLowerAscii(cand);
+			if (lower == tok1Lower)
+				hasExactSingleMatch = true;
+			if (lower.size() > tok1SpacedPrefix.size() && lower.compare(0, tok1SpacedPrefix.size(), tok1SpacedPrefix) == 0)
+				hasSpacedPrefixMatch = true;
+		};
+		const auto chIt = state.channels.find(state.activeChannel);
+		if (chIt != state.channels.end()) {
+			for (const LobbyPlayer &p : chIt->second.players) {
+				checkCandidateName(p.name);
+			}
+		}
+		for (const LobbyFriendEntry &f : state.friends) {
+			checkCandidateName(f.displayName);
+		}
+
+		if (hasSpacedPrefixMatch && !hasExactSingleMatch) {
+			// Wait for second word + space so unquoted "/w Sir John " activates with the full spaced hero name
+			size_t word2Start = pos + 1;
+			while (word2Start < buf.size() && std::isspace(static_cast<unsigned char>(buf[word2Start])))
+				++word2Start;
+			if (word2Start >= buf.size())
+				return false;
+			size_t word2End = word2Start;
+			while (word2End < buf.size() && !std::isspace(static_cast<unsigned char>(buf[word2End])))
+				++word2End;
+			if (word2End >= buf.size() || !std::isspace(static_cast<unsigned char>(buf[word2End])))
+				return false;
+			target = tok1 + " " + buf.substr(word2Start, word2End - word2Start);
+			if (target.size() > 31u)
+				target.resize(31u);
+			remainder = buf.substr(word2End + 1);
+		} else {
+			target = tok1;
+			remainder = buf.substr(pos + 1); // preserve any text pasted after the triggering space
+		}
+	}
 
 	state.activeWhisperTarget = std::move(target);
 	state.chatInputText = std::move(remainder);
@@ -2935,7 +3826,7 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 
 	std::string raw;
 	if (!state.activeWhisperTarget.empty()) {
-		raw = "/w " + state.activeWhisperTarget + " " + body;
+		raw = "/w " + FormatWhisperTargetToken(state.activeWhisperTarget) + " " + body;
 		state.activeWhisperTarget.clear();
 	} else {
 		raw = body;
@@ -2956,17 +3847,41 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 			return;
 		const std::string cmd = ToLowerAscii(parts[0]);
 
+		auto isRecognizedClosedRealmLobbyCommand = [](const std::string &c) -> bool {
+			static constexpr std::array<const char *, 44> kKnownCommands = {
+				// Whispers & replies
+				"/w", "/whisper", "/msg", "/m", "/r", "/reply",
+				// Channels
+				"/j", "/join", "/channel", "/ch",
+				// Info, roster & stats
+				"/who", "/whois", "/users", "/games", "/stats", "/online", "/uptime", "/ping", "/time", "/version",
+				// Friends & presence
+				"/f", "/friend", "/friends", "/dnd", "/away",
+				// Feedback, bug reports & polls
+				"/bug", "/report", "/feedback", "/poll",
+				// Admin & moderation
+				"/admin", "/announce", "/broadcast", "/motd", "/kick", "/ban", "/unban", "/mute", "/unmute", "/op", "/deop", "/gm", "/mod",
+				// Local utility
+				"/help", "/clear"
+			};
+			for (const char *known : kKnownCommands) {
+				if (c == known)
+					return true;
+			}
+			return false;
+		};
+
 		if (cmd == "/help") {
 			if (state.isClosedRealmLive) {
 				AppendMessage(state, state.activeChannel, LobbyMessageType::System,
 				    "Commands: /w <player> <msg> | /r <msg> | /who | /games | /join <ch> | /channel <ch> | /f | /bug <msg> | /report <msg> | /clear | /help");
 			} else {
 				AppendMessage(state, state.activeChannel, LobbyMessageType::System,
-				    "Commands: /w <player> <msg> | /join <channel> | /me <action> | /clear | /help");
+				    "Commands: /w <player> <msg> | /join <channel> | /clear | /help");
 			}
 			return;
 		}
-		if (state.isClosedRealmLive && cmd == "/r") {
+		if (state.isClosedRealmLive && (cmd == "/r" || cmd == "/reply")) {
 			const size_t spPos = raw.find(' ');
 			const std::string replyBody = (spPos == std::string::npos) ? std::string {} : TrimAscii(raw.substr(spPos + 1));
 			if (replyBody.empty()) {
@@ -2978,7 +3893,7 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 				AppendMessage(state, state.activeChannel, LobbyMessageType::System, "No one has whispered you yet.");
 				return;
 			}
-			raw = "/w " + replyTarget + " " + replyBody;
+			raw = "/w " + FormatWhisperTargetToken(replyTarget) + " " + replyBody;
 		}
 		if (cmd == "/clear") {
 			auto it = state.channels.find(state.activeChannel);
@@ -2996,19 +3911,26 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 						gChannelClearedInSession[idx] = true;
 						gClearedSessionAccountId = GetRealmClient().GetAccountId();
 					}
+					GetRealmClient().ClearInGameSessionInbox();
 				}
 				it->second.lastMessageId = std::max(it->second.lastMessageId, maxSeenId);
 				it->second.messages.clear();
+				ClearChatSelection(state);
 				it->second.messages.push_back(LobbyMessage {
 				    LobbyMessageType::System, NowTimestamp(), "",
-				    "Cleared chat log for #" + state.activeChannel + ".", "", realm::CHAT_FLAG_SYSTEM, 0, 0 });
+				    "Cleared chat log for #" + state.activeChannel + ".", "", realm::CHAT_FLAG_SYSTEM, 0, 0, 0 });
 				state.chatScrollOffset = 0;
 				state.chatPinnedToBottom = true;
 			}
 			return;
 		}
 
-		if (!state.isClosedRealmLive) {
+		if (state.isClosedRealmLive) {
+			if (!isRecognizedClosedRealmLobbyCommand(cmd)) {
+				AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "No such command");
+				return;
+			}
+		} else {
 			if (cmd == "/join" || cmd == "/j") {
 				const std::string arg = (parts.size() >= 2) ? parts[1] : "";
 				const auto [ok, err] = JoinOrCreateChannel(state, arg);
@@ -3017,39 +3939,38 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 				}
 				return;
 			}
-			if (cmd == "/w" || cmd == "/whisper") {
-				if (parts.size() < 3) {
+			if (cmd == "/w" || cmd == "/whisper" || cmd == "/msg" || cmd == "/m") {
+				const size_t spPos = raw.find(' ');
+				std::string target;
+				std::string msg;
+				if (spPos != std::string::npos) {
+					const std::string rest = TrimAscii(raw.substr(spPos + 1));
+					if (!rest.empty() && rest[0] == '"') {
+						const size_t endQ = rest.find('"', 1);
+						if (endQ != std::string::npos && endQ > 1) {
+							target = TrimAscii(rest.substr(1, endQ - 1));
+							msg = TrimAscii(rest.substr(endQ + 1));
+						}
+					} else if (parts.size() >= 3) {
+						target = parts[1];
+						for (size_t i = 2; i < parts.size(); ++i) {
+							if (i > 2)
+								msg.push_back(' ');
+							msg += parts[i];
+						}
+					}
+				}
+				if (target.empty() || msg.empty()) {
 					AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "Usage: /w <player> <message>");
 					return;
-				}
-				const std::string &target = parts[1];
-				std::string msg;
-				for (size_t i = 2; i < parts.size(); ++i) {
-					if (i > 2)
-						msg.push_back(' ');
-					msg += parts[i];
 				}
 				AppendMessage(state, state.activeChannel, LobbyMessageType::Whisper, "To [" + target + "]: " + msg, target, "", realm::CHAT_FLAG_WHISPER, 0, 0);
 				if (callbacks.OnSendChat)
 					callbacks.OnSendChat(state.activeChannel, raw);
 				return;
 			}
-			if (cmd == "/me") {
-				if (parts.size() >= 2) {
-					std::string action;
-					for (size_t i = 1; i < parts.size(); ++i) {
-						if (i > 1)
-							action.push_back(' ');
-						action += parts[i];
-					}
-					AppendMessage(state, state.activeChannel, LobbyMessageType::Emote, "* " + state.selfPlayer.name + " " + action);
-					if (callbacks.OnSendChat)
-						callbacks.OnSendChat(state.activeChannel, raw);
-				}
-				return;
-			}
 
-			AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "Unknown command: " + cmd + ". Type /help.");
+			AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "No such command");
 			return;
 		}
 	}
@@ -3113,13 +4034,17 @@ void SubmitCustomChannel(LobbyState &state, const LobbyCallbacks &callbacks)
 	SetDrawer(state, LobbyDrawerType::None, callbacks);
 }
 
-void SubmitCreateGame(LobbyState &state, const LobbyCallbacks &callbacks)
+void SubmitCreateGame(
+    LobbyState &state,
+    const LobbyCallbacks &callbacks,
+    const LobbyTransitionRunner &runTransition = {})
 {
 	const std::string name = TrimAscii(state.createNameText);
 	const std::string password = TrimAscii(state.createPassText);
 	if (name.size() < 2) {
 		state.createError = "Game name must be at least 2 characters.";
 		state.focus = LobbyFocusField::CreateNameInput;
+		state.kbFocus = LobbyKbFocus::CgNameInput;
 		state.caretResetTick = SDL_GetTicks();
 		return;
 	}
@@ -3131,6 +4056,38 @@ void SubmitCreateGame(LobbyState &state, const LobbyCallbacks &callbacks)
 		}
 	}
 
+	// A55: Validate optional Level Difference filter (1..49 when enabled; 0 when disabled)
+	uint8_t levelDiffEnabled = 0;
+	uint8_t levelDiffRange = 0;
+	if (state.createLevelDiffEnabled) {
+		const std::string diffStr = TrimAscii(state.createLevelDiffText);
+		int parsedRange = 0;
+		bool validRange = !diffStr.empty();
+		for (char ch : diffStr) {
+			if (ch < '0' || ch > '9') {
+				validRange = false;
+				break;
+			}
+			parsedRange = parsedRange * 10 + (ch - '0');
+		}
+		if (!validRange || parsedRange < 1 || parsedRange > 49) {
+			state.createError = "Level difference must be between 1 and 49.";
+			state.focus = LobbyFocusField::CreateLevelDiffInput;
+			state.kbFocus = LobbyKbFocus::CgLevelDiffInput;
+			state.caretResetTick = SDL_GetTicks();
+			return;
+		}
+		levelDiffEnabled = 1;
+		levelDiffRange = static_cast<uint8_t>(parsedRange);
+		state.createLevelDiffText = std::to_string(parsedRange);
+	}
+
+	// A63 + A54: Normalize & clamp non-secret Create Game settings and persist to diablo.ini (NEVER passwords)
+	state.createDifficulty = CreateGameDifficultyFromIndex(CreateGameDifficultyToIndex(state.createDifficulty));
+	state.createMaxPlayers = ClampInt(state.createMaxPlayers, 2, 4);
+	state.createGameSpeed = static_cast<uint8_t>(ClampInt(static_cast<int>(state.createGameSpeed), 0, 1));
+	PersistCreateGameSettings(state);
+
 	LobbyGame created;
 	created.id = "g_" + std::to_string(SDL_GetTicks());
 	created.name = name;
@@ -3140,10 +4097,25 @@ void SubmitCreateGame(LobbyState &state, const LobbyCallbacks &callbacks)
 	created.ping = state.selfPlayer.ping;
 	created.locked = !password.empty();
 	created.password = password;
+	created.gameSpeed = state.createGameSpeed;
+	created.levelDiffEnabled = levelDiffEnabled;
+	created.levelDiffRange = levelDiffRange;
+	if (levelDiffEnabled != 0 && state.selfPlayer.level > 0) {
+		created.minLevel = static_cast<uint8_t>(ClampInt(state.selfPlayer.level - static_cast<int>(levelDiffRange), 1, 50));
+		created.maxLevel = static_cast<uint8_t>(ClampInt(state.selfPlayer.level + static_cast<int>(levelDiffRange), 1, 50));
+	}
 
 	if (callbacks.OnCreateGame) {
 		std::string errMsg;
-		if (callbacks.OnCreateGame(created, errMsg)) {
+		bool createOk = false;
+		if (runTransition) {
+			runTransition("Creating Game", [&]() {
+				createOk = callbacks.OnCreateGame(created, errMsg);
+			});
+		} else {
+			createOk = callbacks.OnCreateGame(created, errMsg);
+		}
+		if (createOk) {
 			state.createError.clear();
 			state.exitReason = LobbyExitReason::EnteredGame;
 			state.shouldExit = true;
@@ -3162,6 +4134,9 @@ void SubmitCreateGame(LobbyState &state, const LobbyCallbacks &callbacks)
 	SetDrawer(state, LobbyDrawerType::None, callbacks);
 
 	std::string notice = "Created game \"" + created.name + "\" [" + created.difficulty + ", 1/" + std::to_string(created.maxPlayers);
+	notice += (created.gameSpeed == realm::GameSpeedFast) ? ", Fast" : ", Normal";
+	if (created.levelDiffEnabled != 0)
+		notice += ", Lv " + std::to_string(created.minLevel) + "-" + std::to_string(created.maxLevel);
 	if (created.locked)
 		notice += ", Locked";
 	notice += "].";
@@ -3169,33 +4144,55 @@ void SubmitCreateGame(LobbyState &state, const LobbyCallbacks &callbacks)
 	state.chatPinnedToBottom = true;
 }
 
-void SubmitJoinGame(LobbyState &state, const LobbyCallbacks &callbacks)
+void SubmitJoinGame(
+    LobbyState &state,
+    const LobbyCallbacks &callbacks,
+    const LobbyTransitionRunner &runTransition = {})
 {
 	auto it = std::find_if(state.games.begin(), state.games.end(), [&](const LobbyGame &g) {
 		return g.id == state.selectedGameId;
 	});
 	if (it == state.games.end()) {
-		state.joinError = "Select a game first.";
+		state.joinError = state.games.empty() ? "No active games to join." : "Select a game first.";
 		return;
 	}
-	const LobbyGame &g = *it;
+	const LobbyGame g = *it;
 	if (g.players >= g.maxPlayers) {
 		state.joinError = "Selected game is full.";
 		return;
 	}
 	const std::string entered = TrimAscii(state.joinPassText);
+	if (g.locked && entered.empty()) {
+		state.joinError = "Enter password to join \"" + g.name + "\".";
+		state.focus = LobbyFocusField::JoinPassInput;
+		state.kbFocus = LobbyKbFocus::JoinPassInput;
+		state.inputCaret = 0;
+		state.inputSelAnchor = 0;
+		state.inputAllSelected = false;
+		state.caretResetTick = SDL_GetTicks();
+		return;
+	}
 
 	if (callbacks.OnJoinGame) {
 		std::string errMsg;
-		if (callbacks.OnJoinGame(g, entered, errMsg)) {
+		bool joinOk = false;
+		if (runTransition) {
+			runTransition("Joining Game", [&]() {
+				joinOk = callbacks.OnJoinGame(g, entered, errMsg);
+			});
+		} else {
+			joinOk = callbacks.OnJoinGame(g, entered, errMsg);
+		}
+		if (joinOk) {
 			state.joinError.clear();
 			state.exitReason = LobbyExitReason::EnteredGame;
 			state.shouldExit = true;
 			return;
 		}
 		state.joinError = errMsg.empty() ? "Could not join selected game." : errMsg;
-		if (g.locked) {
+		if (g.locked || ToLowerAscii(state.joinError).find("password") != std::string::npos) {
 			state.focus = LobbyFocusField::JoinPassInput;
+			state.kbFocus = LobbyKbFocus::JoinPassInput;
 			state.caretResetTick = SDL_GetTicks();
 		}
 		return;
@@ -3204,6 +4201,7 @@ void SubmitJoinGame(LobbyState &state, const LobbyCallbacks &callbacks)
 	if (g.locked && entered != g.password) {
 		state.joinError = "Invalid password. (Demo hint: \"" + g.password + "\")";
 		state.focus = LobbyFocusField::JoinPassInput;
+		state.kbFocus = LobbyKbFocus::JoinPassInput;
 		state.caretResetTick = SDL_GetTicks();
 		return;
 	}
@@ -3214,6 +4212,117 @@ void SubmitJoinGame(LobbyState &state, const LobbyCallbacks &callbacks)
 
 	AppendMessage(state, state.activeChannel, LobbyMessageType::System,
 	    "Joining game \"" + g.name + "\" (" + g.difficulty + ")...");
+	state.chatPinnedToBottom = true;
+}
+
+void JoinFriendGameDirectly(
+    LobbyState &state,
+    const LobbyCallbacks &callbacks,
+    const std::string &targetGame,
+    const LobbyTransitionRunner &runTransition)
+{
+	state.friendsStatusMsg.clear();
+	state.friendsStatusIsError = false;
+
+	const std::string cleanTarget = TrimAscii(targetGame);
+	if (cleanTarget.empty()) {
+		state.friendsStatusMsg = "Friend is not in a joinable game.";
+		state.friendsStatusIsError = true;
+		return;
+	}
+
+	const std::string targetLower = ToLowerAscii(cleanTarget);
+	auto findTargetGame = [&]() -> const LobbyGame * {
+		for (const LobbyGame &g : state.games) {
+			if (ToLowerAscii(g.name) == targetLower) {
+				return &g;
+			}
+		}
+		return nullptr;
+	};
+
+	const LobbyGame *found = findTargetGame();
+	if (found == nullptr && callbacks.OnRefreshGames) {
+		std::vector<LobbyGame> liveGames;
+		callbacks.OnRefreshGames(liveGames, "");
+		state.games = std::move(liveGames);
+		found = findTargetGame();
+	}
+
+	if (found == nullptr) {
+		state.friendsStatusMsg = "Game \"" + cleanTarget + "\" is no longer available.";
+		state.friendsStatusIsError = true;
+		AppendMessage(state, state.activeChannel, LobbyMessageType::Error, state.friendsStatusMsg);
+		state.chatPinnedToBottom = true;
+		return;
+	}
+
+	const LobbyGame target = *found;
+	if (target.players >= target.maxPlayers) {
+		state.friendsStatusMsg = "Game \"" + target.name + "\" is full (" + std::to_string(target.players) + "/" + std::to_string(target.maxPlayers) + ").";
+		state.friendsStatusIsError = true;
+		AppendMessage(state, state.activeChannel, LobbyMessageType::Error, state.friendsStatusMsg);
+		state.chatPinnedToBottom = true;
+		return;
+	}
+
+	if (target.locked) {
+		state.joinFilterText = target.name;
+		state.joinPassText.clear();
+		SetDrawer(state, LobbyDrawerType::Join, callbacks);
+		state.selectedGameId = target.id;
+		state.joinError = "Game is password-protected. Enter password to join.";
+		state.focus = LobbyFocusField::JoinPassInput;
+		state.kbFocus = LobbyKbFocus::JoinPassInput;
+		state.inputCaret = 0;
+		state.inputSelAnchor = 0;
+		state.inputAllSelected = false;
+		state.caretResetTick = SDL_GetTicks();
+		return;
+	}
+
+	if (callbacks.OnJoinGame) {
+		std::string errMsg;
+		bool joinOk = false;
+		if (runTransition) {
+			runTransition("Joining Game", [&]() {
+				joinOk = callbacks.OnJoinGame(target, "", errMsg);
+			});
+		} else {
+			joinOk = callbacks.OnJoinGame(target, "", errMsg);
+		}
+		if (joinOk) {
+			state.friendsStatusMsg.clear();
+			state.friendsStatusIsError = false;
+			state.exitReason = LobbyExitReason::EnteredGame;
+			state.shouldExit = true;
+			return;
+		}
+		const std::string lowerErr = ToLowerAscii(errMsg);
+		if (lowerErr.find("password") != std::string::npos || lowerErr.find("locked") != std::string::npos) {
+			state.joinFilterText = target.name;
+			state.joinPassText.clear();
+			SetDrawer(state, LobbyDrawerType::Join, callbacks);
+			state.selectedGameId = target.id;
+			state.joinError = errMsg.empty() ? "Game is password-protected. Enter password to join." : errMsg;
+			state.focus = LobbyFocusField::JoinPassInput;
+			state.kbFocus = LobbyKbFocus::JoinPassInput;
+			state.inputCaret = 0;
+			state.inputSelAnchor = 0;
+			state.inputAllSelected = false;
+			state.caretResetTick = SDL_GetTicks();
+			return;
+		}
+		state.friendsStatusMsg = errMsg.empty() ? ("Could not join \"" + target.name + "\".") : errMsg;
+		state.friendsStatusIsError = true;
+		AppendMessage(state, state.activeChannel, LobbyMessageType::Error, state.friendsStatusMsg);
+		state.chatPinnedToBottom = true;
+		return;
+	}
+
+	SetDrawer(state, LobbyDrawerType::None, callbacks);
+	AppendMessage(state, state.activeChannel, LobbyMessageType::System,
+	    "Joining game \"" + target.name + "\" (" + target.difficulty + ")...");
 	state.chatPinnedToBottom = true;
 }
 
@@ -3234,18 +4343,10 @@ void SubmitFeedback(LobbyState &state, const LobbyCallbacks &callbacks)
 		    ? chIt->second.channelId
 		    : static_cast<uint8_t>(realm::RealmChatChannel::General);
 
-		std::string wireCmd = "/bug [" + cat + "] " + msg;
-		if (wireCmd.size() >= realm::MaxChatMessageLength)
-			wireCmd.resize(realm::MaxChatMessageLength - 1U);
-
-		realm::ChatSendResponsePayload resp {};
+		uint16_t statusCode = 0;
 		std::string err;
-		if (!GetRealmClient().SendChatMessage(activeChId, wireCmd, resp, err)) {
-			if (resp.statusCode == static_cast<uint16_t>(realm::RealmStatus::ERR_CHAT_RATE_LIMITED)) {
-				state.feedbackError = "Rate limited — please wait a few seconds and try again.";
-			} else {
-				state.feedbackError = err.empty() ? "Failed to send feedback to realm." : err;
-			}
+		if (!GetRealmClient().SubmitFeedback(cat, msg, err, &statusCode, activeChId)) {
+			state.feedbackError = err.empty() ? "Failed to send feedback to realm." : err;
 			return;
 		}
 
@@ -3294,6 +4395,10 @@ std::string *GetActiveInputBuffer(LobbyState &state, size_t *outMaxLen)
 		if (outMaxLen != nullptr)
 			*outMaxLen = 20;
 		return &state.createPassText;
+	case LobbyFocusField::CreateLevelDiffInput:
+		if (outMaxLen != nullptr)
+			*outMaxLen = 2;
+		return &state.createLevelDiffText;
 	case LobbyFocusField::JoinFilterInput:
 		if (outMaxLen != nullptr)
 			*outMaxLen = 31;
@@ -3469,6 +4574,12 @@ bool GetSingleLineInputGeometry(
 		outFontSize = layout.fsUi;
 		outMasked = true;
 		return true;
+	case LobbyFocusField::CreateLevelDiffInput:
+		outRect = hit.cgLevelDiffInputRect;
+		outText = &state.createLevelDiffText;
+		outFontSize = layout.fsUi;
+		outMasked = false;
+		return true;
 	case LobbyFocusField::JoinFilterInput:
 		outRect = hit.joinFilterInputRect;
 		outText = &state.joinFilterText;
@@ -3493,6 +4604,251 @@ bool GetSingleLineInputGeometry(
 	}
 }
 
+struct WrappedTextSpan {
+	size_t start = 0;
+	size_t len = 0;
+	std::string str;
+};
+
+std::vector<WrappedTextSpan> WrapTextToSpans(
+    LobbyFontCache &fonts,
+    int fontSize,
+    const std::string &src,
+    int maxWidth,
+    int firstLineOffsetX = 0)
+{
+	std::vector<WrappedTextSpan> spans;
+	if (src.empty()) {
+		spans.push_back(WrappedTextSpan { 0, 0, "" });
+		return spans;
+	}
+
+	size_t pos = 0;
+	while (pos < src.size()) {
+		const int availW = std::max(32, spans.empty() ? (maxWidth - firstLineOffsetX) : maxWidth);
+		if (src[pos] == '\n') {
+			spans.push_back(WrappedTextSpan { pos, 0, "" });
+			++pos;
+			continue;
+		}
+
+		size_t end = pos;
+		size_t lastBreak = std::string::npos;
+		while (end < src.size() && src[end] != '\n') {
+			const int w = fonts.MeasureText(fontSize, src.substr(pos, end - pos + 1), false);
+			if (w > availW) {
+				if (lastBreak != std::string::npos && lastBreak > pos) {
+					end = lastBreak;
+				} else if (end == pos) {
+					end = pos + 1;
+				}
+				break;
+			}
+			if (src[end] == ' ' || src[end] == '\t') {
+				lastBreak = end + 1;
+			}
+			++end;
+		}
+
+		spans.push_back(WrappedTextSpan { pos, end - pos, src.substr(pos, end - pos) });
+		pos = end;
+		if (pos < src.size() && src[pos] == '\n') {
+			++pos;
+		}
+	}
+
+	if (spans.empty()) {
+		spans.push_back(WrappedTextSpan { 0, 0, "" });
+	}
+	return spans;
+}
+
+std::pair<size_t, size_t> FindWordBounds(const std::string &s, size_t idx)
+{
+	if (s.empty())
+		return { 0, 0 };
+	if (idx >= s.size())
+		idx = s.size() - 1;
+
+	auto charKind = [](unsigned char c) -> int {
+		if (std::isspace(c))
+			return 0;
+		if (std::isalnum(c) || c == '_')
+			return 1;
+		return 2;
+	};
+
+	const int kind = charKind(static_cast<unsigned char>(s[idx]));
+	size_t lo = idx;
+	size_t hi = idx + 1;
+	while (lo > 0 && charKind(static_cast<unsigned char>(s[lo - 1])) == kind) {
+		--lo;
+	}
+	while (hi < s.size() && charKind(static_cast<unsigned char>(s[hi])) == kind) {
+		++hi;
+	}
+	return { lo, hi };
+}
+
+size_t HitTestMultilineInputIndex(
+    LobbyFontCache &fonts,
+    const SDL_Rect &inner,
+    int lineH,
+    const std::string &text,
+    int fontSize,
+    int mx,
+    int my)
+{
+	if (text.empty() || lineH <= 0 || inner.w <= 0)
+		return 0;
+	const auto spans = WrapTextToSpans(fonts, fontSize, text, inner.w, 0);
+	if (spans.empty())
+		return 0;
+	const int relY = my - inner.y;
+	if (relY < 0)
+		return 0;
+	const size_t row = static_cast<size_t>(relY / lineH);
+	if (row >= spans.size())
+		return text.size();
+
+	const WrappedTextSpan &sp = spans[row];
+	const int relX = mx - inner.x;
+	if (relX <= 0)
+		return sp.start;
+
+	int prevW = 0;
+	for (size_t i = 1; i <= sp.str.size(); ++i) {
+		const int curW = fonts.MeasureText(fontSize, sp.str.substr(0, i), false);
+		const int mid = (prevW + curW) / 2;
+		if (relX < mid)
+			return sp.start + (i - 1);
+		prevW = curW;
+	}
+	return sp.start + sp.len;
+}
+
+bool GetNormalizedChatSelection(
+    const LobbyState &state,
+    size_t &outStartMsg,
+    size_t &outStartChar,
+    size_t &outEndMsg,
+    size_t &outEndChar)
+{
+	if (!state.chatSelActive || state.chatSelChannel != state.activeChannel)
+		return false;
+	const bool anchorFirst = (state.chatSelAnchorMsg < state.chatSelFocusMsg)
+	    || (state.chatSelAnchorMsg == state.chatSelFocusMsg && state.chatSelAnchorChar <= state.chatSelFocusChar);
+	if (anchorFirst) {
+		outStartMsg = state.chatSelAnchorMsg;
+		outStartChar = state.chatSelAnchorChar;
+		outEndMsg = state.chatSelFocusMsg;
+		outEndChar = state.chatSelFocusChar;
+	} else {
+		outStartMsg = state.chatSelFocusMsg;
+		outStartChar = state.chatSelFocusChar;
+		outEndMsg = state.chatSelAnchorMsg;
+		outEndChar = state.chatSelAnchorChar;
+	}
+	return (outStartMsg < outEndMsg) || (outStartMsg == outEndMsg && outStartChar < outEndChar);
+}
+
+bool HitTestChatLogPos(
+    LobbyFontCache &fonts,
+    const LobbyHitRegions &hit,
+    int mx,
+    int my,
+    size_t &outMsgIdx,
+    size_t &outCharIdx)
+{
+	if (hit.chatVisSegs.empty())
+		return false;
+
+	int bestDistY = std::numeric_limits<int>::max();
+	int bestRowY = hit.chatVisSegs.front().y;
+	for (const ChatVisualSeg &seg : hit.chatVisSegs) {
+		int dy = 0;
+		if (my < seg.y)
+			dy = seg.y - my;
+		else if (my >= seg.y + seg.h)
+			dy = my - (seg.y + seg.h - 1);
+		if (dy < bestDistY) {
+			bestDistY = dy;
+			bestRowY = seg.y;
+		}
+	}
+
+	const ChatVisualSeg *chosen = nullptr;
+	int bestDistX = std::numeric_limits<int>::max();
+	for (const ChatVisualSeg &seg : hit.chatVisSegs) {
+		if (std::abs(seg.y - bestRowY) > 6)
+			continue;
+		int dx = 0;
+		if (mx < seg.x)
+			dx = seg.x - mx;
+		else if (mx > seg.x + seg.w)
+			dx = mx - (seg.x + seg.w);
+		if (dx < bestDistX || (dx == bestDistX && chosen != nullptr && seg.x > chosen->x)) {
+			bestDistX = dx;
+			chosen = &seg;
+		}
+	}
+	if (chosen == nullptr)
+		return false;
+
+	outMsgIdx = chosen->msgIndex;
+	const int relX = mx - chosen->x;
+	if (relX <= 0 || chosen->text.empty()) {
+		outCharIdx = chosen->charStart;
+		return true;
+	}
+	if (relX >= chosen->w) {
+		outCharIdx = chosen->charStart + chosen->charLen;
+		return true;
+	}
+
+	int prevW = 0;
+	for (size_t i = 1; i <= chosen->text.size(); ++i) {
+		const int curW = fonts.MeasureText(chosen->fontSize, chosen->text.substr(0, i), chosen->bold);
+		const int mid = (prevW + curW) / 2;
+		if (relX < mid) {
+			outCharIdx = chosen->charStart + (i - 1);
+			return true;
+		}
+		prevW = curW;
+	}
+	outCharIdx = chosen->charStart + chosen->charLen;
+	return true;
+}
+
+std::string ExtractSelectedChatText(const LobbyState &state, const LobbyHitRegions &hit)
+{
+	size_t sMsg = 0;
+	size_t sChar = 0;
+	size_t eMsg = 0;
+	size_t eChar = 0;
+	if (!GetNormalizedChatSelection(state, sMsg, sChar, eMsg, eChar))
+		return {};
+	if (hit.chatSelectableMsgs.empty())
+		return {};
+
+	std::string out;
+	const size_t maxIdx = hit.chatSelectableMsgs.size() - 1;
+	const size_t clampedStart = std::min(sMsg, maxIdx);
+	const size_t clampedEnd = std::min(eMsg, maxIdx);
+	for (size_t mi = clampedStart; mi <= clampedEnd; ++mi) {
+		const std::string &ft = hit.chatSelectableMsgs[mi].fullText;
+		const size_t lo = (mi == clampedStart) ? std::min(sChar, ft.size()) : 0;
+		const size_t hi = (mi == clampedEnd) ? std::min(eChar, ft.size()) : ft.size();
+		if (mi > clampedStart) {
+			out.push_back('\n');
+		}
+		if (lo < hi) {
+			out.append(ft, lo, hi - lo);
+		}
+	}
+	return out;
+}
+
 void AppendAsciiInput(LobbyState &state, const char *utf8Text)
 {
 	size_t maxLen = 0;
@@ -3500,19 +4856,12 @@ void AppendAsciiInput(LobbyState &state, const char *utf8Text)
 	if (buf == nullptr || utf8Text == nullptr)
 		return;
 
-	std::string filtered;
-	for (const unsigned char *p = reinterpret_cast<const unsigned char *>(utf8Text); *p != 0; ++p) {
-		if (*p == '\r' || *p == '\n' || *p == '\t') {
-			if (*p == '\r' && *(p + 1) == '\n')
-				++p;
-			filtered.push_back(' ');
-		} else if (*p >= 32 && *p <= 126) {
-			filtered.push_back(static_cast<char>(*p));
-		}
-	}
+	const bool digitsOnly = (state.focus == LobbyFocusField::CreateLevelDiffInput);
+	std::string filtered = FilterLobbyAsciiInput(utf8Text, maxLen, digitsOnly);
 	if (filtered.empty())
 		return;
 
+	ClearChatSelection(state);
 	DeleteSelectedInputRange(state, *buf);
 	size_t pos = std::min(state.inputCaret, buf->size());
 	const size_t remaining = (buf->size() < maxLen) ? (maxLen - buf->size()) : 0;
@@ -3532,10 +4881,10 @@ void AppendAsciiInput(LobbyState &state, const char *utf8Text)
 	}
 }
 
-void CopyLobbyClipboardText(const LobbyState &state)
+void CopyLobbyClipboardText(const LobbyState &state, const LobbyHitRegions &hit)
 {
+	const std::string *buf = nullptr;
 	if (!IsPasswordFocus(state.focus)) {
-		const std::string *buf = nullptr;
 		switch (state.focus) {
 		case LobbyFocusField::ChatInput:
 			buf = &state.chatInputText;
@@ -3546,28 +4895,49 @@ void CopyLobbyClipboardText(const LobbyState &state)
 		case LobbyFocusField::CreateNameInput:
 			buf = &state.createNameText;
 			break;
+		case LobbyFocusField::CreateLevelDiffInput:
+			buf = &state.createLevelDiffText;
+			break;
 		case LobbyFocusField::JoinFilterInput:
 			buf = &state.joinFilterText;
 			break;
 		case LobbyFocusField::FeedbackInput:
 			buf = &state.feedbackText;
 			break;
+		case LobbyFocusField::FriendsAddInput:
+			buf = &state.friendsAddInputText;
+			break;
 		default:
 			break;
 		}
-		if (buf != nullptr && !buf->empty()) {
-			const auto [lo, hi] = GetInputSelectionRange(state, buf->size());
-			if (lo < hi) {
-				const std::string slice = buf->substr(lo, hi - lo);
-				SDL_SetClipboardText(slice.c_str());
-			} else {
-				SDL_SetClipboardText(buf->c_str());
-			}
+	}
+
+	// 1. Explicit text selection in the active input box takes top priority
+	if (buf != nullptr && !buf->empty()) {
+		const auto [lo, hi] = GetInputSelectionRange(state, buf->size());
+		if (lo < hi) {
+			const std::string slice = buf->substr(lo, hi - lo);
+			SDL_SetClipboardText(slice.c_str());
 			return;
 		}
 	}
 
-	// Fallback when input is empty/unfocused: copy selected game name (Join drawer) or selected player name
+	// 2. Active click-drag/double-click text selection in the Lobby chat log
+	if (state.chatSelActive) {
+		const std::string chatSel = ExtractSelectedChatText(state, hit);
+		if (!chatSel.empty()) {
+			SDL_SetClipboardText(chatSel.c_str());
+			return;
+		}
+	}
+
+	// 3. Whole focused non-password input buffer if no partial range is selected
+	if (buf != nullptr && !buf->empty()) {
+		SDL_SetClipboardText(buf->c_str());
+		return;
+	}
+
+	// 4. Fallback when input is empty/unfocused: copy selected game name (Join drawer) or selected player name
 	if (state.activeDrawer == LobbyDrawerType::Join && !state.selectedGameId.empty()) {
 		for (const LobbyGame &g : state.games) {
 			if (g.id == state.selectedGameId) {
@@ -3633,6 +5003,80 @@ enum class FlatBtnStyle : uint8_t {
 	Danger,
 };
 
+void RenderTiledStoneSurface(
+    SDL_Renderer *r,
+    const SDL_Rect &rect,
+    const LobbyTexture *stoneTex,
+    bool hovered,
+    bool active = false,
+    bool enabled = true)
+{
+	if (rect.w <= 0 || rect.h <= 0)
+		return;
+	if (stoneTex == nullptr || stoneTex->tex == nullptr || stoneTex->w <= 0 || stoneTex->h <= 0) {
+		SDL_Color fallback = LobbyPalette::BgSurface;
+		if (!enabled)
+			fallback = LobbyPalette::BgChrome;
+		else if (active)
+			fallback = LobbyPalette::BgSurfaceActive;
+		else if (hovered)
+			fallback = LobbyPalette::BgSurfaceHover;
+		FillRect(r, rect, fallback);
+		return;
+	}
+
+	SDL_Rect prevClip {};
+	const bool hadClip = SDL_RenderIsClipEnabled(r) == SDL_TRUE;
+	if (hadClip)
+		SDL_RenderGetClipRect(r, &prevClip);
+
+	SDL_Rect effectiveClip = rect;
+	if (hadClip) {
+		SDL_Rect intersect {};
+		if (SDL_IntersectRect(&prevClip, &rect, &intersect) != SDL_TRUE || intersect.w <= 0 || intersect.h <= 0)
+			return;
+		effectiveClip = intersect;
+	}
+	SDL_RenderSetClipRect(r, &effectiveClip);
+
+	if (!enabled) {
+		SDL_SetTextureColorMod(stoneTex->tex, 155, 155, 162);
+	} else if (active) {
+		SDL_SetTextureColorMod(stoneTex->tex, 255, 238, 204);
+	} else if (hovered) {
+		SDL_SetTextureColorMod(stoneTex->tex, 255, 255, 255);
+	} else {
+		SDL_SetTextureColorMod(stoneTex->tex, 224, 224, 230);
+	}
+	SDL_SetTextureAlphaMod(stoneTex->tex, 255);
+
+	for (int ty = rect.y; ty < rect.y + rect.h; ty += stoneTex->h) {
+		for (int tx = rect.x; tx < rect.x + rect.w; tx += stoneTex->w) {
+			SDL_Rect dst { tx, ty, stoneTex->w, stoneTex->h };
+			SDL_RenderCopy(r, stoneTex->tex, nullptr, &dst);
+		}
+	}
+
+	if (enabled && (hovered || active)) {
+		SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+		if (active) {
+			FillRect(r, rect, SDL_Color { 112, 86, 38, 56 });
+		} else {
+			FillRect(r, rect, SDL_Color { 255, 240, 210, 24 });
+		}
+		SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+	} else if (!enabled) {
+		SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+		FillRect(r, rect, SDL_Color { 0, 0, 0, 72 });
+		SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+	}
+
+	if (hadClip)
+		SDL_RenderSetClipRect(r, &prevClip);
+	else
+		SDL_RenderSetClipRect(r, nullptr);
+}
+
 void RenderFlatButton(
     SDL_Renderer *r,
     LobbyFontCache &fonts,
@@ -3643,7 +5087,9 @@ void RenderFlatButton(
     FlatBtnStyle style,
     bool hovered,
     bool active = false,
-    bool useDiabloFont = false)
+    bool useDiabloFont = false,
+    const LobbyTexture *stoneTex = nullptr,
+    bool enabled = true)
 {
 	SDL_Color bg = LobbyPalette::BgSurface;
 	SDL_Color fg = LobbyPalette::TextGold;
@@ -3651,26 +5097,28 @@ void RenderFlatButton(
 	SDL_Color bevelLo = LobbyPalette::BorderBevelLo;
 
 	if (style == FlatBtnStyle::Gold) {
-		bg = hovered ? LobbyPalette::BtnGoldHover : LobbyPalette::BtnGoldBg;
-		fg = LobbyPalette::TextGold;
+		bg = (enabled && hovered) ? LobbyPalette::BtnGoldHover : LobbyPalette::BtnGoldBg;
+		fg = enabled ? LobbyPalette::TextGold : LobbyPalette::TextMuted;
 		bevelHi = LobbyPalette::BorderGoldHi;
 		bevelLo = LobbyPalette::BtnGoldShadow;
+		FillRect(r, rect, bg);
 	} else if (style == FlatBtnStyle::Danger) {
-		bg = hovered ? LobbyPalette::BorderCrimson : LobbyPalette::BtnDangerBg;
-		fg = hovered ? LobbyPalette::TextWhite : LobbyPalette::BtnDangerText;
+		bg = (enabled && hovered) ? LobbyPalette::BorderCrimson : LobbyPalette::BtnDangerBg;
+		fg = (enabled && hovered) ? LobbyPalette::TextWhite : LobbyPalette::BtnDangerText;
 		bevelHi = LobbyPalette::BtnDangerHi;
 		bevelLo = LobbyPalette::BtnDangerLo;
+		FillRect(r, rect, bg);
 	} else {
-		if (active) {
-			bg = LobbyPalette::BgSurfaceActive;
+		if (!enabled) {
+			fg = LobbyPalette::TextDim;
+		} else if (active) {
 			fg = LobbyPalette::TextPrimary;
 		} else if (hovered) {
-			bg = LobbyPalette::BgSurfaceHover;
 			fg = LobbyPalette::TextPrimary;
 		}
+		RenderTiledStoneSurface(r, rect, stoneTex, hovered, active, enabled);
 	}
 
-	FillRect(r, rect, bg);
 	if (active && style == FlatBtnStyle::Standard) {
 		DrawRectBorder(r, rect, LobbyPalette::BorderGold, 2);
 	} else {
@@ -3681,6 +5129,17 @@ void RenderFlatButton(
 		diabloFonts->DrawCentered(fonts, rect, fontSize, label, fg, /*dropShadow=*/true);
 	} else {
 		fonts.DrawTextCentered(fontSize, rect, ToUpperAscii(label), fg, true, /*dropShadow=*/true);
+	}
+}
+
+void DrawKeyboardFocusRing(SDL_Renderer *r, const SDL_Rect &rect)
+{
+	if (rect.w <= 4 || rect.h <= 4)
+		return;
+	DrawRectBorder(r, rect, LobbyPalette::BorderGoldHi, 2);
+	SDL_Rect inner { rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4 };
+	if (inner.w > 2 && inner.h > 2) {
+		DrawRectBorder(r, inner, LobbyPalette::TextWhite, 1);
 	}
 }
 
@@ -3836,23 +5295,20 @@ void RenderLeftRailPollBox(
 	const int innerW = std::max(40, slot.w - padX * 2);
 	const int optCount = static_cast<int>(poll.optionCount);
 
-	// +30% Poll Box typography across the board, with graceful auto-fit on tight viewports
-	const float baseHdrF = static_cast<float>(layout.fsTiny) * 1.30f;
-	const float baseQF = static_cast<float>(layout.fsSmall) * 1.30f;
-	const float baseOptF = static_cast<float>(layout.fsTiny) * 1.30f;
-	const float baseFootF = static_cast<float>(std::max(11, layout.fsTiny - 1)) * 1.30f;
+	// Enforce global minimum readable font floor across the Poll Box, auto-fitting question lines on tight viewports
+	const int minF = layout.fsMinFloor;
 
 	struct PollMetrics {
-		int hdrFs = 16;
+		int hdrFs = 18;
 		int qFs = 19;
-		int optFs = 16;
-		int footFs = 15;
-		int hdrLH = 18;
-		int qLH = 21;
-		int optLH = 18;
-		int footLH = 17;
+		int optFs = 18;
+		int footFs = 18;
+		int hdrLH = 20;
+		int qLH = 22;
+		int optLH = 20;
+		int footLH = 20;
 		int optGap = 5;
-		int optH = 26;
+		int optH = 28;
 		int headerAndQH = 0;
 		int footerBlockH = 0;
 		int neededCardH = 0;
@@ -3861,10 +5317,10 @@ void RenderLeftRailPollBox(
 
 	auto computeMetrics = [&](float scale, size_t maxQLines) -> PollMetrics {
 		PollMetrics m;
-		m.hdrFs = ClampRound(baseHdrF * scale, 12, 20);
-		m.qFs = ClampRound(baseQF * scale, 13, 23);
-		m.optFs = ClampRound(baseOptF * scale, 12, 20);
-		m.footFs = ClampRound(baseFootF * scale, 11, 18);
+		m.hdrFs = std::max(minF, ClampRound(static_cast<float>(minF) * scale, minF, 22));
+		m.qFs = std::max(minF, ClampRound(static_cast<float>(std::max(minF, layout.fsUi)) * scale, minF, 23));
+		m.optFs = std::max(minF, ClampRound(static_cast<float>(minF) * scale, minF, 21));
+		m.footFs = minF;
 
 		m.hdrLH = fonts.GetLineHeight(m.hdrFs);
 		m.qLH = fonts.GetLineHeight(m.qFs);
@@ -3884,8 +5340,8 @@ void RenderLeftRailPollBox(
 		m.footerBlockH = poll.hasVoted ? (m.footLH + (compact ? 3 : 6)) : (!state.pollError.empty() ? (m.footLH + 4) : 0);
 		m.headerAndQH = padY + m.hdrLH + (compact ? 3 : 5) + static_cast<int>(m.qLines.size()) * m.qLH + (compact ? 5 : 8);
 
-		const int minOptH = std::max(18, m.optLH + (compact ? 5 : 7));
-		const int maxOptH = std::max(minOptH + 4, m.optLH + (compact ? 9 : 13));
+		const int minOptH = std::max(24, m.optLH + (compact ? 4 : 6));
+		const int maxOptH = std::max(minOptH + 4, m.optLH + (compact ? 8 : 12));
 		const int availForOpts = slot.h - m.headerAndQH - m.footerBlockH - padY;
 		const int rawPerOpt = (availForOpts - m.optGap * std::max(0, optCount - 1)) / std::max(1, optCount);
 		m.optH = ClampInt(rawPerOpt, minOptH, maxOptH);
@@ -4018,20 +5474,25 @@ void RenderLeftRail(
 	DrawBevelOut(r, layout.leftRailRect);
 
 	// 1. Top-Left Logo Sprite (assets/infinity-small.gif priority, fallback assets/infinity-small.png; 599x337)
+	// Vertically centered inside the full top-left header space above CHANNELS with a subtle upward optical nudge.
 	SDL_Texture *logoTex = assets.logo.GetTexture();
 	const int logoW = assets.logo.Width();
 	const int logoH = assets.logo.Height();
 	if (logoTex != nullptr && logoW > 0 && logoH > 0) {
 		const int maxW = std::max(16, static_cast<int>(std::lround(static_cast<float>(layout.logoSlotRect.w) * 0.90f)));
-		const int maxH = std::max(16, layout.logoSlotRect.h);
+		const int maxH = std::max(16, layout.logoSlotRect.h - 8);
 		const float scale = std::min(
 		    static_cast<float>(maxW) / static_cast<float>(logoW),
 		    static_cast<float>(maxH) / static_cast<float>(logoH));
 		const int drawW = std::max(1, static_cast<int>(std::lround(static_cast<float>(logoW) * scale)));
 		const int drawH = std::max(1, static_cast<int>(std::lround(static_cast<float>(logoH) * scale)));
+		const int opticalUpNudge = ClampRound(static_cast<float>(layout.logoSlotRect.h) * 0.05f, 2, 6);
+		const int minLogoY = layout.logoSlotRect.y + 4;
+		const int maxLogoY = std::max(minLogoY, layout.logoSlotRect.y + layout.logoSlotRect.h - drawH - 4);
+		const int drawY = ClampInt(layout.logoSlotRect.y + (layout.logoSlotRect.h - drawH) / 2 - opticalUpNudge, minLogoY, maxLogoY);
 		SDL_Rect dst {
 			layout.logoSlotRect.x + (layout.logoSlotRect.w - drawW) / 2,
-			layout.logoSlotRect.y + (layout.logoSlotRect.h - drawH) / 2,
+			drawY,
 			drawW,
 			drawH
 		};
@@ -4045,7 +5506,7 @@ void RenderLeftRail(
 		fonts.DrawTextCentered(layout.fsTiny, subRow, "ETERNAL.MONSTER", LobbyPalette::TextMuted, false);
 	}
 
-	// 2. Top Primary Navigation Buttons (Diablo Exocet font)
+	// 2. Top Primary Navigation Buttons (Diablo Exocet font + carved-stone texture)
 	const bool hoverChannels = !inputBlocked && PointInRect(mouseX, mouseY, layout.btnRailChannels);
 	const bool hoverCreate = !inputBlocked && PointInRect(mouseX, mouseY, layout.btnRailCreate);
 	const bool hoverJoin = !inputBlocked && PointInRect(mouseX, mouseY, layout.btnRailJoin);
@@ -4053,13 +5514,22 @@ void RenderLeftRail(
 	const bool hoverSettings = !inputBlocked && PointInRect(mouseX, mouseY, layout.btnRailSettings);
 	const bool hoverQuit = !inputBlocked && PointInRect(mouseX, mouseY, layout.btnRailQuit);
 
-	const int diabloRailFs = std::max(layout.fsHeader + 3, 20);
+	const int diabloRailFs = std::max(layout.fsHeader + 2, 21);
 	RenderFlatButton(r, fonts, &diabloFonts, layout.btnRailChannels, "Channels", diabloRailFs, FlatBtnStyle::Standard,
-	    hoverChannels, state.activeDrawer == LobbyDrawerType::Channels, true);
+	    hoverChannels, state.activeDrawer == LobbyDrawerType::Channels, true, &assets.stoneBtnTex);
 	RenderFlatButton(r, fonts, &diabloFonts, layout.btnRailCreate, "Create", diabloRailFs, FlatBtnStyle::Standard,
-	    hoverCreate, state.activeDrawer == LobbyDrawerType::Create, true);
+	    hoverCreate, state.activeDrawer == LobbyDrawerType::Create, true, &assets.stoneBtnTex);
 	RenderFlatButton(r, fonts, &diabloFonts, layout.btnRailJoin, "Join", diabloRailFs, FlatBtnStyle::Standard,
-	    hoverJoin, state.activeDrawer == LobbyDrawerType::Join, true);
+	    hoverJoin, state.activeDrawer == LobbyDrawerType::Join, true, &assets.stoneBtnTex);
+
+	if (state.activeDrawer == LobbyDrawerType::None) {
+		if (state.kbFocus == LobbyKbFocus::RailChannels)
+			DrawKeyboardFocusRing(r, layout.btnRailChannels);
+		else if (state.kbFocus == LobbyKbFocus::RailCreate)
+			DrawKeyboardFocusRing(r, layout.btnRailCreate);
+		else if (state.kbFocus == LobbyKbFocus::RailJoin)
+			DrawKeyboardFocusRing(r, layout.btnRailJoin);
+	}
 
 	// 2b. Anonymous Server Poll Card (shown in open left-rail space when active)
 	RenderLeftRailPollBox(r, fonts, layout, state, hit, mouseX, mouseY, inputBlocked);
@@ -4078,9 +5548,9 @@ void RenderLeftRail(
 
 	const int cpPadX = 9;
 	const int cpPadY = 7;
-	// Player/Realm status box typography: +20% player name, +50% class/level & realm stats
-	const int plateNameFs = ClampRound(static_cast<float>(layout.fsHeader) * 1.20f, 18, 28);
-	const int plateClassFs = ClampRound(static_cast<float>(layout.fsSmall) * 1.50f, 20, 26);
+	// Player/Realm status box typography anchored cleanly at or above the global minimum floor
+	const int plateNameFs = std::max(layout.fsMinFloor + 2, ClampRound(static_cast<float>(layout.viewportW) * 0.0135f, 20, 28));
+	const int plateClassFs = std::max(layout.fsMinFloor, ClampRound(static_cast<float>(layout.viewportW) * 0.0141f, 20, 26));
 	const int nameLH = fonts.GetLineHeight(plateNameFs);
 	const int clsLH = fonts.GetLineHeight(plateClassFs);
 	const int topRowH = nameLH + clsLH;
@@ -4131,16 +5601,12 @@ void RenderLeftRail(
 	SetColor(r, LobbyPalette::BorderIron);
 	SDL_RenderDrawLine(r, statsLeftX, divY, statsRightX, divY);
 
-	// Live Realm Stats & Ping (+50% font size, 4 clean rows)
+	// Live Realm Stats & Ping (global minimum readable floor: 18px @ 480p..720p, 21px @ 1080p)
 	const int statsAreaTop = divY + 5;
 	const int statsAreaH = std::max(1, (layout.charPlateRect.y + layout.charPlateRect.h - cpPadY) - statsAreaTop);
-	int statFs = ClampRound(static_cast<float>(layout.fsTiny) * 1.50f, 17, 23);
-	int statLH = fonts.GetLineHeight(statFs);
-	while (statLH * 4 > statsAreaH && statFs > 13) {
-		--statFs;
-		statLH = fonts.GetLineHeight(statFs);
-	}
-	const int rowStride = std::max(statLH + 1, statsAreaH / 4);
+	const int statFs = layout.fsMinFloor;
+	const int statLH = fonts.GetLineHeight(statFs);
+	const int rowStride = std::max(statLH, statsAreaH / 4);
 	const int totalStatsH = rowStride * 3 + statLH;
 	const int statStartY = statsAreaTop + std::max(0, (statsAreaH - totalStatsH) / 2);
 
@@ -4185,28 +5651,26 @@ void RenderLeftRail(
 
 	SDL_RenderSetClipRect(r, nullptr);
 
-	// Send Feedback button (with drop shadow)
+	// Send Feedback button (carved-stone texture + bevel + drop shadow)
 	const bool fbActive = (state.activeDrawer == LobbyDrawerType::Feedback);
-	FillRect(r, layout.btnRailFeedback,
-	    fbActive ? LobbyPalette::BgSurfaceActive : (hoverFeedback ? LobbyPalette::BgSurfaceHover : LobbyPalette::BgSurface));
-	DrawRectBorder(r, layout.btnRailFeedback,
-	    fbActive ? LobbyPalette::BorderGold : (hoverFeedback ? LobbyPalette::BorderBevelHi : LobbyPalette::BorderIron), 1);
-	diabloFonts.DrawCentered(fonts, layout.btnRailFeedback, layout.fsSmall + 2, "Send Feedback",
-	    (fbActive || hoverFeedback) ? LobbyPalette::TextPrimary : LobbyPalette::TextGold, /*dropShadow=*/true);
+	RenderFlatButton(r, fonts, &diabloFonts, layout.btnRailFeedback, "Send Feedback", layout.fsSmall,
+	    FlatBtnStyle::Standard, hoverFeedback, fbActive, true, &assets.stoneBtnTex);
+	if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RailFeedback)
+		DrawKeyboardFocusRing(r, layout.btnRailFeedback);
 
-	// Game Settings button (between Send Feedback and Character Select, with drop shadow)
-	FillRect(r, layout.btnRailSettings,
-	    hoverSettings ? LobbyPalette::BgSurfaceHover : LobbyPalette::BgSurface);
-	DrawRectBorder(r, layout.btnRailSettings,
-	    hoverSettings ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, 1);
-	diabloFonts.DrawCentered(fonts, layout.btnRailSettings, layout.fsSmall + 2, "Game Settings",
-	    hoverSettings ? LobbyPalette::TextPrimary : LobbyPalette::TextGold, /*dropShadow=*/true);
+	// Game Settings button (carved-stone texture + bevel + drop shadow)
+	RenderFlatButton(r, fonts, &diabloFonts, layout.btnRailSettings, "Game Settings", layout.fsSmall,
+	    FlatBtnStyle::Standard, hoverSettings, false, true, &assets.stoneBtnTex);
+	if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RailSettings)
+		DrawKeyboardFocusRing(r, layout.btnRailSettings);
 
 	// Character Select button (Diablo Exocet font with drop shadow, crimson accent, no confirm popup)
 	FillRect(r, layout.btnRailQuit, hoverQuit ? LobbyPalette::BorderCrimson : LobbyPalette::BtnDangerBg);
 	DrawBevel(r, layout.btnRailQuit, LobbyPalette::BorderCrimson, LobbyPalette::BorderCrimsonLo, 2);
 	diabloFonts.DrawCentered(fonts, layout.btnRailQuit, std::max(layout.fsHeader + 1, 18), "Character Select",
 	    hoverQuit ? LobbyPalette::TextWhite : LobbyPalette::BtnQuitText, /*dropShadow=*/true);
+	if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RailQuit)
+		DrawKeyboardFocusRing(r, layout.btnRailQuit);
 }
 
 void RenderTabBar(
@@ -4318,7 +5782,9 @@ void RenderServerTimeClock(
 	const int targetH = std::max(layout.fsHeader, 16);
 
 	SDL_RenderSetClipRect(r, &layout.serverTimeRect);
-	diabloFonts.DrawLabeledTabularClock(fonts, layout.serverTimeRect, targetH, "SERVER TIME", timeStr, LobbyPalette::PingGood, /*dropShadow=*/true);
+	diabloFonts.DrawLabeledTabularClock(fonts, layout.serverTimeRect, targetH, "REALM TIME", timeStr,
+	    LobbyPalette::TextGold, LobbyPalette::PingGood, /*dropShadow=*/true,
+	    state.connectedServerVersion, LobbyPalette::TextMuted);
 	SDL_RenderSetClipRect(r, nullptr);
 }
 
@@ -4379,32 +5845,44 @@ void RenderChatPanel(
 	const int innerW = std::max(80, layout.chatLogRect.w - 4 - padX * 2 - kScrollbarWidth - 4);
 	const int viewH = std::max(20, layout.chatLogRect.h - 4 - padY * 2);
 
-	const int chatTsFs = ClampRound(static_cast<float>(layout.fsSmall) * 1.35f, 18, 23);
+	const int chatTsFs = ClampInt(layout.fsChat - 3, layout.fsMinFloor, 23);
 	const int lineH = static_cast<int>(std::ceil(static_cast<float>(fonts.GetLineHeight(layout.fsChat)) * 1.18f));
 	const int msgGap = 5;
 
 	struct LaidOutMsg {
+		size_t msgIndex = 0;
 		const LobbyMessage *msg = nullptr;
 		std::string tsText;
 		int tsW = 0;
 		bool hasCrown = false;
 		int crownW = 0;
+		std::string roleTag;
+		uint8_t senderRole = 0;
+		int roleW = 0;
+		size_t roleCharStart = 0;
 		std::string senderTag;
 		int senderW = 0;
-		std::vector<std::string> lines;
+		size_t senderCharStart = 0;
+		size_t bodyCharStart = 0;
+		std::string fullText;
+		std::vector<WrappedTextSpan> spans;
 		int totalH = 0;
 	};
 
 	std::vector<LaidOutMsg> laid;
 	laid.reserve(ch.messages.size());
+	hit.chatSelectableMsgs.reserve(ch.messages.size());
 	int totalContentH = 0;
 
-	for (const LobbyMessage &m : ch.messages) {
+	for (size_t mi = 0; mi < ch.messages.size(); ++mi) {
+		const LobbyMessage &m = ch.messages[mi];
 		LaidOutMsg item;
+		item.msgIndex = mi;
 		item.msg = &m;
 		item.tsText = "[" + m.ts + "]";
 		item.tsW = fonts.MeasureText(chatTsFs, item.tsText) + 8;
 		int prefixW = item.tsW;
+		item.fullText = item.tsText + " ";
 
 		if (m.type == LobbyMessageType::Player) {
 			item.hasCrown = ((m.flags & realm::CHAT_FLAG_TORMENT_CROWN) != 0) || (m.senderKillLevel >= 3);
@@ -4412,14 +5890,29 @@ void RenderChatPanel(
 				item.crownW = kTormentCrownW + 4;
 				prefixW += item.crownW;
 			}
+			// A64: Server-stamped authoritative staff role badge ONLY (never parsed from message text)
+			const char *roleLabel = RoleBadgeLabel(m.senderRole);
+			if (roleLabel[0] != '\0') {
+				item.roleTag = roleLabel;
+				item.senderRole = m.senderRole;
+				item.roleW = fonts.MeasureText(layout.fsChat, item.roleTag, true) + 6;
+				prefixW += item.roleW;
+				item.roleCharStart = item.fullText.size();
+				item.fullText += item.roleTag + " ";
+			}
 			item.senderTag = "<" + m.sender + ">";
 			item.senderW = fonts.MeasureText(layout.fsChat, item.senderTag, true) + 8;
 			prefixW += item.senderW;
+			item.senderCharStart = item.fullText.size();
+			item.fullText += item.senderTag + " ";
 		}
 
-		item.lines = fonts.WrapText(layout.fsChat, m.text, innerW, prefixW);
-		item.totalH = static_cast<int>(item.lines.size()) * lineH + msgGap;
+		item.bodyCharStart = item.fullText.size();
+		item.fullText += m.text;
+		item.spans = WrapTextToSpans(fonts, layout.fsChat, m.text, innerW, prefixW);
+		item.totalH = static_cast<int>(item.spans.size()) * lineH + msgGap;
 		totalContentH += item.totalH;
+		hit.chatSelectableMsgs.push_back(ChatSelectableMsg { mi, item.fullText });
 		laid.push_back(std::move(item));
 	}
 	if (totalContentH > msgGap)
@@ -4434,6 +5927,31 @@ void RenderChatPanel(
 	} else {
 		state.chatScrollOffset = ClampInt(state.chatScrollOffset, 0, maxScroll);
 	}
+
+	size_t selStartMsg = 0;
+	size_t selStartChar = 0;
+	size_t selEndMsg = 0;
+	size_t selEndChar = 0;
+	const bool hasChatSel = GetNormalizedChatSelection(state, selStartMsg, selStartChar, selEndMsg, selEndChar);
+
+	auto emitAndHighlightSeg = [&](size_t mi, size_t charStart, const std::string &segText,
+	                               int sx, int sy, int sw, int sh, int fs, bool bold) {
+		const size_t charLen = segText.size();
+		hit.chatVisSegs.push_back(ChatVisualSeg { mi, charStart, charLen, segText, sx, sy, sw, sh, fs, bold });
+		if (!hasChatSel || mi < selStartMsg || mi > selEndMsg || charLen == 0)
+			return;
+		const size_t msgLo = (mi == selStartMsg) ? selStartChar : 0;
+		const size_t msgHi = (mi == selEndMsg) ? selEndChar : std::string::npos;
+		const size_t oLo = std::max(charStart, msgLo);
+		const size_t oHi = std::min(charStart + charLen, msgHi);
+		if (oLo >= oHi)
+			return;
+		const int pxLo = fonts.MeasureText(fs, segText.substr(0, oLo - charStart), bold);
+		const int pxHi = fonts.MeasureText(fs, segText.substr(0, oHi - charStart), bold);
+		SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+		FillRect(r, SDL_Rect { sx + pxLo, sy, std::max(2, pxHi - pxLo), sh }, SDL_Color { 0x8A, 0x6A, 0x28, 175 });
+		SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+	};
 
 	SDL_Rect clipRect { layout.chatLogRect.x + 2, layout.chatLogRect.y + 2, layout.chatLogRect.w - 4 - kScrollbarWidth, layout.chatLogRect.h - 4 };
 	SDL_RenderSetClipRect(r, &clipRect);
@@ -4477,6 +5995,8 @@ void RenderChatPanel(
 		int x = innerX;
 		const int chatLH = fonts.GetLineHeight(layout.fsChat);
 		const int tsOffsetY = std::max(0, (chatLH - fonts.GetLineHeight(chatTsFs)) / 2);
+		const int tsGlyphW = fonts.MeasureText(chatTsFs, item.tsText, false);
+		emitAndHighlightSeg(item.msgIndex, 0, item.tsText, x, drawY, tsGlyphW, lineH, chatTsFs, false);
 		fonts.DrawText(chatTsFs, x, drawY + tsOffsetY, item.tsText, LobbyPalette::TextMuted, false, hasBgTex);
 		x += item.tsW;
 
@@ -4485,11 +6005,19 @@ void RenderChatPanel(
 				DrawTormentCrown(r, x, drawY + std::max(0, (chatLH - kTormentCrownH) / 2));
 				x += item.crownW;
 			}
+			if (!item.roleTag.empty()) {
+				const int roleGlyphW = fonts.MeasureText(layout.fsChat, item.roleTag, true);
+				emitAndHighlightSeg(item.msgIndex, item.roleCharStart, item.roleTag, x, drawY, roleGlyphW, lineH, layout.fsChat, true);
+				fonts.DrawText(layout.fsChat, x, drawY, item.roleTag, RoleBadgeColor(item.senderRole), true, hasBgTex);
+				x += item.roleW;
+			}
 			const bool isSelf = (ToLowerAscii(m.sender) == ToLowerAscii(state.selfPlayer.name));
+			const int senderGlyphW = fonts.MeasureText(layout.fsChat, item.senderTag, true);
 			SDL_Rect senderRect { x, drawY, item.senderW - 5, lineH };
-			const bool senderHover = !inputBlocked && !isSelf && PointInRect(mouseX, mouseY, senderRect) && PointInRect(mouseX, mouseY, clipRect);
+			const bool senderHover = !inputBlocked && !isSelf && !state.chatSelDragging && PointInRect(mouseX, mouseY, senderRect) && PointInRect(mouseX, mouseY, clipRect);
 			const std::string resolvedCls = LookupSenderClass(state, m.sender, m.senderClass);
 			SDL_Color senderCol = ClassBadgeColor(resolvedCls);
+			emitAndHighlightSeg(item.msgIndex, item.senderCharStart, item.senderTag, x, drawY, senderGlyphW, lineH, layout.fsChat, true);
 			fonts.DrawText(layout.fsChat, x, drawY, item.senderTag, senderCol, true, hasBgTex);
 			if (senderHover) {
 				SetColor(r, senderCol);
@@ -4504,12 +6032,15 @@ void RenderChatPanel(
 		const bool colorizeClasses = (m.type == LobbyMessageType::System
 		    || m.type == LobbyMessageType::Welcome
 		    || m.type == LobbyMessageType::Announcement);
-		for (size_t li = 0; li < item.lines.size(); ++li) {
+		for (size_t li = 0; li < item.spans.size(); ++li) {
+			const WrappedTextSpan &sp = item.spans[li];
 			const int lx = (li == 0) ? x : innerX;
 			const int ly = drawY + static_cast<int>(li) * lineH;
-			if (colorizeClasses && HasClassColorSpan(item.lines[li])) {
+			const int lineW = fonts.MeasureText(layout.fsChat, sp.str, false);
+			emitAndHighlightSeg(item.msgIndex, item.bodyCharStart + sp.start, sp.str, lx, ly, lineW, lineH, layout.fsChat, false);
+			if (colorizeClasses && HasClassColorSpan(sp.str)) {
 				int curX = lx;
-				const auto spans = SplitClassColorSpans(item.lines[li]);
+				const auto spans = SplitClassColorSpans(sp.str);
 				for (const ClassColorSpan &span : spans) {
 					const std::string spanStr(span.text);
 					const SDL_Color spanColor = LobbyClassColorFromKind(span.kind, msgColor);
@@ -4517,7 +6048,7 @@ void RenderChatPanel(
 					curX += fonts.MeasureText(layout.fsChat, spanStr, false);
 				}
 			} else {
-				fonts.DrawText(layout.fsChat, lx, ly, item.lines[li], msgColor, false, hasBgTex);
+				fonts.DrawText(layout.fsChat, lx, ly, sp.str, msgColor, false, hasBgTex);
 			}
 		}
 
@@ -4567,12 +6098,11 @@ void RenderRosterPanel(
 	const std::string headerTitle = "#" + state.activeChannel + " (" + std::to_string(playerCount) + ")";
 	diabloFonts.DrawCentered(fonts, layout.rosterHeaderRect, layout.fsHeader + 2, headerTitle, LobbyPalette::TextGold);
 
-	const int rosterNameFs = static_cast<int>(std::lround(static_cast<float>(layout.fsUi) * 1.35f));
-	const int rosterLvlFs = static_cast<int>(std::lround(static_cast<float>(layout.fsSmall) * 1.35f));
-	const int rosterBadgeFs = static_cast<int>(std::lround(static_cast<float>(layout.fsTiny) * 1.35f));
-	const int rosterFooterFs = static_cast<int>(std::lround(static_cast<float>(layout.fsTiny) * 1.50f));
+	const int rosterNameFs = std::max(layout.fsMinFloor + 2, ClampRound(static_cast<float>(layout.viewportW) * 0.0143f, 20, 25));
+	const int rosterLvlFs = std::max(layout.fsMinFloor, ClampRound(static_cast<float>(layout.viewportW) * 0.0127f, 18, 22));
+	const int rosterBadgeFs = std::max(layout.fsMinFloor, ClampRound(static_cast<float>(layout.viewportW) * 0.0115f, 18, 21));
 
-	// Scrollable Roster List
+	// Scrollable Roster List (reclaims full panel height below header; redundant Target footer removed)
 	if (chIt != state.channels.end()) {
 		const auto &players = chIt->second.players;
 		const int rowH = std::max(38, fonts.GetLineHeight(rosterNameFs) + 10);
@@ -4586,6 +6116,7 @@ void RenderRosterPanel(
 		state.rosterScrollOffset = ClampInt(state.rosterScrollOffset, 0, maxScroll);
 		const bool needsScroll = totalH > viewH;
 		const int listW = layout.rosterListRect.w - (needsScroll ? kScrollbarWidth : 0);
+		const int lvlColW = std::max(30, fonts.MeasureText(rosterLvlFs, "99", false) + 4);
 
 		SDL_Rect listClip { layout.rosterListRect.x, layout.rosterListRect.y, listW, layout.rosterListRect.h };
 		SDL_RenderSetClipRect(r, &listClip);
@@ -4608,8 +6139,8 @@ void RenderRosterPanel(
 
 				const SDL_Color clsColor = ClassBadgeColor(p.cls);
 
-				// Right-aligned level (+35% font, class squares removed)
-				const int lvlRightX = rowRect.x + 7 + 30;
+				// Right-aligned hero level
+				const int lvlRightX = rowRect.x + 7 + lvlColW;
 				fonts.DrawTextRightVertCentered(rosterLvlFs, lvlRightX, rowRect, std::to_string(p.level), LobbyPalette::TextMuted, false);
 
 				// Classic Battle.net 5-bar Ping Signal Meter on far right of every roster row
@@ -4629,7 +6160,7 @@ void RenderRosterPanel(
 					nameX += kTormentCrownW + 4;
 				}
 
-				// Role Badge ([MOD] / [GM] / [ADMIN], +35% font)
+				// A64: Server-stamped authoritative staff role badge ([MOD] / [GM] / [ADMIN])
 				const char *roleTag = RoleBadgeLabel(p.roleBadge);
 				if (roleTag[0] != '\0') {
 					const int tagW = fonts.MeasureText(rosterBadgeFs, roleTag, true);
@@ -4639,7 +6170,7 @@ void RenderRosterPanel(
 					}
 				}
 
-				// Player Name in class color (+35% font, ellipsized cleanly)
+				// Player Name in class color (ellipsized cleanly)
 				const int nameMaxW = std::max(10, rightLimitX - nameX);
 				const std::string displayName = fonts.Ellipsize(rosterNameFs, p.name, nameMaxW, p.isSelf);
 				fonts.DrawTextVertCentered(rosterNameFs, nameX, rowRect, displayName, clsColor, p.isSelf);
@@ -4656,30 +6187,20 @@ void RenderRosterPanel(
 			DrawScrollbar(r, track, state.rosterScrollOffset, totalH, viewH);
 		}
 	}
-
-	// Footer (+50% Target font, no region tag)
-	FillRect(r, layout.rosterFooterRect, LobbyPalette::BgChrome);
-	SetColor(r, LobbyPalette::BorderIron);
-	SDL_RenderDrawLine(r, layout.rosterFooterRect.x, layout.rosterFooterRect.y,
-	    layout.rosterFooterRect.x + layout.rosterFooterRect.w - 1, layout.rosterFooterRect.y);
-
-	const int targetMaxW = std::max(20, layout.rosterFooterRect.w - 16);
-	const std::string targetStr = state.selectedPlayer.empty() ? "Target: None" : ("Target: " + state.selectedPlayer);
-	fonts.DrawTextVertCentered(rosterFooterFs, layout.rosterFooterRect.x + 8, layout.rosterFooterRect,
-	    fonts.Ellipsize(rosterFooterFs, targetStr, targetMaxW), LobbyPalette::TextMuted, false);
 }
 
 void RenderBottomBar(
     SDL_Renderer *r,
     LobbyFontCache &fonts,
     DiabloFontCache &diabloFonts,
+    const LobbyAssets &assets,
     const LobbyLayout &layout,
     const LobbyState &state,
     int mouseX,
     int mouseY,
     bool inputBlocked)
 {
-	const std::string placeholder = "Message #" + state.activeChannel + " - or /w <player> <msg>, /me, /clear, /help";
+	const std::string placeholder = "Message #" + state.activeChannel + " - or /w <player> <msg>, /clear, /help";
 	const std::string whisperPrefix = GetChatInputPrefix(state);
 	const SDL_Color chatInputColor = (!whisperPrefix.empty() || IsWhisperChatInput(state.chatInputText))
 	    ? LobbyPalette::ChatWhisper
@@ -4695,8 +6216,14 @@ void RenderBottomBar(
 	const bool friendsActive = (state.activeDrawer == LobbyDrawerType::Friends);
 
 	const int diabloActionFs = std::max(layout.fsHeader + 1, 18);
-	RenderFlatButton(r, fonts, &diabloFonts, layout.btnSendRect, "Send", diabloActionFs, FlatBtnStyle::Standard, hoverSend, false, true);
-	RenderFlatButton(r, fonts, &diabloFonts, layout.btnWhisperRect, "Friends", diabloActionFs, FlatBtnStyle::Standard, hoverFriends, friendsActive, true);
+	RenderFlatButton(r, fonts, &diabloFonts, layout.btnSendRect, "Send", diabloActionFs, FlatBtnStyle::Standard, hoverSend, false, true, &assets.stoneBtnTex);
+	RenderFlatButton(r, fonts, &diabloFonts, layout.btnWhisperRect, "Friends", diabloActionFs, FlatBtnStyle::Standard, hoverFriends, friendsActive, true, &assets.stoneBtnTex);
+	if (state.activeDrawer == LobbyDrawerType::None) {
+		if (state.kbFocus == LobbyKbFocus::BtnSend)
+			DrawKeyboardFocusRing(r, layout.btnSendRect);
+		else if (state.kbFocus == LobbyKbFocus::BtnFriends)
+			DrawKeyboardFocusRing(r, layout.btnWhisperRect);
+	}
 }
 
 void RenderDrawerChannels(
@@ -4733,6 +6260,8 @@ void RenderDrawerChannels(
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.chJoinBtnRect, "Join", layout.fsHeader, FlatBtnStyle::Gold,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.chJoinBtnRect), false, true);
+	if (state.kbFocus == LobbyKbFocus::ChJoinBtn)
+		DrawKeyboardFocusRing(r, hit.chJoinBtnRect);
 	curY += inputH + 6;
 
 	if (!state.channelError.empty()) {
@@ -4748,10 +6277,13 @@ void RenderDrawerChannels(
 	const int boxH = std::max(80, (bodyRect.y + bodyRect.h - padY) - curY);
 	hit.chListBoxRect = SDL_Rect { x, curY, w, boxH };
 	FillRect(r, hit.chListBoxRect, LobbyPalette::BgWell);
-	DrawRectBorder(r, hit.chListBoxRect, LobbyPalette::BorderIron, 2);
+	DrawRectBorder(r, hit.chListBoxRect,
+	    state.kbFocus == LobbyKbFocus::ChPresetList ? LobbyPalette::BorderGoldHi : LobbyPalette::BorderIron, 2);
 
-	const int itemH = fonts.GetLineHeight(layout.fsUi) + fonts.GetLineHeight(layout.fsSmall) + 18;
-	const int itemGap = 6;
+	// A61: Remove channel description text and render larger, clean single-line channel names
+	const int chanNameFs = ClampRound(static_cast<float>(layout.fsTitle) * 1.05f, 22, 30);
+	const int itemH = std::max(54, fonts.GetLineHeight(chanNameFs) + 20);
+	const int itemGap = 8;
 	const int totalH = static_cast<int>(state.presetChannels.size()) * (itemH + itemGap) + 12;
 	const int viewH = std::max(20, boxH - 4);
 	hit.presetContentHeight = totalH;
@@ -4769,12 +6301,16 @@ void RenderDrawerChannels(
 		SDL_RenderSetClipRect(r, &effectiveListClip);
 
 	int itemY = hit.chListBoxRect.y + 8 - state.presetListScrollOffset;
-	for (const LobbyPresetChannel &pc : state.presetChannels) {
+	for (size_t pi = 0; pi < state.presetChannels.size(); ++pi) {
+		const LobbyPresetChannel &pc = state.presetChannels[pi];
 		SDL_Rect itemRect { hit.chListBoxRect.x + 8, itemY, std::max(40, innerW - 12), itemH };
 		const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, itemRect) && PointInRect(mouseX, mouseY, listClip);
+		const bool kbSelected = (state.kbFocus == LobbyKbFocus::ChPresetList) && (state.kbPresetIdx == static_cast<int>(pi));
 
-		FillRect(r, itemRect, hovered ? LobbyPalette::BgSurface : LobbyPalette::BgChrome);
-		DrawRectBorder(r, itemRect, hovered ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, 1);
+		FillRect(r, itemRect, (hovered || kbSelected) ? LobbyPalette::BgSurface : LobbyPalette::BgChrome);
+		DrawRectBorder(r, itemRect, (hovered || kbSelected) ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, kbSelected ? 2 : 1);
+		if (kbSelected)
+			DrawKeyboardFocusRing(r, itemRect);
 
 		const auto chIt = state.channels.find(pc.id);
 		const size_t onlineCount = (chIt != state.channels.end())
@@ -4785,25 +6321,24 @@ void RenderDrawerChannels(
 		const std::string onlineStr = (onlineCount > 0 || !state.isClosedRealmLive)
 		    ? (std::to_string(onlineCount) + " online")
 		    : "Click to join";
-		const int onlineW = fonts.MeasureText(layout.fsTiny, onlineStr);
-		int rightCursor = itemRect.x + itemRect.w - 10;
-		fonts.DrawTextRightVertCentered(layout.fsTiny, rightCursor, itemRect, onlineStr, LobbyPalette::TextMuted, false);
-		rightCursor -= onlineW + 8;
+		const int onlineW = fonts.MeasureText(layout.fsSmall, onlineStr);
+		int rightCursor = itemRect.x + itemRect.w - 12;
+		fonts.DrawTextRightVertCentered(layout.fsSmall, rightCursor, itemRect, onlineStr, LobbyPalette::TextMuted, false);
+		rightCursor -= onlineW + 10;
 
 		if (isOpen) {
-			const int badgeW = fonts.MeasureText(layout.fsTiny, "OPEN") + 12;
-			const int badgeH = fonts.GetLineHeight(layout.fsTiny) + 4;
+			const int badgeW = fonts.MeasureText(layout.fsTiny, "OPEN") + 14;
+			const int badgeH = fonts.GetLineHeight(layout.fsTiny) + 6;
 			SDL_Rect openBadge { rightCursor - badgeW, itemRect.y + (itemRect.h - badgeH) / 2, badgeW, badgeH };
 			DrawRectBorder(r, openBadge, LobbyPalette::PingGood, 1);
 			fonts.DrawTextCentered(layout.fsTiny, openBadge, "OPEN", LobbyPalette::PingGood, false);
-			rightCursor -= badgeW + 8;
+			rightCursor -= badgeW + 10;
 		}
 
-		const int leftMaxW = std::max(40, rightCursor - (itemRect.x + 10));
-		fonts.DrawText(layout.fsUi, itemRect.x + 10, itemRect.y + 7,
-		    fonts.Ellipsize(layout.fsUi, "#" + pc.id, leftMaxW, true), LobbyPalette::TextPrimary, true);
-		fonts.DrawText(layout.fsSmall, itemRect.x + 10, itemRect.y + 9 + fonts.GetLineHeight(layout.fsUi),
-		    fonts.Ellipsize(layout.fsSmall, pc.desc, leftMaxW), LobbyPalette::TextMuted, false);
+		const int leftMaxW = std::max(40, rightCursor - (itemRect.x + 14));
+		fonts.DrawTextVertCentered(chanNameFs, itemRect.x + 14, itemRect,
+		    fonts.Ellipsize(chanNameFs, "#" + pc.id, leftMaxW, true),
+		    (hovered || kbSelected) ? LobbyPalette::TextGold : LobbyPalette::TextPrimary, true, /*dropShadow=*/true);
 
 		hit.presetItems.push_back(PresetChannelHit { pc.id, itemRect });
 		itemY += itemH + itemGap;
@@ -4822,6 +6357,7 @@ void RenderDrawerCreate(
     SDL_Renderer *r,
     LobbyFontCache &fonts,
     DiabloFontCache &diabloFonts,
+    const LobbyAssets &assets,
     const LobbyLayout &layout,
     const LobbyState &state,
     LobbyHitRegions &hit,
@@ -4831,31 +6367,37 @@ void RenderDrawerCreate(
     int mouseY,
     bool inputBlocked)
 {
+	const bool compactBody = (bodyRect.h < 450);
+	const bool ultraCompact = (bodyRect.h < 390);
 	const int padX = 16;
-	const int padY = ClampRound(static_cast<float>(layout.viewportH) * 0.014f, 12, 18);
-	const int gapY = ClampRound(static_cast<float>(layout.viewportH) * 0.015f, 12, 18);
-	const int inputH = ClampRound(static_cast<float>(layout.viewportH) * 0.044f, 38, 46);
-	const int selH = ClampRound(static_cast<float>(layout.viewportH) * 0.042f, 36, 44);
+	const int padY = compactBody ? 6 : ClampRound(static_cast<float>(layout.viewportH) * 0.011f, 8, 14);
+	const int gapY = compactBody ? 5 : ClampRound(static_cast<float>(layout.viewportH) * 0.011f, 7, 12);
+	const int labelGap = compactBody ? 2 : 4;
+	const int inputH = compactBody ? 32 : ClampRound(static_cast<float>(layout.viewportH) * 0.042f, 34, 42);
+	const int selH = compactBody ? 30 : ClampRound(static_cast<float>(layout.viewportH) * 0.040f, 34, 40);
+	const int lblLH = fonts.GetLineHeight(layout.fsSmall);
 	const int x = bodyRect.x + padX;
 	const int w = std::max(60, bodyRect.w - padX * 2);
 	int curY = bodyRect.y + padY;
 
 	// Game Name + Random Game Name Generator Button
 	fonts.DrawText(layout.fsSmall, x, curY, "GAME NAME *", LobbyPalette::TextMuted, true);
-	curY += fonts.GetLineHeight(layout.fsSmall) + 6;
-	const int randomBtnW = 92;
+	curY += lblLH + labelGap;
+	const int randomBtnW = std::max(96, fonts.MeasureText(layout.fsSmall, "RANDOM", true) + 22);
 	hit.cgNameInputRect = SDL_Rect { x, curY, std::max(60, w - randomBtnW - 8), inputH };
 	hit.cgRandomBtnRect = SDL_Rect { x + w - randomBtnW, curY, randomBtnW, inputH };
 	RenderTextInputBox(r, fonts, hit.cgNameInputRect, state.createNameText,
 	    "e.g. Infernal Torment 42", layout.fsUi, state.focus == LobbyFocusField::CreateNameInput, false, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
-	RenderFlatButton(r, fonts, &diabloFonts, hit.cgRandomBtnRect, "Random", layout.fsSmall + 1, FlatBtnStyle::Standard,
-	    !inputBlocked && PointInRect(mouseX, mouseY, hit.cgRandomBtnRect), false, true);
+	RenderFlatButton(r, fonts, &diabloFonts, hit.cgRandomBtnRect, "Random", layout.fsSmall, FlatBtnStyle::Standard,
+	    !inputBlocked && PointInRect(mouseX, mouseY, hit.cgRandomBtnRect), false, true, &assets.stoneBtnTex);
+	if (state.kbFocus == LobbyKbFocus::CgRandomBtn)
+		DrawKeyboardFocusRing(r, hit.cgRandomBtnRect);
 	curY += inputH + gapY;
 
 	// Password
 	fonts.DrawText(layout.fsSmall, x, curY, "PASSWORD (OPTIONAL)", LobbyPalette::TextMuted, true);
-	curY += fonts.GetLineHeight(layout.fsSmall) + 6;
+	curY += lblLH + labelGap;
 	hit.cgPassInputRect = SDL_Rect { x, curY, w, inputH };
 	RenderTextInputBox(r, fonts, hit.cgPassInputRect, state.createPassText,
 	    "Leave blank for public", layout.fsUi, state.focus == LobbyFocusField::CreatePassInput, true, state.caretResetTick,
@@ -4864,8 +6406,9 @@ void RenderDrawerCreate(
 
 	// Difficulty Selector
 	fonts.DrawText(layout.fsSmall, x, curY, "DIFFICULTY", LobbyPalette::TextMuted, true);
-	curY += fonts.GetLineHeight(layout.fsSmall) + 6;
+	curY += lblLH + labelGap;
 	static constexpr std::array<const char *, 4> kDiffs = { "Normal", "Nightmare", "Hell", "Torment" };
+	static constexpr std::array<LobbyKbFocus, 4> kDiffKb = { LobbyKbFocus::CgDiff0, LobbyKbFocus::CgDiff1, LobbyKbFocus::CgDiff2, LobbyKbFocus::CgDiff3 };
 	const int diffGap = 6;
 	const int diffBtnW = (w - diffGap * 3) / 4;
 	for (size_t i = 0; i < 4; ++i) {
@@ -4875,7 +6418,6 @@ void RenderDrawerCreate(
 		const bool selected = (state.createDifficulty == kDiffs[i]);
 		const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, hit.cgDiffBtns[i]);
 
-		SDL_Color bg = hovered ? LobbyPalette::BgSurfaceHover : LobbyPalette::BgSurface;
 		SDL_Color fg = hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted;
 		SDL_Color border = LobbyPalette::BorderIron;
 		int borderThick = 1;
@@ -4883,45 +6425,183 @@ void RenderDrawerCreate(
 		if (selected) {
 			borderThick = 2;
 			if (std::string(kDiffs[i]) == "Torment") {
-				bg = LobbyPalette::TormentSelectedBg;
+				FillRect(r, hit.cgDiffBtns[i], LobbyPalette::TormentSelectedBg);
 				fg = LobbyPalette::TormentSelectedText;
 				border = LobbyPalette::BorderCrimson;
 			} else {
-				bg = LobbyPalette::BgSurfaceActive;
+				RenderTiledStoneSurface(r, hit.cgDiffBtns[i], &assets.stoneBtnTex, hovered, true);
 				fg = LobbyPalette::TextGold;
 				border = LobbyPalette::BorderGold;
 			}
+		} else {
+			RenderTiledStoneSurface(r, hit.cgDiffBtns[i], &assets.stoneBtnTex, hovered, false);
 		}
 
-		FillRect(r, hit.cgDiffBtns[i], bg);
 		DrawRectBorder(r, hit.cgDiffBtns[i], border, borderThick);
-		diabloFonts.DrawCentered(fonts, hit.cgDiffBtns[i], layout.fsSmall + 1, kDiffs[i], fg, /*dropShadow=*/true);
+		diabloFonts.DrawCentered(fonts, hit.cgDiffBtns[i], layout.fsSmall, kDiffs[i], fg, /*dropShadow=*/true);
+		if (state.kbFocus == kDiffKb[i])
+			DrawKeyboardFocusRing(r, hit.cgDiffBtns[i]);
 	}
 	curY += selH + gapY;
 
-	// Max Players Selector
-	fonts.DrawText(layout.fsSmall, x, curY, "MAX PLAYERS", LobbyPalette::TextMuted, true);
-	curY += fonts.GetLineHeight(layout.fsSmall) + 6;
+	// Max Players & Game Speed selectors (side-by-side on ultra-compact 480p so all 6 sections fit cleanly)
 	static constexpr std::array<int, 3> kMaxPlayers = { 2, 3, 4 };
-	const int plrGap = 6;
-	const int plrBtnW = (w - plrGap * 2) / 3;
-	for (size_t i = 0; i < 3; ++i) {
-		const int bx = x + static_cast<int>(i) * (plrBtnW + plrGap);
-		const int bw = (i == 2) ? (x + w - bx) : plrBtnW;
-		hit.cgPlayerBtns[i] = SDL_Rect { bx, curY, bw, selH };
-		const bool selected = (state.createMaxPlayers == kMaxPlayers[i]);
-		const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, hit.cgPlayerBtns[i]);
+	static constexpr std::array<LobbyKbFocus, 3> kPlrKb = { LobbyKbFocus::CgMaxPlr0, LobbyKbFocus::CgMaxPlr1, LobbyKbFocus::CgMaxPlr2 };
+	static constexpr std::array<const char *, 2> kSpeedLabels = { "Normal", "Fast (1.25x)" };
+	static constexpr std::array<uint8_t, 2> kSpeedVals = { realm::GameSpeedNormal, realm::GameSpeedFast };
+	static constexpr std::array<LobbyKbFocus, 2> kSpeedKb = { LobbyKbFocus::CgSpeed0, LobbyKbFocus::CgSpeed1 };
 
-		FillRect(r, hit.cgPlayerBtns[i],
-		    selected ? LobbyPalette::BgSurfaceActive : (hovered ? LobbyPalette::BgSurfaceHover : LobbyPalette::BgSurface));
-		DrawRectBorder(r, hit.cgPlayerBtns[i], selected ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, selected ? 2 : 1);
-		diabloFonts.DrawCentered(fonts, hit.cgPlayerBtns[i], layout.fsSmall + 1, std::to_string(kMaxPlayers[i]) + " Players",
-		    selected ? LobbyPalette::TextGold : (hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), /*dropShadow=*/true);
+	if (ultraCompact) {
+		const int splitGap = 10;
+		const int leftW = (w - splitGap) * 52 / 100;
+		const int rightX = x + leftW + splitGap;
+		const int rightW = w - leftW - splitGap;
+		fonts.DrawText(layout.fsSmall, x, curY, "MAX PLAYERS", LobbyPalette::TextMuted, true);
+		fonts.DrawText(layout.fsSmall, rightX, curY, "GAME SPEED", LobbyPalette::TextMuted, true);
+		curY += lblLH + labelGap;
+
+		const int plrGap = 4;
+		const int plrBtnW = (leftW - plrGap * 2) / 3;
+		for (size_t i = 0; i < 3; ++i) {
+			const int bx = x + static_cast<int>(i) * (plrBtnW + plrGap);
+			const int bw = (i == 2) ? (x + leftW - bx) : plrBtnW;
+			hit.cgPlayerBtns[i] = SDL_Rect { bx, curY, bw, selH };
+			const bool selected = (state.createMaxPlayers == kMaxPlayers[i]);
+			const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, hit.cgPlayerBtns[i]);
+			RenderTiledStoneSurface(r, hit.cgPlayerBtns[i], &assets.stoneBtnTex, hovered, selected);
+			DrawRectBorder(r, hit.cgPlayerBtns[i], selected ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, selected ? 2 : 1);
+			diabloFonts.DrawCentered(fonts, hit.cgPlayerBtns[i], layout.fsSmall, std::to_string(kMaxPlayers[i]) + "P",
+			    selected ? LobbyPalette::TextGold : (hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), /*dropShadow=*/true);
+			if (state.kbFocus == kPlrKb[i])
+				DrawKeyboardFocusRing(r, hit.cgPlayerBtns[i]);
+		}
+
+		const int spdGap = 4;
+		const int spdBtnW = (rightW - spdGap) / 2;
+		for (size_t i = 0; i < 2; ++i) {
+			const int bx = rightX + static_cast<int>(i) * (spdBtnW + spdGap);
+			const int bw = (i == 1) ? (rightX + rightW - bx) : spdBtnW;
+			hit.cgSpeedBtns[i] = SDL_Rect { bx, curY, bw, selH };
+			const bool selected = (state.createGameSpeed == kSpeedVals[i]);
+			const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, hit.cgSpeedBtns[i]);
+			RenderTiledStoneSurface(r, hit.cgSpeedBtns[i], &assets.stoneBtnTex, hovered, selected);
+			DrawRectBorder(r, hit.cgSpeedBtns[i], selected ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, selected ? 2 : 1);
+			diabloFonts.DrawCentered(fonts, hit.cgSpeedBtns[i], layout.fsSmall, (i == 0) ? "Normal" : "Fast",
+			    selected ? LobbyPalette::TextGold : (hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), /*dropShadow=*/true);
+			if (state.kbFocus == kSpeedKb[i])
+				DrawKeyboardFocusRing(r, hit.cgSpeedBtns[i]);
+		}
+		curY += selH + gapY;
+	} else {
+		fonts.DrawText(layout.fsSmall, x, curY, "MAX PLAYERS", LobbyPalette::TextMuted, true);
+		curY += lblLH + labelGap;
+		const int plrGap = 6;
+		const int plrBtnW = (w - plrGap * 2) / 3;
+		for (size_t i = 0; i < 3; ++i) {
+			const int bx = x + static_cast<int>(i) * (plrBtnW + plrGap);
+			const int bw = (i == 2) ? (x + w - bx) : plrBtnW;
+			hit.cgPlayerBtns[i] = SDL_Rect { bx, curY, bw, selH };
+			const bool selected = (state.createMaxPlayers == kMaxPlayers[i]);
+			const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, hit.cgPlayerBtns[i]);
+
+			RenderTiledStoneSurface(r, hit.cgPlayerBtns[i], &assets.stoneBtnTex, hovered, selected);
+			DrawRectBorder(r, hit.cgPlayerBtns[i], selected ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, selected ? 2 : 1);
+			diabloFonts.DrawCentered(fonts, hit.cgPlayerBtns[i], layout.fsSmall, std::to_string(kMaxPlayers[i]) + " Players",
+			    selected ? LobbyPalette::TextGold : (hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), /*dropShadow=*/true);
+			if (state.kbFocus == kPlrKb[i])
+				DrawKeyboardFocusRing(r, hit.cgPlayerBtns[i]);
+		}
+		curY += selH + gapY;
+
+		fonts.DrawText(layout.fsSmall, x, curY, "GAME SPEED", LobbyPalette::TextMuted, true);
+		curY += lblLH + labelGap;
+		const int spdGap = 6;
+		const int spdBtnW = (w - spdGap) / 2;
+		for (size_t i = 0; i < 2; ++i) {
+			const int bx = x + static_cast<int>(i) * (spdBtnW + spdGap);
+			const int bw = (i == 1) ? (x + w - bx) : spdBtnW;
+			hit.cgSpeedBtns[i] = SDL_Rect { bx, curY, bw, selH };
+			const bool selected = (state.createGameSpeed == kSpeedVals[i]);
+			const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, hit.cgSpeedBtns[i]);
+
+			RenderTiledStoneSurface(r, hit.cgSpeedBtns[i], &assets.stoneBtnTex, hovered, selected);
+			DrawRectBorder(r, hit.cgSpeedBtns[i], selected ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, selected ? 2 : 1);
+			diabloFonts.DrawCentered(fonts, hit.cgSpeedBtns[i], layout.fsSmall, kSpeedLabels[i],
+			    selected ? LobbyPalette::TextGold : (hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), /*dropShadow=*/true);
+			if (state.kbFocus == kSpeedKb[i])
+				DrawKeyboardFocusRing(r, hit.cgSpeedBtns[i]);
+		}
+		curY += selH + gapY;
+	}
+
+	// A55: Level Difference toggle + numeric range input (clamped 1..49 when enabled)
+	fonts.DrawText(layout.fsSmall, x, curY, "LEVEL DIFFERENCE (OPTIONAL)", LobbyPalette::TextMuted, true);
+	curY += lblLH + labelGap;
+	const int toggleW = std::max(112, fonts.MeasureText(layout.fsSmall, "ENABLED", true) + 28);
+	const int rangeBoxW = std::max(72, fonts.MeasureText(layout.fsUi, "1-49", false) + 28);
+	hit.cgLevelDiffToggleRect = SDL_Rect { x, curY, toggleW, selH };
+	hit.cgLevelDiffInputRect = SDL_Rect { x + toggleW + 8, curY, rangeBoxW, selH };
+
+	const bool lvlHover = !inputBlocked && PointInRect(mouseX, mouseY, hit.cgLevelDiffToggleRect);
+	RenderTiledStoneSurface(r, hit.cgLevelDiffToggleRect, &assets.stoneBtnTex, lvlHover, state.createLevelDiffEnabled);
+	DrawRectBorder(r, hit.cgLevelDiffToggleRect,
+	    state.createLevelDiffEnabled ? LobbyPalette::BorderGold : LobbyPalette::BorderIron,
+	    state.createLevelDiffEnabled ? 2 : 1);
+	diabloFonts.DrawCentered(fonts, hit.cgLevelDiffToggleRect, layout.fsSmall,
+	    state.createLevelDiffEnabled ? "Enabled" : "Off",
+	    state.createLevelDiffEnabled ? LobbyPalette::TextGold : (lvlHover ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted),
+	    /*dropShadow=*/true);
+	if (state.kbFocus == LobbyKbFocus::CgLevelDiffToggle)
+		DrawKeyboardFocusRing(r, hit.cgLevelDiffToggleRect);
+
+	if (state.createLevelDiffEnabled) {
+		RenderTextInputBox(r, fonts, hit.cgLevelDiffInputRect, state.createLevelDiffText,
+		    "1-49", layout.fsUi, state.focus == LobbyFocusField::CreateLevelDiffInput, false, state.caretResetTick,
+		    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+	} else {
+		FillRect(r, hit.cgLevelDiffInputRect, LobbyPalette::BgApp);
+		DrawRectBorder(r, hit.cgLevelDiffInputRect, LobbyPalette::BorderIron, 1);
+		fonts.DrawTextCentered(layout.fsSmall, hit.cgLevelDiffInputRect, "--", LobbyPalette::TextDim, false);
+	}
+
+	const int hintX = hit.cgLevelDiffInputRect.x + hit.cgLevelDiffInputRect.w + 10;
+	const int hintMaxW = std::max(0, (x + w) - hintX);
+	if (hintMaxW > 40) {
+		std::string diffHint = "Any hero level";
+		SDL_Color diffHintCol = LobbyPalette::TextDim;
+		if (state.createLevelDiffEnabled) {
+			int parsed = 0;
+			bool ok = !state.createLevelDiffText.empty();
+			for (char ch : state.createLevelDiffText) {
+				if (ch < '0' || ch > '9') {
+					ok = false;
+					break;
+				}
+				parsed = parsed * 10 + (ch - '0');
+			}
+			if (ok && parsed >= 1 && parsed <= 49) {
+				const int selfLv = ClampInt(state.selfPlayer.level > 0 ? state.selfPlayer.level : 1, 1, 50);
+				const int loLv = ClampInt(selfLv - parsed, 1, 50);
+				const int hiLv = ClampInt(selfLv + parsed, 1, 50);
+				diffHint = "+/-" + std::to_string(parsed) + " (Lv " + std::to_string(loLv) + "-" + std::to_string(hiLv) + ")";
+				diffHintCol = LobbyPalette::TextGold;
+			} else {
+				diffHint = "Enter 1-49";
+				diffHintCol = LobbyPalette::ChatError;
+			}
+		}
+		fonts.DrawTextVertCentered(layout.fsSmall, hintX, hit.cgLevelDiffInputRect,
+		    fonts.Ellipsize(layout.fsSmall, diffHint, hintMaxW), diffHintCol, false);
 	}
 	curY += selH + gapY;
 
 	if (!state.createError.empty()) {
 		fonts.DrawText(layout.fsSmall, x, curY, fonts.Ellipsize(layout.fsSmall, state.createError, w), LobbyPalette::ChatError, false);
+	} else if (state.createDifficulty == "Torment" && state.isClosedRealmLive
+	    && (state.selfPlayer.level < 33 || state.selfPlayer.diabloKillLevel < 3)) {
+		fonts.DrawText(layout.fsSmall, x, curY,
+		    fonts.Ellipsize(layout.fsSmall, "Torment requires Lv 33+ and Hell Diablo defeated.", w),
+		    LobbyPalette::PingMed, false);
 	}
 
 	// Footer: Cancel + Create Game (Diablo font)
@@ -4930,21 +6610,26 @@ void RenderDrawerCreate(
 
 	const int btnH = 40;
 	const int btnY = footerRect.y + (footerRect.h - btnH) / 2;
-	const int submitW = 166;
-	const int cancelW = 108;
+	const int submitW = std::min(182, std::max(150, (footerRect.w - 44) * 60 / 100));
+	const int cancelW = std::min(116, std::max(96, (footerRect.w - 44) * 36 / 100));
 	hit.cgSubmitBtnRect = SDL_Rect { footerRect.x + footerRect.w - 16 - submitW, btnY, submitW, btnH };
 	hit.cgCancelBtnRect = SDL_Rect { hit.cgSubmitBtnRect.x - 10 - cancelW, btnY, cancelW, btnH };
 
 	RenderFlatButton(r, fonts, &diabloFonts, hit.cgCancelBtnRect, "Cancel", layout.fsHeader, FlatBtnStyle::Standard,
-	    !inputBlocked && PointInRect(mouseX, mouseY, hit.cgCancelBtnRect), false, true);
+	    !inputBlocked && PointInRect(mouseX, mouseY, hit.cgCancelBtnRect), false, true, &assets.stoneBtnTex);
+	if (state.kbFocus == LobbyKbFocus::CgCancelBtn)
+		DrawKeyboardFocusRing(r, hit.cgCancelBtnRect);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.cgSubmitBtnRect, "Create Game", layout.fsHeader, FlatBtnStyle::Gold,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.cgSubmitBtnRect), false, true);
+	if (state.kbFocus == LobbyKbFocus::CgSubmitBtn)
+		DrawKeyboardFocusRing(r, hit.cgSubmitBtnRect);
 }
 
 void RenderDrawerJoin(
     SDL_Renderer *r,
     LobbyFontCache &fonts,
     DiabloFontCache &diabloFonts,
+    const LobbyAssets &assets,
     const LobbyLayout &layout,
     LobbyState &state,
     LobbyHitRegions &hit,
@@ -4954,22 +6639,24 @@ void RenderDrawerJoin(
     bool inputBlocked)
 {
 	const int padX = 16;
-	const int padY = ClampRound(static_cast<float>(layout.viewportH) * 0.014f, 12, 18);
-	const int gapY = ClampRound(static_cast<float>(layout.viewportH) * 0.013f, 10, 16);
-	const int inputH = ClampRound(static_cast<float>(layout.viewportH) * 0.044f, 38, 46);
+	const int padY = ClampRound(static_cast<float>(layout.viewportH) * 0.014f, 10, 18);
+	const int gapY = ClampRound(static_cast<float>(layout.viewportH) * 0.013f, 8, 16);
+	const int inputH = ClampRound(static_cast<float>(layout.viewportH) * 0.044f, 36, 46);
 	const int x = bodyRect.x + padX;
 	const int w = std::max(60, bodyRect.w - padX * 2);
 
 	// Top: Filter input + Refresh button
 	int topY = bodyRect.y + padY;
-	const int refreshW = 92;
+	const int refreshW = std::max(98, fonts.MeasureText(layout.fsSmall, "REFRESH", true) + 22);
 	hit.joinFilterInputRect = SDL_Rect { x, topY, std::max(60, w - refreshW - 8), inputH };
 	hit.joinRefreshBtnRect = SDL_Rect { x + w - refreshW, topY, refreshW, inputH };
 	RenderTextInputBox(r, fonts, hit.joinFilterInputRect, state.joinFilterText,
 	    "Filter by game name or difficulty...", layout.fsUi, state.focus == LobbyFocusField::JoinFilterInput, false, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
-	RenderFlatButton(r, fonts, &diabloFonts, hit.joinRefreshBtnRect, "Refresh", layout.fsSmall + 1, FlatBtnStyle::Standard,
-	    !inputBlocked && PointInRect(mouseX, mouseY, hit.joinRefreshBtnRect), false, true);
+	RenderFlatButton(r, fonts, &diabloFonts, hit.joinRefreshBtnRect, "Refresh", layout.fsSmall, FlatBtnStyle::Standard,
+	    !inputBlocked && PointInRect(mouseX, mouseY, hit.joinRefreshBtnRect), false, true, &assets.stoneBtnTex);
+	if (state.kbFocus == LobbyKbFocus::JoinRefreshBtn)
+		DrawKeyboardFocusRing(r, hit.joinRefreshBtnRect);
 	topY += inputH + gapY;
 
 	// Bottom: Password + Join Selected + Error
@@ -4980,7 +6667,7 @@ void RenderDrawerJoin(
 
 	fonts.DrawText(layout.fsSmall, x, bottomY, "GAME PASSWORD (IF LOCKED)", LobbyPalette::TextMuted, true);
 	const int passRowY = bottomY + passLabelH;
-	const int joinBtnW = 162;
+	const int joinBtnW = std::min(176, std::max(146, w * 42 / 100));
 	hit.joinPassInputRect = SDL_Rect { x, passRowY, std::max(40, w - joinBtnW - 8), inputH };
 	hit.joinSubmitBtnRect = SDL_Rect { x + w - joinBtnW, passRowY, joinBtnW, inputH };
 
@@ -4989,6 +6676,8 @@ void RenderDrawerJoin(
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.joinSubmitBtnRect, "Join Selected", layout.fsHeader, FlatBtnStyle::Gold,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.joinSubmitBtnRect), false, true);
+	if (state.kbFocus == LobbyKbFocus::JoinSubmitBtn)
+		DrawKeyboardFocusRing(r, hit.joinSubmitBtnRect);
 
 	if (!state.joinError.empty()) {
 		fonts.DrawText(layout.fsSmall, x, passRowY + inputH + 4,
@@ -4999,9 +6688,10 @@ void RenderDrawerJoin(
 	const int tableH = std::max(100, bottomY - gapY - topY);
 	hit.joinTableBoxRect = SDL_Rect { x, topY, w, tableH };
 	FillRect(r, hit.joinTableBoxRect, LobbyPalette::BgWell);
-	DrawRectBorder(r, hit.joinTableBoxRect, LobbyPalette::BorderIron, 2);
+	DrawRectBorder(r, hit.joinTableBoxRect,
+	    state.kbFocus == LobbyKbFocus::JoinGameList ? LobbyPalette::BorderGoldHi : LobbyPalette::BorderIron, 2);
 
-	const int theadH = fonts.GetLineHeight(layout.fsTiny) + 16;
+	const int theadH = fonts.GetLineHeight(layout.fsTiny) + 14;
 	SDL_Rect theadRect { x + 2, topY + 2, w - 4, theadH };
 	FillRect(r, theadRect, LobbyPalette::BgChrome);
 	FillRect(r, SDL_Rect { theadRect.x, theadRect.y + theadRect.h - 2, theadRect.w, 2 }, LobbyPalette::BorderIron);
@@ -5022,7 +6712,7 @@ void RenderDrawerJoin(
 			state.selectedGameId = filtered.front()->id;
 	}
 
-	const int rowH = std::max(34, fonts.GetLineHeight(layout.fsSmall) + 14);
+	const int rowH = std::max(40, fonts.GetLineHeight(layout.fsSmall) + 16);
 	const int bodyY = theadRect.y + theadRect.h;
 	const int bodyH = std::max(20, (topY + tableH - 2) - bodyY);
 	const int totalH = static_cast<int>(filtered.size()) * rowH;
@@ -5034,18 +6724,22 @@ void RenderDrawerJoin(
 	const bool needsScroll = totalH > bodyH;
 	const int innerW = (w - 4) - (needsScroll ? kScrollbarWidth : 0);
 
+	const bool narrowJoinTable = (innerW < 430);
+	const char *hdrDiff = narrowJoinTable ? "DIFF" : "DIFFICULTY";
+	const char *hdrPlr = narrowJoinTable ? "PLR" : "PLAYERS";
 	const int colNameX = theadRect.x + 8;
-	const int colPingW = 50;
-	const int colPlrW = 72;
-	const int colDiffW = 102;
+	const int colPingW = std::max(52, fonts.MeasureText(layout.fsTiny, "PING", true) + 10);
+	const int colPlrW = std::max(52, fonts.MeasureText(layout.fsTiny, hdrPlr, true) + 12);
+	const int colDiffW = std::max(narrowJoinTable ? 88 : 108,
+	    std::max(fonts.MeasureText(layout.fsTiny, hdrDiff, true), fonts.MeasureText(layout.fsSmall, "Nightmare", true)) + 12);
 	const int colPingRight = theadRect.x + innerW - 8;
 	const int colPlrX = colPingRight - colPingW - colPlrW;
 	const int colDiffX = colPlrX - colDiffW;
 	const int colNameW = std::max(60, colDiffX - colNameX - 8);
 
 	fonts.DrawTextVertCentered(layout.fsTiny, colNameX, theadRect, "GAME NAME", LobbyPalette::TextMuted, true);
-	fonts.DrawTextVertCentered(layout.fsTiny, colDiffX, theadRect, "DIFFICULTY", LobbyPalette::TextMuted, true);
-	fonts.DrawTextVertCentered(layout.fsTiny, colPlrX, theadRect, "PLAYERS", LobbyPalette::TextMuted, true);
+	fonts.DrawTextVertCentered(layout.fsTiny, colDiffX, theadRect, hdrDiff, LobbyPalette::TextMuted, true);
+	fonts.DrawTextVertCentered(layout.fsTiny, colPlrX, theadRect, hdrPlr, LobbyPalette::TextMuted, true);
 	fonts.DrawTextRightVertCentered(layout.fsTiny, colPingRight, theadRect, "PING", LobbyPalette::TextMuted, true);
 
 	hit.joinTableBodyRect = SDL_Rect { theadRect.x, bodyY, innerW, bodyH };
@@ -5077,19 +6771,47 @@ void RenderDrawerJoin(
 
 				int nameDrawX = colNameX;
 				int availNameW = colNameW;
+				const int badgeH = std::min(rowRect.h - 6, fonts.GetLineHeight(layout.fsTiny) + 4);
 				if (g->locked) {
 					const int lockW = fonts.MeasureText(layout.fsTiny, "LOCK") + 10;
-					const int lockH = fonts.GetLineHeight(layout.fsTiny) + 2;
-					SDL_Rect lockRect { nameDrawX, rowRect.y + (rowRect.h - lockH) / 2, lockW, lockH };
+					SDL_Rect lockRect { nameDrawX, rowRect.y + (rowRect.h - badgeH) / 2, lockW, badgeH };
 					DrawRectBorder(r, lockRect, LobbyPalette::BorderGold, 1);
 					fonts.DrawTextCentered(layout.fsTiny, lockRect, "LOCK", LobbyPalette::BorderGold, false);
 					nameDrawX += lockW + 6;
 					availNameW = std::max(20, availNameW - lockW - 6);
 				}
+				if (g->gameSpeed == realm::GameSpeedFast) {
+					const int fastW = fonts.MeasureText(layout.fsTiny, "FAST") + 10;
+					SDL_Rect fastRect { nameDrawX, rowRect.y + (rowRect.h - badgeH) / 2, fastW, badgeH };
+					DrawRectBorder(r, fastRect, LobbyPalette::PingGood, 1);
+					fonts.DrawTextCentered(layout.fsTiny, fastRect, "FAST", LobbyPalette::PingGood, false);
+					nameDrawX += fastW + 6;
+					availNameW = std::max(20, availNameW - fastW - 6);
+				}
+				// A55: Display active server-stamped level range badge (e.g. "Lv 15-25") when restricted
+				if (g->minLevel > 0 || g->maxLevel > 0) {
+					std::string lvlBadge;
+					if (g->minLevel > 0 && g->maxLevel > 0) {
+						lvlBadge = "Lv " + std::to_string(g->minLevel) + "-" + std::to_string(g->maxLevel);
+					} else if (g->minLevel > 0) {
+						lvlBadge = "Lv " + std::to_string(g->minLevel) + "+";
+					} else {
+						lvlBadge = "Lv 1-" + std::to_string(g->maxLevel);
+					}
+					const int lvlW = fonts.MeasureText(layout.fsTiny, lvlBadge) + 10;
+					if (availNameW > lvlW + 44) {
+						SDL_Rect lvlRect { nameDrawX, rowRect.y + (rowRect.h - badgeH) / 2, lvlW, badgeH };
+						DrawRectBorder(r, lvlRect, LobbyPalette::PingMed, 1);
+						fonts.DrawTextCentered(layout.fsTiny, lvlRect, lvlBadge, LobbyPalette::PingMed, false);
+						nameDrawX += lvlW + 6;
+						availNameW = std::max(20, availNameW - lvlW - 6);
+					}
+				}
 				fonts.DrawTextVertCentered(layout.fsSmall, nameDrawX, rowRect,
 				    fonts.Ellipsize(layout.fsSmall, g->name, availNameW), LobbyPalette::TextPrimary, false);
 
-				fonts.DrawTextVertCentered(layout.fsSmall, colDiffX, rowRect, g->difficulty,
+				fonts.DrawTextVertCentered(layout.fsSmall, colDiffX, rowRect,
+				    fonts.Ellipsize(layout.fsSmall, g->difficulty, colDiffW - 6, g->difficulty == "Torment"),
 				    DifficultyColor(g->difficulty), g->difficulty == "Torment");
 
 				const std::string plrStr = std::to_string(g->players) + "/" + std::to_string(g->maxPlayers);
@@ -5115,6 +6837,7 @@ void RenderDrawerFeedback(
     SDL_Renderer *r,
     LobbyFontCache &fonts,
     DiabloFontCache &diabloFonts,
+    const LobbyAssets &assets,
     const LobbyLayout &layout,
     const LobbyState &state,
     LobbyHitRegions &hit,
@@ -5125,8 +6848,8 @@ void RenderDrawerFeedback(
     bool inputBlocked)
 {
 	const int padX = 16;
-	const int padY = ClampRound(static_cast<float>(layout.viewportH) * 0.014f, 12, 18);
-	const int gapY = ClampRound(static_cast<float>(layout.viewportH) * 0.015f, 12, 18);
+	const int padY = ClampRound(static_cast<float>(layout.viewportH) * 0.014f, 10, 18);
+	const int gapY = ClampRound(static_cast<float>(layout.viewportH) * 0.015f, 10, 18);
 	const int selH = ClampRound(static_cast<float>(layout.viewportH) * 0.042f, 36, 44);
 	const int x = bodyRect.x + padX;
 	const int w = std::max(60, bodyRect.w - padX * 2);
@@ -5136,6 +6859,7 @@ void RenderDrawerFeedback(
 	curY += fonts.GetLineHeight(layout.fsSmall) + 6;
 
 	static constexpr std::array<const char *, 4> kCats = { "Bug", "Suggestion", "Balance", "Other" };
+	static constexpr std::array<LobbyKbFocus, 4> kCatKb = { LobbyKbFocus::FbCat0, LobbyKbFocus::FbCat1, LobbyKbFocus::FbCat2, LobbyKbFocus::FbCat3 };
 	const int catGap = 6;
 	const int catBtnW = (w - catGap * 3) / 4;
 	for (size_t i = 0; i < 4; ++i) {
@@ -5145,11 +6869,12 @@ void RenderDrawerFeedback(
 		const bool selected = (state.feedbackCategory == kCats[i]);
 		const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, hit.fbCatBtns[i]);
 
-		FillRect(r, hit.fbCatBtns[i],
-		    selected ? LobbyPalette::BgSurfaceActive : (hovered ? LobbyPalette::BgSurfaceHover : LobbyPalette::BgSurface));
+		RenderTiledStoneSurface(r, hit.fbCatBtns[i], &assets.stoneBtnTex, hovered, selected);
 		DrawRectBorder(r, hit.fbCatBtns[i], selected ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, selected ? 2 : 1);
-		diabloFonts.DrawCentered(fonts, hit.fbCatBtns[i], layout.fsSmall + 1, kCats[i],
+		diabloFonts.DrawCentered(fonts, hit.fbCatBtns[i], layout.fsSmall, kCats[i],
 		    selected ? LobbyPalette::TextGold : (hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), /*dropShadow=*/true);
+		if (state.kbFocus == kCatKb[i])
+			DrawKeyboardFocusRing(r, hit.fbCatBtns[i]);
 	}
 	curY += selH + gapY;
 
@@ -5172,35 +6897,58 @@ void RenderDrawerFeedback(
 	}
 
 	SDL_Rect inner { hit.fbInputRect.x + 12, hit.fbInputRect.y + 10, std::max(20, hit.fbInputRect.w - 24), std::max(20, hit.fbInputRect.h - 20) };
+	const int lineH = static_cast<int>(std::ceil(static_cast<float>(fonts.GetLineHeight(layout.fsUi)) * 1.2f));
+	hit.fbInputInnerRect = inner;
+	hit.fbLineHeight = lineH;
 	SDL_Rect effectiveInner {};
 	const bool hasInnerClip = (SDL_IntersectRect(&layout.workspaceRect, &inner, &effectiveInner) == SDL_TRUE && effectiveInner.w > 0 && effectiveInner.h > 0);
 	if (hasInnerClip) {
 		SDL_RenderSetClipRect(r, &effectiveInner);
-	const int lineH = static_cast<int>(std::ceil(static_cast<float>(fonts.GetLineHeight(layout.fsUi)) * 1.2f));
-	if (state.feedbackText.empty()) {
-		const auto phLines = fonts.WrapText(layout.fsUi, "Describe a bug, UI issue, or suggestion for eternal.monster...", inner.w);
-		for (size_t i = 0; i < phLines.size(); ++i) {
-			fonts.DrawText(layout.fsUi, inner.x, inner.y + static_cast<int>(i) * lineH, phLines[i], LobbyPalette::TextDim, false);
-		}
-		if (focused && (((SDL_GetTicks() - state.caretResetTick) / 530) % 2) == 0) {
-			FillRect(r, SDL_Rect { inner.x, inner.y, 1, layout.fsUi + 2 }, LobbyPalette::TextGold);
-		}
-	} else {
-		const auto lines = fonts.WrapText(layout.fsUi, state.feedbackText, inner.w);
-		for (size_t i = 0; i < lines.size(); ++i) {
-			const int ly = inner.y + static_cast<int>(i) * lineH;
-			if (focused && state.inputAllSelected) {
-				const int lw = fonts.MeasureText(layout.fsUi, lines[i]);
-				FillRect(r, SDL_Rect { inner.x - 2, ly - 1, lw + 4, lineH }, SDL_Color { 0x4A, 0x3D, 0x22, 0xFF });
+		if (state.feedbackText.empty()) {
+			const auto phLines = fonts.WrapText(layout.fsUi, "Describe a bug, UI issue, or suggestion for eternal.monster...", inner.w);
+			for (size_t i = 0; i < phLines.size(); ++i) {
+				fonts.DrawText(layout.fsUi, inner.x, inner.y + static_cast<int>(i) * lineH, phLines[i], LobbyPalette::TextDim, false);
 			}
-			fonts.DrawText(layout.fsUi, inner.x, ly, lines[i], LobbyPalette::TextPrimary, false);
+			if (focused && (((SDL_GetTicks() - state.caretResetTick) / 530) % 2) == 0) {
+				FillRect(r, SDL_Rect { inner.x, inner.y, 1, layout.fsUi + 2 }, LobbyPalette::TextGold);
+			}
+		} else {
+			const auto spans = WrapTextToSpans(fonts, layout.fsUi, state.feedbackText, inner.w, 0);
+			const auto [selLo, selHi] = focused
+			    ? GetInputSelectionRange(state, state.feedbackText.size())
+			    : std::pair<size_t, size_t> { 0, 0 };
+			const bool hasSel = focused && (selLo < selHi);
+			for (size_t i = 0; i < spans.size(); ++i) {
+				const WrappedTextSpan &sp = spans[i];
+				const int ly = inner.y + static_cast<int>(i) * lineH;
+				if (hasSel) {
+					const size_t oLo = std::max(sp.start, selLo);
+					const size_t oHi = std::min(sp.start + sp.len, selHi);
+					if (oLo < oHi) {
+						const int pxLo = fonts.MeasureText(layout.fsUi, sp.str.substr(0, oLo - sp.start), false);
+						const int pxHi = fonts.MeasureText(layout.fsUi, sp.str.substr(0, oHi - sp.start), false);
+						FillRect(r, SDL_Rect { inner.x + pxLo - 1, ly - 1, std::max(2, pxHi - pxLo + 2), lineH },
+						    SDL_Color { 0x7A, 0x5E, 0x24, 0xFF });
+					}
+				}
+				fonts.DrawText(layout.fsUi, inner.x, ly, sp.str, LobbyPalette::TextPrimary, false);
+			}
+			if (focused && !hasSel && (((SDL_GetTicks() - state.caretResetTick) / 530) % 2) == 0) {
+				const size_t caretIdx = std::min(state.inputCaret, state.feedbackText.size());
+				size_t caretRow = spans.size() - 1;
+				for (size_t i = 0; i < spans.size(); ++i) {
+					if (caretIdx >= spans[i].start && caretIdx <= spans[i].start + spans[i].len) {
+						caretRow = i;
+						break;
+					}
+				}
+				const WrappedTextSpan &csp = spans[caretRow];
+				const size_t inSpan = std::min(caretIdx - csp.start, csp.str.size());
+				const int caretX = inner.x + fonts.MeasureText(layout.fsUi, csp.str.substr(0, inSpan), false);
+				const int caretY = inner.y + static_cast<int>(caretRow) * lineH;
+				FillRect(r, SDL_Rect { caretX, caretY, 1, layout.fsUi + 2 }, LobbyPalette::TextGold);
+			}
 		}
-		if (focused && !state.inputAllSelected && (((SDL_GetTicks() - state.caretResetTick) / 530) % 2) == 0) {
-			const int lastLineY = inner.y + static_cast<int>(lines.size() - 1) * lineH;
-			const int lastLineW = fonts.MeasureText(layout.fsUi, lines.back());
-			FillRect(r, SDL_Rect { inner.x + lastLineW + 1, lastLineY, 1, layout.fsUi + 2 }, LobbyPalette::TextGold);
-		}
-	}
 	}
 	SDL_RenderSetClipRect(r, &layout.workspaceRect);
 
@@ -5215,21 +6963,26 @@ void RenderDrawerFeedback(
 
 	const int btnH = 40;
 	const int btnY = footerRect.y + (footerRect.h - btnH) / 2;
-	const int submitW = 180;
-	const int cancelW = 108;
+	const int submitW = std::min(194, std::max(156, (footerRect.w - 44) * 60 / 100));
+	const int cancelW = std::min(116, std::max(96, (footerRect.w - 44) * 36 / 100));
 	hit.fbSubmitBtnRect = SDL_Rect { footerRect.x + footerRect.w - 16 - submitW, btnY, submitW, btnH };
 	hit.fbCancelBtnRect = SDL_Rect { hit.fbSubmitBtnRect.x - 10 - cancelW, btnY, cancelW, btnH };
 
 	RenderFlatButton(r, fonts, &diabloFonts, hit.fbCancelBtnRect, "Cancel", layout.fsHeader, FlatBtnStyle::Standard,
-	    !inputBlocked && PointInRect(mouseX, mouseY, hit.fbCancelBtnRect), false, true);
+	    !inputBlocked && PointInRect(mouseX, mouseY, hit.fbCancelBtnRect), false, true, &assets.stoneBtnTex);
+	if (state.kbFocus == LobbyKbFocus::FbCancelBtn)
+		DrawKeyboardFocusRing(r, hit.fbCancelBtnRect);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.fbSubmitBtnRect, "Send Feedback", layout.fsHeader, FlatBtnStyle::Gold,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.fbSubmitBtnRect), false, true);
+	if (state.kbFocus == LobbyKbFocus::FbSubmitBtn)
+		DrawKeyboardFocusRing(r, hit.fbSubmitBtnRect);
 }
 
 void RenderDrawerFriends(
     SDL_Renderer *r,
     LobbyFontCache &fonts,
     DiabloFontCache &diabloFonts,
+    const LobbyAssets &assets,
     const LobbyLayout &layout,
     LobbyState &state,
     LobbyHitRegions &hit,
@@ -5239,7 +6992,7 @@ void RenderDrawerFriends(
     bool inputBlocked)
 {
 	const int padX = 16;
-	const int padY = ClampRound(static_cast<float>(layout.viewportH) * 0.014f, 12, 18);
+	const int padY = ClampRound(static_cast<float>(layout.viewportH) * 0.014f, 10, 18);
 	const int gapY = ClampRound(static_cast<float>(layout.viewportH) * 0.012f, 8, 14);
 	const int inputH = ClampRound(static_cast<float>(layout.viewportH) * 0.044f, 38, 46);
 	const int x = bodyRect.x + padX;
@@ -5260,6 +7013,8 @@ void RenderDrawerFriends(
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.friendsAddBtnRect, "Add", layout.fsHeader, FlatBtnStyle::Gold,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.friendsAddBtnRect), false, true);
+	if (state.kbFocus == LobbyKbFocus::FriendsAddBtn)
+		DrawKeyboardFocusRing(r, hit.friendsAddBtnRect);
 	curY += inputH + 6;
 
 	if (!state.friendsStatusMsg.empty()) {
@@ -5281,11 +7036,15 @@ void RenderDrawerFriends(
 	const int boxH = std::max(80, (bodyRect.y + bodyRect.h - padY) - curY);
 	hit.friendsListBoxRect = SDL_Rect { x, curY, w, boxH };
 	FillRect(r, hit.friendsListBoxRect, LobbyPalette::BgWell);
-	DrawRectBorder(r, hit.friendsListBoxRect, LobbyPalette::BorderIron, 1);
+	DrawRectBorder(r, hit.friendsListBoxRect,
+	    state.kbFocus == LobbyKbFocus::FriendsList ? LobbyPalette::BorderGoldHi : LobbyPalette::BorderIron,
+	    state.kbFocus == LobbyKbFocus::FriendsList ? 2 : 1);
 
 	const int innerPad = 6;
 	const int viewH = std::max(20, boxH - innerPad * 2);
-	const int rowH = ClampRound(static_cast<float>(layout.fsSmall) * 3.1f, 48, 56);
+	const int nameLH = fonts.GetLineHeight(layout.fsUi);
+	const int subLH = fonts.GetLineHeight(layout.fsTiny);
+	const int rowH = std::max(60, nameLH + subLH + 16);
 	const int rowGap = 4;
 	const int totalH = state.friends.empty()
 	    ? 0
@@ -5309,15 +7068,19 @@ void RenderDrawerFriends(
 	} else {
 		int rowY = hit.friendsListBoxRect.y + innerPad - state.friendsScrollOffset;
 		const int rowX = hit.friendsListBoxRect.x + innerPad;
-		const int nameLH = fonts.GetLineHeight(layout.fsUi);
-		const int subLH = fonts.GetLineHeight(layout.fsTiny);
+		const int btnH = std::max(30, subLH + 8);
+		const int rmW = std::max(30, fonts.MeasureText(layout.fsSmall, "x", true) + 14);
+		const int joinW = std::max(64, fonts.MeasureText(layout.fsTiny, "Join", true) + 18);
+		const int wBtnW = std::max(34, fonts.MeasureText(layout.fsTiny, "W", true) + 16);
 
-		for (const LobbyFriendEntry &f : state.friends) {
+		for (size_t fi = 0; fi < state.friends.size(); ++fi) {
+			const LobbyFriendEntry &f = state.friends[fi];
 			SDL_Rect rowRect { rowX, rowY, std::max(60, listW), rowH };
 			if (rowRect.y + rowRect.h >= clip.y && rowRect.y <= clip.y + clip.h) {
 				const bool rowHover = !inputBlocked && PointInRect(mouseX, mouseY, rowRect) && PointInRect(mouseX, mouseY, clip);
-				FillRect(r, rowRect, rowHover ? LobbyPalette::BgSurfaceHover : LobbyPalette::BgChrome);
-				DrawRectBorder(r, rowRect, rowHover ? LobbyPalette::BorderBevelHi : LobbyPalette::BorderIron, 1);
+				const bool kbRowSel = (state.kbFocus == LobbyKbFocus::FriendsList) && (state.kbFriendIdx == static_cast<int>(fi));
+				FillRect(r, rowRect, (rowHover || kbRowSel) ? LobbyPalette::BgSurfaceHover : LobbyPalette::BgChrome);
+				DrawRectBorder(r, rowRect, kbRowSel ? LobbyPalette::BorderGoldHi : (rowHover ? LobbyPalette::BorderBevelHi : LobbyPalette::BorderIron), kbRowSel ? 2 : 1);
 
 				// Status gem dot on left
 				SDL_Color dotCol { 0x6E, 0x72, 0x7D, 0xFF }; // Slate Gray = Offline
@@ -5331,11 +7094,9 @@ void RenderDrawerFriends(
 				FillRect(r, dotRect, dotCol);
 
 				// Right-side action buttons (right-to-left: [x], optional [Join], optional [W])
-				const int btnH = 26;
 				const int btnY = rowRect.y + (rowRect.h - btnH) / 2;
 				int rightX = rowRect.x + rowRect.w - 8;
 
-				const int rmW = 26;
 				SDL_Rect rmRect { rightX - rmW, btnY, rmW, btnH };
 				rightX = rmRect.x - 6;
 
@@ -5345,21 +7106,23 @@ void RenderDrawerFriends(
 
 				SDL_Rect joinRect {};
 				if (canJoin) {
-					const int joinW = 54;
 					joinRect = SDL_Rect { rightX - joinW, btnY, joinW, btnH };
 					rightX = joinRect.x - 6;
 				}
 
 				SDL_Rect whisperRect {};
 				if (isOnline) {
-					const int wBtnW = 30;
 					whisperRect = SDL_Rect { rightX - wBtnW, btnY, wBtnW, btnH };
 					rightX = whisperRect.x - 6;
 				}
 
 				// Draw Remove [x]
 				const bool rmHover = !inputBlocked && PointInRect(mouseX, mouseY, rmRect) && PointInRect(mouseX, mouseY, clip);
-				FillRect(r, rmRect, rmHover ? LobbyPalette::BtnDangerBg : LobbyPalette::BgSurface);
+				if (rmHover) {
+					FillRect(r, rmRect, LobbyPalette::BtnDangerBg);
+				} else {
+					RenderTiledStoneSurface(r, rmRect, &assets.stoneBtnTex, false, false);
+				}
 				DrawRectBorder(r, rmRect, rmHover ? LobbyPalette::BorderCrimson : LobbyPalette::BorderIron, 1);
 				fonts.DrawTextCentered(layout.fsSmall, rmRect, "x", rmHover ? LobbyPalette::ChatError : LobbyPalette::TextMuted, true);
 
@@ -5374,7 +7137,7 @@ void RenderDrawerFriends(
 				// Draw Whisper [W]
 				if (isOnline) {
 					const bool wHover = !inputBlocked && PointInRect(mouseX, mouseY, whisperRect) && PointInRect(mouseX, mouseY, clip);
-					FillRect(r, whisperRect, wHover ? LobbyPalette::BgSurfaceActive : LobbyPalette::BgSurface);
+					RenderTiledStoneSurface(r, whisperRect, &assets.stoneBtnTex, wHover, false);
 					DrawRectBorder(r, whisperRect, wHover ? LobbyPalette::ChatWhisper : LobbyPalette::BorderIron, 1);
 					fonts.DrawTextCentered(layout.fsTiny, whisperRect, "W", wHover ? LobbyPalette::ChatWhisper : LobbyPalette::TextPrimary, true);
 				}
@@ -5459,6 +7222,7 @@ void RenderDrawerOverlay(
     SDL_Renderer *r,
     LobbyFontCache &fonts,
     DiabloFontCache &diabloFonts,
+    const LobbyAssets &assets,
     const LobbyLayout &layout,
     LobbyState &state,
     LobbyHitRegions &hit,
@@ -5492,8 +7256,8 @@ void RenderDrawerOverlay(
 	FillRect(r, SDL_Rect { drawerRect.x + drawerRect.w - 2, drawerRect.y, 2, drawerRect.h }, LobbyPalette::BorderGold);
 
 	// Drawer Header (Diablo Exocet Headline)
-	const int headerPadY = ClampRound(static_cast<float>(layout.viewportH) * 0.013f, 10, 16);
-	const int headerH = std::max(50, fonts.GetLineHeight(layout.fsDrawerTitle) + headerPadY * 2);
+	const int headerPadY = ClampRound(static_cast<float>(layout.viewportH) * 0.013f, 8, 16);
+	const int headerH = std::max(46, fonts.GetLineHeight(layout.fsDrawerTitle) + headerPadY * 2);
 	SDL_Rect headerRect { drawerRect.x + 2, drawerRect.y + 2, drawerRect.w - 4, headerH };
 	FillRect(r, headerRect, LobbyPalette::BgApp);
 	FillRect(r, SDL_Rect { headerRect.x, headerRect.y + headerRect.h - 2, headerRect.w, 2 }, LobbyPalette::BorderIron);
@@ -5515,26 +7279,28 @@ void RenderDrawerOverlay(
 	diabloFonts.DrawVertCenteredLeft(fonts, headerRect.x + 16, headerRect, titleMaxW, layout.fsDrawerTitle + 4, title, LobbyPalette::TextGold);
 
 	const bool closeHover = !inputBlocked && PointInRect(mouseX, mouseY, hit.drawerCloseRect);
-	FillRect(r, hit.drawerCloseRect, LobbyPalette::BgSurface);
+	RenderTiledStoneSurface(r, hit.drawerCloseRect, &assets.stoneBtnTex, closeHover, false);
 	DrawRectBorder(r, hit.drawerCloseRect, closeHover ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, 1);
 	fonts.DrawTextCentered(layout.fsHeader, hit.drawerCloseRect, "x",
 	    closeHover ? LobbyPalette::TextPrimary : LobbyPalette::TextGold, true);
+	if (state.kbFocus == LobbyKbFocus::DrawerCloseBtn)
+		DrawKeyboardFocusRing(r, hit.drawerCloseRect);
 
 	const bool hasFooter = (state.renderedDrawer == LobbyDrawerType::Create || state.renderedDrawer == LobbyDrawerType::Feedback);
-	const int footerH = hasFooter ? 62 : 0;
+	const int footerH = hasFooter ? 56 : 0;
 	SDL_Rect footerRect { drawerRect.x + 2, drawerRect.y + drawerRect.h - 2 - footerH, drawerRect.w - 4, footerH };
 	SDL_Rect bodyRect { drawerRect.x + 2, headerRect.y + headerRect.h, drawerRect.w - 4, std::max(20, footerRect.y - (headerRect.y + headerRect.h)) };
 
 	if (state.renderedDrawer == LobbyDrawerType::Channels) {
 		RenderDrawerChannels(r, fonts, diabloFonts, layout, state, hit, bodyRect, mouseX, mouseY, inputBlocked);
 	} else if (state.renderedDrawer == LobbyDrawerType::Create) {
-		RenderDrawerCreate(r, fonts, diabloFonts, layout, state, hit, bodyRect, footerRect, mouseX, mouseY, inputBlocked);
+		RenderDrawerCreate(r, fonts, diabloFonts, assets, layout, state, hit, bodyRect, footerRect, mouseX, mouseY, inputBlocked);
 	} else if (state.renderedDrawer == LobbyDrawerType::Join) {
-		RenderDrawerJoin(r, fonts, diabloFonts, layout, state, hit, bodyRect, mouseX, mouseY, inputBlocked);
+		RenderDrawerJoin(r, fonts, diabloFonts, assets, layout, state, hit, bodyRect, mouseX, mouseY, inputBlocked);
 	} else if (state.renderedDrawer == LobbyDrawerType::Feedback) {
-		RenderDrawerFeedback(r, fonts, diabloFonts, layout, state, hit, bodyRect, footerRect, mouseX, mouseY, inputBlocked);
+		RenderDrawerFeedback(r, fonts, diabloFonts, assets, layout, state, hit, bodyRect, footerRect, mouseX, mouseY, inputBlocked);
 	} else if (state.renderedDrawer == LobbyDrawerType::Friends) {
-		RenderDrawerFriends(r, fonts, diabloFonts, layout, state, hit, bodyRect, mouseX, mouseY, inputBlocked);
+		RenderDrawerFriends(r, fonts, diabloFonts, assets, layout, state, hit, bodyRect, mouseX, mouseY, inputBlocked);
 	}
 
 	SDL_RenderSetClipRect(r, nullptr);
@@ -5550,7 +7316,11 @@ void RenderLobbyFrame(
     LobbyHitRegions &hit,
     int mouseX,
     int mouseY,
-    uint8_t fadeOverlayAlpha = 0)
+    uint8_t fadeOverlayAlpha = 0,
+    const std::string &fadeTransitionText = {},
+    unsigned fadeTransitionDots = 3u,
+    uint8_t fadeTransitionAlpha = 0,
+    bool present = true)
 {
 	hit.Reset();
 	SDL_RenderSetClipRect(r, nullptr);
@@ -5563,12 +7333,12 @@ void RenderLobbyFrame(
 	// Draw Main Workspace first: Chat Panel, Roster Panel, Bottom Bar, Tab Bar & Server Time Clock
 	RenderChatPanel(r, fonts, assets, layout, state, hit, mouseX, mouseY, workspaceInputBlocked);
 	RenderRosterPanel(r, fonts, diabloFonts, layout, state, hit, mouseX, mouseY, workspaceInputBlocked);
-	RenderBottomBar(r, fonts, diabloFonts, layout, state, mouseX, mouseY, workspaceInputBlocked);
+	RenderBottomBar(r, fonts, diabloFonts, assets, layout, state, mouseX, mouseY, workspaceInputBlocked);
 	RenderTabBar(r, fonts, layout, state, hit, mouseX, mouseY, false);
 	RenderServerTimeClock(r, fonts, diabloFonts, layout, state);
 
 	// Draw Slide-In Drawer over workspace (clipped to workspaceRect)
-	RenderDrawerOverlay(r, fonts, diabloFonts, layout, state, hit, mouseX, mouseY, false);
+	RenderDrawerOverlay(r, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY, false);
 
 	// Draw Left Rail ON TOP of drawer so the drawer slides seamlessly from behind it
 	RenderLeftRail(r, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY, false);
@@ -5581,7 +7351,15 @@ void RenderLobbyFrame(
 		SDL_RenderFillRect(r, &layout.rootRect);
 	}
 
-	SDL_RenderPresent(r);
+	// Non-blocking transition status text fade-out carried seamlessly onto entering Lobby frame
+	if (fadeTransitionAlpha > 0 && !fadeTransitionText.empty()) {
+		SDL_RenderSetClipRect(r, nullptr);
+		diabloFonts.DrawTransitionStatus(fonts, layout.viewportW, layout.viewportH, fadeTransitionText, fadeTransitionDots, fadeTransitionAlpha);
+	}
+
+	if (present) {
+		SDL_RenderPresent(r);
+	}
 }
 
 // ============================================================================
@@ -5615,16 +7393,42 @@ void BeginSingleLineInputMouseDown(
     bool selectAllOnInitialFocus = false,
     const std::string &prefix = "")
 {
+	ClearChatSelection(state);
 	const bool wasFocused = (state.focus == targetField);
+	const bool shiftHeld = (SDL_GetModState() & KMOD_SHIFT) != 0;
 	state.focus = targetField;
 	const size_t prevCaret = wasFocused ? state.inputCaret : text.size();
 	const size_t idx = HitTestSingleLineInputIndex(fonts, rect, text, fontSize, masked, prevCaret, mx, prefix);
 
-	if (clicks >= 2 && !text.empty()) {
+	if (clicks >= 3 && !text.empty()) {
 		state.inputSelAnchor = 0;
 		state.inputCaret = text.size();
 		state.inputAllSelected = true;
 		state.draggingInputSel = false;
+		state.dragSelectAllOnNoDrag = false;
+	} else if (clicks == 2 && !text.empty()) {
+		if (masked) {
+			state.inputSelAnchor = 0;
+			state.inputCaret = text.size();
+			state.inputAllSelected = true;
+		} else {
+			const auto [wLo, wHi] = FindWordBounds(text, idx);
+			state.inputSelAnchor = wLo;
+			state.inputCaret = wHi;
+			state.inputAllSelected = (wLo == 0 && wHi == text.size());
+		}
+		state.draggingInputSel = false;
+		state.dragSelectAllOnNoDrag = false;
+	} else if (shiftHeld && wasFocused) {
+		state.inputSelAnchor = std::min(state.inputSelAnchor, text.size());
+		state.inputCaret = idx;
+		const size_t lo = std::min(state.inputSelAnchor, state.inputCaret);
+		const size_t hi = std::max(state.inputSelAnchor, state.inputCaret);
+		state.inputAllSelected = (!text.empty() && lo == 0 && hi == text.size());
+		state.draggingInputSel = true;
+		state.dragFocusField = targetField;
+		state.dragStartX = mx;
+		state.dragAnchorIndex = state.inputSelAnchor;
 		state.dragSelectAllOnNoDrag = false;
 	} else if (selectAllOnInitialFocus && !wasFocused && !text.empty()) {
 		state.inputSelAnchor = 0;
@@ -5703,6 +7507,12 @@ int ComputeLobbyHoverTargetId(
 					if (PointInRect(mx, my, hit.cgPlayerBtns[i]))
 						return 245 + static_cast<int>(i);
 				}
+				for (size_t i = 0; i < 2; ++i) {
+					if (PointInRect(mx, my, hit.cgSpeedBtns[i]))
+						return 250 + static_cast<int>(i);
+				}
+				if (PointInRect(mx, my, hit.cgLevelDiffToggleRect))
+					return 252;
 				if (PointInRect(mx, my, hit.cgCancelBtnRect))
 					return 248;
 				if (PointInRect(mx, my, hit.cgSubmitBtnRect))
@@ -5770,13 +7580,20 @@ void HandleMouseClick(
     const LobbyLayout &layout,
     LobbyState &state,
     const LobbyHitRegions &hit,
-    const LobbyCallbacks &callbacks)
+    const LobbyCallbacks &callbacks,
+    const LobbyTransitionRunner &runTransition)
 {
 	state.lastEscTick = 0;
 	state.draggingInputSel = false;
 	state.dragSelectAllOnNoDrag = false;
+	state.chatSelDragging = false;
+	state.pendingSenderClick.clear();
 	const LobbyFocusField prevFocus = state.focus;
 	state.inputAllSelected = false;
+	state.kbFocus = LobbyKbFocus::None;
+	if (state.activeDrawer != LobbyDrawerType::None || !PointInRect(mx, my, layout.chatLogRect)) {
+		ClearChatSelection(state);
+	}
 
 	// 1. Left Rail buttons (always accessible on top of drawers)
 	if (PointInRect(mx, my, layout.btnRailChannels)) {
@@ -5891,6 +7708,7 @@ void HandleMouseClick(
 					if (PointInRect(mx, my, hit.cgDiffBtns[i])) {
 						PlayLobbySfx(IS_TITLSLCT);
 						state.createDifficulty = kDiffs[i];
+						PersistCreateGameSettings(state);
 						return;
 					}
 				}
@@ -5899,8 +7717,48 @@ void HandleMouseClick(
 					if (PointInRect(mx, my, hit.cgPlayerBtns[i])) {
 						PlayLobbySfx(IS_TITLSLCT);
 						state.createMaxPlayers = kMaxPlayers[i];
+						PersistCreateGameSettings(state);
 						return;
 					}
+				}
+				static constexpr std::array<uint8_t, 2> kSpeedVals = { realm::GameSpeedNormal, realm::GameSpeedFast };
+				for (size_t i = 0; i < 2; ++i) {
+					if (PointInRect(mx, my, hit.cgSpeedBtns[i])) {
+						PlayLobbySfx(IS_TITLSLCT);
+						state.createGameSpeed = kSpeedVals[i];
+						PersistCreateGameSettings(state);
+						return;
+					}
+				}
+				if (PointInRect(mx, my, hit.cgLevelDiffToggleRect)) {
+					PlayLobbySfx(IS_TITLSLCT);
+					state.createLevelDiffEnabled = !state.createLevelDiffEnabled;
+					state.createError.clear();
+					if (state.createLevelDiffEnabled) {
+						if (state.createLevelDiffText.empty())
+							state.createLevelDiffText = "10";
+						state.focus = LobbyFocusField::CreateLevelDiffInput;
+						state.inputSelAnchor = 0;
+						state.inputCaret = state.createLevelDiffText.size();
+						state.inputAllSelected = !state.createLevelDiffText.empty();
+						state.caretResetTick = SDL_GetTicks();
+					} else if (state.focus == LobbyFocusField::CreateLevelDiffInput) {
+						state.focus = LobbyFocusField::None;
+					}
+					return;
+				}
+				if (PointInRect(mx, my, hit.cgLevelDiffInputRect)) {
+					if (!state.createLevelDiffEnabled) {
+						state.createLevelDiffEnabled = true;
+						if (state.createLevelDiffText.empty())
+							state.createLevelDiffText = "10";
+					}
+					state.createError.clear();
+					state.focus = prevFocus;
+					BeginSingleLineInputMouseDown(fonts, state, LobbyFocusField::CreateLevelDiffInput,
+					    hit.cgLevelDiffInputRect, state.createLevelDiffText, layout.fsUi, false, mx, clicks,
+					    /*selectAllOnInitialFocus=*/true);
+					return;
 				}
 				if (PointInRect(mx, my, hit.cgCancelBtnRect)) {
 					PlayLobbySfx(IS_TITLSLCT);
@@ -5909,7 +7767,7 @@ void HandleMouseClick(
 				}
 				if (PointInRect(mx, my, hit.cgSubmitBtnRect)) {
 					PlayLobbySfx(IS_TITLSLCT);
-					SubmitCreateGame(state, callbacks);
+					SubmitCreateGame(state, callbacks, runTransition);
 					return;
 				}
 				return;
@@ -5919,6 +7777,7 @@ void HandleMouseClick(
 				if (PointInRect(mx, my, hit.joinFilterInputRect)) {
 					BeginSingleLineInputMouseDown(fonts, state, LobbyFocusField::JoinFilterInput,
 					    hit.joinFilterInputRect, state.joinFilterText, layout.fsUi, false, mx, clicks);
+					state.kbFocus = LobbyKbFocus::JoinFilterInput;
 					return;
 				}
 				if (PointInRect(mx, my, hit.joinRefreshBtnRect)) {
@@ -5929,11 +7788,12 @@ void HandleMouseClick(
 				if (PointInRect(mx, my, hit.joinPassInputRect)) {
 					BeginSingleLineInputMouseDown(fonts, state, LobbyFocusField::JoinPassInput,
 					    hit.joinPassInputRect, state.joinPassText, layout.fsUi, true, mx, clicks);
+					state.kbFocus = LobbyKbFocus::JoinPassInput;
 					return;
 				}
 				if (PointInRect(mx, my, hit.joinSubmitBtnRect)) {
 					PlayLobbySfx(IS_TITLSLCT);
-					SubmitJoinGame(state, callbacks);
+					SubmitJoinGame(state, callbacks, runTransition);
 					return;
 				}
 				for (const GameRowHit &gr : hit.gameRows) {
@@ -5941,6 +7801,11 @@ void HandleMouseClick(
 						PlayLobbySfx(IS_TITLSLCT);
 						state.selectedGameId = gr.gameId;
 						state.joinError.clear();
+						state.focus = LobbyFocusField::None;
+						state.kbFocus = LobbyKbFocus::JoinGameList;
+						if (clicks >= 2) {
+							SubmitJoinGame(state, callbacks, runTransition);
+						}
 						return;
 					}
 				}
@@ -5957,15 +7822,42 @@ void HandleMouseClick(
 					}
 				}
 				if (PointInRect(mx, my, hit.fbInputRect)) {
+					const bool wasFocused = (prevFocus == LobbyFocusField::FeedbackInput);
+					const bool shiftHeld = (SDL_GetModState() & KMOD_SHIFT) != 0;
 					state.focus = LobbyFocusField::FeedbackInput;
-					if (clicks >= 2 && !state.feedbackText.empty()) {
+					const size_t idx = HitTestMultilineInputIndex(fonts, hit.fbInputInnerRect, hit.fbLineHeight,
+					    state.feedbackText, layout.fsUi, mx, my);
+					if (clicks >= 3 && !state.feedbackText.empty()) {
 						state.inputSelAnchor = 0;
 						state.inputCaret = state.feedbackText.size();
 						state.inputAllSelected = true;
+						state.draggingInputSel = false;
+					} else if (clicks == 2 && !state.feedbackText.empty()) {
+						const auto [wLo, wHi] = FindWordBounds(state.feedbackText, idx);
+						state.inputSelAnchor = wLo;
+						state.inputCaret = wHi;
+						state.inputAllSelected = (wLo == 0 && wHi == state.feedbackText.size());
+						state.draggingInputSel = false;
+					} else if (shiftHeld && wasFocused) {
+						state.inputSelAnchor = std::min(state.inputSelAnchor, state.feedbackText.size());
+						state.inputCaret = idx;
+						const size_t lo = std::min(state.inputSelAnchor, state.inputCaret);
+						const size_t hi = std::max(state.inputSelAnchor, state.inputCaret);
+						state.inputAllSelected = (!state.feedbackText.empty() && lo == 0 && hi == state.feedbackText.size());
+						state.draggingInputSel = true;
+						state.dragFocusField = LobbyFocusField::FeedbackInput;
+						state.dragStartX = mx;
+						state.dragStartY = my;
+						state.dragAnchorIndex = state.inputSelAnchor;
 					} else {
-						state.inputCaret = state.feedbackText.size();
-						state.inputSelAnchor = state.inputCaret;
+						state.inputCaret = idx;
+						state.inputSelAnchor = idx;
 						state.inputAllSelected = false;
+						state.draggingInputSel = true;
+						state.dragFocusField = LobbyFocusField::FeedbackInput;
+						state.dragStartX = mx;
+						state.dragStartY = my;
+						state.dragAnchorIndex = idx;
 					}
 					state.caretResetTick = SDL_GetTicks();
 					return;
@@ -6003,18 +7895,7 @@ void HandleMouseClick(
 					}
 					if (fr.joinBtnRect.w > 0 && PointInRect(mx, my, fr.joinBtnRect)) {
 						PlayLobbySfx(IS_TITLSLCT);
-						const std::string targetGame = fr.currentGameName;
-						state.joinFilterText = targetGame;
-						state.joinPassText.clear();
-						state.joinError.clear();
-						SetDrawer(state, LobbyDrawerType::Join, callbacks);
-						const std::string targetLower = ToLowerAscii(targetGame);
-						for (const LobbyGame &g : state.games) {
-							if (ToLowerAscii(g.name) == targetLower) {
-								state.selectedGameId = g.id;
-								break;
-							}
-						}
+						JoinFriendGameDirectly(state, callbacks, fr.currentGameName, runTransition);
 						return;
 					}
 					if (fr.removeBtnRect.w > 0 && PointInRect(mx, my, fr.removeBtnRect)) {
@@ -6055,14 +7936,71 @@ void HandleMouseClick(
 		}
 	}
 
-	// 4. Chat Panel clickable sender tags
+	// 4. Chat Panel text selection + clickable sender tags (whisper on click without drag)
 	if (PointInRect(mx, my, layout.chatLogRect)) {
+		std::string clickedSender;
 		for (const SenderHit &sh : hit.chatSenders) {
 			if (PointInRect(mx, my, sh.rect)) {
-				PlayLobbySfx(IS_TITLSLCT);
-				PrefillWhisper(state, sh.sender);
-				return;
+				clickedSender = sh.sender;
+				break;
 			}
+		}
+
+		// Collapse any active text-input selection so Ctrl+C unambiguously copies selected chat text
+		state.inputAllSelected = false;
+		state.inputSelAnchor = state.inputCaret;
+
+		size_t msgIdx = 0;
+		size_t charIdx = 0;
+		if (HitTestChatLogPos(fonts, hit, mx, my, msgIdx, charIdx)) {
+			const bool shiftHeld = (SDL_GetModState() & KMOD_SHIFT) != 0;
+			if (clicks >= 3 && msgIdx < hit.chatSelectableMsgs.size()) {
+				const size_t fullLen = hit.chatSelectableMsgs[msgIdx].fullText.size();
+				state.chatSelActive = (fullLen > 0);
+				state.chatSelDragging = false;
+				state.chatSelDragged = false;
+				state.chatSelChannel = state.activeChannel;
+				state.chatSelAnchorMsg = msgIdx;
+				state.chatSelAnchorChar = 0;
+				state.chatSelFocusMsg = msgIdx;
+				state.chatSelFocusChar = fullLen;
+				state.pendingSenderClick.clear();
+			} else if (clicks == 2 && clickedSender.empty() && msgIdx < hit.chatSelectableMsgs.size()) {
+				const auto [wLo, wHi] = FindWordBounds(hit.chatSelectableMsgs[msgIdx].fullText, charIdx);
+				state.chatSelActive = (wLo < wHi);
+				state.chatSelDragging = false;
+				state.chatSelDragged = false;
+				state.chatSelChannel = state.activeChannel;
+				state.chatSelAnchorMsg = msgIdx;
+				state.chatSelAnchorChar = wLo;
+				state.chatSelFocusMsg = msgIdx;
+				state.chatSelFocusChar = wHi;
+				state.pendingSenderClick.clear();
+			} else if (shiftHeld && state.chatSelActive && state.chatSelChannel == state.activeChannel) {
+				state.chatSelFocusMsg = msgIdx;
+				state.chatSelFocusChar = charIdx;
+				state.chatSelDragging = true;
+				state.chatSelDragged = true;
+				state.pendingSenderClick.clear();
+			} else {
+				state.chatSelActive = false;
+				state.chatSelDragging = true;
+				state.chatSelDragged = false;
+				state.chatSelChannel = state.activeChannel;
+				state.chatSelAnchorMsg = msgIdx;
+				state.chatSelAnchorChar = charIdx;
+				state.chatSelFocusMsg = msgIdx;
+				state.chatSelFocusChar = charIdx;
+				state.chatSelDragStartX = mx;
+				state.chatSelDragStartY = my;
+				state.pendingSenderClick = clickedSender;
+			}
+		} else if (!clickedSender.empty()) {
+			PlayLobbySfx(IS_TITLSLCT);
+			PrefillWhisper(state, clickedSender);
+			ClearChatSelection(state);
+		} else {
+			ClearChatSelection(state);
 		}
 		return;
 	}
@@ -6150,7 +8088,350 @@ void HandleMouseWheel(
 	}
 }
 
-void HandleKeyDown(const SDL_KeyboardEvent &key, LobbyState &state, const LobbyCallbacks &callbacks)
+void ApplyLobbyKbFocus(LobbyState &state, LobbyKbFocus target)
+{
+	state.kbFocus = target;
+	state.draggingInputSel = false;
+	state.inputAllSelected = false;
+
+	auto focusText = [&](LobbyFocusField field, const std::string &buf, bool selectAll = false) {
+		state.focus = field;
+		if (selectAll && !buf.empty()) {
+			state.inputSelAnchor = 0;
+			state.inputCaret = buf.size();
+			state.inputAllSelected = true;
+		} else {
+			state.inputCaret = buf.size();
+			state.inputSelAnchor = state.inputCaret;
+			state.inputAllSelected = false;
+		}
+		state.caretResetTick = SDL_GetTicks();
+	};
+
+	switch (target) {
+	case LobbyKbFocus::ChatInput:
+		focusText(LobbyFocusField::ChatInput, state.chatInputText);
+		break;
+	case LobbyKbFocus::ChCustomInput:
+		focusText(LobbyFocusField::ChannelsCustomInput, state.customChannelInputText);
+		break;
+	case LobbyKbFocus::CgNameInput:
+		focusText(LobbyFocusField::CreateNameInput, state.createNameText, /*selectAll=*/true);
+		break;
+	case LobbyKbFocus::CgPassInput:
+		focusText(LobbyFocusField::CreatePassInput, state.createPassText);
+		break;
+	case LobbyKbFocus::CgLevelDiffInput:
+		focusText(LobbyFocusField::CreateLevelDiffInput, state.createLevelDiffText, /*selectAll=*/true);
+		break;
+	case LobbyKbFocus::JoinFilterInput:
+		focusText(LobbyFocusField::JoinFilterInput, state.joinFilterText);
+		break;
+	case LobbyKbFocus::JoinPassInput:
+		focusText(LobbyFocusField::JoinPassInput, state.joinPassText);
+		break;
+	case LobbyKbFocus::FbTextInput:
+		focusText(LobbyFocusField::FeedbackInput, state.feedbackText);
+		break;
+	case LobbyKbFocus::FriendsAddInput:
+		focusText(LobbyFocusField::FriendsAddInput, state.friendsAddInputText);
+		break;
+	default:
+		state.focus = LobbyFocusField::None;
+		break;
+	}
+}
+
+std::vector<LobbyKbFocus> GetLobbyTabOrder(const LobbyState &state)
+{
+	switch (state.activeDrawer) {
+	case LobbyDrawerType::Channels:
+		return {
+			LobbyKbFocus::ChCustomInput,
+			LobbyKbFocus::ChJoinBtn,
+			LobbyKbFocus::ChPresetList,
+			LobbyKbFocus::DrawerCloseBtn,
+		};
+	case LobbyDrawerType::Create: {
+		std::vector<LobbyKbFocus> order = {
+			LobbyKbFocus::CgNameInput,
+			LobbyKbFocus::CgRandomBtn,
+			LobbyKbFocus::CgPassInput,
+			LobbyKbFocus::CgDiff0,
+			LobbyKbFocus::CgDiff1,
+			LobbyKbFocus::CgDiff2,
+			LobbyKbFocus::CgDiff3,
+			LobbyKbFocus::CgMaxPlr0,
+			LobbyKbFocus::CgMaxPlr1,
+			LobbyKbFocus::CgMaxPlr2,
+			LobbyKbFocus::CgSpeed0,
+			LobbyKbFocus::CgSpeed1,
+			LobbyKbFocus::CgLevelDiffToggle,
+		};
+		if (state.createLevelDiffEnabled) {
+			order.push_back(LobbyKbFocus::CgLevelDiffInput);
+		}
+		order.push_back(LobbyKbFocus::CgCancelBtn);
+		order.push_back(LobbyKbFocus::CgSubmitBtn);
+		order.push_back(LobbyKbFocus::DrawerCloseBtn);
+		return order;
+	}
+	case LobbyDrawerType::Join:
+		return {
+			LobbyKbFocus::JoinFilterInput,
+			LobbyKbFocus::JoinRefreshBtn,
+			LobbyKbFocus::JoinGameList,
+			LobbyKbFocus::JoinPassInput,
+			LobbyKbFocus::JoinSubmitBtn,
+			LobbyKbFocus::DrawerCloseBtn,
+		};
+	case LobbyDrawerType::Feedback:
+		return {
+			LobbyKbFocus::FbCat0,
+			LobbyKbFocus::FbCat1,
+			LobbyKbFocus::FbCat2,
+			LobbyKbFocus::FbCat3,
+			LobbyKbFocus::FbTextInput,
+			LobbyKbFocus::FbCancelBtn,
+			LobbyKbFocus::FbSubmitBtn,
+			LobbyKbFocus::DrawerCloseBtn,
+		};
+	case LobbyDrawerType::Friends:
+		return {
+			LobbyKbFocus::FriendsAddInput,
+			LobbyKbFocus::FriendsAddBtn,
+			LobbyKbFocus::FriendsList,
+			LobbyKbFocus::DrawerCloseBtn,
+		};
+	case LobbyDrawerType::None:
+	default:
+		return {
+			LobbyKbFocus::ChatInput,
+			LobbyKbFocus::BtnSend,
+			LobbyKbFocus::BtnFriends,
+			LobbyKbFocus::RailChannels,
+			LobbyKbFocus::RailCreate,
+			LobbyKbFocus::RailJoin,
+			LobbyKbFocus::RailFeedback,
+			LobbyKbFocus::RailSettings,
+			LobbyKbFocus::RailQuit,
+		};
+	}
+}
+
+LobbyKbFocus InferCurrentKbFocus(const LobbyState &state)
+{
+	if (state.kbFocus != LobbyKbFocus::None)
+		return state.kbFocus;
+	switch (state.focus) {
+	case LobbyFocusField::ChatInput:
+		return LobbyKbFocus::ChatInput;
+	case LobbyFocusField::ChannelsCustomInput:
+		return LobbyKbFocus::ChCustomInput;
+	case LobbyFocusField::CreateNameInput:
+		return LobbyKbFocus::CgNameInput;
+	case LobbyFocusField::CreatePassInput:
+		return LobbyKbFocus::CgPassInput;
+	case LobbyFocusField::CreateLevelDiffInput:
+		return LobbyKbFocus::CgLevelDiffInput;
+	case LobbyFocusField::JoinFilterInput:
+		return LobbyKbFocus::JoinFilterInput;
+	case LobbyFocusField::JoinPassInput:
+		return LobbyKbFocus::JoinPassInput;
+	case LobbyFocusField::FeedbackInput:
+		return LobbyKbFocus::FbTextInput;
+	case LobbyFocusField::FriendsAddInput:
+		return LobbyKbFocus::FriendsAddInput;
+	case LobbyFocusField::None:
+	default:
+		return LobbyKbFocus::None;
+	}
+}
+
+void CycleLobbyKbFocus(LobbyState &state, bool reverse)
+{
+	const std::vector<LobbyKbFocus> order = GetLobbyTabOrder(state);
+	if (order.empty())
+		return;
+
+	const LobbyKbFocus cur = InferCurrentKbFocus(state);
+	auto it = std::find(order.begin(), order.end(), cur);
+	size_t nextIdx = 0;
+	if (it == order.end()) {
+		nextIdx = reverse ? (order.size() - 1) : 0;
+	} else {
+		const size_t curIdx = static_cast<size_t>(it - order.begin());
+		nextIdx = reverse ? ((curIdx + order.size() - 1) % order.size()) : ((curIdx + 1) % order.size());
+	}
+
+	ApplyLobbyKbFocus(state, order[nextIdx]);
+	if (order[nextIdx] == LobbyKbFocus::ChPresetList && !state.presetChannels.empty()) {
+		state.kbPresetIdx = ClampInt(state.kbPresetIdx, 0, static_cast<int>(state.presetChannels.size()) - 1);
+	} else if (order[nextIdx] == LobbyKbFocus::FriendsList && !state.friends.empty()) {
+		state.kbFriendIdx = ClampInt(state.kbFriendIdx, 0, static_cast<int>(state.friends.size()) - 1);
+	}
+	PlayLobbySfx(IS_TITLEMOV);
+}
+
+void ActivateFocusedLobbyControl(
+    LobbyState &state,
+    const LobbyCallbacks &callbacks,
+    const LobbyTransitionRunner &runTransition)
+{
+	static constexpr std::array<const char *, 4> kDiffs = { "Normal", "Nightmare", "Hell", "Torment" };
+	static constexpr std::array<int, 3> kMaxPlayers = { 2, 3, 4 };
+	static constexpr std::array<const char *, 4> kCats = { "Bug", "Suggestion", "Balance", "Other" };
+
+	switch (state.kbFocus) {
+	case LobbyKbFocus::BtnSend:
+		PlayLobbySfx(IS_TITLSLCT);
+		SubmitChatInput(state, callbacks);
+		break;
+	case LobbyKbFocus::BtnFriends:
+		PlayLobbySfx(IS_TITLSLCT);
+		SetDrawer(state, LobbyDrawerType::Friends, callbacks);
+		break;
+	case LobbyKbFocus::RailChannels:
+		PlayLobbySfx(IS_TITLSLCT);
+		SetDrawer(state, LobbyDrawerType::Channels, callbacks);
+		break;
+	case LobbyKbFocus::RailCreate:
+		PlayLobbySfx(IS_TITLSLCT);
+		SetDrawer(state, LobbyDrawerType::Create, callbacks);
+		break;
+	case LobbyKbFocus::RailJoin:
+		PlayLobbySfx(IS_TITLSLCT);
+		SetDrawer(state, LobbyDrawerType::Join, callbacks);
+		break;
+	case LobbyKbFocus::RailFeedback:
+		PlayLobbySfx(IS_TITLSLCT);
+		SetDrawer(state, LobbyDrawerType::Feedback, callbacks);
+		break;
+	case LobbyKbFocus::RailSettings:
+		PlayLobbySfx(IS_TITLSLCT);
+		state.openSettingsRequested = true;
+		break;
+	case LobbyKbFocus::RailQuit:
+		PlayLobbySfx(IS_TITLSLCT);
+		state.exitReason = LobbyExitReason::CharacterSelect;
+		state.shouldExit = true;
+		if (callbacks.OnQuitLobby)
+			callbacks.OnQuitLobby();
+		break;
+	case LobbyKbFocus::ChJoinBtn:
+		PlayLobbySfx(IS_TITLSLCT);
+		SubmitCustomChannel(state, callbacks);
+		break;
+	case LobbyKbFocus::ChPresetList:
+		if (!state.presetChannels.empty()) {
+			const int idx = ClampInt(state.kbPresetIdx, 0, static_cast<int>(state.presetChannels.size()) - 1);
+			PlayLobbySfx(IS_TITLSLCT);
+			JoinOrCreateChannel(state, state.presetChannels[static_cast<size_t>(idx)].id);
+			SetDrawer(state, LobbyDrawerType::None, callbacks);
+		}
+		break;
+	case LobbyKbFocus::CgRandomBtn:
+		PlayLobbySfx(IS_TITLSLCT);
+		state.createNameText = GenerateRandomLobbyGameName(state.games);
+		state.createError.clear();
+		break;
+	case LobbyKbFocus::CgDiff0:
+	case LobbyKbFocus::CgDiff1:
+	case LobbyKbFocus::CgDiff2:
+	case LobbyKbFocus::CgDiff3: {
+		const size_t idx = static_cast<size_t>(static_cast<uint8_t>(state.kbFocus) - static_cast<uint8_t>(LobbyKbFocus::CgDiff0));
+		PlayLobbySfx(IS_TITLSLCT);
+		state.createDifficulty = kDiffs[idx];
+		PersistCreateGameSettings(state);
+		break;
+	}
+	case LobbyKbFocus::CgMaxPlr0:
+	case LobbyKbFocus::CgMaxPlr1:
+	case LobbyKbFocus::CgMaxPlr2: {
+		const size_t idx = static_cast<size_t>(static_cast<uint8_t>(state.kbFocus) - static_cast<uint8_t>(LobbyKbFocus::CgMaxPlr0));
+		PlayLobbySfx(IS_TITLSLCT);
+		state.createMaxPlayers = kMaxPlayers[idx];
+		PersistCreateGameSettings(state);
+		break;
+	}
+	case LobbyKbFocus::CgSpeed0:
+	case LobbyKbFocus::CgSpeed1: {
+		PlayLobbySfx(IS_TITLSLCT);
+		state.createGameSpeed = (state.kbFocus == LobbyKbFocus::CgSpeed1) ? realm::GameSpeedFast : realm::GameSpeedNormal;
+		PersistCreateGameSettings(state);
+		break;
+	}
+	case LobbyKbFocus::CgLevelDiffToggle: {
+		PlayLobbySfx(IS_TITLSLCT);
+		state.createLevelDiffEnabled = !state.createLevelDiffEnabled;
+		state.createError.clear();
+		if (state.createLevelDiffEnabled && state.createLevelDiffText.empty()) {
+			state.createLevelDiffText = "10";
+		}
+		break;
+	}
+	case LobbyKbFocus::CgCancelBtn:
+	case LobbyKbFocus::FbCancelBtn:
+	case LobbyKbFocus::DrawerCloseBtn:
+		PlayLobbySfx(IS_TITLSLCT);
+		SetDrawer(state, LobbyDrawerType::None, callbacks);
+		break;
+	case LobbyKbFocus::CgSubmitBtn:
+		PlayLobbySfx(IS_TITLSLCT);
+		SubmitCreateGame(state, callbacks, runTransition);
+		break;
+	case LobbyKbFocus::JoinRefreshBtn:
+		PlayLobbySfx(IS_TITLSLCT);
+		RefreshLobbyGames(state, callbacks);
+		break;
+	case LobbyKbFocus::JoinGameList:
+	case LobbyKbFocus::JoinSubmitBtn:
+		PlayLobbySfx(IS_TITLSLCT);
+		SubmitJoinGame(state, callbacks, runTransition);
+		break;
+	case LobbyKbFocus::FbCat0:
+	case LobbyKbFocus::FbCat1:
+	case LobbyKbFocus::FbCat2:
+	case LobbyKbFocus::FbCat3: {
+		const size_t idx = static_cast<size_t>(static_cast<uint8_t>(state.kbFocus) - static_cast<uint8_t>(LobbyKbFocus::FbCat0));
+		PlayLobbySfx(IS_TITLSLCT);
+		state.feedbackCategory = kCats[idx];
+		break;
+	}
+	case LobbyKbFocus::FbSubmitBtn:
+		PlayLobbySfx(IS_TITLSLCT);
+		SubmitFeedback(state, callbacks);
+		break;
+	case LobbyKbFocus::FriendsAddBtn:
+		PlayLobbySfx(IS_TITLSLCT);
+		SubmitAddFriend(state);
+		break;
+	case LobbyKbFocus::FriendsList:
+		if (!state.friends.empty()) {
+			const int idx = ClampInt(state.kbFriendIdx, 0, static_cast<int>(state.friends.size()) - 1);
+			const LobbyFriendEntry &f = state.friends[static_cast<size_t>(idx)];
+			const bool isPrivate = ((f.flags & realm::FRIEND_FLAG_PRIVATE_GAME) != 0);
+			if (f.status == realm::FRIEND_STATUS_IN_GAME && !isPrivate && !f.currentGameName.empty()) {
+				PlayLobbySfx(IS_TITLSLCT);
+				JoinFriendGameDirectly(state, callbacks, f.currentGameName, runTransition);
+			} else if (f.status != realm::FRIEND_STATUS_OFFLINE) {
+				PlayLobbySfx(IS_TITLSLCT);
+				SetDrawer(state, LobbyDrawerType::None, callbacks);
+				PrefillWhisper(state, f.displayName);
+			}
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+void HandleKeyDown(
+    const SDL_KeyboardEvent &key,
+    LobbyState &state,
+    const LobbyHitRegions &hit,
+    const LobbyCallbacks &callbacks,
+    const LobbyTransitionRunner &runTransition)
 {
 	const SDL_Keycode sym = key.keysym.sym;
 	const bool ctrlHeld = (key.keysym.mod & KMOD_CTRL) != 0;
@@ -6163,10 +8444,14 @@ void HandleKeyDown(const SDL_KeyboardEvent &key, LobbyState &state, const LobbyC
 		if (state.activeDrawer != LobbyDrawerType::None) {
 			state.lastEscTick = 0;
 			SetDrawer(state, LobbyDrawerType::None, callbacks);
+		} else if (state.chatSelActive) {
+			state.lastEscTick = 0;
+			ClearChatSelection(state);
 		} else if (!state.activeWhisperTarget.empty()) {
 			state.lastEscTick = 0;
 			state.activeWhisperTarget.clear();
 			state.focus = LobbyFocusField::ChatInput;
+			state.kbFocus = LobbyKbFocus::None;
 			state.caretResetTick = SDL_GetTicks();
 		} else {
 			const uint32_t now = SDL_GetTicks();
@@ -6179,6 +8464,7 @@ void HandleKeyDown(const SDL_KeyboardEvent &key, LobbyState &state, const LobbyC
 			} else {
 				state.lastEscTick = now;
 				state.focus = LobbyFocusField::None;
+				state.kbFocus = LobbyKbFocus::None;
 			}
 		}
 		return;
@@ -6187,43 +8473,65 @@ void HandleKeyDown(const SDL_KeyboardEvent &key, LobbyState &state, const LobbyC
 	// Any non-ESC keypress resets the double-ESC window
 	state.lastEscTick = 0;
 
+	// A61: Full TAB / Shift+TAB keyboard focus cycling across Lobby & open Drawers
 	if (sym == SDLK_TAB) {
-		state.draggingInputSel = false;
-		if (state.activeDrawer == LobbyDrawerType::Create) {
-			if (state.focus == LobbyFocusField::CreateNameInput) {
-				state.focus = LobbyFocusField::CreatePassInput;
-				state.inputCaret = state.createPassText.size();
-				state.inputSelAnchor = state.inputCaret;
-				state.inputAllSelected = false;
-			} else {
-				state.focus = LobbyFocusField::CreateNameInput;
-				state.inputSelAnchor = 0;
-				state.inputCaret = state.createNameText.size();
-				state.inputAllSelected = !state.createNameText.empty();
+		CycleLobbyKbFocus(state, shiftHeld);
+		return;
+	}
+
+	// A61: Up/Down arrow navigation in Join Game list, Preset Channels list, and Friends list
+	if (sym == SDLK_UP || sym == SDLK_DOWN) {
+		if (state.activeDrawer == LobbyDrawerType::Join) {
+			const auto filtered = GetFilteredJoinGames(state);
+			if (!filtered.empty()) {
+				int curIdx = -1;
+				for (size_t i = 0; i < filtered.size(); ++i) {
+					if (filtered[i]->id == state.selectedGameId) {
+						curIdx = static_cast<int>(i);
+						break;
+					}
+				}
+				const int n = static_cast<int>(filtered.size());
+				int nextIdx = 0;
+				if (curIdx < 0) {
+					nextIdx = (sym == SDLK_UP) ? (n - 1) : 0;
+				} else {
+					nextIdx = (sym == SDLK_UP) ? ((curIdx + n - 1) % n) : ((curIdx + 1) % n);
+				}
+				state.selectedGameId = filtered[static_cast<size_t>(nextIdx)]->id;
+				state.joinError.clear();
+				PlayLobbySfx(IS_TITLEMOV);
 			}
-			state.caretResetTick = SDL_GetTicks();
-		} else if (state.activeDrawer == LobbyDrawerType::Join) {
-			if (state.focus == LobbyFocusField::JoinFilterInput) {
-				state.focus = LobbyFocusField::JoinPassInput;
-				state.inputCaret = state.joinPassText.size();
-			} else {
-				state.focus = LobbyFocusField::JoinFilterInput;
-				state.inputCaret = state.joinFilterText.size();
-			}
-			state.inputSelAnchor = state.inputCaret;
-			state.inputAllSelected = false;
-			state.caretResetTick = SDL_GetTicks();
+			return;
 		}
+		if (state.activeDrawer == LobbyDrawerType::Channels && state.kbFocus == LobbyKbFocus::ChPresetList && !state.presetChannels.empty()) {
+			const int n = static_cast<int>(state.presetChannels.size());
+			state.kbPresetIdx = (sym == SDLK_UP) ? ((state.kbPresetIdx + n - 1) % n) : ((state.kbPresetIdx + 1) % n);
+			PlayLobbySfx(IS_TITLEMOV);
+			return;
+		}
+		if (state.activeDrawer == LobbyDrawerType::Friends && state.kbFocus == LobbyKbFocus::FriendsList && !state.friends.empty()) {
+			const int n = static_cast<int>(state.friends.size());
+			state.kbFriendIdx = (sym == SDLK_UP) ? ((state.kbFriendIdx + n - 1) % n) : ((state.kbFriendIdx + 1) % n);
+			PlayLobbySfx(IS_TITLEMOV);
+			return;
+		}
+	}
+
+	// A61: Space activates focused non-text controls ONLY when no text input is active
+	if (sym == SDLK_SPACE && state.focus == LobbyFocusField::None && state.kbFocus != LobbyKbFocus::None) {
+		ActivateFocusedLobbyControl(state, callbacks, runTransition);
 		return;
 	}
 
 	if (ctrlHeld && sym == SDLK_a) {
+		ClearChatSelection(state);
 		SelectAllActiveInput(state);
 		return;
 	}
 
 	if ((ctrlHeld && sym == SDLK_c) || (ctrlHeld && sym == SDLK_INSERT)) {
-		CopyLobbyClipboardText(state);
+		CopyLobbyClipboardText(state, hit);
 		return;
 	}
 
@@ -6302,6 +8610,32 @@ void HandleKeyDown(const SDL_KeyboardEvent &key, LobbyState &state, const LobbyC
 	if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
 		state.inputAllSelected = false;
 		state.draggingInputSel = false;
+
+		// A61: When a non-text button/control has keyboard focus, Enter activates it
+		if (state.focus == LobbyFocusField::None && state.kbFocus != LobbyKbFocus::None) {
+			ActivateFocusedLobbyControl(state, callbacks, runTransition);
+			return;
+		}
+
+		// A61: In Join Game drawer, pressing Enter immediately joins the highlighted game
+		// (focusing password input if locked & empty, or showing a clear notice if list is empty)
+		if (state.activeDrawer == LobbyDrawerType::Join) {
+			const auto filtered = GetFilteredJoinGames(state);
+			if (filtered.empty()) {
+				state.joinError = "No active games to join.";
+				return;
+			}
+			const bool selValid = std::any_of(filtered.begin(), filtered.end(), [&](const LobbyGame *g) {
+				return g->id == state.selectedGameId;
+			});
+			if (!selValid) {
+				state.selectedGameId = filtered.front()->id;
+			}
+			PlayLobbySfx(IS_TITLSLCT);
+			SubmitJoinGame(state, callbacks, runTransition);
+			return;
+		}
+
 		switch (state.focus) {
 		case LobbyFocusField::ChatInput:
 			SubmitChatInput(state, callbacks);
@@ -6312,16 +8646,9 @@ void HandleKeyDown(const SDL_KeyboardEvent &key, LobbyState &state, const LobbyC
 			break;
 		case LobbyFocusField::CreateNameInput:
 		case LobbyFocusField::CreatePassInput:
+		case LobbyFocusField::CreateLevelDiffInput:
 			PlayLobbySfx(IS_TITLSLCT);
-			SubmitCreateGame(state, callbacks);
-			break;
-		case LobbyFocusField::JoinFilterInput:
-			PlayLobbySfx(IS_TITLSLCT);
-			RefreshLobbyGames(state, callbacks);
-			break;
-		case LobbyFocusField::JoinPassInput:
-			PlayLobbySfx(IS_TITLSLCT);
-			SubmitJoinGame(state, callbacks);
+			SubmitCreateGame(state, callbacks, runTransition);
 			break;
 		case LobbyFocusField::FeedbackInput:
 			PlayLobbySfx(IS_TITLSLCT);
@@ -6341,19 +8668,47 @@ struct RendererStateGuard {
 	SDL_Renderer *r = nullptr;
 	int prevLogW = 0;
 	int prevLogH = 0;
+	float prevScaleX = 1.0f;
+	float prevScaleY = 1.0f;
+	SDL_Rect prevViewport { 0, 0, 0, 0 };
 	SDL_bool prevIntScale = SDL_FALSE;
 	int prevCursor = SDL_DISABLE;
 	bool active = false;
 
-	explicit RendererStateGuard(SDL_Renderer *sdlRenderer)
-	    : r(sdlRenderer)
+	void CaptureFromRenderer(SDL_Renderer *sdlRenderer)
 	{
-		prevCursor = SDL_ShowCursor(SDL_QUERY);
+		r = sdlRenderer;
+		prevLogW = 0;
+		prevLogH = 0;
+		prevScaleX = 1.0f;
+		prevScaleY = 1.0f;
+		prevViewport = SDL_Rect { 0, 0, 0, 0 };
+		prevIntScale = SDL_FALSE;
 		if (r != nullptr) {
 			SDL_RenderGetLogicalSize(r, &prevLogW, &prevLogH);
+			SDL_RenderGetScale(r, &prevScaleX, &prevScaleY);
+			SDL_RenderGetViewport(r, &prevViewport);
 			prevIntScale = SDL_RenderGetIntegerScale(r);
 		}
+	}
+
+	explicit RendererStateGuard(SDL_Renderer *sdlRenderer)
+	{
+		prevCursor = SDL_ShowCursor(SDL_QUERY);
+		CaptureFromRenderer(sdlRenderer);
 		Resume();
+	}
+
+	void ApplyLobbyViewport()
+	{
+		if (r != nullptr && r == renderer) {
+			SDL_SetRenderTarget(r, nullptr);
+			SDL_RenderSetIntegerScale(r, SDL_FALSE);
+			SDL_RenderSetLogicalSize(r, 0, 0);
+			SDL_RenderSetViewport(r, nullptr);
+			SDL_RenderSetClipRect(r, nullptr);
+			SDL_RenderSetScale(r, 1.0f, 1.0f);
+		}
 	}
 
 	void Suspend()
@@ -6362,13 +8717,22 @@ struct RendererStateGuard {
 			return;
 		active = false;
 		SDL_StopTextInput();
-		if (r != nullptr) {
+		if (r != nullptr && r == renderer) {
 			SDL_RenderSetClipRect(r, nullptr);
 			SDL_RenderSetViewport(r, nullptr);
 			if (prevLogW > 0 && prevLogH > 0) {
 				SDL_RenderSetLogicalSize(r, prevLogW, prevLogH);
+				SDL_RenderSetIntegerScale(r, prevIntScale);
+			} else {
+				SDL_RenderSetLogicalSize(r, 0, 0);
+				SDL_RenderSetIntegerScale(r, prevIntScale);
+				if (prevScaleX > 0.0f && prevScaleY > 0.0f) {
+					SDL_RenderSetScale(r, prevScaleX, prevScaleY);
+				}
+				if (prevViewport.w > 0 && prevViewport.h > 0) {
+					SDL_RenderSetViewport(r, &prevViewport);
+				}
 			}
-			SDL_RenderSetIntegerScale(r, prevIntScale);
 		}
 		SDL_ShowCursor(prevCursor);
 	}
@@ -6378,13 +8742,7 @@ struct RendererStateGuard {
 		if (active)
 			return;
 		active = true;
-		if (r != nullptr) {
-			SDL_RenderSetIntegerScale(r, SDL_FALSE);
-			SDL_RenderSetLogicalSize(r, 0, 0);
-			SDL_RenderSetViewport(r, nullptr);
-			SDL_RenderSetClipRect(r, nullptr);
-			SDL_RenderSetScale(r, 1.0f, 1.0f);
-		}
+		ApplyLobbyViewport();
 		SDL_ShowCursor(SDL_ENABLE);
 		SDL_StartTextInput();
 	}
@@ -6392,6 +8750,65 @@ struct RendererStateGuard {
 	~RendererStateGuard()
 	{
 		Suspend();
+	}
+};
+
+// Lightweight viewport/logical-size-only RAII guard for per-frame transition fade-out overlays (A3C-04).
+// Never calls SDL_StartTextInput, SDL_StopTextInput, or SDL_ShowCursor.
+struct TransitionViewportGuard {
+	SDL_Renderer *r = nullptr;
+	int prevLogW = 0;
+	int prevLogH = 0;
+	float prevScaleX = 1.0f;
+	float prevScaleY = 1.0f;
+	SDL_Rect prevViewport { 0, 0, 0, 0 };
+	SDL_bool prevIntScale = SDL_FALSE;
+	SDL_bool prevClipEnabled = SDL_FALSE;
+	SDL_Rect prevClip { 0, 0, 0, 0 };
+
+	explicit TransitionViewportGuard(SDL_Renderer *sdlRenderer)
+	    : r(sdlRenderer)
+	{
+		if (r != nullptr && r == renderer) {
+			SDL_RenderGetLogicalSize(r, &prevLogW, &prevLogH);
+			SDL_RenderGetScale(r, &prevScaleX, &prevScaleY);
+			SDL_RenderGetViewport(r, &prevViewport);
+			prevIntScale = SDL_RenderGetIntegerScale(r);
+			prevClipEnabled = SDL_RenderIsClipEnabled(r);
+			if (prevClipEnabled == SDL_TRUE) {
+				SDL_RenderGetClipRect(r, &prevClip);
+			}
+			SDL_SetRenderTarget(r, nullptr);
+			SDL_RenderSetIntegerScale(r, SDL_FALSE);
+			SDL_RenderSetLogicalSize(r, 0, 0);
+			SDL_RenderSetViewport(r, nullptr);
+			SDL_RenderSetClipRect(r, nullptr);
+			SDL_RenderSetScale(r, 1.0f, 1.0f);
+		}
+	}
+
+	~TransitionViewportGuard()
+	{
+		if (r != nullptr && r == renderer) {
+			SDL_RenderSetClipRect(r, nullptr);
+			SDL_RenderSetViewport(r, nullptr);
+			if (prevLogW > 0 && prevLogH > 0) {
+				SDL_RenderSetLogicalSize(r, prevLogW, prevLogH);
+				SDL_RenderSetIntegerScale(r, prevIntScale);
+			} else {
+				SDL_RenderSetLogicalSize(r, 0, 0);
+				SDL_RenderSetIntegerScale(r, prevIntScale);
+				if (prevScaleX > 0.0f && prevScaleY > 0.0f) {
+					SDL_RenderSetScale(r, prevScaleX, prevScaleY);
+				}
+				if (prevViewport.w > 0 && prevViewport.h > 0) {
+					SDL_RenderSetViewport(r, &prevViewport);
+				}
+			}
+			if (prevClipEnabled == SDL_TRUE) {
+				SDL_RenderSetClipRect(r, &prevClip);
+			}
+		}
 	}
 };
 
@@ -6430,20 +8847,22 @@ LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH)
 	if (L.railWidth > L.viewportW / 3)
 		L.railWidth = L.viewportW / 3;
 
-	L.tabHeight = ClampRound(vh * 0.042f, 36, 48);
+	L.tabHeight = ClampRound(vh * 0.046f, 38, 50);
 	L.bottomBarH = ClampRound(vh * 0.050f, 44, 56);
 	L.railPad = ClampRound(vh * 0.010f, 8, 12);
 	L.railGap = ClampRound(vh * 0.010f, 7, 12);
 	L.railBtnH = ClampRound(vh * 0.056f, 42, 56);
 
-	// +25% base font sizes, with chat boosted +35%
-	L.fsTitle = ClampRound(vw * 0.01625f, 20, 30);
-	L.fsDrawerTitle = ClampRound(vw * 0.0132f, 18, 23);
-	L.fsHeader = ClampRound(vw * 0.01125f, 15, 20);
-	L.fsUi = ClampRound(vw * 0.0106f, 15, 19);
-	L.fsChat = ClampRound(vw * 0.01125f * 1.35f, 22, 27);
-	L.fsSmall = ClampRound(vw * 0.0094f, 14, 16);
-	L.fsTiny = ClampRound(vw * 0.0085f, 12, 14);
+	// Global minimum readable font floor matched to the left-rail stats labels
+	// ("Players Online" / "Active Games": 18px at 640x480..1280x720, 21px at 1920x1080).
+	L.fsMinFloor = ComputeLobbyMinFontFloor(L.viewportW);
+	L.fsTiny = L.fsMinFloor;
+	L.fsSmall = L.fsMinFloor;
+	L.fsUi = std::max(L.fsMinFloor, ClampRound(vw * 0.0106f, 18, 22));
+	L.fsHeader = std::max(L.fsUi, ClampRound(vw * 0.01125f, 19, 23));
+	L.fsDrawerTitle = std::max(L.fsHeader + 2, ClampRound(vw * 0.0132f, 21, 26));
+	L.fsTitle = std::max(L.fsDrawerTitle + 2, ClampRound(vw * 0.01625f, 23, 30));
+	L.fsChat = std::max(L.fsUi + 2, ClampRound(vw * 0.01125f * 1.35f, 22, 27));
 
 	// Region 0: Root
 	L.rootRect = SDL_Rect { 0, 0, L.viewportW, L.viewportH };
@@ -6461,17 +8880,15 @@ LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH)
 	const int railBottomY = L.leftRailRect.y + L.leftRailRect.h - L.railPad;
 
 	// Bottom-pinned stack heights: Character & Realm Stats Plate -> Send Feedback -> Game Settings -> Character Select
-	const int utilBtnH = ClampRound(vh * 0.040f, 32, 40);
+	const int utilBtnH = ClampRound(vh * 0.042f, 34, 42);
 	const int charPlateH = ClampRound(vh * 0.245f, 174, 228);
 	// Burning infinity logo (599x337): ~90% of left-rail button width, matching native aspect ratio
 	const int logoTargetW = std::max(64, static_cast<int>(std::lround(static_cast<float>(railInnerW) * 0.90f)));
 	const int logoAspectH = static_cast<int>(std::lround(static_cast<float>(logoTargetW) * (337.0f / 599.0f)));
-	const int logoH = ClampInt(logoAspectH, 84, 168);
+	const int logoH = ClampInt(logoAspectH, 60, std::min(168, static_cast<int>(vh * 0.22f)));
 
 	// Top stack: Logo -> Channels -> Create -> Join
-	int railY = L.leftRailRect.y + L.railPad;
-	L.logoSlotRect = SDL_Rect { railInnerX, railY, railInnerW, logoH };
-	railY += logoH + L.railGap;
+	int railY = L.leftRailRect.y + L.railPad + logoH + L.railGap;
 
 	// Check available vertical budget so nothing collides on short viewports
 	const int neededMinH = (L.railBtnH * 4) + (utilBtnH * 2) + charPlateH + (L.railGap * 6);
@@ -6483,12 +8900,20 @@ LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH)
 	if (availBelowLogo < neededMinH) {
 		const float shrink = std::max(0.62f, static_cast<float>(availBelowLogo) / static_cast<float>(neededMinH));
 		effRailBtnH = std::max(28, static_cast<int>(std::floor(static_cast<float>(L.railBtnH) * shrink)));
-		effUtilBtnH = std::max(24, static_cast<int>(std::floor(static_cast<float>(utilBtnH) * shrink)));
+		effUtilBtnH = std::max(26, static_cast<int>(std::floor(static_cast<float>(utilBtnH) * shrink)));
 		effCharPlateH = std::max(118, static_cast<int>(std::floor(static_cast<float>(charPlateH) * shrink)));
 		effGap = std::max(4, static_cast<int>(std::floor(static_cast<float>(L.railGap) * shrink)));
 	}
 
 	L.btnRailChannels = SDL_Rect { railInnerX, railY, railInnerW, effRailBtnH };
+	// Span the full top-left header space from the top inner rail border down to CHANNELS so
+	// RenderLeftRail centers the burning infinity emblem with balanced top/bottom breathing room.
+	L.logoSlotRect = SDL_Rect {
+		railInnerX,
+		L.leftRailRect.y + 2,
+		railInnerW,
+		std::max(40, L.btnRailChannels.y - (L.leftRailRect.y + 2))
+	};
 	railY += effRailBtnH + effGap;
 	L.btnRailCreate = SDL_Rect { railInnerX, railY, railInnerW, effRailBtnH };
 	railY += effRailBtnH + effGap;
@@ -6541,19 +8966,18 @@ LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH)
 
 	L.chatLogRect = SDL_Rect { L.workspaceRect.x, L.workspaceRect.y, chatW, topRowH };
 	L.rosterPanelRect = SDL_Rect { L.workspaceRect.x + chatW + L.gapPanel, L.workspaceRect.y, rosterW, topRowH };
-	L.tabBarRect = SDL_Rect { mainX, L.padOuter, chatW, L.tabHeight };
-	L.serverTimeRect = SDL_Rect { L.rosterPanelRect.x, L.padOuter, rosterW, std::max(20, L.tabHeight - 2) };
+	const int serverInfoW = std::min(std::max(rosterW, mainW - 220), std::max(rosterW, ClampRound(vw * 0.28f, 330, 460)));
+	L.tabBarRect = SDL_Rect { mainX, L.padOuter, std::max(180, mainW - serverInfoW - L.gapPanel), L.tabHeight };
+	L.serverTimeRect = SDL_Rect { mainX + mainW - serverInfoW, L.padOuter, serverInfoW, std::max(20, L.tabHeight - 2) };
 
 	const int rosterHeaderH = L.fsHeader + ClampRound(vh * 0.011f, 9, 13) * 2 + 4;
-	const int rosterFooterFs = static_cast<int>(std::lround(static_cast<float>(L.fsTiny) * 1.50f));
-	const int rosterFooterH = rosterFooterFs + 18;
 	L.rosterHeaderRect = SDL_Rect { L.rosterPanelRect.x + 2, L.rosterPanelRect.y + 2, rosterW - 4, rosterHeaderH };
-	L.rosterFooterRect = SDL_Rect { L.rosterPanelRect.x + 2, L.rosterPanelRect.y + L.rosterPanelRect.h - 2 - rosterFooterH, rosterW - 4, rosterFooterH };
+	// Reclaim full bottom height previously occupied by the redundant "Target:" footer strip
 	L.rosterListRect = SDL_Rect {
 		L.rosterPanelRect.x + 2,
 		L.rosterHeaderRect.y + L.rosterHeaderRect.h,
 		rosterW - 4,
-		std::max(20, L.rosterFooterRect.y - (L.rosterHeaderRect.y + L.rosterHeaderRect.h))
+		std::max(20, (L.rosterPanelRect.y + L.rosterPanelRect.h - 2) - (L.rosterHeaderRect.y + L.rosterHeaderRect.h))
 	};
 
 	const int bottomY = L.workspaceRect.y + topRowH + L.gapPanel;
@@ -6564,8 +8988,8 @@ LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH)
 	L.btnSendRect = SDL_Rect { L.bottomActionsRect.x, bottomY, halfBtnW, L.bottomBarH };
 	L.btnWhisperRect = SDL_Rect { L.bottomActionsRect.x + halfBtnW + L.gapPanel, bottomY, rosterW - halfBtnW - L.gapPanel, L.bottomBarH };
 
-	// Region 3: Slide-In Drawer bounds
-	L.drawerWidth = std::min(L.workspaceRect.w, ClampRound(vw * 0.45f, 460, 660));
+	// Region 3: Slide-In Drawer bounds (widened slightly so raised 18px/21px floor fits without clipping)
+	L.drawerWidth = std::min(L.workspaceRect.w, ClampRound(vw * 0.48f, 480, 720));
 	L.drawerOpenRect = SDL_Rect { L.workspaceRect.x, L.workspaceRect.y, L.drawerWidth, L.workspaceRect.h };
 
 	return L;
@@ -6585,9 +9009,10 @@ void ResetLobbyClearedChatState()
 LobbyExitReason RunEternityLobby(
     const LobbyCallbacks &callbacks,
     const LobbyPlayer *initialSelf,
-    bool isClosedRealmLive)
+    bool isClosedRealmLive,
+    bool isReturningFromGame)
 {
-	if (renderer == nullptr)
+	if (ghMainWnd == nullptr)
 		return LobbyExitReason::CharacterSelect;
 
 	if (isClosedRealmLive) {
@@ -6657,28 +9082,568 @@ LobbyExitReason RunEternityLobby(
 		}
 	};
 
+	struct SoftwareLobbySurfaceGuard {
+		SDL_Surface *surface = nullptr;
+		SDL_Renderer *swRenderer = nullptr;
+
+		bool Recreate(int w, int h)
+		{
+			Reset();
+			const int safeW = std::max(640, w);
+			const int safeH = std::max(480, h);
+			surface = SDL_CreateRGBSurfaceWithFormat(0, safeW, safeH, 32, SDL_PIXELFORMAT_ARGB8888);
+			if (surface == nullptr)
+				return false;
+			swRenderer = SDL_CreateSoftwareRenderer(surface);
+			if (swRenderer == nullptr) {
+				SDL_FreeSurface(surface);
+				surface = nullptr;
+				return false;
+			}
+			return true;
+		}
+
+		void Reset()
+		{
+			if (swRenderer != nullptr) {
+				SDL_DestroyRenderer(swRenderer);
+				swRenderer = nullptr;
+			}
+			if (surface != nullptr) {
+				SDL_FreeSurface(surface);
+				surface = nullptr;
+			}
+		}
+
+		~SoftwareLobbySurfaceGuard()
+		{
+			Reset();
+		}
+	};
+
 	EnsureLobbyUiCursor();
 	ui_sound_init();
 	RendererStateGuard guard(renderer);
 	LobbyMusicGuard lobbyMusic;
 
+	// Declare swGuard BEFORE font caches and assets so textures are always destroyed before swRenderer.
+	SoftwareLobbySurfaceGuard swGuard;
 	LobbyFontCache fonts;
-	fonts.Init(renderer);
-
 	DiabloFontCache diabloFonts;
-	diabloFonts.Init(renderer);
+	LobbyAssets assets;
 
 	int vpW = 1280;
 	int vpH = 720;
-	SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-	LobbyLayout layout = ComputeLobbyLayout(vpW, vpH);
+	SDL_Renderer *activeRenderer = nullptr;
+	uint64_t lastRendererGen = GetRendererGeneration();
+	LobbyLayout layout {};
 	LobbyState state = CreateDefaultLobbyState(initialSelf, isClosedRealmLive);
 
-	LobbyAssets assets;
-	assets.Load(renderer, state.selfPlayer.cls);
-	if (callbacks.OnRefreshGames) {
-		RefreshLobbyGames(state, callbacks);
+	auto queryLiveViewportSize = [&](int &outW, int &outH) {
+		int w = 0;
+		int h = 0;
+		if (renderer != nullptr) {
+			SDL_GetRendererOutputSize(renderer, &w, &h);
+		} else if (ghMainWnd != nullptr) {
+			SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+			if (winSurf != nullptr && winSurf->w > 0 && winSurf->h > 0) {
+				w = winSurf->w;
+				h = winSurf->h;
+			} else {
+				SDL_GetWindowSize(ghMainWnd, &w, &h);
+			}
+		}
+		if (w > 0 && h > 0) {
+			outW = w;
+			outH = h;
+		}
+	};
+
+	auto destroyLobbyRenderResources = [&]() {
+		assets.Destroy();
+		diabloFonts.Clear();
+		fonts.Clear();
+		swGuard.Reset();
+		activeRenderer = nullptr;
+	};
+
+	auto detachLobbyRenderResources = [&]() {
+		assets.DetachTextures();
+		diabloFonts.DetachTextures();
+		fonts.DetachTextures();
+		swGuard.Reset();
+		activeRenderer = nullptr;
+	};
+
+	auto acquireLobbyRenderResources = [&](bool loadAssets) -> bool {
+		destroyLobbyRenderResources();
+		if (ghMainWnd == nullptr)
+			return false;
+		queryLiveViewportSize(vpW, vpH);
+		if (renderer != nullptr) {
+			guard.ApplyLobbyViewport();
+			activeRenderer = renderer;
+		} else {
+			if (!swGuard.Recreate(vpW, vpH))
+				return false;
+			activeRenderer = swGuard.swRenderer;
+		}
+		fonts.Init(activeRenderer);
+		diabloFonts.Init(activeRenderer);
+		if (loadAssets) {
+			assets.Load(activeRenderer, state.selfPlayer.cls);
+		}
+		layout = ComputeLobbyLayout(vpW, vpH);
+		lastRendererGen = GetRendererGeneration();
+		return true;
+	};
+
+	auto presentLobbyFrame = [&]() {
+		if (activeRenderer == nullptr)
+			return;
+		if (renderer != nullptr && activeRenderer == renderer) {
+			SDL_RenderPresent(activeRenderer);
+		} else if (ghMainWnd != nullptr && swGuard.surface != nullptr) {
+			SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+			if (winSurf != nullptr) {
+				if (winSurf->w == swGuard.surface->w && winSurf->h == swGuard.surface->h) {
+					SDL_BlitSurface(swGuard.surface, nullptr, winSurf, nullptr);
+				} else {
+					SDL_Rect dst { 0, 0, winSurf->w, winSurf->h };
+					SDL_BlitScaled(swGuard.surface, nullptr, winSurf, &dst);
+				}
+				SDL_UpdateWindowSurface(ghMainWnd);
+			}
+		}
+	};
+
+	if (!acquireLobbyRenderResources(/*loadAssets=*/false)) {
+		return LobbyExitReason::CharacterSelect;
 	}
+
+	ClearRealmTransitionFadeOut();
+
+	const uint32_t loadingStartTick = SDL_GetTicks();
+	unsigned loadingFinalDotCount = 1u;
+	auto renderTransitionFrame = [&](const std::string &baseStatus, uint32_t startTick, uint32_t nowTick) -> unsigned {
+		const unsigned dotCount = ((nowTick - startTick) / 350U) % 3U + 1U;
+		if (activeRenderer == nullptr)
+			return dotCount;
+		SDL_SetRenderTarget(activeRenderer, nullptr);
+		SDL_RenderSetClipRect(activeRenderer, nullptr);
+		SDL_SetRenderDrawColor(activeRenderer, 0, 0, 0, 255);
+		SDL_RenderClear(activeRenderer);
+		diabloFonts.DrawTransitionStatus(fonts, vpW, vpH, baseStatus, dotCount);
+		presentLobbyFrame();
+		return dotCount;
+	};
+	const std::string lobbyEnterStatus = isReturningFromGame ? "Loading Lobby" : "Arriving in Eternity";
+	auto renderLoadingLobbyOverlay = [&](uint32_t nowTick) {
+		loadingFinalDotCount = renderTransitionFrame(lobbyEnterStatus, loadingStartTick, nowTick);
+	};
+
+	struct LobbyAsyncPoller {
+		struct PendingUpdates {
+			bool hasChatFeed = false;
+			std::string chatChannelName;
+			realm::ChatChannelFeedResponsePayload chatFeed {};
+
+			bool hasRoster = false;
+			realm::ChatChannelRosterNotifyPayload roster {};
+
+			bool hasRealmStats = false;
+			realm::RealmStatsResponsePayload realmStats {};
+
+			bool hasRosterPings = false;
+			uint8_t rosterPingsChId = 0;
+			realm::ChatRosterPingsResponsePayload rosterPings {};
+
+			bool hasActivePoll = false;
+			realm::PollActiveResponsePayload activePoll {};
+
+			bool hasFriends = false;
+			realm::FriendListResponsePayload friends {};
+
+			bool hasServerTime = false;
+			realm::ServerTimeResponsePayload serverTime {};
+
+			bool hasPingUpdate = false;
+			bool pingHasValue = false;
+			uint32_t pingMs = 0;
+
+			bool disconnected = false;
+			std::string disconnectReason;
+			bool resumeAttempted = false;
+			std::string resumeErr;
+			bool sessionResumed = false;
+		};
+
+		std::mutex mtx;
+		std::condition_variable cv;
+		bool running = false;
+		bool stopRequested = false;
+		bool paused = false;
+		bool inRpc = false;
+
+		uint8_t activeChId = 0;
+		std::string activeChName = "General";
+		uint64_t activeLastMsgId = 0;
+		bool friendsDrawerOpen = false;
+		bool immediateChatRequested = false;
+		bool immediateFriendsRequested = false;
+
+		PendingUpdates pending {};
+		std::thread worker;
+
+		void Start(uint8_t chId, const std::string &chName, uint64_t lastMsgId)
+		{
+			std::lock_guard<std::mutex> lock(mtx);
+			if (running)
+				return;
+			activeChId = chId;
+			activeChName = chName;
+			activeLastMsgId = lastMsgId;
+			stopRequested = false;
+			paused = false;
+			running = true;
+			worker = std::thread([this]() { ThreadMain(); });
+		}
+
+		void SyncContext(uint8_t chId, const std::string &chName, uint64_t lastMsgId, bool friendsOpen)
+		{
+			std::lock_guard<std::mutex> lock(mtx);
+			const bool friendsJustOpened = (!friendsDrawerOpen && friendsOpen);
+			activeChId = chId;
+			activeChName = chName;
+			activeLastMsgId = lastMsgId;
+			friendsDrawerOpen = friendsOpen;
+			if (friendsJustOpened) {
+				immediateFriendsRequested = true;
+				cv.notify_one();
+			}
+		}
+
+		void Pause()
+		{
+			std::unique_lock<std::mutex> lock(mtx);
+			if (!running)
+				return;
+			paused = true;
+			cv.notify_one();
+			cv.wait(lock, [&]() { return !inRpc || !running; });
+		}
+
+		void Resume()
+		{
+			std::lock_guard<std::mutex> lock(mtx);
+			if (!running)
+				return;
+			paused = false;
+			cv.notify_one();
+		}
+
+		void Stop()
+		{
+			{
+				std::lock_guard<std::mutex> lock(mtx);
+				if (!running)
+					return;
+				stopRequested = true;
+				paused = false;
+				cv.notify_one();
+			}
+			if (worker.joinable())
+				worker.join();
+			std::lock_guard<std::mutex> lock(mtx);
+			running = false;
+		}
+
+		bool TakePending(PendingUpdates &out)
+		{
+			std::lock_guard<std::mutex> lock(mtx);
+			if (!pending.hasChatFeed && !pending.hasRoster && !pending.hasRealmStats && !pending.hasRosterPings
+			    && !pending.hasActivePoll && !pending.hasFriends && !pending.hasServerTime && !pending.hasPingUpdate
+			    && !pending.disconnected && !pending.sessionResumed) {
+				return false;
+			}
+			out = std::move(pending);
+			pending = PendingUpdates {};
+			return true;
+		}
+
+		~LobbyAsyncPoller()
+		{
+			Stop();
+		}
+
+	private:
+		void ThreadMain()
+		{
+			using clock = std::chrono::steady_clock;
+			const auto startNow = clock::now();
+			auto nextChat = startNow + std::chrono::milliseconds(900);
+			auto nextKeepalive = startNow + std::chrono::milliseconds(1000);
+			auto nextStats = startNow + std::chrono::milliseconds(4500);
+			auto nextPings = startNow + std::chrono::milliseconds(6000);
+			auto nextPoll = startNow + std::chrono::milliseconds(250);
+			auto nextServerTime = startNow + std::chrono::milliseconds(100);
+			auto nextFriends = startNow + std::chrono::milliseconds(6000);
+			bool fetchedPollInitial = false;
+			bool fetchedTimeInitial = false;
+
+			for (;;) {
+				uint8_t chId = 0;
+				std::string chName;
+				uint64_t lastMsgId = 0;
+				bool friendsOpen = false;
+				enum class TaskKind : uint8_t { None, Chat, Keepalive, Stats, Pings, ActivePoll, Friends, ServerTime };
+				TaskKind task = TaskKind::None;
+
+				{
+					std::unique_lock<std::mutex> lock(mtx);
+					for (;;) {
+						if (stopRequested) {
+							cv.notify_all();
+							return;
+						}
+						if (paused) {
+							cv.wait(lock, [&]() { return stopRequested || !paused; });
+							continue;
+						}
+						const auto now = clock::now();
+						if (immediateChatRequested || now >= nextChat) {
+							task = TaskKind::Chat;
+							immediateChatRequested = false;
+						} else if (!fetchedTimeInitial || now >= nextServerTime) {
+							task = TaskKind::ServerTime;
+						} else if (!fetchedPollInitial || now >= nextPoll) {
+							task = TaskKind::ActivePoll;
+						} else if (now >= nextKeepalive) {
+							task = TaskKind::Keepalive;
+						} else if (friendsDrawerOpen && (immediateFriendsRequested || now >= nextFriends)) {
+							task = TaskKind::Friends;
+							immediateFriendsRequested = false;
+						} else if (now >= nextStats) {
+							task = TaskKind::Stats;
+						} else if (now >= nextPings) {
+							task = TaskKind::Pings;
+						}
+						if (task != TaskKind::None) {
+							chId = activeChId;
+							chName = activeChName;
+							lastMsgId = activeLastMsgId;
+							friendsOpen = friendsDrawerOpen;
+							inRpc = true;
+							break;
+						}
+						auto wakeAt = std::min({ nextChat, nextKeepalive, nextStats, nextPings, nextPoll, nextServerTime });
+						if (friendsDrawerOpen)
+							wakeAt = std::min(wakeAt, nextFriends);
+						cv.wait_until(lock, wakeAt);
+					}
+				}
+
+				const auto finishNow = clock::now();
+				switch (task) {
+				case TaskKind::Chat: {
+					GetRealmClient().PollAsyncPackets();
+					realm::ChatChannelFeedResponsePayload feed {};
+					std::string err;
+					const bool feedOk = GetRealmClient().PollChatMessages(chId, lastMsgId, feed, err);
+					realm::ChatChannelRosterNotifyPayload roster {};
+					bool rosterOk = false;
+					while (GetRealmClient().ConsumeChatRosterUpdate(roster)) {
+						rosterOk = true;
+					}
+					std::lock_guard<std::mutex> lock(mtx);
+					if (feedOk) {
+						pending.hasChatFeed = true;
+						pending.chatChannelName = chName;
+						pending.chatFeed = feed;
+					}
+					if (rosterOk) {
+						pending.hasRoster = true;
+						pending.roster = roster;
+					}
+					nextChat = clock::now() + std::chrono::milliseconds(1000);
+					break;
+				}
+				case TaskKind::Keepalive: {
+					GetRealmClient().TickKeepalive();
+					bool disc = false;
+					std::string finalReason;
+					bool resumeAttempted = false;
+					bool sessionResumedNow = false;
+					std::string resumeErr;
+					if (!GetRealmClient().IsConnected() || !GetRealmClient().IsAuthenticated()) {
+						const std::string disconnectReason = GetRealmClient().GetLastDisconnectError();
+						bool resumed = false;
+						if (GetRealmClient().CanResumeSession()) {
+							resumeAttempted = true;
+							resumed = GetRealmClient().TryResumeLobbySession(resumeErr);
+						}
+						if (resumed) {
+							sessionResumedNow = true;
+						} else {
+							disc = true;
+							finalReason = !disconnectReason.empty() ? disconnectReason : GetRealmClient().GetLastDisconnectError();
+						}
+					}
+					const std::optional<uint32_t> pingOpt = GetRealmClient().GetPingMs();
+					realm::ChatChannelRosterNotifyPayload roster {};
+					bool rosterOk = false;
+					while (GetRealmClient().ConsumeChatRosterUpdate(roster)) {
+						rosterOk = true;
+					}
+					std::lock_guard<std::mutex> lock(mtx);
+					pending.hasPingUpdate = true;
+					pending.pingHasValue = pingOpt.has_value();
+					pending.pingMs = pingOpt.has_value() ? *pingOpt : 0U;
+					if (rosterOk) {
+						pending.hasRoster = true;
+						pending.roster = roster;
+					}
+					if (sessionResumedNow) {
+						pending.sessionResumed = true;
+					}
+					if (disc) {
+						pending.disconnected = true;
+						pending.disconnectReason = std::move(finalReason);
+						pending.resumeAttempted = resumeAttempted;
+						pending.resumeErr = std::move(resumeErr);
+					}
+					nextKeepalive = clock::now() + std::chrono::milliseconds(1000);
+					break;
+				}
+				case TaskKind::Stats: {
+					realm::RealmStatsResponsePayload stats {};
+					const bool ok = GetRealmClient().GetRealmStats(stats);
+					std::lock_guard<std::mutex> lock(mtx);
+					if (ok) {
+						pending.hasRealmStats = true;
+						pending.realmStats = stats;
+					}
+					nextStats = clock::now() + std::chrono::milliseconds(5000);
+					break;
+				}
+				case TaskKind::Pings: {
+					realm::ChatRosterPingsResponsePayload pings {};
+					const bool ok = GetRealmClient().GetChatRosterPings(chId, pings);
+					std::lock_guard<std::mutex> lock(mtx);
+					if (ok) {
+						pending.hasRosterPings = true;
+						pending.rosterPingsChId = chId;
+						pending.rosterPings = pings;
+					}
+					nextPings = clock::now() + std::chrono::milliseconds(8000);
+					break;
+				}
+				case TaskKind::ActivePoll: {
+					fetchedPollInitial = true;
+					realm::PollActiveResponsePayload wire {};
+					const bool ok = GetRealmClient().GetActivePoll(wire);
+					std::lock_guard<std::mutex> lock(mtx);
+					if (ok) {
+						pending.hasActivePoll = true;
+						pending.activePoll = wire;
+					}
+					nextPoll = clock::now() + std::chrono::milliseconds(30000);
+					break;
+				}
+				case TaskKind::Friends: {
+					if (friendsOpen) {
+						realm::FriendListResponsePayload wire {};
+						const bool ok = GetRealmClient().GetFriendsList(wire);
+						std::lock_guard<std::mutex> lock(mtx);
+						if (ok) {
+							pending.hasFriends = true;
+							pending.friends = wire;
+						}
+					}
+					nextFriends = clock::now() + std::chrono::milliseconds(6000);
+					break;
+				}
+				case TaskKind::ServerTime: {
+					fetchedTimeInitial = true;
+					realm::ServerTimeResponsePayload wire {};
+					const bool ok = GetRealmClient().GetServerTime(wire);
+					std::lock_guard<std::mutex> lock(mtx);
+					if (ok) {
+						pending.hasServerTime = true;
+						pending.serverTime = wire;
+					}
+					nextServerTime = clock::now() + std::chrono::milliseconds(300000);
+					break;
+				}
+				case TaskKind::None:
+				default:
+					(void)finishNow;
+					break;
+				}
+
+				{
+					std::lock_guard<std::mutex> lock(mtx);
+					inRpc = false;
+					cv.notify_all();
+				}
+			}
+		}
+	};
+
+	LobbyAsyncPoller asyncPoller;
+
+	LobbyTransitionRunner runInLobbyTransition = [&](const std::string &baseStatus, const std::function<void()> &workFn) {
+		if (!workFn)
+			return;
+		asyncPoller.Pause();
+		const uint32_t transStart = SDL_GetTicks();
+		unsigned lastDots = renderTransitionFrame(baseStatus, transStart, transStart);
+		std::atomic<bool> workDone { false };
+		bool sawQuit = false;
+		std::thread workThread([&]() {
+			workFn();
+			workDone.store(true, std::memory_order_release);
+		});
+		while (!workDone.load(std::memory_order_acquire)) {
+			SDL_Event tev;
+			while (SDL_PollEvent(&tev) != 0) {
+				if (tev.type == SDL_QUIT) {
+					sawQuit = true;
+				} else if (tev.type == SDL_WINDOWEVENT
+				    && (tev.window.event == SDL_WINDOWEVENT_RESIZED || tev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {
+					int nextW = vpW;
+					int nextH = vpH;
+					queryLiveViewportSize(nextW, nextH);
+					if (renderer != nullptr) {
+						guard.ApplyLobbyViewport();
+						vpW = nextW;
+						vpH = nextH;
+						layout = ComputeLobbyLayout(vpW, vpH);
+					} else if (nextW != vpW || nextH != vpH) {
+						acquireLobbyRenderResources(/*loadAssets=*/true);
+					}
+				}
+			}
+			lastDots = renderTransitionFrame(baseStatus, transStart, SDL_GetTicks());
+			SDL_Delay(16);
+		}
+		workThread.join();
+		asyncPoller.Resume();
+		if (!sawQuit && state.shouldExit) {
+			ArmRealmTransitionFadeOut(baseStatus, lastDots, 380u);
+		}
+		if (sawQuit) {
+			SDL_Event quitEv {};
+			quitEv.type = SDL_QUIT;
+			SDL_PushEvent(&quitEv);
+		}
+	};
+
+	renderLoadingLobbyOverlay(loadingStartTick);
+
+	assets.Load(activeRenderer, state.selfPlayer.cls);
+	renderLoadingLobbyOverlay(SDL_GetTicks());
+
 	auto syncLivePingToState = [&]() -> bool {
 		const std::optional<uint32_t> pingOpt = GetRealmClient().GetPingMs();
 		const bool newHas = pingOpt.has_value();
@@ -6691,16 +9656,55 @@ LobbyExitReason RunEternityLobby(
 		return false;
 	};
 
-	if (isClosedRealmLive) {
-		GetRealmClient().TickKeepalive();
-		syncLivePingToState();
-		SyncJoinLiveChannel(state, static_cast<uint8_t>(realm::RealmChatChannel::General));
-		PollLiveActiveChannel(state);
-		PollLiveRealmStats(state);
-		std::string pendingNotice;
-		if (GetRealmClient().ConsumePendingLobbyNotice(pendingNotice) && !pendingNotice.empty()) {
-			AppendMessage(state, state.activeChannel, LobbyMessageType::System, pendingNotice);
+	bool quitRequestedDuringWarmup = false;
+	{
+		std::atomic<bool> warmupDone { false };
+		std::thread warmupThread([&]() {
+			if (callbacks.OnRefreshGames) {
+				RefreshLobbyGames(state, callbacks);
+			}
+			if (isClosedRealmLive) {
+				GetRealmClient().TickKeepalive();
+				syncLivePingToState();
+				// A53: Fetch live connected server version once per session (cached in RealmClient across Lobby re-entries)
+				if (!state.serverInfoFetchedInitial) {
+					state.serverInfoFetchedInitial = true;
+					std::string ver = GetRealmClient().GetCachedServerVersion();
+					if (ver.empty()) {
+						realm::ServerInfoResponsePayload infoResp {};
+						if (GetRealmClient().GetServerInfo(infoResp)) {
+							ver = GetRealmClient().GetCachedServerVersion();
+						}
+					}
+					state.connectedServerVersion = std::move(ver);
+				}
+				SyncJoinLiveChannel(state, static_cast<uint8_t>(realm::RealmChatChannel::General));
+				PollLiveActiveChannel(state);
+				MergeInGameSessionInbox(state, state.activeChannel);
+				PollLiveRealmStats(state);
+				std::string pendingNotice;
+				if (GetRealmClient().ConsumePendingLobbyNotice(pendingNotice) && !pendingNotice.empty()) {
+					AppendMessage(state, state.activeChannel, LobbyMessageType::System, pendingNotice);
+				}
+			}
+			warmupDone.store(true, std::memory_order_release);
+		});
+
+		while (!warmupDone.load(std::memory_order_acquire)) {
+			SDL_Event ev;
+			while (SDL_PollEvent(&ev) != 0) {
+				if (ev.type == SDL_QUIT) {
+					quitRequestedDuringWarmup = true;
+					GetRealmClient().RequestCancelConnect();
+				}
+			}
+			renderLoadingLobbyOverlay(SDL_GetTicks());
+			SDL_Delay(33);
 		}
+		warmupThread.join();
+	}
+	if (quitRequestedDuringWarmup) {
+		return LobbyExitReason::QuitApp;
 	}
 	LobbyHitRegions hit;
 
@@ -6709,42 +9713,69 @@ LobbyExitReason RunEternityLobby(
 	SDL_GetMouseState(&mouseX, &mouseY);
 	MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
 
-	// Classic Diablo menu fade-in from black (420ms), starting AFTER assets, fonts, network join & Frame 0 warmup!
+	// Classic Diablo menu fade-in from black (420ms) + smooth non-blocking transition text fade-out (255 -> 0),
+	// starting AFTER assets, fonts, network join & Frame 0 warmup — returns to 0-GPU idle once alpha reaches 0.
 	constexpr uint32_t kLobbyFadeInMs = 420u;
 	uint32_t lobbyFadeInStartMs = 0u;
 	bool fadeInActive = true;
 	uint8_t fadeOverlayAlpha = 255;
+	const std::string fadeTransitionStatus = lobbyEnterStatus;
+	uint8_t fadeTransitionAlpha = 255;
+
+	if (DrainPendingInputEvents()) {
+		return LobbyExitReason::QuitApp;
+	}
 
 	// Initial frame so hit regions are populated and GPU/swapchain warms up while fully black (alpha = 255)
 	state.lastRenderedServerTimeSec = ComputeDisplayServerSecOfDay(state);
-	RenderLobbyFrame(renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY, fadeOverlayAlpha);
+	RenderLobbyFrame(
+	    activeRenderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY,
+	    fadeOverlayAlpha, fadeTransitionStatus, loadingFinalDotCount, fadeTransitionAlpha,
+	    /*present=*/false);
+	presentLobbyFrame();
 	int lastHoverTargetId = ComputeLobbyHoverTargetId(mouseX, mouseY, layout, state, hit);
 
 	uint32_t lastTick = SDL_GetTicks();
 	assets.ResetPlayback(lastTick);
-	uint32_t lastKeepaliveTick = lastTick;
-	uint32_t lastChatPollTick = lastTick;
-	uint32_t lastRealmStatsPollTick = lastTick;
-	uint32_t lastRosterPingsPollTick = lastTick;
-	uint32_t lastServerPollTick = lastTick;
-	uint32_t lastFriendsPollTick = lastTick;
-	uint32_t lastServerTimeSyncTick = lastTick;
+	bool pollerStarted = false;
 	bool needsRedraw = true;
 	bool windowMinimized = (ghMainWnd != nullptr && (SDL_GetWindowFlags(ghMainWnd) & SDL_WINDOW_MINIMIZED) != 0);
 	bool lastCaretVisible = (((lastTick - state.caretResetTick) / 530) % 2) == 0;
 
-	auto reloadRendererResources = [&]() {
-		if (renderer == nullptr)
-			return;
-		guard.r = renderer;
-		fonts.Clear();
-		fonts.Init(renderer);
-		diabloFonts.Clear();
-		diabloFonts.Init(renderer);
-		assets.ReloadTextures(renderer);
-		SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-		layout = ComputeLobbyLayout(vpW, vpH);
+	auto stopAsyncPollerFast = [&](bool quitting) {
+		GetRealmClient().RequestCancelConnect();
+		asyncPoller.Stop();
+		if (!quitting) {
+			GetRealmClient().ClearCancelConnect();
+		}
+	};
+
+	auto reloadRendererResources = [&](bool rendererRecreated) -> bool {
+		// When the global SDL_Renderer was already destroyed externally (A3C-09),
+		// SDL2 already freed all textures owned by it — detach handles instead of
+		// calling SDL_DestroyTexture on stale pointers.
+		const bool deadGlobalRenderer = rendererRecreated
+		    && (swGuard.swRenderer == nullptr || activeRenderer != swGuard.swRenderer);
+		if (deadGlobalRenderer) {
+			detachLobbyRenderResources();
+		} else {
+			destroyLobbyRenderResources();
+		}
+		if (rendererRecreated) {
+			guard.active = false;
+			guard.CaptureFromRenderer(renderer);
+		} else {
+			guard.Suspend();
+			guard.CaptureFromRenderer(renderer);
+		}
+		EnsureLobbyUiCursor();
+		guard.Resume();
+		if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
+			return false;
+		}
+		assets.ResetPlayback(SDL_GetTicks());
 		needsRedraw = true;
+		return true;
 	};
 
 	while (!state.shouldExit) {
@@ -6760,12 +9791,7 @@ LobbyExitReason RunEternityLobby(
 			}
 			if (!windowMinimized && assets.HasAnimatedAssets()) {
 				const uint32_t nowPre = SDL_GetTicks();
-				uint32_t nextWakeMs = assets.TimeUntilNextFrameMs(nowPre);
-				if (isClosedRealmLive) {
-					const uint32_t elapsedPoll = nowPre - lastChatPollTick;
-					const uint32_t nextPollMs = (elapsedPoll >= 750u) ? 1u : (750u - elapsedPoll);
-					nextWakeMs = std::min(nextWakeMs, nextPollMs);
-				}
+				const uint32_t nextWakeMs = assets.TimeUntilNextFrameMs(nowPre);
 				waitMs = std::min<uint32_t>(waitMs, std::max<uint32_t>(1u, nextWakeMs));
 			}
 			if (SDL_WaitEventTimeout(&ev, static_cast<int>(waitMs)) != 0)
@@ -6785,6 +9811,7 @@ LobbyExitReason RunEternityLobby(
 		while (hadEvent) {
 			switch (ev.type) {
 			case SDL_QUIT:
+				stopAsyncPollerFast(/*quitting=*/true);
 				lobbyMusic.exitReason = LobbyExitReason::QuitApp;
 				music_save_lobby_position();
 				music_stop();
@@ -6793,7 +9820,11 @@ LobbyExitReason RunEternityLobby(
 
 			case SDL_RENDER_TARGETS_RESET:
 			case SDL_RENDER_DEVICE_RESET:
-				reloadRendererResources();
+				if (!reloadRendererResources(/*rendererRecreated=*/false)) {
+					stopAsyncPollerFast(/*quitting=*/false);
+					DrainPendingInputEvents();
+					return LobbyExitReason::CharacterSelect;
+				}
 				break;
 
 			case SDL_WINDOWEVENT:
@@ -6821,11 +9852,25 @@ LobbyExitReason RunEternityLobby(
 					needsRedraw = true;
 					break;
 				case SDL_WINDOWEVENT_SIZE_CHANGED:
-				case SDL_WINDOWEVENT_RESIZED:
-					SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-					layout = ComputeLobbyLayout(vpW, vpH);
+				case SDL_WINDOWEVENT_RESIZED: {
+					int nextW = vpW;
+					int nextH = vpH;
+					queryLiveViewportSize(nextW, nextH);
+					if (renderer != nullptr) {
+						guard.ApplyLobbyViewport();
+						vpW = nextW;
+						vpH = nextH;
+						layout = ComputeLobbyLayout(vpW, vpH);
+					} else if (nextW != vpW || nextH != vpH) {
+						if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
+							stopAsyncPollerFast(/*quitting=*/false);
+							DrainPendingInputEvents();
+							return LobbyExitReason::CharacterSelect;
+						}
+					}
 					needsRedraw = true;
 					break;
+				}
 				default:
 					break;
 				}
@@ -6835,32 +9880,66 @@ LobbyExitReason RunEternityLobby(
 				int nx = ev.motion.x;
 				int ny = ev.motion.y;
 				MapWindowToRendererCoords(nx, ny, vpW, vpH);
+				if ((ev.motion.state & SDL_BUTTON_LMASK) == 0) {
+					state.draggingInputSel = false;
+					state.dragSelectAllOnNoDrag = false;
+					if (state.chatSelDragging) {
+						state.chatSelDragging = false;
+						state.pendingSenderClick.clear();
+					}
+				}
 				if (nx != mouseX || ny != mouseY) {
 					mouseX = nx;
 					mouseY = ny;
 					if (state.draggingInputSel && state.focus == state.dragFocusField) {
-						SDL_Rect fieldRect {};
-						const std::string *fieldText = nullptr;
-						int fieldFs = layout.fsUi;
-						bool fieldMasked = false;
-						std::string fieldPrefix;
-						if (GetSingleLineInputGeometry(state.dragFocusField, layout, hit, state, fieldRect, fieldText, fieldFs, fieldMasked, &fieldPrefix)
-						    && fieldText != nullptr) {
-							if (!state.dragSelectAllOnNoDrag || std::abs(mouseX - state.dragStartX) >= 4) {
-								state.dragSelectAllOnNoDrag = false;
-								const size_t curIdx = HitTestSingleLineInputIndex(fonts, fieldRect, *fieldText, fieldFs, fieldMasked, state.inputCaret, mouseX, fieldPrefix);
-								state.inputSelAnchor = std::min(state.dragAnchorIndex, fieldText->size());
-								state.inputCaret = curIdx;
-								const size_t lo = std::min(state.inputSelAnchor, state.inputCaret);
-								const size_t hi = std::max(state.inputSelAnchor, state.inputCaret);
-								state.inputAllSelected = (!fieldText->empty() && lo == 0 && hi == fieldText->size());
-								state.caretResetTick = SDL_GetTicks();
+						if (state.dragFocusField == LobbyFocusField::FeedbackInput) {
+							const size_t curIdx = HitTestMultilineInputIndex(fonts, hit.fbInputInnerRect, hit.fbLineHeight,
+							    state.feedbackText, layout.fsUi, mouseX, mouseY);
+							state.inputSelAnchor = std::min(state.dragAnchorIndex, state.feedbackText.size());
+							state.inputCaret = curIdx;
+							const size_t lo = std::min(state.inputSelAnchor, state.inputCaret);
+							const size_t hi = std::max(state.inputSelAnchor, state.inputCaret);
+							state.inputAllSelected = (!state.feedbackText.empty() && lo == 0 && hi == state.feedbackText.size());
+							state.caretResetTick = SDL_GetTicks();
+						} else {
+							SDL_Rect fieldRect {};
+							const std::string *fieldText = nullptr;
+							int fieldFs = layout.fsUi;
+							bool fieldMasked = false;
+							std::string fieldPrefix;
+							if (GetSingleLineInputGeometry(state.dragFocusField, layout, hit, state, fieldRect, fieldText, fieldFs, fieldMasked, &fieldPrefix)
+							    && fieldText != nullptr) {
+								if (!state.dragSelectAllOnNoDrag || std::abs(mouseX - state.dragStartX) >= 4) {
+									state.dragSelectAllOnNoDrag = false;
+									const size_t curIdx = HitTestSingleLineInputIndex(fonts, fieldRect, *fieldText, fieldFs, fieldMasked, state.inputCaret, mouseX, fieldPrefix);
+									state.inputSelAnchor = std::min(state.dragAnchorIndex, fieldText->size());
+									state.inputCaret = curIdx;
+									const size_t lo = std::min(state.inputSelAnchor, state.inputCaret);
+									const size_t hi = std::max(state.inputSelAnchor, state.inputCaret);
+									state.inputAllSelected = (!fieldText->empty() && lo == 0 && hi == fieldText->size());
+									state.caretResetTick = SDL_GetTicks();
+								}
+							}
+						}
+					} else if (state.chatSelDragging) {
+						if (state.chatSelDragged
+						    || std::abs(mouseX - state.chatSelDragStartX) >= 4
+						    || std::abs(mouseY - state.chatSelDragStartY) >= 4) {
+							state.chatSelDragged = true;
+							state.pendingSenderClick.clear();
+							size_t curMsg = 0;
+							size_t curChar = 0;
+							if (HitTestChatLogPos(fonts, hit, mouseX, mouseY, curMsg, curChar)) {
+								state.chatSelFocusMsg = curMsg;
+								state.chatSelFocusChar = curChar;
+								state.chatSelChannel = state.activeChannel;
+								state.chatSelActive = (state.chatSelAnchorMsg != curMsg || state.chatSelAnchorChar != curChar);
 							}
 						}
 					}
 					const int curHoverId = ComputeLobbyHoverTargetId(mouseX, mouseY, layout, state, hit);
 					if (curHoverId != lastHoverTargetId) {
-						if (curHoverId != 0 && !fadeInActive && !state.draggingInputSel) {
+						if (curHoverId != 0 && !fadeInActive && !state.draggingInputSel && !state.chatSelDragging) {
 							PlayLobbySfx(IS_TITLEMOV);
 						}
 						lastHoverTargetId = curHoverId;
@@ -6874,6 +9953,22 @@ LobbyExitReason RunEternityLobby(
 				if (ev.button.button == SDL_BUTTON_LEFT) {
 					state.draggingInputSel = false;
 					state.dragSelectAllOnNoDrag = false;
+					if (state.chatSelDragging) {
+						const bool didDrag = state.chatSelDragged;
+						const std::string pendingSender = state.pendingSenderClick;
+						state.chatSelDragging = false;
+						state.pendingSenderClick.clear();
+						if (!didDrag) {
+							if (!pendingSender.empty()) {
+								PlayLobbySfx(IS_TITLSLCT);
+								PrefillWhisper(state, pendingSender);
+								ClearChatSelection(state);
+							} else {
+								ClearChatSelection(state);
+							}
+							needsRedraw = true;
+						}
+					}
 				}
 				break;
 
@@ -6882,7 +9977,7 @@ LobbyExitReason RunEternityLobby(
 					mouseX = ev.button.x;
 					mouseY = ev.button.y;
 					MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
-					HandleMouseClick(mouseX, mouseY, ev.button.clicks, fonts, layout, state, hit, callbacks);
+					HandleMouseClick(mouseX, mouseY, ev.button.clicks, fonts, layout, state, hit, callbacks, runInLobbyTransition);
 					needsRedraw = true;
 				} else if (ev.button.button == SDL_BUTTON_RIGHT) {
 					mouseX = ev.button.x;
@@ -6894,11 +9989,20 @@ LobbyExitReason RunEternityLobby(
 					if (state.activeDrawer == LobbyDrawerType::None) {
 						bool copied = false;
 						if (PointInRect(mouseX, mouseY, layout.chatLogRect)) {
-							for (const ChatMsgHit &cm : hit.chatMessages) {
-								if (PointInRect(mouseX, mouseY, cm.rect) && !cm.text.empty()) {
-									SDL_SetClipboardText(cm.text.c_str());
+							if (state.chatSelActive) {
+								const std::string chatSel = ExtractSelectedChatText(state, hit);
+								if (!chatSel.empty()) {
+									SDL_SetClipboardText(chatSel.c_str());
 									copied = true;
-									break;
+								}
+							}
+							if (!copied) {
+								for (const ChatMsgHit &cm : hit.chatMessages) {
+									if (PointInRect(mouseX, mouseY, cm.rect) && !cm.text.empty()) {
+										SDL_SetClipboardText(cm.text.c_str());
+										copied = true;
+										break;
+									}
 								}
 							}
 						}
@@ -6926,7 +10030,7 @@ LobbyExitReason RunEternityLobby(
 				break;
 
 			case SDL_KEYDOWN:
-				HandleKeyDown(ev.key, state, callbacks);
+				HandleKeyDown(ev.key, state, hit, callbacks, runInLobbyTransition);
 				needsRedraw = true;
 				break;
 
@@ -6936,126 +10040,133 @@ LobbyExitReason RunEternityLobby(
 			hadEvent = (SDL_PollEvent(&ev) != 0);
 		}
 
-		// Poll live Lobby Chat & async Channel Roster (0x0405/0x0407) every 750ms; dirty-flag ONLY on changes
-		if (isClosedRealmLive && !fadeInActive && (frameStart - lastChatPollTick) >= 750u) {
-			lastChatPollTick = frameStart;
-			if (PollLiveActiveChannel(state)) {
-				needsRedraw = true;
+		// A54 High-Ping Polling Audit Fix: Start non-blocking background LobbyAsyncPoller once fade-in completes
+		// so periodic chat/stats/roster-pings/poll/friends/time/keepalive RPCs NEVER stall the SDL UI thread on 150-250ms links.
+		if (isClosedRealmLive && !fadeInActive && !state.shouldExit) {
+			const auto activeChIt = state.channels.find(state.activeChannel);
+			const uint8_t curChId = (activeChIt != state.channels.end())
+			    ? activeChIt->second.channelId
+			    : static_cast<uint8_t>(realm::RealmChatChannel::General);
+			const uint64_t curLastMsgId = (activeChIt != state.channels.end()) ? activeChIt->second.lastMessageId : 0U;
+			if (!pollerStarted) {
+				asyncPoller.Start(curChId, state.activeChannel, curLastMsgId);
+				pollerStarted = true;
 			}
-		}
+			asyncPoller.SyncContext(curChId, state.activeChannel, curLastMsgId, state.activeDrawer == LobbyDrawerType::Friends);
 
-		// Poll live Realm Stats (0x0408/0x0409) every 4000ms; dirty-flag ONLY on changes
-		if (isClosedRealmLive && !fadeInActive && (frameStart - lastRealmStatsPollTick) >= 4000u) {
-			lastRealmStatsPollTick = frameStart;
-			if (PollLiveRealmStats(state)) {
-				needsRedraw = true;
-			}
-		}
-
-		// Poll live Channel Roster Pings (0x0414/0x0415) every 5000ms; dirty-flag ONLY when any visible bar tier changes
-		if (isClosedRealmLive && !fadeInActive && (frameStart - lastRosterPingsPollTick) >= 5000u) {
-			lastRosterPingsPollTick = frameStart;
-			if (PollLiveRosterPings(state)) {
-				needsRedraw = true;
-			}
-		}
-
-		// Task A41: Fetch Active Anonymous Server Poll (0x040C/0x040D) once after fade-in and every 30s; dirty-flag ONLY on change
-		if (isClosedRealmLive && !fadeInActive
-		    && (!state.pollFetchedInitial || (frameStart - lastServerPollTick) >= 30000u)) {
-			state.pollFetchedInitial = true;
-			lastServerPollTick = frameStart;
-			if (PollLiveActivePoll(state)) {
-				needsRedraw = true;
-			}
-		}
-
-		// Task A42: Refresh Friends List (0x0410/0x0411) every 6s while Friends drawer is open; dirty-flag ONLY on change
-		if (isClosedRealmLive && !fadeInActive && state.activeDrawer == LobbyDrawerType::Friends
-		    && (frameStart - lastFriendsPollTick) >= 6000u) {
-			lastFriendsPollTick = frameStart;
-			if (PollLiveFriendsList(state)) {
-				needsRedraw = true;
-			}
-		}
-
-		// Task A48: Fetch Server Time (0x0416/0x0417) once after fade-in and gently re-sync every 5 minutes
-		if (isClosedRealmLive && !fadeInActive
-		    && (!state.serverTimeFetchedInitial || (frameStart - lastServerTimeSyncTick) >= 300000u)) {
-			state.serverTimeFetchedInitial = true;
-			lastServerTimeSyncTick = frameStart;
-			if (SyncLiveServerTime(state)) {
-				state.lastRenderedServerTimeSec = -1;
-				needsRedraw = true;
-			}
-		}
-
-		// Keep Closed Realm session alive & update live Ping readout (dirty-flag ONLY when integer ping changes)
-		if (isClosedRealmLive && !fadeInActive && (frameStart - lastKeepaliveTick) >= 1000u) {
-			lastKeepaliveTick = frameStart;
-			GetRealmClient().TickKeepalive();
-			if (!GetRealmClient().IsConnected() || !GetRealmClient().IsAuthenticated()) {
-				const std::string disconnectReason = GetRealmClient().GetLastDisconnectError();
-				bool resumed = false;
-				bool resumeAttempted = false;
-				std::string resumeErr;
-				if (GetRealmClient().CanResumeSession()) {
-					resumeAttempted = true;
-					resumed = GetRealmClient().TryResumeLobbySession(resumeErr);
+			LobbyAsyncPoller::PendingUpdates updates {};
+			if (asyncPoller.TakePending(updates)) {
+				if (updates.hasChatFeed) {
+					if (AppendLiveFeedMessages(state, updates.chatChannelName, updates.chatFeed, false)) {
+						needsRedraw = true;
+					}
 				}
-				if (!resumed) {
-					const std::string finalReason = !disconnectReason.empty()
-					    ? disconnectReason
-					    : GetRealmClient().GetLastDisconnectError();
+				if (updates.hasRoster) {
+					if (ApplyRosterPayloadToState(state, updates.roster)) {
+						needsRedraw = true;
+					}
+				}
+				if (updates.hasRealmStats) {
+					if (ApplyLiveRealmStats(state, updates.realmStats)) {
+						needsRedraw = true;
+					}
+				}
+				if (updates.hasRosterPings) {
+					if (ApplyLiveRosterPings(state, updates.rosterPingsChId, updates.rosterPings)) {
+						needsRedraw = true;
+					}
+				}
+				if (updates.hasActivePoll) {
+					state.pollFetchedInitial = true;
+					if (ApplyLiveActivePoll(state, updates.activePoll)) {
+						needsRedraw = true;
+					}
+				}
+				if (updates.hasFriends) {
+					if (ApplyLiveFriendsList(state, updates.friends)) {
+						needsRedraw = true;
+					}
+				}
+				if (updates.hasServerTime) {
+					state.serverTimeFetchedInitial = true;
+					ApplyLiveServerTime(state, updates.serverTime);
+					state.lastRenderedServerTimeSec = -1;
+					needsRedraw = true;
+				}
+				if (updates.hasPingUpdate) {
+					if (state.hasPingMs != updates.pingHasValue || state.pingMs != updates.pingMs) {
+						state.hasPingMs = updates.pingHasValue;
+						state.pingMs = updates.pingMs;
+						needsRedraw = true;
+					}
+				}
+				if (updates.sessionResumed && !updates.disconnected) {
+					asyncPoller.Pause();
+					SyncJoinLiveChannel(state, curChId);
+					PollLiveActiveChannel(state);
+					const auto refreshedIt = state.channels.find(state.activeChannel);
+					const uint8_t refreshedChId = (refreshedIt != state.channels.end())
+					    ? refreshedIt->second.channelId
+					    : curChId;
+					const uint64_t refreshedLastId = (refreshedIt != state.channels.end())
+					    ? refreshedIt->second.lastMessageId
+					    : curLastMsgId;
+					asyncPoller.SyncContext(refreshedChId, state.activeChannel, refreshedLastId, state.activeDrawer == LobbyDrawerType::Friends);
+					asyncPoller.Resume();
+					needsRedraw = true;
+				}
+				if (updates.disconnected) {
 					RealmTraceLog("[LOBBY_DISCONNECT] reason=%s resumeAttempted=%d resumeErr=%s connected=%d auth=%d",
-					    finalReason.empty() ? "unknown" : finalReason.c_str(),
-					    resumeAttempted ? 1 : 0,
-					    resumeErr.empty() ? "none" : resumeErr.c_str(),
+					    updates.disconnectReason.empty() ? "unknown" : updates.disconnectReason.c_str(),
+					    updates.resumeAttempted ? 1 : 0,
+					    updates.resumeErr.empty() ? "none" : updates.resumeErr.c_str(),
 					    GetRealmClient().IsConnected() ? 1 : 0,
 					    GetRealmClient().IsAuthenticated() ? 1 : 0);
 					state.exitReason = LobbyExitReason::Disconnected;
 					state.shouldExit = true;
 				}
 			}
-			if (!state.shouldExit && syncLivePingToState()) {
-				needsRedraw = true;
-			}
-			if (!state.shouldExit && ApplyLiveRosterUpdates(state)) {
-				needsRedraw = true;
-			}
 		}
 
-		// Handle Game Settings button cleanly (restore DevilutionX UI mode, run UiSettingsMenu, then resume Lobby)
+		// Handle Game Settings button cleanly: destroy all renderer-owned Lobby textures/fonts/GIFs
+		// BEFORE UiSettingsMenu() so ResizeWindow()/ReinitializeRenderer() can never cause SDL2
+		// double-frees or Win32 pointer-reuse false negatives, then unconditionally rebuild against
+		// the live hardware or software renderer and drain queued inputs.
 		if (state.openSettingsRequested) {
 			state.openSettingsRequested = false;
+			asyncPoller.Pause();
 			music_save_lobby_position();
-			SDL_Renderer *prevRenderer = renderer;
+			destroyLobbyRenderResources();
 			guard.Suspend();
 			UiSettingsMenu();
-			if (renderer == nullptr)
+			if (ghMainWnd == nullptr) {
+				stopAsyncPollerFast(/*quitting=*/false);
+				DrainPendingInputEvents();
 				return LobbyExitReason::CharacterSelect;
-			if (renderer != prevRenderer) {
-				reloadRendererResources();
 			}
+			guard.CaptureFromRenderer(renderer);
 			EnsureLobbyUiCursor();
 			guard.Resume();
+			if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
+				stopAsyncPollerFast(/*quitting=*/false);
+				DrainPendingInputEvents();
+				return LobbyExitReason::CharacterSelect;
+			}
 			lobbyMusic.SyncAfterSettings();
-			SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
-			layout = ComputeLobbyLayout(vpW, vpH);
-			SDL_Event drain {};
-			while (SDL_PollEvent(&drain) != 0) {
-				if (drain.type == SDL_QUIT) {
-					lobbyMusic.exitReason = LobbyExitReason::QuitApp;
-					music_save_lobby_position();
-					music_stop();
-					diablo_quit(0);
-					return LobbyExitReason::QuitApp;
-				}
+			if (DrainPendingInputEvents()) {
+				stopAsyncPollerFast(/*quitting=*/true);
+				lobbyMusic.exitReason = LobbyExitReason::QuitApp;
+				music_save_lobby_position();
+				music_stop();
+				diablo_quit(0);
+				return LobbyExitReason::QuitApp;
 			}
 			SDL_GetMouseState(&mouseX, &mouseY);
 			MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
 			lastTick = SDL_GetTicks();
 			assets.ResetPlayback(lastTick);
+			windowMinimized = (ghMainWnd != nullptr && (SDL_GetWindowFlags(ghMainWnd) & SDL_WINDOW_MINIMIZED) != 0);
+			asyncPoller.Resume();
 			needsRedraw = true;
 			continue;
 		}
@@ -7094,29 +10205,58 @@ LobbyExitReason RunEternityLobby(
 			}
 		}
 
+		// Detect any external renderer generation / hardware<->software transition and rebuild cleanly
+		const bool rendererMismatch = (GetRendererGeneration() != lastRendererGen)
+		    || (renderer != nullptr && activeRenderer != renderer)
+		    || (renderer == nullptr && activeRenderer != swGuard.swRenderer);
+		if (rendererMismatch) {
+			if (!reloadRendererResources(/*rendererRecreated=*/true)) {
+				stopAsyncPollerFast(/*quitting=*/false);
+				DrainPendingInputEvents();
+				return LobbyExitReason::CharacterSelect;
+			}
+			DrainPendingInputEvents();
+		}
+
 		// Keep viewport dimensions synced if window size changed externally
 		int curW = vpW;
 		int curH = vpH;
-		SDL_GetRendererOutputSize(renderer, &curW, &curH);
+		queryLiveViewportSize(curW, curH);
 		if (curW > 0 && curH > 0 && (curW != vpW || curH != vpH)) {
-			vpW = curW;
-			vpH = curH;
-			layout = ComputeLobbyLayout(vpW, vpH);
-			needsRedraw = true;
+			if (renderer != nullptr) {
+				guard.ApplyLobbyViewport();
+				vpW = curW;
+				vpH = curH;
+				layout = ComputeLobbyLayout(vpW, vpH);
+				needsRedraw = true;
+			} else {
+				if (!acquireLobbyRenderResources(/*loadAssets=*/true)) {
+					stopAsyncPollerFast(/*quitting=*/false);
+					DrainPendingInputEvents();
+					return LobbyExitReason::CharacterSelect;
+				}
+				needsRedraw = true;
+			}
 		}
 
-		// Classic Diablo menu fade-in ramp (420ms from pure black -> 0, latched AFTER warmup, then 0-GPU idle)
+		// Classic Diablo menu fade-in ramp (420ms from pure black -> 0) + smooth quadratic ease-out text dissolve
+		// (strictly non-blocking, never stalls input, returns to 0-GPU idle once alpha reaches 0)
 		if (fadeInActive) {
 			if (lobbyFadeInStartMs == 0u) {
 				lobbyFadeInStartMs = frameStart;
 				fadeOverlayAlpha = 255;
+				fadeTransitionAlpha = 255;
 			} else {
 				const uint32_t fadeElapsed = frameStart - lobbyFadeInStartMs;
 				if (fadeElapsed >= kLobbyFadeInMs) {
 					fadeOverlayAlpha = 0;
+					fadeTransitionAlpha = 0;
 					fadeInActive = false;
 				} else {
+					const float t = static_cast<float>(fadeElapsed) / static_cast<float>(kLobbyFadeInMs);
+					const float rem = 1.0f - t;
 					fadeOverlayAlpha = static_cast<uint8_t>(255u - (fadeElapsed * 255u) / kLobbyFadeInMs);
+					fadeTransitionAlpha = static_cast<uint8_t>(ClampRound(255.0f * rem * rem, 0, 255));
 				}
 			}
 			needsRedraw = true;
@@ -7131,9 +10271,13 @@ LobbyExitReason RunEternityLobby(
 			}
 		}
 
-		if (needsRedraw && !windowMinimized && vpW > 0 && vpH > 0) {
+		if (needsRedraw && !windowMinimized && vpW > 0 && vpH > 0 && activeRenderer != nullptr) {
 			state.lastRenderedServerTimeSec = ComputeDisplayServerSecOfDay(state);
-			RenderLobbyFrame(renderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY, fadeOverlayAlpha);
+			RenderLobbyFrame(
+			    activeRenderer, fonts, diabloFonts, assets, layout, state, hit, mouseX, mouseY,
+			    fadeOverlayAlpha, fadeTransitionStatus, loadingFinalDotCount, fadeTransitionAlpha,
+			    /*present=*/false);
+			presentLobbyFrame();
 			lastHoverTargetId = ComputeLobbyHoverTargetId(mouseX, mouseY, layout, state, hit);
 			needsRedraw = false;
 			if (animatingDrawer || fadeInActive) {
@@ -7144,8 +10288,904 @@ LobbyExitReason RunEternityLobby(
 		}
 	}
 
+	stopAsyncPollerFast(/*quitting=*/state.exitReason == LobbyExitReason::QuitApp);
+	DrainPendingInputEvents();
 	lobbyMusic.exitReason = state.exitReason;
 	return state.exitReason;
+}
+
+namespace {
+
+struct PendingTransitionFadeOutState {
+	bool active = false;
+	std::string baseText;
+	unsigned dotCount = 3u;
+	uint32_t startTick = 0u;
+	uint32_t durationMs = 400u;
+	SDL_Renderer *cachedRenderer = nullptr;
+	uint64_t cachedRendererGen = 0u;
+	LobbyFontCache fallbackFonts;
+	DiabloFontCache diabloFonts;
+
+	void ReleaseFonts() noexcept
+	{
+		diabloFonts.Clear();
+		fallbackFonts.Clear();
+		cachedRenderer = nullptr;
+		cachedRendererGen = 0u;
+	}
+};
+
+PendingTransitionFadeOutState gPendingTransitionFade;
+
+} // namespace
+
+void ArmRealmTransitionFadeOut(const std::string &baseStatusText, unsigned dotCount, uint32_t durationMs)
+{
+	if (baseStatusText.empty() || durationMs == 0u) {
+		ClearRealmTransitionFadeOut();
+		return;
+	}
+	gPendingTransitionFade.active = true;
+	gPendingTransitionFade.baseText = baseStatusText;
+	gPendingTransitionFade.dotCount = static_cast<unsigned>(ClampInt(static_cast<int>(dotCount), 1, 3));
+	gPendingTransitionFade.startTick = SDL_GetTicks();
+	gPendingTransitionFade.durationMs = ClampInt(static_cast<int>(durationMs), 250, 600);
+}
+
+void ClearRealmTransitionFadeOut() noexcept
+{
+	gPendingTransitionFade.active = false;
+	gPendingTransitionFade.baseText.clear();
+	gPendingTransitionFade.ReleaseFonts();
+}
+
+void RenderRealmTransitionFadeOutOverlay(SDL_Renderer *r)
+{
+	if (!gPendingTransitionFade.active)
+		return;
+	if (r == nullptr) {
+		ClearRealmTransitionFadeOut();
+		return;
+	}
+
+	const uint32_t elapsed = SDL_GetTicks() - gPendingTransitionFade.startTick;
+	if (elapsed >= gPendingTransitionFade.durationMs) {
+		ClearRealmTransitionFadeOut();
+		return;
+	}
+
+	const uint64_t liveRendererGen = GetRendererGeneration();
+	if (gPendingTransitionFade.cachedRenderer != r || gPendingTransitionFade.cachedRendererGen != liveRendererGen) {
+		gPendingTransitionFade.ReleaseFonts();
+		gPendingTransitionFade.fallbackFonts.Init(r);
+		gPendingTransitionFade.diabloFonts.Init(r, /*allowPaletteMutation=*/false);
+		gPendingTransitionFade.cachedRenderer = r;
+		gPendingTransitionFade.cachedRendererGen = liveRendererGen;
+	}
+
+	const float t = static_cast<float>(elapsed) / static_cast<float>(gPendingTransitionFade.durationMs);
+	const float rem = 1.0f - t;
+	const uint8_t alpha = static_cast<uint8_t>(ClampRound(255.0f * rem * rem, 0, 255));
+	if (alpha == 0) {
+		ClearRealmTransitionFadeOut();
+		return;
+	}
+
+	int vpW = 1280;
+	int vpH = 720;
+	SDL_GetRendererOutputSize(r, &vpW, &vpH);
+
+	TransitionViewportGuard guard(r);
+	SDL_SetRenderTarget(r, nullptr);
+	SDL_RenderSetClipRect(r, nullptr);
+	gPendingTransitionFade.diabloFonts.DrawTransitionStatus(
+	    gPendingTransitionFade.fallbackFonts,
+	    vpW,
+	    vpH,
+	    gPendingTransitionFade.baseText,
+	    gPendingTransitionFade.dotCount,
+	    alpha);
+}
+
+bool RunRealmTransitionOverlay(
+    const std::string &baseStatusText,
+    const std::function<void()> &workFn,
+    const std::function<void()> &onCancel,
+    const std::string &subtitleText,
+    bool fadeOutOnSuccess,
+    const std::function<std::string()> &dynamicStatusFn)
+{
+	ClearRealmTransitionFadeOut();
+	if (!workFn)
+		return true;
+
+	if (renderer == nullptr) {
+		workFn();
+		return true;
+	}
+
+	RendererStateGuard guard(renderer);
+
+	LobbyFontCache fonts;
+	fonts.Init(renderer);
+
+	DiabloFontCache diabloFonts;
+	diabloFonts.Init(renderer);
+
+	int vpW = 1280;
+	int vpH = 720;
+	SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
+
+	const uint32_t startTick = SDL_GetTicks();
+	unsigned lastDotCount = 1u;
+	bool cancelTriggered = false;
+	std::string lastShownStatus = baseStatusText;
+	auto drawFrame = [&](uint32_t nowTick) {
+		const unsigned dotCount = ((nowTick - startTick) / 350U) % 3U + 1U;
+		lastDotCount = dotCount;
+		if (!cancelTriggered && dynamicStatusFn) {
+			std::string dyn = dynamicStatusFn();
+			if (!dyn.empty()) {
+				lastShownStatus = std::move(dyn);
+			}
+		}
+		const std::string shownStatus = cancelTriggered ? std::string("Closing Portal") : lastShownStatus;
+		const std::string &shownSub = cancelTriggered ? std::string() : subtitleText;
+		SDL_SetRenderTarget(renderer, nullptr);
+		SDL_RenderSetClipRect(renderer, nullptr);
+		SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+		SDL_RenderClear(renderer);
+		diabloFonts.DrawTransitionStatus(fonts, vpW, vpH, shownStatus, dotCount, 255, shownSub);
+		SDL_RenderPresent(renderer);
+	};
+
+	drawFrame(startTick);
+
+	std::atomic<bool> workDone { false };
+	bool quitRequested = false;
+	std::thread worker([&]() {
+		workFn();
+		workDone.store(true, std::memory_order_release);
+	});
+
+	while (!workDone.load(std::memory_order_acquire)) {
+		SDL_Event ev;
+		while (SDL_PollEvent(&ev) != 0) {
+			if (ev.type == SDL_QUIT) {
+				quitRequested = true;
+				if (onCancel && !cancelTriggered) {
+					cancelTriggered = true;
+					onCancel();
+				}
+			} else if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE && ev.key.repeat == 0) {
+				if (onCancel && !cancelTriggered) {
+					cancelTriggered = true;
+					onCancel();
+				}
+			} else if (ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
+				if (onCancel && !cancelTriggered) {
+					cancelTriggered = true;
+					onCancel();
+				}
+			} else if (ev.type == SDL_WINDOWEVENT
+			    && (ev.window.event == SDL_WINDOWEVENT_RESIZED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {
+				SDL_GetRendererOutputSize(renderer, &vpW, &vpH);
+			}
+		}
+		drawFrame(SDL_GetTicks());
+		SDL_Delay(16);
+	}
+
+	worker.join();
+
+	if (quitRequested) {
+		SDL_Event quitEv {};
+		quitEv.type = SDL_QUIT;
+		SDL_PushEvent(&quitEv);
+		return false;
+	}
+	if (!cancelTriggered && fadeOutOnSuccess) {
+		ArmRealmTransitionFadeOut(lastShownStatus, lastDotCount, 400u);
+	}
+	return !cancelTriggered;
+}
+
+bool ShowInGameFeedbackDialog()
+{
+	if (!gbIsClosedRealm || (renderer == nullptr && ghMainWnd == nullptr))
+		return false;
+
+	ClearRealmTransitionFadeOut();
+
+	// Guard hardware renderer state (and cursor/text input). NEVER call EnsureLobbyUiCursor()
+	// or UiLoadDefaultPalette() here — mutating orig_palette/logical_palette/system_palette
+	// during live gameplay corrupts the 8-bit Tristram/dungeon palette on close.
+	RendererStateGuard guard(renderer);
+
+	struct SoftwareModalSurfaceGuard {
+		SDL_Surface *surface = nullptr;
+		SDL_Renderer *swRenderer = nullptr;
+
+		bool Recreate(int w, int h)
+		{
+			Reset();
+			const int safeW = std::max(320, w);
+			const int safeH = std::max(240, h);
+			surface = SDL_CreateRGBSurfaceWithFormat(0, safeW, safeH, 32, SDL_PIXELFORMAT_ARGB8888);
+			if (surface == nullptr)
+				return false;
+			swRenderer = SDL_CreateSoftwareRenderer(surface);
+			if (swRenderer == nullptr) {
+				SDL_FreeSurface(surface);
+				surface = nullptr;
+				return false;
+			}
+			return true;
+		}
+
+		void Reset()
+		{
+			if (swRenderer != nullptr) {
+				SDL_DestroyRenderer(swRenderer);
+				swRenderer = nullptr;
+			}
+			if (surface != nullptr) {
+				SDL_FreeSurface(surface);
+				surface = nullptr;
+			}
+		}
+
+		~SoftwareModalSurfaceGuard()
+		{
+			Reset();
+		}
+	} swGuard;
+
+	int vpW = 1280;
+	int vpH = 720;
+	SDL_Renderer *activeRenderer = renderer;
+	if (activeRenderer != nullptr) {
+		SDL_GetRendererOutputSize(activeRenderer, &vpW, &vpH);
+	} else {
+		SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+		if (winSurf != nullptr && winSurf->w > 0 && winSurf->h > 0) {
+			vpW = winSurf->w;
+			vpH = winSurf->h;
+		} else {
+			SDL_GetWindowSize(ghMainWnd, &vpW, &vpH);
+		}
+		if (!swGuard.Recreate(vpW, vpH))
+			return false;
+		activeRenderer = swGuard.swRenderer;
+	}
+
+	// Declared AFTER swGuard so SDL textures are destroyed before swRenderer on exit.
+	LobbyFontCache fonts;
+	fonts.Init(activeRenderer);
+
+	DiabloFontCache diabloFonts;
+	diabloFonts.Init(activeRenderer, /*allowPaletteMutation=*/false);
+
+	LobbyTexture stoneBtnTex = LobbyAssets::BuildStoneButtonTexture(activeRenderer);
+
+	auto presentModal = [&]() {
+		if (renderer != nullptr) {
+			SDL_RenderPresent(activeRenderer);
+		} else if (ghMainWnd != nullptr && swGuard.surface != nullptr) {
+			SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+			if (winSurf != nullptr) {
+				SDL_BlitScaled(swGuard.surface, nullptr, winSurf, nullptr);
+				SDL_UpdateWindowSurface(ghMainWnd);
+			}
+		}
+	};
+
+	static constexpr std::array<const char *, 4> kCats = { "Bug", "Balance", "Suggestion", "Other" };
+	static constexpr size_t kMaxFeedbackChars = 140U;
+
+	enum class ModalFocus : uint8_t {
+		Cat0 = 0,
+		Cat1 = 1,
+		Cat2 = 2,
+		Cat3 = 3,
+		TextInput = 4,
+		CancelBtn = 5,
+		SubmitBtn = 6,
+		Count = 7,
+	};
+
+	struct WrappedSpan {
+		size_t start = 0;
+		size_t len = 0;
+		std::string str;
+	};
+
+	auto wrapSpans = [&](int fontSize, const std::string &src, int maxWidth) -> std::vector<WrappedSpan> {
+		std::vector<WrappedSpan> out;
+		if (src.empty() || maxWidth <= 8) {
+			out.push_back(WrappedSpan { 0, 0, "" });
+			return out;
+		}
+		size_t pos = 0;
+		while (pos < src.size()) {
+			size_t end = pos;
+			size_t lastSpace = std::string::npos;
+			while (end < src.size()) {
+				const size_t nextEnd = end + 1;
+				const std::string cand = src.substr(pos, nextEnd - pos);
+				if (fonts.MeasureText(fontSize, cand) > maxWidth && end > pos)
+					break;
+				if (src[end] == ' ')
+					lastSpace = end;
+				end = nextEnd;
+			}
+			if (end < src.size() && lastSpace != std::string::npos && lastSpace > pos) {
+				end = lastSpace + 1;
+			}
+			if (end == pos)
+				end = pos + 1;
+			out.push_back(WrappedSpan { pos, end - pos, src.substr(pos, end - pos) });
+			pos = end;
+		}
+		if (out.empty())
+			out.push_back(WrappedSpan { 0, 0, "" });
+		return out;
+	};
+
+	size_t catIdx = 0;
+	std::string text;
+	size_t caret = 0;
+	size_t selAnchor = 0;
+	std::string errorMsg;
+	ModalFocus focus = ModalFocus::TextInput;
+	uint32_t caretResetTick = SDL_GetTicks();
+	bool sendingNow = false;
+	bool done = false;
+	bool submitted = false;
+	bool quitRequested = false;
+
+	int mouseX = 0;
+	int mouseY = 0;
+	SDL_GetMouseState(&mouseX, &mouseY);
+	MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
+
+	auto hasSelection = [&]() -> bool {
+		return caret != selAnchor;
+	};
+	auto deleteSelection = [&]() {
+		const size_t lo = std::min(caret, selAnchor);
+		const size_t hi = std::max(caret, selAnchor);
+		if (hi > lo && hi <= text.size()) {
+			text.erase(lo, hi - lo);
+		}
+		caret = lo;
+		selAnchor = lo;
+	};
+	auto insertSanitized = [&](const char *raw) {
+		if (raw == nullptr || raw[0] == '\0')
+			return;
+		if (hasSelection())
+			deleteSelection();
+		if (text.size() >= kMaxFeedbackChars)
+			return;
+		const size_t avail = kMaxFeedbackChars - text.size();
+		const std::string clean = FilterFeedbackAsciiInput(raw, avail);
+		if (clean.empty())
+			return;
+		caret = std::min(caret, text.size());
+		text.insert(caret, clean);
+		caret += clean.size();
+		selAnchor = caret;
+		errorMsg.clear();
+		caretResetTick = SDL_GetTicks();
+	};
+
+	// Layout rects populated on every render for exact hit-testing
+	SDL_Rect modalRect {};
+	std::array<SDL_Rect, 4> catBtns {};
+	SDL_Rect inputRect {};
+	SDL_Rect inputInnerRect {};
+	SDL_Rect cancelBtnRect {};
+	SDL_Rect submitBtnRect {};
+	int cachedFsUi = 16;
+	int cachedLineH = 22;
+
+	auto renderModal = [&]() {
+		SDL_SetRenderTarget(activeRenderer, nullptr);
+		SDL_RenderSetClipRect(activeRenderer, nullptr);
+		SDL_SetRenderDrawBlendMode(activeRenderer, SDL_BLENDMODE_BLEND);
+		SDL_SetRenderDrawColor(activeRenderer, 6, 5, 7, 255);
+		SDL_RenderClear(activeRenderer);
+
+		const int fsFloor = ComputeLobbyMinFontFloor(vpW);
+		const int fsSmall = fsFloor;
+		const int fsUi = std::max(fsFloor, ClampRound(static_cast<float>(vpH) * 0.022f, 18, 22));
+		const int fsHeader = std::max(fsUi, ClampRound(static_cast<float>(vpH) * 0.024f, 19, 23));
+		const int fsTitle = std::max(fsHeader + 2, ClampRound(static_cast<float>(vpH) * 0.030f, 22, 28));
+		cachedFsUi = fsUi;
+		cachedLineH = static_cast<int>(std::ceil(static_cast<float>(fonts.GetLineHeight(fsUi)) * 1.25f));
+
+		const int maxW = std::max(320, vpW - 24);
+		const int maxH = std::max(320, vpH - 24);
+		const int modalW = std::min(maxW, ClampRound(static_cast<float>(vpW) * 0.54f, 500, 680));
+		const int modalH = std::min(maxH, ClampRound(static_cast<float>(vpH) * 0.62f, 380, 480));
+		modalRect = SDL_Rect { (vpW - modalW) / 2, (vpH - modalH) / 2, modalW, modalH };
+
+		FillRect(activeRenderer, modalRect, LobbyPalette::BgChrome);
+		DrawRectBorder(activeRenderer, modalRect, LobbyPalette::BorderGold, 2);
+
+		const int padX = 20;
+		const int contentX = modalRect.x + padX;
+		const int contentW = modalRect.w - padX * 2;
+		const int headerH = ClampRound(static_cast<float>(modalH) * 0.14f, 44, 56);
+		const int footerH = ClampRound(static_cast<float>(modalH) * 0.16f, 52, 62);
+
+		SDL_Rect headerRect { modalRect.x + 2, modalRect.y + 2, modalRect.w - 4, headerH };
+		FillRect(activeRenderer, headerRect, LobbyPalette::BgApp);
+		FillRect(activeRenderer, SDL_Rect { headerRect.x, headerRect.y + headerRect.h - 2, headerRect.w, 2 }, LobbyPalette::BorderIron);
+		diabloFonts.DrawCentered(fonts, headerRect, fsTitle, "Send Feedback", LobbyPalette::TextGold, /*dropShadow=*/true);
+
+		int curY = modalRect.y + headerH + 14;
+		fonts.DrawText(fsSmall, contentX, curY, "CATEGORY", LobbyPalette::TextMuted, true);
+		curY += fonts.GetLineHeight(fsSmall) + 6;
+
+		const int catH = ClampRound(static_cast<float>(modalH) * 0.10f, 34, 42);
+		const int catGap = 8;
+		const int catBtnW = (contentW - catGap * 3) / 4;
+		for (size_t i = 0; i < 4; ++i) {
+			const int bx = contentX + static_cast<int>(i) * (catBtnW + catGap);
+			const int bw = (i == 3) ? (contentX + contentW - bx) : catBtnW;
+			catBtns[i] = SDL_Rect { bx, curY, bw, catH };
+			const bool selected = (catIdx == i);
+			const bool hovered = !sendingNow && PointInRect(mouseX, mouseY, catBtns[i]);
+			RenderTiledStoneSurface(activeRenderer, catBtns[i], &stoneBtnTex, hovered, selected);
+			DrawRectBorder(activeRenderer, catBtns[i], selected ? LobbyPalette::BorderGold : LobbyPalette::BorderIron, selected ? 2 : 1);
+			diabloFonts.DrawCentered(fonts, catBtns[i], fsSmall, kCats[i],
+			    selected ? LobbyPalette::TextGold : (hovered ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), /*dropShadow=*/true);
+			if (focus == static_cast<ModalFocus>(i))
+				DrawKeyboardFocusRing(activeRenderer, catBtns[i]);
+		}
+		curY += catH + 14;
+
+		fonts.DrawText(fsSmall, contentX, curY, "FEEDBACK MESSAGE *", LobbyPalette::TextMuted, true);
+		const std::string countStr = std::to_string(text.size()) + "/" + std::to_string(kMaxFeedbackChars);
+		const int countW = fonts.MeasureText(fsSmall, countStr);
+		fonts.DrawText(fsSmall, contentX + contentW - countW, curY, countStr, LobbyPalette::TextDim, false);
+		curY += fonts.GetLineHeight(fsSmall) + 6;
+
+		const int footerY = modalRect.y + modalRect.h - footerH - 2;
+		const int errH = fonts.GetLineHeight(fsSmall) + 8;
+		const int inputH = std::max(84, (footerY - errH - 8) - curY);
+		inputRect = SDL_Rect { contentX, curY, contentW, inputH };
+		const bool inputFocused = (focus == ModalFocus::TextInput);
+		FillRect(activeRenderer, inputRect, LobbyPalette::BgWell);
+		if (inputFocused)
+			DrawRectBorder(activeRenderer, inputRect, LobbyPalette::BorderGold, 2);
+		else
+			DrawBevelIn(activeRenderer, inputRect);
+
+		inputInnerRect = SDL_Rect { inputRect.x + 12, inputRect.y + 10, std::max(20, inputRect.w - 24), std::max(20, inputRect.h - 20) };
+		SDL_RenderSetClipRect(activeRenderer, &inputInnerRect);
+
+		const bool caretBlinkOn = (((SDL_GetTicks() - caretResetTick) / 530U) % 2U) == 0U;
+		if (text.empty()) {
+			const auto phLines = fonts.WrapText(fsUi, "Describe a bug, balance note, or suggestion for the Eternal Realm...", inputInnerRect.w);
+			for (size_t i = 0; i < phLines.size(); ++i) {
+				fonts.DrawText(fsUi, inputInnerRect.x, inputInnerRect.y + static_cast<int>(i) * cachedLineH, phLines[i], LobbyPalette::TextDim, false);
+			}
+			if (inputFocused && !sendingNow && caretBlinkOn) {
+				FillRect(activeRenderer, SDL_Rect { inputInnerRect.x, inputInnerRect.y, 2, fsUi + 2 }, LobbyPalette::TextGold);
+			}
+		} else {
+			const auto lines = wrapSpans(fsUi, text, inputInnerRect.w);
+			const size_t selLo = std::min(caret, selAnchor);
+			const size_t selHi = std::max(caret, selAnchor);
+			bool caretDrawn = false;
+			for (size_t i = 0; i < lines.size(); ++i) {
+				const auto &ln = lines[i];
+				const int ly = inputInnerRect.y + static_cast<int>(i) * cachedLineH;
+				const size_t lnEnd = ln.start + ln.len;
+
+				if (inputFocused && selHi > selLo && selHi > ln.start && selLo < lnEnd) {
+					const size_t hiLo = std::max(selLo, ln.start) - ln.start;
+					const size_t hiHi = std::min(selHi, lnEnd) - ln.start;
+					const int sx = inputInnerRect.x + fonts.MeasureText(fsUi, ln.str.substr(0, hiLo));
+					const int sw = std::max(4, fonts.MeasureText(fsUi, ln.str.substr(hiLo, hiHi - hiLo)));
+					FillRect(activeRenderer, SDL_Rect { sx - 1, ly - 1, sw + 2, cachedLineH }, SDL_Color { 0x4A, 0x3D, 0x22, 0xFF });
+				}
+
+				fonts.DrawText(fsUi, inputInnerRect.x, ly, ln.str, LobbyPalette::TextPrimary, false);
+
+				if (inputFocused && !sendingNow && caretBlinkOn && !caretDrawn) {
+					const bool isLast = (i + 1 == lines.size());
+					if ((caret >= ln.start && caret < lnEnd) || (isLast && caret == lnEnd)) {
+						const size_t rel = std::min(caret - ln.start, ln.str.size());
+						const int cx = inputInnerRect.x + fonts.MeasureText(fsUi, ln.str.substr(0, rel));
+						FillRect(activeRenderer, SDL_Rect { cx, ly, 2, fsUi + 2 }, LobbyPalette::TextGold);
+						caretDrawn = true;
+					}
+				}
+			}
+		}
+		SDL_RenderSetClipRect(activeRenderer, nullptr);
+
+		if (sendingNow) {
+			fonts.DrawText(fsSmall, contentX, inputRect.y + inputRect.h + 6,
+			    "Sending feedback to Eternal Realm...", LobbyPalette::TextGold, false);
+		} else if (!errorMsg.empty()) {
+			fonts.DrawText(fsSmall, contentX, inputRect.y + inputRect.h + 6,
+			    fonts.Ellipsize(fsSmall, errorMsg, contentW), LobbyPalette::ChatError, false);
+		} else {
+			fonts.DrawText(fsSmall, contentX, inputRect.y + inputRect.h + 6,
+			    "Tab: Navigate   |   Enter: Send   |   Esc: Cancel", LobbyPalette::TextDim, false);
+		}
+
+		SDL_Rect footerRect { modalRect.x + 2, footerY, modalRect.w - 4, footerH };
+		FillRect(activeRenderer, footerRect, LobbyPalette::BgApp);
+		FillRect(activeRenderer, SDL_Rect { footerRect.x, footerRect.y, footerRect.w, 2 }, LobbyPalette::BorderIron);
+
+		const int btnH = ClampRound(static_cast<float>(footerH) * 0.68f, 36, 44);
+		const int btnY = footerRect.y + (footerRect.h - btnH) / 2;
+		const int submitW = std::min(220, contentW / 2);
+		const int cancelW = std::min(130, contentW / 3);
+		submitBtnRect = SDL_Rect { footerRect.x + footerRect.w - padX - submitW, btnY, submitW, btnH };
+		cancelBtnRect = SDL_Rect { submitBtnRect.x - 10 - cancelW, btnY, cancelW, btnH };
+
+		RenderFlatButton(activeRenderer, fonts, &diabloFonts, cancelBtnRect, "Cancel", fsHeader, FlatBtnStyle::Standard,
+		    !sendingNow && PointInRect(mouseX, mouseY, cancelBtnRect), false, !sendingNow, &stoneBtnTex);
+		if (focus == ModalFocus::CancelBtn)
+			DrawKeyboardFocusRing(activeRenderer, cancelBtnRect);
+
+		RenderFlatButton(activeRenderer, fonts, &diabloFonts, submitBtnRect, sendingNow ? "Sending..." : "Send Feedback", fsHeader, FlatBtnStyle::Gold,
+		    !sendingNow && PointInRect(mouseX, mouseY, submitBtnRect), false, !sendingNow);
+		if (focus == ModalFocus::SubmitBtn)
+			DrawKeyboardFocusRing(activeRenderer, submitBtnRect);
+
+		presentModal();
+	};
+
+	auto attemptSubmit = [&]() {
+		if (sendingNow)
+			return;
+		const std::string trimmed = TrimAscii(text);
+		if (trimmed.empty()) {
+			errorMsg = "Please enter a feedback message before submitting.";
+			focus = ModalFocus::TextInput;
+			caretResetTick = SDL_GetTicks();
+			return;
+		}
+		if (!GetRealmClient().IsConnected() || !GetRealmClient().IsAuthenticated()) {
+			errorMsg = "Not connected to the Eternal Realm server.";
+			focus = ModalFocus::TextInput;
+			caretResetTick = SDL_GetTicks();
+			return;
+		}
+		sendingNow = true;
+		errorMsg.clear();
+		renderModal();
+
+		uint16_t statusCode = 0;
+		std::string err;
+		const bool ok = GetRealmClient().SubmitFeedback(kCats[catIdx], trimmed, err, &statusCode);
+		sendingNow = false;
+		if (!ok) {
+			errorMsg = err.empty() ? "Failed to send feedback to realm." : err;
+			focus = ModalFocus::TextInput;
+			caretResetTick = SDL_GetTicks();
+			return;
+		}
+
+		GetRealmClient().PollInGamePrivateInboxNow();
+		EventPlrMsg(std::string("Feedback submitted [") + kCats[catIdx] + "]. Thank you for helping improve Eternity!", UiFlags::ColorGold);
+		submitted = true;
+		done = true;
+	};
+
+	auto placeCaretFromClick = [&](int clickX, int clickY) {
+		if (text.empty()) {
+			caret = 0;
+			selAnchor = 0;
+			return;
+		}
+		const auto lines = wrapSpans(cachedFsUi, text, inputInnerRect.w);
+		int rowIdx = (clickY - inputInnerRect.y) / std::max(1, cachedLineH);
+		rowIdx = std::clamp(rowIdx, 0, static_cast<int>(lines.size()) - 1);
+		const auto &ln = lines[static_cast<size_t>(rowIdx)];
+		const int relX = std::max(0, clickX - inputInnerRect.x);
+		size_t bestCol = ln.str.size();
+		int prevW = 0;
+		for (size_t c = 1; c <= ln.str.size(); ++c) {
+			const int w = fonts.MeasureText(cachedFsUi, ln.str.substr(0, c));
+			if (relX < (prevW + w) / 2) {
+				bestCol = c - 1;
+				break;
+			}
+			prevW = w;
+		}
+		caret = std::min(text.size(), ln.start + bestCol);
+		selAnchor = caret;
+		caretResetTick = SDL_GetTicks();
+	};
+
+	renderModal();
+
+	while (!done) {
+		SDL_Event ev {};
+		while (SDL_PollEvent(&ev) != 0) {
+			if (ev.type == SDL_QUIT) {
+				quitRequested = true;
+				done = true;
+				break;
+			}
+			if (ev.type == SDL_RENDER_DEVICE_RESET || ev.type == SDL_RENDER_TARGETS_RESET) {
+				stoneBtnTex.Destroy();
+				fonts.Clear();
+				diabloFonts.Clear();
+				if (renderer != nullptr) {
+					activeRenderer = renderer;
+					SDL_GetRendererOutputSize(activeRenderer, &vpW, &vpH);
+				}
+				if (activeRenderer != nullptr) {
+					fonts.Init(activeRenderer);
+					diabloFonts.Init(activeRenderer, /*allowPaletteMutation=*/false);
+					stoneBtnTex = LobbyAssets::BuildStoneButtonTexture(activeRenderer);
+				} else {
+					done = true;
+					break;
+				}
+				continue;
+			}
+			if (ev.type == SDL_WINDOWEVENT
+			    && (ev.window.event == SDL_WINDOWEVENT_RESIZED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {
+				if (renderer != nullptr) {
+					SDL_GetRendererOutputSize(activeRenderer, &vpW, &vpH);
+				} else if (ghMainWnd != nullptr) {
+					int newW = vpW;
+					int newH = vpH;
+					SDL_Surface *winSurf = SDL_GetWindowSurface(ghMainWnd);
+					if (winSurf != nullptr && winSurf->w > 0 && winSurf->h > 0) {
+						newW = winSurf->w;
+						newH = winSurf->h;
+					} else {
+						SDL_GetWindowSize(ghMainWnd, &newW, &newH);
+					}
+					if (newW > 0 && newH > 0 && (newW != vpW || newH != vpH)) {
+						stoneBtnTex.Destroy();
+						fonts.Clear();
+						diabloFonts.Clear();
+						if (swGuard.Recreate(newW, newH)) {
+							vpW = newW;
+							vpH = newH;
+							activeRenderer = swGuard.swRenderer;
+							fonts.Init(activeRenderer);
+							diabloFonts.Init(activeRenderer, /*allowPaletteMutation=*/false);
+							stoneBtnTex = LobbyAssets::BuildStoneButtonTexture(activeRenderer);
+						} else {
+							done = true;
+							break;
+						}
+					}
+				}
+				continue;
+			}
+			if (ev.type == SDL_MOUSEMOTION) {
+				mouseX = ev.motion.x;
+				mouseY = ev.motion.y;
+				MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
+				continue;
+			}
+			if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
+				mouseX = ev.button.x;
+				mouseY = ev.button.y;
+				MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
+				if (!PointInRect(mouseX, mouseY, modalRect)) {
+					done = true;
+					break;
+				}
+				bool handled = false;
+				for (size_t i = 0; i < 4; ++i) {
+					if (PointInRect(mouseX, mouseY, catBtns[i])) {
+						catIdx = i;
+						focus = ModalFocus::TextInput;
+						errorMsg.clear();
+						caretResetTick = SDL_GetTicks();
+						handled = true;
+						break;
+					}
+				}
+				if (handled)
+					continue;
+				if (PointInRect(mouseX, mouseY, inputRect)) {
+					focus = ModalFocus::TextInput;
+					if (ev.button.clicks >= 2 && !text.empty()) {
+						selAnchor = 0;
+						caret = text.size();
+					} else {
+						placeCaretFromClick(mouseX, mouseY);
+					}
+					caretResetTick = SDL_GetTicks();
+				} else if (PointInRect(mouseX, mouseY, cancelBtnRect)) {
+					done = true;
+					break;
+				} else if (PointInRect(mouseX, mouseY, submitBtnRect)) {
+					attemptSubmit();
+				}
+				continue;
+			}
+			if (ev.type == SDL_TEXTINPUT && focus == ModalFocus::TextInput) {
+				insertSanitized(ev.text.text);
+				continue;
+			}
+			if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+				if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
+					done = true;
+					break;
+				}
+				if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) {
+					catIdx = (catIdx + 3U) % 4U;
+				} else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
+					catIdx = (catIdx + 1U) % 4U;
+				} else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) {
+					if (focus == ModalFocus::CancelBtn) {
+						done = true;
+						break;
+					}
+					if (focus == ModalFocus::SubmitBtn) {
+						attemptSubmit();
+					}
+				}
+				continue;
+			}
+			if (ev.type == SDL_KEYDOWN) {
+				const SDL_Keycode sym = ev.key.keysym.sym;
+				const SDL_Keymod mod = static_cast<SDL_Keymod>(ev.key.keysym.mod);
+				const bool ctrl = (mod & (KMOD_CTRL | KMOD_GUI)) != 0;
+				const bool shift = (mod & KMOD_SHIFT) != 0;
+
+				if (sym == SDLK_ESCAPE) {
+					done = true;
+					break;
+				}
+				if (sym == SDLK_TAB) {
+					const int count = static_cast<int>(ModalFocus::Count);
+					int next = static_cast<int>(focus) + (shift ? (count - 1) : 1);
+					focus = static_cast<ModalFocus>(next % count);
+					caretResetTick = SDL_GetTicks();
+					continue;
+				}
+				if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+					if (focus == ModalFocus::CancelBtn) {
+						done = true;
+						break;
+					}
+					if (focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+						catIdx = static_cast<size_t>(focus);
+						focus = ModalFocus::TextInput;
+						caretResetTick = SDL_GetTicks();
+					} else {
+						attemptSubmit();
+					}
+					continue;
+				}
+				if (focus != ModalFocus::TextInput) {
+					if (sym == SDLK_SPACE) {
+						if (focus == ModalFocus::CancelBtn) {
+							done = true;
+							break;
+						}
+						if (focus == ModalFocus::SubmitBtn) {
+							attemptSubmit();
+						} else if (focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+							catIdx = static_cast<size_t>(focus);
+							focus = ModalFocus::TextInput;
+						}
+					} else if (sym == SDLK_LEFT && focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+						const size_t idx = (static_cast<size_t>(focus) + 3U) % 4U;
+						catIdx = idx;
+						focus = static_cast<ModalFocus>(idx);
+					} else if (sym == SDLK_RIGHT && focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+						const size_t idx = (static_cast<size_t>(focus) + 1U) % 4U;
+						catIdx = idx;
+						focus = static_cast<ModalFocus>(idx);
+					}
+					continue;
+				}
+
+				if (ctrl && sym == SDLK_a) {
+					selAnchor = 0;
+					caret = text.size();
+					caretResetTick = SDL_GetTicks();
+				} else if (ctrl && sym == SDLK_c) {
+					if (hasSelection()) {
+						const size_t lo = std::min(caret, selAnchor);
+						const size_t hi = std::max(caret, selAnchor);
+						SDL_SetClipboardText(text.substr(lo, hi - lo).c_str());
+					}
+				} else if (ctrl && sym == SDLK_x) {
+					if (hasSelection()) {
+						const size_t lo = std::min(caret, selAnchor);
+						const size_t hi = std::max(caret, selAnchor);
+						SDL_SetClipboardText(text.substr(lo, hi - lo).c_str());
+						deleteSelection();
+						caretResetTick = SDL_GetTicks();
+					}
+				} else if (ctrl && sym == SDLK_v) {
+					char *clip = SDL_GetClipboardText();
+					if (clip != nullptr) {
+						insertSanitized(clip);
+						SDL_free(clip);
+					}
+				} else if (sym == SDLK_BACKSPACE) {
+					if (hasSelection()) {
+						deleteSelection();
+					} else if (caret > 0 && caret <= text.size()) {
+						text.erase(caret - 1, 1);
+						--caret;
+						selAnchor = caret;
+					}
+					errorMsg.clear();
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_DELETE) {
+					if (hasSelection()) {
+						deleteSelection();
+					} else if (caret < text.size()) {
+						text.erase(caret, 1);
+						selAnchor = caret;
+					}
+					errorMsg.clear();
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_LEFT) {
+					if (!shift && hasSelection()) {
+						caret = std::min(caret, selAnchor);
+						selAnchor = caret;
+					} else if (caret > 0) {
+						--caret;
+						if (!shift)
+							selAnchor = caret;
+					}
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_RIGHT) {
+					if (!shift && hasSelection()) {
+						caret = std::max(caret, selAnchor);
+						selAnchor = caret;
+					} else if (caret < text.size()) {
+						++caret;
+						if (!shift)
+							selAnchor = caret;
+					}
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_HOME) {
+					caret = 0;
+					if (!shift)
+						selAnchor = caret;
+					caretResetTick = SDL_GetTicks();
+				} else if (sym == SDLK_END) {
+					caret = text.size();
+					if (!shift)
+						selAnchor = caret;
+					caretResetTick = SDL_GetTicks();
+				}
+			}
+		}
+
+		if (done)
+			break;
+		renderModal();
+		SDL_Delay(16);
+	}
+
+	SDL_Event drain {};
+	while (SDL_PollEvent(&drain) != 0) {
+		if (drain.type == SDL_QUIT)
+			quitRequested = true;
+	}
+	if (quitRequested) {
+		SDL_Event quitEv {};
+		quitEv.type = SDL_QUIT;
+		SDL_PushEvent(&quitEv);
+	}
+	return submitted;
 }
 
 } // namespace devilution

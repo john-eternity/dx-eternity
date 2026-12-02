@@ -43,6 +43,7 @@
 #include "panels/spell_book.hpp"
 #include "panels/spell_icons.hpp"
 #include "panels/spell_list.hpp"
+#include "pfile.h"
 #include "playerdat.hpp"
 #include "plrmsg.h"
 #include "qol/realm_trade.h"
@@ -610,7 +611,7 @@ std::vector<TextCmdItem> TextCmdList = {
 	{ N_("/arena"), N_("Enter a PvP Arena."), N_("<arena-number>"), &TextCmdArena },
 	{ N_("/arenapot"), N_("Gives Arena Potions."), N_("<number>"), &TextCmdArenaPot },
 	{ N_("/inspect"), N_("Inspects stats and equipment of another player."), N_("<player name>"), &TextCmdInspect },
-	{ N_("/trade"), N_("Opens a Closed Realm Escrow Trade with another player in town."), N_("[player name]"), &TextCmdTrade },
+	{ N_("/trade"), N_("Opens a Closed Realm Trade with another player in town."), N_("[player name]"), &TextCmdTrade },
 	{ N_("/seedinfo"), N_("Show seed infos for current level."), "", &TextCmdLevelSeed },
 };
 
@@ -621,7 +622,11 @@ bool CheckTextCommand(const string_view text)
 
 	auto textCmdIterator = std::find_if(TextCmdList.begin(), TextCmdList.end(), [&](const TextCmdItem &elem) { return text.find(elem.text) == 0 && (text.length() == elem.text.length() || text[elem.text.length()] == ' '); });
 	if (textCmdIterator == TextCmdList.end()) {
-		InitDiabloMsg(StrCat(_("Command \""), text, "\" is unknown."));
+		if (gbIsClosedRealm) {
+			EventPlrMsg("No such command", UiFlags::ColorRed);
+		} else {
+			InitDiabloMsg("No such command");
+		}
 		return true;
 	}
 
@@ -1051,6 +1056,7 @@ void DoPanBtn()
 			Player &myPlayer = *MyPlayer;
 			myPlayer._pRSpell = SpellID::Invalid;
 			myPlayer._pRSplType = SpellType::Invalid;
+			SaveHeroSpellPrefs(myPlayer);
 			RedrawEverything();
 			return;
 		}

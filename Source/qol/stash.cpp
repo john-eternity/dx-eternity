@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -29,6 +30,7 @@
 #include "net/realm_client.h"
 #include "pfile.h"
 #include "plrmsg.h"
+#include "spells.h"
 #include "stores.h"
 #include "utils/format_int.hpp"
 #include "utils/language.h"
@@ -52,10 +54,17 @@ constexpr std::size_t kMaxClosedRealmStashItems = 100;
 constexpr int kMaxClosedRealmGoldPile = 5000;
 constexpr int kMaxClosedRealmStashGold = 300000;
 
+struct PreCommittedGroundDrop {
+	uint32_t seed = 0;
+	_item_indexes idx = IDI_NONE;
+	uint16_t createInfo = 0;
+	bool isHeroDrop = false;
+};
+
 int InitialWithdrawGoldValue;
 bool gHoldItemFromStash = false;
 std::optional<StashStruct> gCommittedStashSnapshot;
-std::optional<std::tuple<uint32_t, _item_indexes, uint16_t>> gPreCommittedGroundDrop;
+std::deque<PreCommittedGroundDrop> gPreCommittedGroundDrops;
 
 unsigned GetClosedRealmMaxAccessiblePage()
 {
@@ -74,6 +83,11 @@ unsigned GetClosedRealmMaxAccessiblePage()
 	next_grid:;
 	}
 	return maxPage;
+}
+
+bool ShouldShowClosedRealmStashPageArrows()
+{
+	return GetClosedRealmMaxAccessiblePage() > 0U || Stash.GetPage() > 0U;
 }
 
 struct PlayerInventorySnapshot {
@@ -795,7 +809,7 @@ void RollbackStashAfterDestinationFailure(Player &player, const StashStruct &com
 	}
 }
 
-bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile)
+bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile, bool syncPutCmd)
 {
 	if (!gbIsClosedRealm || !IsHoldItemFromStash() || player.HoldItem.isEmpty())
 		return false;
@@ -829,8 +843,12 @@ bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile)
 	}
 
 	// Both Step 1 and Step 2 succeeded; record provenance so OnPutItem skips duplicate OP_ITEM_DROP_REQ.
-	gPreCommittedGroundDrop = std::make_tuple(itemToDrop._iSeed, itemToDrop.IDidx, itemToDrop._iCreateInfo);
-	NetSendCmdPItem(true, CMD_PUTITEM, itemTile, itemToDrop);
+	gPreCommittedGroundDrops.push_back(PreCommittedGroundDrop {
+	    static_cast<uint32_t>(itemToDrop._iSeed),
+	    itemToDrop.IDidx,
+	    itemToDrop._iCreateInfo,
+	    false });
+	NetSendCmdPItem(true, syncPutCmd ? CMD_SYNCPUTITEM : CMD_PUTITEM, itemTile, itemToDrop);
 	player.HoldItem.clear();
 	SetHoldItemFromStash(false);
 	if (&player == MyPlayer) {
@@ -839,14 +857,61 @@ bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile)
 	return true;
 }
 
-bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item)
+bool CommitClosedRealmHeroGroundDrop(Player &player, Point itemTile, bool syncPutCmd)
 {
-	if (!gPreCommittedGroundDrop)
+	if (!gbIsClosedRealm || player.HoldItem.isEmpty())
 		return false;
-	const auto &[seed, idx, createInfo] = *gPreCommittedGroundDrop;
-	if (item._iSeed == seed && item.IDidx == idx && item._iCreateInfo == createInfo) {
-		gPreCommittedGroundDrop.reset();
-		return true;
+
+	const Item itemToDrop = player.HoldItem;
+	if (itemToDrop._itype == ItemType::Gold && itemToDrop._ivalue <= 0) {
+		player.HoldItem.clear();
+		SetHoldItemFromStash(false);
+		if (&player == MyPlayer)
+			NewCursor(CURSOR_HAND);
+		return false;
+	}
+
+	// Authoritative Closed Realm drop: register OP_ITEM_DROP_REQ BEFORE broadcasting
+	// CMD_PUTITEM / CMD_SYNCPUTITEM so peers can never race ahead with OP_ITEM_PICKUP_REQ
+	// and failed/disconnected drops roll back cleanly with ZERO silent local fallback.
+	if (!GetRealmClient().NotifyItemDrop(itemToDrop, itemTile)) {
+		const bool restored = TryRestoreHoldItemToHero(player);
+		if (!restored) {
+			// Keep item/gold safely on cursor if inventory is completely full.
+			player.HoldItem = itemToDrop;
+			if (&player == MyPlayer)
+				NewCursor(player.HoldItem);
+			EventPlrMsg("Drop failed: realm rejected ground drop.", UiFlags::ColorRed);
+		} else {
+			EventPlrMsg("Drop failed: realm rejected ground drop. Returned to inventory.", UiFlags::ColorRed);
+		}
+		PlaySFX(IS_TITLEMOV);
+		return false;
+	}
+
+	gPreCommittedGroundDrops.push_back(PreCommittedGroundDrop {
+	    static_cast<uint32_t>(itemToDrop._iSeed),
+	    itemToDrop.IDidx,
+	    itemToDrop._iCreateInfo,
+	    true });
+	NetSendCmdPItem(true, syncPutCmd ? CMD_SYNCPUTITEM : CMD_PUTITEM, itemTile, itemToDrop);
+	player.HoldItem.clear();
+	SetHoldItemFromStash(false);
+	if (&player == MyPlayer) {
+		NewCursor(CURSOR_HAND);
+	}
+	return true;
+}
+
+bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHeroDrop)
+{
+	for (auto it = gPreCommittedGroundDrops.begin(); it != gPreCommittedGroundDrops.end(); ++it) {
+		if (static_cast<uint32_t>(item._iSeed) == it->seed && item.IDidx == it->idx && item._iCreateInfo == it->createInfo) {
+			if (outWasHeroDrop != nullptr)
+				*outWasHeroDrop = it->isHeroDrop;
+			gPreCommittedGroundDrops.erase(it);
+			return true;
+		}
 	}
 	return false;
 }
@@ -956,7 +1021,7 @@ void InitStash()
 	InitialWithdrawGoldValue = 0;
 	gHoldItemFromStash = false;
 	gCommittedStashSnapshot.reset();
-	gPreCommittedGroundDrop.reset();
+	gPreCommittedGroundDrops.clear();
 
 	if (!HeadlessMode) {
 		StashPanelArt = LoadClx("data\\stash.clx");
@@ -1069,18 +1134,20 @@ int StashButtonPressed = -1;
 void CheckStashButtonRelease(Point mousePosition)
 {
 	if (gbIsClosedRealm) {
-		const unsigned maxOverflowPage = GetClosedRealmMaxAccessiblePage();
-		if (maxOverflowPage == 0 || StashButtonPressed == -1) {
+		if (!ShouldShowClosedRealmStashPageArrows() || StashButtonPressed == -1) {
 			StashButtonPressed = -1;
 			return;
 		}
 		Rectangle stashButton = StashButtonRect[StashButtonPressed];
 		stashButton.position = GetPanelPosition(UiPanels::Stash, stashButton.position);
 		if (stashButton.contains(mousePosition)) {
-			if (StashButtonPressed == 1)
+			if (StashButtonPressed == 1) {
 				Stash.PreviousPage();
-			else if (StashButtonPressed == 3)
-				Stash.NextPage();
+			} else if (StashButtonPressed == 3) {
+				const unsigned maxOverflowPage = GetClosedRealmMaxAccessiblePage();
+				if (Stash.GetPage() < maxOverflowPage)
+					Stash.NextPage();
+			}
 		}
 		StashButtonPressed = -1;
 		return;
@@ -1116,8 +1183,7 @@ void CheckStashButtonRelease(Point mousePosition)
 void CheckStashButtonPress(Point mousePosition)
 {
 	if (gbIsClosedRealm) {
-		const unsigned maxOverflowPage = GetClosedRealmMaxAccessiblePage();
-		if (maxOverflowPage == 0) {
+		if (!ShouldShowClosedRealmStashPageArrows()) {
 			StashButtonPressed = -1;
 			return;
 		}
@@ -1149,26 +1215,51 @@ void CheckStashButtonPress(Point mousePosition)
 
 void DrawStash(const Surface &out)
 {
-	const unsigned maxClosedRealmPage = gbIsClosedRealm ? GetClosedRealmMaxAccessiblePage() : 0U;
-	if (gbIsClosedRealm && Stash.GetPage() > maxClosedRealmPage) {
-		Stash.SetPage(maxClosedRealmPage);
+	if (gbIsClosedRealm && Stash.GetPage() > LastStashPage) {
+		Stash.SetPage(LastStashPage);
+	}
+	const bool showClosedRealmPageArrows = gbIsClosedRealm && ShouldShowClosedRealmStashPageArrows();
+	const Point panelPos = GetPanelPosition(UiPanels::Stash);
+
+	RenderClxSprite(out, (*StashPanelArt)[0], panelPos);
+
+	const bool hideSinglePageStrip = gbIsClosedRealm && !showClosedRealmPageArrows;
+	if (hideSinglePageStrip) {
+		// Cover top [ 1 ] page box (x=130..190, y=2..14) with continuous adjacent top bevel/stone border (x=56..116, y=2..14).
+		for (int dy = 0; dy < 13; ++dy) {
+			const int py = panelPos.y + 2 + dy;
+			for (int dx = 0; dx < 61; ++dx) {
+				const Point src { panelPos.x + 56 + dx, py };
+				const Point dst { panelPos.x + 130 + dx, py };
+				if (out.InBounds(src) && out.InBounds(dst)) {
+					out[dst] = out[src];
+				}
+			}
+		}
+		// Cover left (<<, <: x=15..86, y=15..36) and right (>, >>: x=238..309, y=15..36) nav button wells
+		// with matching mottled dark stone sampled directly from the clean recess strip above (y=11..14),
+		// leaving the Gold withdraw button (x=90..120) and Gold readout box (x=121..235) completely untouched.
+		auto fillStoneRect = [&](int startX, int width) {
+			for (int dy = 0; dy < 22; ++dy) {
+				const int py = panelPos.y + 15 + dy;
+				const int srcY = panelPos.y + 11 + (dy & 3);
+				const int rowShift = (dy >> 2) * 11;
+				for (int dx = 0; dx < width; ++dx) {
+					const Point src { panelPos.x + startX + ((dx + rowShift) % width), srcY };
+					const Point dst { panelPos.x + startX + dx, py };
+					if (out.InBounds(src) && out.InBounds(dst)) {
+						out[dst] = out[src];
+					}
+				}
+			}
+		};
+		fillStoneRect(15, 72);
+		fillStoneRect(238, 72);
 	}
 
-	RenderClxSprite(out, (*StashPanelArt)[0], GetPanelPosition(UiPanels::Stash));
-
-	if (StashButtonPressed != -1 && (!gbIsClosedRealm || (maxClosedRealmPage > 0 && (StashButtonPressed == 1 || StashButtonPressed == 3)))) {
+	if (StashButtonPressed != -1 && (!gbIsClosedRealm || (showClosedRealmPageArrows && (StashButtonPressed == 1 || StashButtonPressed == 3)))) {
 		Point stashButton = GetPanelPosition(UiPanels::Stash, StashButtonRect[StashButtonPressed].position);
 		RenderClxSprite(out, (*StashNavButtonArt)[StashButtonPressed], stashButton);
-	}
-	if (gbIsClosedRealm) {
-		// Visually mask/disable unused navigation arrows and virtual gold withdraw button in Closed Realm
-		for (int i = 0; i < 5; ++i) {
-			if (maxClosedRealmPage > 0 && (i == 1 || i == 3))
-				continue;
-			const Rectangle &btnRect = StashButtonRect[i];
-			Point btnPos = GetPanelPosition(UiPanels::Stash, btnRect.position);
-			DrawHalfTransparentRectTo(out, btnPos.x, btnPos.y - ButtonSize.height + 1, ButtonSize.width, ButtonSize.height);
-		}
 	}
 
 	constexpr Displacement offset { 0, INV_SLOT_SIZE_PX - 1 };
@@ -1206,12 +1297,14 @@ void DrawStash(const Surface &out)
 		DrawItem(item, out, position, sprite);
 	}
 
-	Point position = GetPanelPosition(UiPanels::Stash);
+	Point position = panelPos;
 	UiFlags style = UiFlags::VerticalCenter | UiFlags::ColorWhite;
 
-	const unsigned displayedPage = gbIsClosedRealm ? 1U : (Stash.GetPage() + 1U);
+	const unsigned displayedPage = Stash.GetPage() + 1U;
 	const int displayedGold = gbIsClosedRealm ? GetPhysicalStashGoldTotal() : Stash.gold;
-	DrawString(out, StrCat(displayedPage), { position + Displacement { 132, 0 }, { 57, 11 } }, UiFlags::AlignCenter | style);
+	if (!hideSinglePageStrip) {
+		DrawString(out, StrCat(displayedPage), { position + Displacement { 132, 0 }, { 57, 11 } }, UiFlags::AlignCenter | style);
+	}
 	DrawString(out, FormatInteger(displayedGold), { position + Displacement { 122, 19 }, { 107, 13 } }, UiFlags::AlignRight | style);
 }
 
@@ -1292,6 +1385,7 @@ bool UseStashItem(uint16_t c)
 	if (!item->isUsable())
 		return false;
 
+	item->updateRequiredStatsCacheForPlayer(*MyPlayer);
 	if (!MyPlayer->CanUseItem(*item)) {
 		MyPlayer->Say(HeroSpeech::ICantUseThisYet);
 		return true;
@@ -1314,6 +1408,53 @@ bool UseStashItem(uint16_t c)
 	const SpellID spellId = item->_iSpell;
 	const int cursId = item->_iCurs;
 
+	// Pre-check Stat Elixir class attribute caps before removing from Stash.
+	if (IsAnyOf(miscId, IMISC_ELIXSTR, IMISC_ELIXMAG, IMISC_ELIXDEX, IMISC_ELIXVIT, IMISC_SPECELIX)) {
+		const Player &player = *MyPlayer;
+		bool canGainStat = false;
+		switch (miscId) {
+		case IMISC_ELIXSTR:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Strength) < player.GetMaximumAttributeValue(CharacterAttribute::Strength);
+			break;
+		case IMISC_ELIXMAG:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Magic) < player.GetMaximumAttributeValue(CharacterAttribute::Magic);
+			break;
+		case IMISC_ELIXDEX:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Dexterity) < player.GetMaximumAttributeValue(CharacterAttribute::Dexterity);
+			break;
+		case IMISC_ELIXVIT:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Vitality) < player.GetMaximumAttributeValue(CharacterAttribute::Vitality);
+			break;
+		case IMISC_SPECELIX:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Strength) < player.GetMaximumAttributeValue(CharacterAttribute::Strength)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Magic) < player.GetMaximumAttributeValue(CharacterAttribute::Magic)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Dexterity) < player.GetMaximumAttributeValue(CharacterAttribute::Dexterity)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Vitality) < player.GetMaximumAttributeValue(CharacterAttribute::Vitality);
+			break;
+		default:
+			break;
+		}
+		if (!canGainStat) {
+			MyPlayer->Say(HeroSpeech::ICantUseThisYet);
+			EventPlrMsg(_("That attribute is already at its class maximum."), UiFlags::ColorWhitegold);
+			return true;
+		}
+	}
+
+	// Pre-check Spellbook validity and max spell level before removing from Stash.
+	if (miscId == IMISC_BOOK) {
+		const size_t spellIdx = static_cast<size_t>(spellId);
+		if (!IsValidSpell(spellId) || spellId == SpellID::Null || GetSpellBookLevel(spellId) == -1 || spellIdx >= sizeof(MyPlayer->_pSplLvl)) {
+			MyPlayer->Say(HeroSpeech::ICantUseThisYet);
+			return true;
+		}
+		if (MyPlayer->_pSplLvl[spellIdx] >= MaxSpellLevel) {
+			MyPlayer->Say(HeroSpeech::ICantUseThisYet);
+			EventPlrMsg(_("That spell is already at maximum level."), UiFlags::ColorWhitegold);
+			return true;
+		}
+	}
+
 	if (gbIsClosedRealm && miscId != IMISC_MAPOFDOOM && miscId != IMISC_NOTE) {
 		ScopedStashTransferGuard transferGuard;
 		Player &player = *MyPlayer;
@@ -1334,6 +1475,8 @@ bool UseStashItem(uint16_t c)
 		const uint64_t memSpellsBefore = player._pMemSpells;
 		int8_t splLvlBefore[64];
 		std::copy(std::begin(player._pSplLvl), std::end(player._pSplLvl), std::begin(splLvlBefore));
+		const SpellID rSpellBefore = player._pRSpell;
+		const SpellType rSplTypeBefore = player._pRSplType;
 		const StashStruct stashBefore = Stash;
 		Stash.RemoveStashItem(c);
 		Stash.dirty = true;
@@ -1345,6 +1488,8 @@ bool UseStashItem(uint16_t c)
 			return true;
 		}
 		UseItem(MyPlayerId, miscId, spellId, -1);
+		CalcPlrInv(player, true);
+		GetRealmClient().SealLocalPlayerGuardStats();
 		if (!pfile_write_hero_sync(false)) {
 			// CLI-BLK-02: Zero silent swallow — roll back Hero and restore Stash cleanly on Hero save failure.
 			invBefore.Restore(player);
@@ -1363,8 +1508,13 @@ bool UseStashItem(uint16_t c)
 			player._pMaxManaBase = maxManaBaseBefore;
 			player._pMemSpells = memSpellsBefore;
 			std::copy(std::begin(splLvlBefore), std::end(splLvlBefore), std::begin(player._pSplLvl));
+			player._pRSpell = rSpellBefore;
+			player._pRSplType = rSplTypeBefore;
 			CalcPlrInv(player, true);
 			GetRealmClient().SealLocalPlayerGuardStats();
+			RedrawComponent(PanelDrawComponent::Health);
+			RedrawComponent(PanelDrawComponent::Mana);
+			RedrawComponent(PanelDrawComponent::Belt);
 			Stash = stashBefore;
 			Stash.dirty = true;
 			if (sfile_write_stash_sync(true)) {

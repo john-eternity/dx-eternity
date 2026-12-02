@@ -12,13 +12,16 @@
 #define SI_NO_CONVERSION
 #include <SimpleIni.h>
 
+#include "DiabloUI/diabloui.h"
 #include "control.h"
 #include "controls/controller.h"
 #include "controls/game_controls.h"
 #include "controls/plrctrls.h"
 #include "discord/discord.h"
+#include "engine/backbuffer_state.hpp"
 #include "engine/demomode.h"
 #include "engine/palette.h"
+#include "engine/render/day_night.h"
 #include "engine/sound_defs.hpp"
 #include "hwcursor.hpp"
 #include "levels/gendung.h"
@@ -305,7 +308,7 @@ void OptionShowFPSChanged()
 
 void OptionRandomizePaletteChanged()
 {
-	if (!gbRunGame || setlevel || leveltype == DTYPE_TOWN)
+	if (!gbRunGame || setlevel || leveltype == DTYPE_TOWN || IsSettingsMenuActive())
 		return;
 	LoadRndLvlPal(leveltype);
 	ApplyGamma(logical_palette, orig_palette, 256);
@@ -321,7 +324,7 @@ void OptionLanguageCodeChanged()
 
 void OptionGameModeChanged()
 {
-	gbIsHellfire = *sgOptions.GameMode.gameMode == StartUpGameMode::Hellfire;
+	gbIsHellfire = false;
 	discord_manager::UpdateMenu(true);
 }
 
@@ -365,14 +368,16 @@ void LoadOptions()
 {
 	for (OptionCategoryBase *pCategory : sgOptions.GetCategories()) {
 		for (OptionEntryBase *pEntry : pCategory->GetEntries()) {
-			pEntry->LoadFromIni(pCategory->GetKey());
+			pEntry->LoadFromIni(pEntry->GetIniCategory(pCategory->GetKey()));
 		}
 	}
 
-	// Allow `showrealmmenu=0/1`, `showmpmenu=0/1`, and `skiptorealm=0/1` anywhere in diablo.ini (including [Eternity], [Game], or top/bottom of file)
+	// Always clamp GameMode to Vanilla Diablo (ignore stale Hellfire INI config).
+	sgOptions.GameMode.gameMode.SetValue(StartUpGameMode::Diablo);
+	gbIsHellfire = false;
+
+	// Allow `showmpmenu=0/1` and `skiptorealm=0/1` anywhere in diablo.ini (including [Eternity], [Game], or top/bottom of file)
 	{
-		bool foundRealmEnabled = false;
-		bool foundRealmExplicitAny = false;
 		bool foundMpEnabled = false;
 		bool foundMpExplicitAny = false;
 		bool foundSkipToRealmEnabled = false;
@@ -391,12 +396,7 @@ void LoadOptions()
 					if (ch >= 'A' && ch <= 'Z')
 						ch = static_cast<char>(ch - 'A' + 'a');
 				}
-				if (keyLower == "showrealmmenu" || keyLower == "show realm menu") {
-					foundRealmExplicitAny = true;
-					if (GetIni().GetBoolValue(sec.pItem, k.pItem, false)) {
-						foundRealmEnabled = true;
-					}
-				} else if (keyLower == "showmpmenu" || keyLower == "show mp menu") {
+				if (keyLower == "showmpmenu" || keyLower == "show mp menu") {
 					foundMpExplicitAny = true;
 					if (GetIni().GetBoolValue(sec.pItem, k.pItem, false)) {
 						foundMpEnabled = true;
@@ -433,21 +433,13 @@ void LoadOptions()
 						c = static_cast<char>(c - 'A' + 'a');
 					lower.push_back(c);
 				}
-				constexpr string_view kRealmPrefix1 = "showrealmmenu";
-				constexpr string_view kRealmPrefix2 = "show realm menu";
 				constexpr string_view kMpPrefix1 = "showmpmenu";
 				constexpr string_view kMpPrefix2 = "show mp menu";
 				constexpr string_view kSkipPrefix1 = "skiptorealm";
 				constexpr string_view kSkipPrefix2 = "skip to realm";
 				size_t valPos = std::string::npos;
-				int keyKind = 0; // 0 = showrealmmenu, 1 = showmpmenu, 2 = skiptorealm
-				if (lower.compare(0, kRealmPrefix1.size(), kRealmPrefix1.data()) == 0) {
-					valPos = kRealmPrefix1.size();
-					keyKind = 0;
-				} else if (lower.compare(0, kRealmPrefix2.size(), kRealmPrefix2.data()) == 0) {
-					valPos = kRealmPrefix2.size();
-					keyKind = 0;
-				} else if (lower.compare(0, kMpPrefix1.size(), kMpPrefix1.data()) == 0) {
+				int keyKind = 0; // 1 = showmpmenu, 2 = skiptorealm
+				if (lower.compare(0, kMpPrefix1.size(), kMpPrefix1.data()) == 0) {
 					valPos = kMpPrefix1.size();
 					keyKind = 1;
 				} else if (lower.compare(0, kMpPrefix2.size(), kMpPrefix2.data()) == 0) {
@@ -473,10 +465,6 @@ void LoadOptions()
 							foundSkipToRealmExplicitAny = true;
 							if (isTrue)
 								foundSkipToRealmEnabled = true;
-						} else {
-							foundRealmExplicitAny = true;
-							if (isTrue)
-								foundRealmEnabled = true;
 						}
 					}
 				}
@@ -490,9 +478,6 @@ void LoadOptions()
 		}
 		if (!paths::PrefPath().empty()) {
 			scanRawIniFile(paths::PrefPath() + std::string("diablo.ini"));
-		}
-		if (foundRealmExplicitAny) {
-			sgOptions.Gameplay.showRealmMenu.SetValue(foundRealmEnabled);
 		}
 		if (foundMpExplicitAny) {
 			sgOptions.Gameplay.showMpMenu.SetValue(foundMpEnabled);
@@ -509,6 +494,9 @@ void LoadOptions()
 	GetIniValue("Network", "Previous Host", sgOptions.Network.szPreviousHost, sizeof(sgOptions.Network.szPreviousHost), "");
 	GetIniValue("Network", "Realm Host", sgOptions.Network.szRealmHost, sizeof(sgOptions.Network.szRealmHost), "127.0.0.1");
 	GetIniValue("Network", "Realm Username", sgOptions.Network.szRealmUsername, sizeof(sgOptions.Network.szRealmUsername), "");
+	sgOptions.Network.lastCreateGameDifficulty = std::clamp(GetIniInt("Eternity", "create_game_difficulty", 0), 0, 3);
+	sgOptions.Network.lastCreateGameMaxPlayers = std::clamp(GetIniInt("Eternity", "create_game_max_players", 4), 2, 4);
+	sgOptions.Network.lastCreateGameSpeed = std::clamp(GetIniInt("Eternity", "create_game_speed", 1), 0, 1);
 
 	for (size_t i = 0; i < QUICK_MESSAGE_OPTIONS; i++)
 		GetIniStringVector("NetMsg", QuickMessages[i].key, sgOptions.Chat.szHotKeyMsgs[i]);
@@ -530,14 +518,16 @@ void SaveOptions()
 
 	for (OptionCategoryBase *pCategory : sgOptions.GetCategories()) {
 		for (OptionEntryBase *pEntry : pCategory->GetEntries()) {
-			pEntry->SaveToIni(pCategory->GetKey());
+			pEntry->SaveToIni(pEntry->GetIniCategory(pCategory->GetKey()));
 		}
 	}
 
 	SetIniValue("Hellfire", "SItem", sgOptions.Hellfire.szItem);
-	SetIniValue("Eternity", "showrealmmenu", *sgOptions.Gameplay.showRealmMenu);
 	SetIniValue("Eternity", "showmpmenu", *sgOptions.Gameplay.showMpMenu);
 	SetIniValue("Eternity", "skiptorealm", *sgOptions.Gameplay.skipToRealm);
+	SetIniValue("Eternity", "create_game_difficulty", std::clamp(sgOptions.Network.lastCreateGameDifficulty, 0, 3));
+	SetIniValue("Eternity", "create_game_max_players", std::clamp(sgOptions.Network.lastCreateGameMaxPlayers, 2, 4));
+	SetIniValue("Eternity", "create_game_speed", std::clamp(sgOptions.Network.lastCreateGameSpeed, 0, 1));
 
 	SetIniValue("Network", "Bind Address", sgOptions.Network.szBindAddress);
 	SetIniValue("Network", "Previous Game ID", sgOptions.Network.szPreviousZTGame);
@@ -712,13 +702,11 @@ string_view OptionCategoryBase::GetDescription() const
 
 GameModeOptions::GameModeOptions()
     : OptionCategoryBase("GameMode", N_("Game Mode"), N_("Game Mode Settings"))
-    , gameMode("Game", OptionEntryFlags::NeedHellfireMpq | OptionEntryFlags::RecreateUI, N_("Game Mode"), N_("Play Diablo or Hellfire."), StartUpGameMode::Ask,
+    , gameMode("Game", OptionEntryFlags::Invisible | OptionEntryFlags::NeedHellfireMpq | OptionEntryFlags::RecreateUI, N_("Game Mode"), N_("Play Diablo."), StartUpGameMode::Diablo,
           {
               { StartUpGameMode::Diablo, N_("Diablo") },
-              // Ask is missing, cause we want to hide it from UI-Settings.
-              { StartUpGameMode::Hellfire, N_("Hellfire") },
           })
-    , shareware("Shareware", OptionEntryFlags::NeedDiabloMpq | OptionEntryFlags::RecreateUI, N_("Restrict to Shareware"), N_("Makes the game compatible with the demo. Enables multiplayer with friends who don't own a full copy of Diablo."), false)
+    , shareware("Shareware", OptionEntryFlags::Invisible | OptionEntryFlags::NeedDiabloMpq | OptionEntryFlags::RecreateUI, N_("Restrict to Shareware"), N_("Makes the game compatible with the demo. Enables multiplayer with friends who don't own a full copy of Diablo."), false)
 
 {
 	gameMode.SetValueChangedCallback(OptionGameModeChanged);
@@ -791,6 +779,10 @@ std::vector<OptionEntryBase *> HellfireOptions::GetEntries()
 	};
 }
 
+namespace {
+bool gSyncingAudioOutput = false;
+} // namespace
+
 AudioOptions::AudioOptions()
     : OptionCategoryBase("Audio", N_("Audio"), N_("Audio Settings"))
     , soundVolume("Sound Volume", OptionEntryFlags::Invisible, "Sound Volume", "Movie and SFX volume.", VOLUME_MAX)
@@ -804,14 +796,32 @@ AudioOptions::AudioOptions()
               { ReverbLevel::Normal, N_("Normal") },
               { ReverbLevel::High, N_("High") },
           })
-    , hrtf("HRTF", OptionEntryFlags::None, N_("Headphone Mode (HRTF)"), N_("Enable 3D binaural HRTF spatial audio for headphones."), true)
+    , hrtf("HRTF", OptionEntryFlags::Invisible, N_("Headphone Mode (HRTF)"), N_("Legacy headphone HRTF toggle synchronized with Audio Output."), false)
     , sampleRate("Sample Rate", OptionEntryFlags::CantChangeInGame, N_("Sample Rate"), N_("Output sample rate (Hz)."), DEFAULT_AUDIO_SAMPLE_RATE, { 22050, 44100, 48000 })
     , channels("Channels", OptionEntryFlags::Invisible | OptionEntryFlags::CantChangeInGame, N_("Channels"), N_("Number of output channels."), DEFAULT_AUDIO_CHANNELS, { 1, 2 })
     , bufferSize("Buffer Size", OptionEntryFlags::CantChangeInGame, N_("Buffer Size"), N_("Buffer size (number of frames per channel)."), DEFAULT_AUDIO_BUFFER_SIZE, { 1024, 2048, 5120 })
     , resamplingQuality("Resampling Quality", OptionEntryFlags::CantChangeInGame, N_("Resampling Quality"), N_("Quality of the resampler, from 0 (lowest) to 10 (highest)."), DEFAULT_AUDIO_RESAMPLING_QUALITY, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 })
 {
 	efxReverb.SetValueChangedCallback(ApplyOpenAlReverbOption);
-	hrtf.SetValueChangedCallback(ApplyOpenAlHrtfOption);
+	audioOutput.SetValueChangedCallback([this]() {
+		if (gSyncingAudioOutput)
+			return;
+		gSyncingAudioOutput = true;
+		hrtf.SetValue(*audioOutput == AudioOutputMode::Headphones);
+		gSyncingAudioOutput = false;
+		ApplyOpenAlHrtfOption();
+	});
+	hrtf.SetValueChangedCallback([this]() {
+		if (gSyncingAudioOutput)
+			return;
+		gSyncingAudioOutput = true;
+		audioOutput.SetValue(*hrtf ? AudioOutputMode::Headphones : AudioOutputMode::Speakers);
+		gSyncingAudioOutput = false;
+		ApplyOpenAlHrtfOption();
+	});
+	efxReverb.SetIniCategory("Audio");
+	audioOutput.SetIniCategory("Audio");
+	hrtf.SetIniCategory("Audio");
 	sampleRate.SetValueChangedCallback(OptionAudioChanged);
 	channels.SetValueChangedCallback(OptionAudioChanged);
 	bufferSize.SetValueChangedCallback(OptionAudioChanged);
@@ -825,8 +835,6 @@ std::vector<OptionEntryBase *> AudioOptions::GetEntries()
 	return {
 		&soundVolume,
 		&musicVolume,
-		&efxReverb,
-		&hrtf,
 		&walkingSound,
 		&autoEquipSound,
 		&itemPickupSound,
@@ -1009,6 +1017,9 @@ size_t OptionEntryResolution::GetActiveListIndex() const
 }
 void OptionEntryResolution::SetActiveListIndex(size_t index)
 {
+	CheckResolutionsAreInitialized();
+	if (index >= resolutions.size())
+		return;
 	size = resolutions[index].first;
 	NotifyValueChanged();
 }
@@ -1142,6 +1153,111 @@ string_view OptionEntryAudioDevice::GetDeviceName(size_t index) const
 	return "";
 }
 
+AudioOutputMode ResolveAudioOutputModeFromIniValues(const char *audioOutputRaw, const char *legacyHrtfRaw)
+{
+	auto normalize = [](const char *raw) -> std::string {
+		std::string s = (raw != nullptr) ? raw : "";
+		size_t start = 0;
+		while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n'))
+			++start;
+		size_t end = s.size();
+		while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n'))
+			--end;
+		std::string out = s.substr(start, end - start);
+		for (char &ch : out) {
+			if (ch >= 'A' && ch <= 'Z')
+				ch = static_cast<char>(ch - 'A' + 'a');
+		}
+		return out;
+	};
+
+	if (audioOutputRaw != nullptr) {
+		const std::string val = normalize(audioOutputRaw);
+		if (val == "0" || val == "auto")
+			return AudioOutputMode::Auto;
+		if (val == "1" || val == "speakers")
+			return AudioOutputMode::Speakers;
+		if (val == "2" || val == "headphones")
+			return AudioOutputMode::Headphones;
+		// Safely clamp any invalid/out-of-range INI value to Auto.
+		return AudioOutputMode::Auto;
+	}
+
+	if (legacyHrtfRaw != nullptr) {
+		const std::string val = normalize(legacyHrtfRaw);
+		if (val == "0" || val == "false" || val == "off")
+			return AudioOutputMode::Speakers;
+		if (val == "1" || val == "true" || val == "on")
+			return AudioOutputMode::Headphones;
+		// Safely clamp any invalid legacy value to Auto.
+		return AudioOutputMode::Auto;
+	}
+
+	return AudioOutputMode::Auto;
+}
+
+OptionEntryAudioOutput::OptionEntryAudioOutput()
+    : OptionEntryListBase("Audio Output", OptionEntryFlags::None, N_("Audio Output"), N_("Select stereo speakers, binaural headphone HRTF, or automatic OS output detection."))
+{
+}
+
+void OptionEntryAudioOutput::LoadFromIni(string_view category)
+{
+	const std::string categoryStr { category };
+	const std::string keyStr { key };
+	const char *rawOutput = GetIni().GetValue(categoryStr.c_str(), keyStr.c_str());
+	const char *rawLegacyHrtf = GetIni().GetValue(categoryStr.c_str(), "HRTF");
+	value_ = ResolveAudioOutputModeFromIniValues(rawOutput, rawLegacyHrtf);
+	gSyncingAudioOutput = true;
+	sgOptions.Audio.hrtf.SetValue(value_ == AudioOutputMode::Headphones);
+	gSyncingAudioOutput = false;
+}
+
+void OptionEntryAudioOutput::SaveToIni(string_view category) const
+{
+	const std::string categoryStr { category };
+	const std::string keyStr { key };
+	SetIniValue(categoryStr.c_str(), keyStr.c_str(), static_cast<int>(value_));
+}
+
+size_t OptionEntryAudioOutput::GetListSize() const
+{
+	return 3;
+}
+
+string_view OptionEntryAudioOutput::GetListDescription(size_t index) const
+{
+	switch (index) {
+	case 0:
+		return _("Auto");
+	case 1:
+		return _("Speakers");
+	case 2:
+		return _("Headphones");
+	default:
+		return _("Auto");
+	}
+}
+
+size_t OptionEntryAudioOutput::GetActiveListIndex() const
+{
+	const auto idx = static_cast<size_t>(value_);
+	return idx < 3 ? idx : 0;
+}
+
+void OptionEntryAudioOutput::SetActiveListIndex(size_t index)
+{
+	const AudioOutputMode clamped = (index < 3) ? static_cast<AudioOutputMode>(index) : AudioOutputMode::Auto;
+	SetValue(clamped);
+}
+
+void OptionEntryAudioOutput::SetValue(AudioOutputMode value)
+{
+	const auto raw = static_cast<uint8_t>(value);
+	value_ = (raw <= static_cast<uint8_t>(AudioOutputMode::Headphones)) ? value : AudioOutputMode::Auto;
+	NotifyValueChanged();
+}
+
 GraphicsOptions::GraphicsOptions()
     : OptionCategoryBase("Graphics", N_("Graphics"), N_("Graphics Settings"))
     , fullscreen("Fullscreen", OnlyIfSupportsWindowed | OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI, N_("Fullscreen"), N_("Display the game in windowed or fullscreen mode."), true)
@@ -1196,7 +1312,9 @@ GraphicsOptions::GraphicsOptions()
 #endif
     , showFPS("Show FPS", OptionEntryFlags::None, N_("Show FPS"), N_("Displays the FPS in the upper left corner of the screen."), false)
     , randomizePalette("Randomize Level Palettes", OptionEntryFlags::None, N_("Randomize Level Palettes"), N_("Randomizes dungeon level color palettes."), true)
-    , groundFog("Ground Fog", OptionEntryFlags::None, N_("Ground Fog"), N_("Enables 3D isometric volumetric ground fog that parts and swirls around moving characters and monsters."), false)
+    , groundFog("Ground Fog", OptionEntryFlags::None, N_("Dungeon Fog"), N_("Enables 3D isometric volumetric dungeon ground fog that parts and swirls around moving characters and monsters."), false)
+    , weatherEffects("Tristram Weather", OptionEntryFlags::None, N_("Tristram Weather"), N_("Enables Tristram rain, snow, volcanic ash storms, and lightning."), true)
+    , dayNightCycle("Tristram Day & Night", OptionEntryFlags::None, N_("Tristram Day & Night"), N_("Enables the 24-minute Tristram Day & Night cycle with warm town lanterns and moonlit shadows."), true)
 {
 	resolution.SetValueChangedCallback(ResizeWindow);
 	fullscreen.SetValueChangedCallback(SetFullscreenMode);
@@ -1210,6 +1328,13 @@ GraphicsOptions::GraphicsOptions()
 #endif
 	showFPS.SetValueChangedCallback(OptionShowFPSChanged);
 	randomizePalette.SetValueChangedCallback(OptionRandomizePaletteChanged);
+	groundFog.SetValueChangedCallback(RedrawEverything);
+	weatherEffects.SetValueChangedCallback(OnDayNightOptionChanged);
+	dayNightCycle.SetValueChangedCallback(OnDayNightOptionChanged);
+	randomizePalette.SetIniCategory("Graphics");
+	groundFog.SetIniCategory("Graphics");
+	weatherEffects.SetIniCategory("Graphics");
+	dayNightCycle.SetIniCategory("Graphics");
 }
 std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 {
@@ -1232,9 +1357,7 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 		&zoom,
 		&showFPS,
 		&colorCycling,
-		&groundFog,
 		&alternateNestArt,
-		&randomizePalette,
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 		&hardwareCursor,
 		&hardwareCursorForItems,
@@ -1242,6 +1365,24 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 #endif
 	};
 	// clang-format on
+}
+
+EternalOptions::EternalOptions(GraphicsOptions &graphics, AudioOptions &audio)
+    : OptionCategoryBase("Eternity", N_("Eternity"), N_("DX:Eternity Settings"))
+    , graphics(graphics)
+    , audio(audio)
+{
+}
+std::vector<OptionEntryBase *> EternalOptions::GetEntries()
+{
+	return {
+		&graphics.weatherEffects,
+		&graphics.dayNightCycle,
+		&graphics.groundFog,
+		&graphics.randomizePalette,
+		&audio.efxReverb,
+		&audio.audioOutput,
+	};
 }
 
 GameplayOptions::GameplayOptions()
@@ -1288,7 +1429,6 @@ GameplayOptions::GameplayOptions()
               { FloatingNumbers::Random, N_("Random Angles") },
               { FloatingNumbers::Vertical, N_("Vertical Only") },
           })
-    , showRealmMenu("showrealmmenu", OptionEntryFlags::Invisible, "Show Realm Menu", "Enable DXE (Closed Realm) on the Main Menu.", false)
     , showMpMenu("showmpmenu", OptionEntryFlags::Invisible, "Show MP Menu", "Enable standard Multiplayer on the Main Menu.", false)
     , skipToRealm("skiptorealm", OptionEntryFlags::Invisible, "Skip To Realm", "Skip intro and Main Menu on launch and open DXE (Closed Realm) login directly.", false)
 {
@@ -1300,7 +1440,6 @@ std::vector<OptionEntryBase *> GameplayOptions::GetEntries()
 {
 	return {
 		&tickRate,
-		&showRealmMenu,
 		&showMpMenu,
 		&skipToRealm,
 		&friendlyFire,

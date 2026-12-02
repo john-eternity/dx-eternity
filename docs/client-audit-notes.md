@@ -27,13 +27,14 @@ This document tracks every wire protocol addition, behavioral requirement, and s
   - `OP_SHOP_SELL_RESP = 0x031D` (Server -> Client, **20 bytes**, `#pragma pack(push, 1)`)
 - **Request (`ShopSellRequestPayload`, 28 bytes):**
   - `[0..7]`   `uint64_t gameId` — active game ID
-  - `[8..27]`  `PkItemStruct item` (20 bytes) — packed item being sold
+  - `[8..26]`  `PkItemStruct item` (19 bytes) — packed item being sold
+  - `[27]`     `uint8_t reserved` — `0`
 - **Response (`ShopSellResponsePayload`, 20 bytes):**
   - `[0..1]`   `uint16_t statusCode` — `0 = OK`, `ERR_SHOP_ITEM_INVALID`, `ERR_GAME_NOT_FOUND`, `ERR_UNAUTHORIZED`
   - `[2..3]`   `uint16_t reserved` — `0`
-  - `[4..7]`   `uint32_t goldEarned` — authoritative gold proceeds (`max(1, effectiveValue / 4)`)
-  - `[8..11]`  `int32_t  remainingGold` — updated combined verified Hero+Stash gold pool
-  - `[12..19]` `uint64_t retiredUid` — retired `item_ledger` `item_uid` (`ConsumedOrSold`)
+  - `[4..11]`  `uint64_t retiredUid` — retired `item_ledger` `item_uid` (`ConsumedOrSold`)
+  - `[12..15]` `uint32_t goldEarned` — authoritative gold proceeds (`max(1, effectiveValue / 4)`)
+  - `[16..19]` `int32_t  remainingGold` — updated combined verified Hero+Stash gold pool
 - **Server Validation Rules on `OP_SHOP_SELL_REQ`:**
   - Player must be in Town (`currentLevel == 0`).
   - Item must pass `VerifyPackedItemIntegrity` and cannot be `IDI_GOLD`.

@@ -33,6 +33,7 @@
 #include "panels/spell_icons.hpp"
 #include "panels/spell_list.hpp"
 #include "panels/ui_panels.hpp"
+#include "pfile.h"
 #include "qol/chatlog.h"
 #include "qol/stash.h"
 #include "stores.h"
@@ -2047,8 +2048,10 @@ bool TryDropItem()
 		return false;
 	}
 
-	if (gbIsClosedRealm && IsHoldItemFromStash()) {
-		return CommitClosedRealmStashGroundDrop(myPlayer, *itemTile);
+	if (gbIsClosedRealm) {
+		if (IsHoldItemFromStash())
+			return CommitClosedRealmStashGroundDrop(myPlayer, *itemTile);
+		return CommitClosedRealmHeroGroundDrop(myPlayer, *itemTile);
 	}
 
 	NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, myPlayer.HoldItem);
@@ -2211,6 +2214,10 @@ void QuickCast(size_t slot)
 	Player &myPlayer = *MyPlayer;
 	SpellID spell = myPlayer._pSplHotKey[slot];
 	SpellType spellType = myPlayer._pSplTHotKey[slot];
+
+	if (!IsPlayerSpellOwned(myPlayer, spell, spellType)) {
+		return;
+	}
 
 	if (ControlMode != ControlTypes::KeyboardAndMouse) {
 		UpdateSpellTarget(spell);

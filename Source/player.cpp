@@ -39,6 +39,7 @@
 #include "pfile.h"
 #include "player.h"
 #include "playerdat.hpp"
+#include "plrmsg.h"
 #include "qol/autopickup.h"
 #include "qol/floatingnumbers.h"
 #include "qol/stash.h"
@@ -347,30 +348,35 @@ void StartSpell(Player &player, Direction d, WorldTileCoord cx, WorldTileCoord c
 	player.executedSpell = player.queuedSpell;
 }
 
-void RespawnDeadItem(Item &&itm, Point target)
+bool RespawnDeadItem(Item &&itm, Point target)
 {
 	if (ActiveItemCount >= MAXITEMS)
-		return;
+		return false;
+
+	if (gbIsClosedRealm && itm.IDidx != IDI_EAR) {
+		if (!GetRealmClient().NotifyItemDrop(itm, target))
+			return false;
+	}
 
 	int ii = AllocateItem();
 
 	dItem[target.x][target.y] = ii + 1;
 
-	Items[ii] = itm;
+	Items[ii] = std::move(itm);
 	Items[ii].position = target;
 	RespawnItem(Items[ii], true);
 	NetSendCmdPItem(false, CMD_SPAWNITEM, target, Items[ii]);
+	return true;
 }
 
-void DeadItem(Player &player, Item &&itm, Displacement direction)
+bool DeadItem(Player &player, Item &&itm, Displacement direction)
 {
 	if (itm.isEmpty())
-		return;
+		return false;
 
 	Point target = player.position.tile + direction;
 	if (direction != Displacement { 0, 0 } && ItemSpaceOk(target)) {
-		RespawnDeadItem(std::move(itm), target);
-		return;
+		return RespawnDeadItem(std::move(itm), target);
 	}
 
 	for (int k = 1; k < 50; k++) {
@@ -378,12 +384,13 @@ void DeadItem(Player &player, Item &&itm, Displacement direction)
 			for (int i = -k; i <= k; i++) {
 				Point next = player.position.tile + Displacement { i, j };
 				if (ItemSpaceOk(next)) {
-					RespawnDeadItem(std::move(itm), next);
-					return;
+					return RespawnDeadItem(std::move(itm), next);
 				}
 			}
 		}
 	}
+
+	return false;
 }
 
 int DropGold(Player &player, int amount, bool skipFullStacks)
@@ -397,15 +404,20 @@ int DropGold(Player &player, int amount, bool skipFullStacks)
 		if (amount < item._ivalue) {
 			Item goldItem;
 			MakeGoldStack(goldItem, amount);
-			DeadItem(player, std::move(goldItem), { 0, 0 });
+			if (!DeadItem(player, std::move(goldItem), { 0, 0 }))
+				return amount;
 
 			item._ivalue -= amount;
+			SetPlrHandGoldCurs(item);
 
 			return 0;
 		}
 
+		Item goldCopy = item;
+		if (!DeadItem(player, std::move(goldCopy), { 0, 0 }))
+			return amount;
+
 		amount -= item._ivalue;
-		DeadItem(player, std::move(item), { 0, 0 });
 		player.RemoveInvItem(i);
 		i = -1;
 	}
@@ -420,7 +432,7 @@ void DropHalfPlayersGold(Player &player)
 		DropGold(player, remainingGold, false);
 	}
 
-	player._pGold /= 2;
+	player._pGold = CalculateGold(player);
 	if (gbIsClosedRealm && &player == MyPlayer) {
 		GetRealmClient().SealLocalPlayerGuardStats();
 	}
@@ -1931,6 +1943,9 @@ void Player::ReadySpellFromEquipment(inv_body_loc bodyLocation, bool forceSpell)
 		if (forceSpell || _pRSpell == SpellID::Invalid || _pRSplType == SpellType::Invalid) {
 			_pRSpell = item._iSpell;
 			_pRSplType = SpellType::Charges;
+			if (this == MyPlayer) {
+				SaveHeroSpellPrefs(*this);
+			}
 			RedrawEverything();
 		}
 	}
@@ -2244,7 +2259,7 @@ void LoadPlrGFX(Player &player, player_graphic graphic)
 	const uint16_t animationWidth = GetPlayerSpriteWidth(cls, graphic, animWeaponId);
 	animationData.sprites = LoadCl2Sheet(pszName, animationWidth);
 	if (std::optional<SplitClassTRN> splitTrn = GetSplitClassTRN(player, graphic == player_graphic::Death)) {
-		ClxApplySplitHeadTrans(*animationData.sprites, splitTrn->head.data(), splitTrn->body.data(), splitTrn->headHeight, splitTrn->isHeavyTier);
+		ClxApplySlayerTrans(*animationData.sprites, splitTrn->head.data(), splitTrn->body.data(), splitTrn->headHeight, splitTrn->armorTier, splitTrn->isDeath);
 	} else if (std::optional<std::array<uint8_t, 256>> trn = GetClassTRN(player)) {
 		ClxApplyTrans(*animationData.sprites, trn->data());
 	}
@@ -2434,6 +2449,7 @@ void CreatePlayer(Player &player, HeroClass c)
 
 	// Initializing the hotkey bindings to no selection
 	std::fill(player._pSplHotKey, player._pSplHotKey + NumHotkeys, SpellID::Invalid);
+	std::fill(player._pSplTHotKey, player._pSplTHotKey + NumHotkeys, SpellType::Invalid);
 
 	PlayerWeaponGraphic animWeaponId = PlayerWeaponGraphic::Unarmed;
 	switch (c) {
@@ -2620,16 +2636,27 @@ void InitPlayer(Player &player, bool firstTime)
 		CalcPlrInv(player, false);
 	}
 
+	SpellID classSkill = PlayersData[static_cast<size_t>(player._pClass)].skill;
+	player._pAblSpells = GetSpellBitmask(classSkill);
+
 	if (firstTime) {
 		player._pRSplType = SpellType::Invalid;
 		player._pRSpell = SpellID::Invalid;
-		if (&player == MyPlayer)
+		if (&player == MyPlayer) {
+			player.CalcScrolls();
+			CalcPlrStaff(player);
 			LoadHotkeys();
+		}
 		player._pSBkSpell = SpellID::Invalid;
 		player.queuedSpell.spellId = player._pRSpell;
 		player.queuedSpell.spellType = player._pRSplType;
 		player.pManaShield = false;
 		player.wReflections = 0;
+	} else if (&player == MyPlayer) {
+		player.CalcScrolls();
+		CalcPlrStaff(player);
+		ValidatePlayerSpellBindings(player, /*fallbackDefaultActive=*/false);
+		SaveHeroSpellPrefs(player);
 	}
 
 	if (player.isOnActiveLevel()) {
@@ -2668,9 +2695,6 @@ void InitPlayer(Player &player, bool firstTime)
 		}
 		ActivateVision(player.position.tile, player._pLightRad, player.getId());
 	}
-
-	SpellID s = PlayersData[static_cast<size_t>(player._pClass)].skill;
-	player._pAblSpells = GetSpellBitmask(s);
 
 	player._pNextExper = ExpLvlsTbl[std::min<int8_t>(player._pLevel, MaxCharacterLevel - 1)];
 	player._pInvincible = false;
@@ -2891,8 +2915,12 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 			RedrawComponent(PanelDrawComponent::Health);
 
 			if (!player.HoldItem.isEmpty()) {
-				DeadItem(player, std::move(player.HoldItem), { 0, 0 });
-				NewCursor(CURSOR_HAND);
+				Item holdCopy = player.HoldItem;
+				if (DeadItem(player, std::move(holdCopy), { 0, 0 })) {
+					player.HoldItem.clear();
+					SetHoldItemFromStash(false);
+					NewCursor(CURSOR_HAND);
+				}
 			}
 			if (dropGold) {
 				DropHalfPlayersGold(player);
@@ -2929,10 +2957,20 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 				Direction pdd = player._pdir;
 				for (auto &item : player.InvBody) {
 					pdd = Left(pdd);
-					DeadItem(player, item.pop(), Displacement(pdd));
+					if (item.isEmpty())
+						continue;
+					Item bodyCopy = item;
+					if (DeadItem(player, std::move(bodyCopy), Displacement(pdd))) {
+						item.clear();
+					}
 				}
 
 				CalcPlrInv(player, false);
+			}
+			if (gbIsClosedRealm) {
+				player._pGold = CalculateGold(player);
+				GetRealmClient().SealLocalPlayerGuardStats();
+				pfile_update(true);
 			}
 		}
 	}
@@ -2944,12 +2982,15 @@ void StripTopGold(Player &player)
 	for (Item &item : InventoryPlayerItemsRange { player }) {
 		if (item._itype == ItemType::Gold) {
 			if (item._ivalue > MaxGold) {
+				const int excessAmount = item._ivalue - MaxGold;
 				Item excessGold;
-				MakeGoldStack(excessGold, item._ivalue - MaxGold);
+				MakeGoldStack(excessGold, excessAmount);
 				item._ivalue = MaxGold;
 
 				if (!GoldAutoPlace(player, excessGold)) {
-					DeadItem(player, std::move(excessGold), { 0, 0 });
+					if (!DeadItem(player, std::move(excessGold), { 0, 0 })) {
+						item._ivalue = MaxGold + excessAmount;
+					}
 				}
 			}
 		}
@@ -3109,6 +3150,12 @@ void RestartTownLvl(Player &player)
 
 void StartWarpLvl(Player &player, size_t pidx)
 {
+	if (&player == MyPlayer && gbIsMultiplayer && player.isOnLevel(0) && !Portals[pidx].setlvl && !HasCryptHiveAssets(Portals[pidx].level)) {
+		player.Say(HeroSpeech::ICantGetThereFromHere);
+		EventPlrMsg(_("Hellfire data files are required to enter the Crypt/Hive."), UiFlags::ColorWhitegold);
+		return;
+	}
+
 	InitLevelChange(player);
 
 	if (gbIsMultiplayer) {
@@ -3332,7 +3379,10 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 	assert(MyPlayer != nullptr);
 	Player &myPlayer = *MyPlayer;
 
-	if (!IsValidSpell(spellID)) {
+	if (!IsValidSpell(spellID) || !IsPlayerSpellOwned(myPlayer, spellID, spellType)) {
+		if (spellID == myPlayer._pRSpell && spellType == myPlayer._pRSplType) {
+			EnsureValidReadiedSpell(myPlayer);
+		}
 		myPlayer.Say(HeroSpeech::IDontHaveASpellReady);
 		return;
 	}

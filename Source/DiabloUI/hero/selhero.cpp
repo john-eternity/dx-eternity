@@ -22,6 +22,7 @@
 #include "net/realm_client.h"
 #include "options.h"
 #include "pfile.h"
+#include "utils/display.h"
 #include "utils/language.h"
 #include "utils/str_cat.hpp"
 #include "utils/utf8.hpp"
@@ -163,10 +164,13 @@ void SelheroListSelect(int value)
 		vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Warrior"), static_cast<int>(HeroClass::Warrior)));
 		vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Rogue"), static_cast<int>(HeroClass::Rogue)));
 		vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Sorcerer"), static_cast<int>(HeroClass::Sorcerer)));
-		if (gbIsHellfire) {
-			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Monk"), static_cast<int>(HeroClass::Monk)));
+		if (!gbIsSpawn) {
+			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(
+			    _("Monk (Not in Beta)"),
+			    static_cast<int>(HeroClass::Monk),
+			    UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled));
 		}
-		if (gbBard || *sgOptions.Gameplay.testBard) {
+		if (!gbIsClosedRealm && (gbBard || *sgOptions.Gameplay.testBard)) {
 			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Bard"), static_cast<int>(HeroClass::Bard)));
 		}
 		if (!gbIsSpawn) {
@@ -229,7 +233,14 @@ void SelheroListEsc()
 
 void SelheroClassSelectorFocus(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelHeroDlgItems.size())
+		return;
+	if (HasAnyOf(vecSelHeroDlgItems[value]->uiFlags, UiFlags::ElementDisabled))
+		return;
+
 	const auto heroClass = static_cast<HeroClass>(vecSelHeroDlgItems[value]->m_value);
+	if (heroClass == HeroClass::Monk || (gbIsClosedRealm && heroClass == HeroClass::Bard))
+		return;
 
 	_uidefaultstats defaults;
 	gfnHeroStats(static_cast<unsigned int>(heroClass), &defaults);
@@ -269,7 +280,14 @@ void AddSelHeroBackground()
 
 void SelheroClassSelectorSelect(int value)
 {
+	if (value < 0 || static_cast<std::size_t>(value) >= vecSelHeroDlgItems.size())
+		return;
+	if (HasAnyOf(vecSelHeroDlgItems[value]->uiFlags, UiFlags::ElementDisabled))
+		return;
+
 	auto hClass = static_cast<HeroClass>(vecSelHeroDlgItems[value]->m_value);
+	if (hClass == HeroClass::Monk || (gbIsClosedRealm && hClass == HeroClass::Bard))
+		return;
 	if (gbIsSpawn && (hClass == HeroClass::Rogue || hClass == HeroClass::Sorcerer || (hClass == HeroClass::Bard && !gbBard))) {
 		RemoveSelHeroBackground();
 		UiSelOkDialog(nullptr, _("The Rogue and Sorcerer are only available in the full retail version of Diablo. Visit https://www.gog.com/game/diablo to purchase.").data(), false);
@@ -346,13 +364,51 @@ bool IsReservedClosedRealmHeroName(string_view name)
 	return false;
 }
 
+bool IsValidClosedRealmHeroName(string_view name)
+{
+	if (name.size() < 2 || name.size() > PlayerNameLength)
+		return false;
+
+	if (name.front() == ' ' || name.back() == ' ')
+		return false;
+
+	int spaceCount = 0;
+	for (char raw : name) {
+		const unsigned char c = static_cast<unsigned char>(raw);
+		if (c == ' ') {
+			if (++spaceCount > 1)
+				return false;
+			continue;
+		}
+		const bool isAlphaNum = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+		if (!isAlphaNum && c != '_' && c != '-')
+			return false;
+	}
+
+	// Reject banned profanity substrings even if split by an interior space
+	std::string compacted;
+	compacted.reserve(name.size());
+	for (char raw : name) {
+		if (raw != ' ')
+			compacted.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw))));
+	}
+	if (!UiValidPlayerName(compacted))
+		return false;
+
+	return true;
+}
+
 void SelheroNameSelect(int /*value*/)
 {
 	if (gbIsClosedRealm && IsReservedClosedRealmHeroName(selhero_heroInfo.name)) {
 		RemoveSelHeroBackground();
 		UiSelOkDialog(title, _("That character name is reserved or not allowed on Closed Realm.").data(), false);
 		AddSelHeroBackground();
-	} else if (selhero_isMultiPlayer && !UiValidPlayerName(selhero_heroInfo.name)) {
+	} else if (gbIsClosedRealm && !IsValidClosedRealmHeroName(selhero_heroInfo.name)) {
+		RemoveSelHeroBackground();
+		UiSelOkDialog(title, _("Invalid character name. Use 2-15 letters, numbers, '-', '_', or at most one space between words.").data(), false);
+		AddSelHeroBackground();
+	} else if (!gbIsClosedRealm && selhero_isMultiPlayer && !UiValidPlayerName(selhero_heroInfo.name)) {
 		RemoveSelHeroBackground();
 		UiSelOkDialog(title, _("Invalid name. A name cannot contain spaces, reserved characters, or reserved words.\n").data(), false);
 		AddSelHeroBackground();
@@ -363,7 +419,11 @@ void SelheroNameSelect(int /*value*/)
 		}
 		if (gbIsClosedRealm) {
 			RemoveSelHeroBackground();
-			UiSelOkDialog(title, _("That character name is reserved or not allowed on Closed Realm.").data(), false);
+			const std::string realmErr = GetRealmClient().GetLastHeroCreateError();
+			const std::string displayErr = !realmErr.empty()
+			    ? realmErr
+			    : std::string(_("Unable to create character on Closed Realm."));
+			UiSelOkDialog(title, displayErr.c_str(), false);
 			AddSelHeroBackground();
 		} else {
 			UiErrorOkDialog(_(/* TRANSLATORS: Error Message */ "Unable to create character."), vecSelHeroDialog);
@@ -371,7 +431,15 @@ void SelheroNameSelect(int /*value*/)
 	}
 
 	memset(selhero_heroInfo.name, '\0', sizeof(selhero_heroInfo.name));
-	SelheroClassSelectorSelect(0);
+	int retryClassIndex = 0;
+	for (std::size_t i = 0; i < vecSelHeroDlgItems.size(); ++i) {
+		if (!HasAnyOf(vecSelHeroDlgItems[i]->uiFlags, UiFlags::ElementDisabled)
+		    && static_cast<HeroClass>(vecSelHeroDlgItems[i]->m_value) == selhero_heroInfo.heroclass) {
+			retryClassIndex = static_cast<int>(i);
+			break;
+		}
+	}
+	SelheroClassSelectorSelect(retryClassIndex);
 }
 
 void SelheroNameEsc()
@@ -625,8 +693,10 @@ static void UiSelHeroDialog(
 			SelheroListSelect(selhero_SaveCount);
 		}
 
-		SDL_Event drainEvent;
-		while (PollEvent(&drainEvent) != 0) {
+		if (DrainPendingInputEvents()) {
+			SelheroFree();
+			selhero_result = SELHERO_PREVIOUS;
+			break;
 		}
 
 		selhero_endMenu = false;
@@ -639,17 +709,28 @@ static void UiSelHeroDialog(
 		SelheroFree();
 
 		if (selhero_navigateYesNo) {
-			char dialogTitle[128];
-			char dialogText[256];
-			if (selhero_isMultiPlayer) {
-				CopyUtf8(dialogTitle, _("Delete Multi Player Hero"), sizeof(dialogTitle));
-			} else {
-				CopyUtf8(dialogTitle, _("Delete Single Player Hero"), sizeof(dialogTitle));
+			if (DrainPendingInputEvents()) {
+				selhero_navigateYesNo = false;
+				selhero_result = SELHERO_PREVIOUS;
+				break;
 			}
-			strcpy(dialogText, fmt::format(fmt::runtime(_("Are you sure you want to delete the character \"{:s}\"?")), selhero_heroInfo.name).c_str());
+			if (gbIsClosedRealm) {
+				if (UiConfirmClosedRealmHeroDelete(selhero_heroInfo.name))
+					fnremove(&selhero_heroInfo);
+			} else {
+				char dialogTitle[128];
+				char dialogText[256];
+				if (selhero_isMultiPlayer) {
+					CopyUtf8(dialogTitle, _("Delete Multi Player Hero"), sizeof(dialogTitle));
+				} else {
+					CopyUtf8(dialogTitle, _("Delete Single Player Hero"), sizeof(dialogTitle));
+				}
+				strcpy(dialogText, fmt::format(fmt::runtime(_("Are you sure you want to delete the character \"{:s}\"?")), selhero_heroInfo.name).c_str());
 
-			if (UiSelHeroYesNoDialog(dialogTitle, dialogText))
-				fnremove(&selhero_heroInfo);
+				if (UiSelHeroYesNoDialog(dialogTitle, dialogText))
+					fnremove(&selhero_heroInfo);
+			}
+			DrainPendingInputEvents();
 		}
 	} while (selhero_navigateYesNo);
 

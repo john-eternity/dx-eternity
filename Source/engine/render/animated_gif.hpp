@@ -21,7 +21,11 @@ namespace devilution {
 class AnimatedGifAsset {
 public:
 	static constexpr uint32_t DefaultFrameDelayMs = 67u; // ~15 FPS matching Diablo 1 flame cadence
+	static constexpr uint32_t ZeroDelayFallbackMs = 100u; // Standard 100ms fallback when GIF encodes 0ms delay
+	static constexpr uint32_t MinFrameDelayMs = 20u; // Minimum clamped frame delay (max 50 FPS)
 	static constexpr uint32_t MinEmbeddedDelayMs = 10u;
+	static constexpr int MaxDimension = 4096;
+	static constexpr std::size_t MaxFrameCount = 1024u;
 
 	AnimatedGifAsset() = default;
 	~AnimatedGifAsset();
@@ -39,12 +43,30 @@ public:
 	bool LoadFromAsset(const char *mpqBackslashPath, const char *slashPath = nullptr);
 
 	/**
-	 * @brief Decodes all RGBA32 frames and per-frame delays from a memory buffer.
+	 * @brief Loads a custom drop-in GIF override using deterministic search order:
+	 *        1. PrefPath/<relCandidates...>
+	 *        2. BasePath/<relCandidates...>
+	 *        3. AssetsPath/<relCandidates...>
+	 *        4. Working directory <relCandidates...>
+	 *        5. MPQ archives (<mpqCandidates...>)
+	 *        If a loose override file exists on disk at the highest-priority match
+	 *        but is empty, truncated, or corrupt, immediately fails cleanly for stock fallback.
+	 */
+	bool LoadFromOverridePaths(
+	    const char *const *relSlashCandidates,
+	    std::size_t relCandidateCount,
+	    const char *const *mpqCandidates = nullptr,
+	    std::size_t mpqCandidateCount = 0);
+
+	/**
+	 * @brief Decodes all RGBA32 frames and per-frame delays from a memory buffer,
+	 *        handling GIF87a/GIF89a global/local palettes, transparency, and
+	 *        frame disposal methods (none, restore to background, restore to previous).
 	 */
 	bool LoadFromMemory(const uint8_t *data, std::size_t size);
 
 	/**
-	 * @brief Releases both GPU textures and CPU decoded pixel frames.
+	 * @brief Releases GPU textures, cached scaled frames, and CPU decoded pixel frames.
 	 */
 	void Clear();
 
@@ -60,6 +82,12 @@ public:
 	void ReleaseTextures();
 
 	/**
+	 * @brief Drops cached SDL_Texture handles without calling SDL_DestroyTexture.
+	 *        Used when the owning SDL_Renderer has already been destroyed.
+	 */
+	void DetachTextures() noexcept;
+
+	/**
 	 * @brief Quantizes all decoded RGBA32 frames to the given 256-color palette
 	 *        and packs them into a multi-frame OwnedClxSpriteList for classic DiabloUI.
 	 */
@@ -73,6 +101,20 @@ public:
 	 *        Caller owns and must SDL_FreeSurface() the returned surface.
 	 */
 	[[nodiscard]] SDL_Surface *CreateSdlSurfaceForFrame(std::size_t frameIndex) const;
+
+	/**
+	 * @brief Composites the current RGBA32 frame with full 24-bit color and 8-bit alpha
+	 *        centered horizontally on dstSurface and vertically inside [slotTopY, slotTopY + slotHeight),
+	 *        scaling down proportionally only if the GIF exceeds maxWidth x slotHeight.
+	 * @param fadeLevel Brightness multiplier in [0, 256] (256 = full brightness).
+	 * @return The destination rectangle drawn on dstSurface (empty if not drawn).
+	 */
+	SDL_Rect CompositeCurrentFrameToSurface(
+	    SDL_Surface *dstSurface,
+	    int slotTopY,
+	    int maxWidth,
+	    int slotHeight,
+	    uint16_t fadeLevel = 256);
 
 	/**
 	 * @brief Resets frame cursor and playback clock.
@@ -113,6 +155,8 @@ public:
 	[[nodiscard]] SDL_Texture *GetFrameTexture(std::size_t frameIndex) const;
 
 private:
+	const uint8_t *GetOrBuildScaledFramePixels(std::size_t frameIndex, int targetW, int targetH);
+
 	int width_ = 0;
 	int height_ = 0;
 	std::size_t frameCount_ = 0;
@@ -124,6 +168,10 @@ private:
 	std::vector<uint8_t> rgbaFrames_;
 	std::vector<uint32_t> frameDelaysMs_;
 	std::vector<SDL_Texture *> textures_;
+
+	int scaledWidth_ = 0;
+	int scaledHeight_ = 0;
+	std::vector<uint8_t> scaledRgbaFrames_;
 };
 
 } // namespace devilution

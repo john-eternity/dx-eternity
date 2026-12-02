@@ -31,6 +31,7 @@
 #include "plrmsg.h"
 #include "qol/realm_trade.h"
 #include "qol/stash.h"
+#include "spells.h"
 #include "stores.h"
 #include "towners.h"
 #include "utils/format_int.hpp"
@@ -1820,14 +1821,24 @@ void InvGetItem(Player &player, int ii)
 	if (dItem[item.position.x][item.position.y] == 0)
 		return;
 
-	item._iCreateInfo &= ~CF_PREGEN;
 	if (gbIsClosedRealm && &player == MyPlayer) {
+		const bool willNeedHand = (item._itype != ItemType::Gold) || (RoomForGold() < item._ivalue);
+		if (willNeedHand && !player.HoldItem.isEmpty()) {
+			const bool dropOk = IsHoldItemFromStash()
+			    ? CommitClosedRealmStashGroundDrop(player, player.position.tile, true)
+			    : CommitClosedRealmHeroGroundDrop(player, player.position.tile, true);
+			if (!dropOk) {
+				pcursitem = -1;
+				return;
+			}
+		}
 		if (!GetRealmClient().NotifyItemPickup(item)) {
 			CleanupItems(ii);
 			pcursitem = -1;
 			return;
 		}
 	}
+	item._iCreateInfo &= ~CF_PREGEN;
 	CheckQuestItem(player, item);
 	item.updateRequiredStatsCacheForPlayer(player);
 
@@ -1841,7 +1852,14 @@ void InvGetItem(Player &player, int ii)
 		// The item needs to go into the players hand
 		if (MyPlayer == &player && !player.HoldItem.isEmpty()) {
 			// drop whatever the player is currently holding
-			NetSendCmdPItem(true, CMD_SYNCPUTITEM, player.position.tile, player.HoldItem);
+			if (gbIsClosedRealm) {
+				if (IsHoldItemFromStash())
+					CommitClosedRealmStashGroundDrop(player, player.position.tile, true);
+				else
+					CommitClosedRealmHeroGroundDrop(player, player.position.tile, true);
+			} else {
+				NetSendCmdPItem(true, CMD_SYNCPUTITEM, player.position.tile, player.HoldItem);
+			}
 		}
 
 		// need to copy here instead of move so CleanupItems still has access to the position
@@ -1901,8 +1919,6 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 	if (dItem[item.position.x][item.position.y] == 0)
 		return;
 
-	item._iCreateInfo &= ~CF_PREGEN;
-	CheckQuestItem(player, item);
 	item.updateRequiredStatsCacheForPlayer(player);
 
 	if (gbIsClosedRealm && &player == MyPlayer) {
@@ -1917,7 +1933,6 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 		if (!canFit) {
 			player.Say(HeroSpeech::ICantCarryAnymore);
 			RespawnItem(item, true);
-			NetSendCmdPItem(true, CMD_SPAWNITEM, item.position, item);
 			return;
 		}
 		if (!GetRealmClient().NotifyItemPickup(item)) {
@@ -1926,6 +1941,9 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 			return;
 		}
 	}
+
+	item._iCreateInfo &= ~CF_PREGEN;
+	CheckQuestItem(player, item);
 
 	bool done;
 	bool autoEquipped = false;
@@ -1962,7 +1980,9 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 		player.Say(HeroSpeech::ICantCarryAnymore);
 	}
 	RespawnItem(item, true);
-	NetSendCmdPItem(true, CMD_SPAWNITEM, item.position, item);
+	if (!gbIsClosedRealm) {
+		NetSendCmdPItem(true, CMD_SPAWNITEM, item.position, item);
+	}
 }
 
 int FindGetItem(uint32_t iseed, _item_indexes idx, uint16_t createInfo)
@@ -2081,6 +2101,29 @@ int SyncDropItem(Point position, _item_indexes idx, uint16_t icreateinfo, int is
 		item._iMaxDam = ClampMaxDam(item, maxDam);
 	}
 	item.dwBuff = ibuff;
+	if (gbIsClosedRealm) {
+		if (item.IDidx != idx && idx >= 0 && idx <= IDI_LAST && AllItemsList[static_cast<size_t>(idx)].iName != nullptr) {
+			InitializeItem(item, idx);
+			if (id != 0)
+				item._iIdentified = true;
+			if (mdur > 0) {
+				item._iMaxDur = mdur;
+				item._iDurability = ClampDurability(item, dur);
+			}
+			if (mch > 0) {
+				item._iMaxCharges = mch;
+				item._iCharges = clamp<int>(ch, 0, item._iMaxCharges);
+			}
+		}
+		item.IDidx = idx;
+		item._iCreateInfo = icreateinfo;
+		item._iSeed = static_cast<uint32_t>(iseed);
+		item.dwBuff = ibuff;
+		if (idx == IDI_GOLD) {
+			item._ivalue = ivalue;
+			SetPlrHandGoldCurs(item);
+		}
+	}
 
 	return PlaceItemInWorld(std::move(item), position);
 }
@@ -2338,6 +2381,7 @@ bool UseInvItem(int cii)
 	if (!item->isUsable())
 		return false;
 
+	item->updateRequiredStatsCacheForPlayer(player);
 	if (!player.CanUseItem(*item)) {
 		player.Say(HeroSpeech::ICantUseThisYet);
 		return true;
@@ -2366,13 +2410,155 @@ bool UseInvItem(int cii)
 		return true;
 	}
 
-	int idata = ItemCAnimTbl[item->_iCurs];
-	if (item->_iMiscId == IMISC_BOOK)
+	const item_misc_id miscId = item->_iMiscId;
+	const SpellID spellId = item->_iSpell;
+	const int idata = ItemCAnimTbl[item->_iCurs];
+
+	// Pre-check Stat Elixir class attribute caps before consuming (e.g. Slayer maxMag == 0).
+	if (IsAnyOf(miscId, IMISC_ELIXSTR, IMISC_ELIXMAG, IMISC_ELIXDEX, IMISC_ELIXVIT, IMISC_SPECELIX)) {
+		bool canGainStat = false;
+		switch (miscId) {
+		case IMISC_ELIXSTR:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Strength) < player.GetMaximumAttributeValue(CharacterAttribute::Strength);
+			break;
+		case IMISC_ELIXMAG:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Magic) < player.GetMaximumAttributeValue(CharacterAttribute::Magic);
+			break;
+		case IMISC_ELIXDEX:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Dexterity) < player.GetMaximumAttributeValue(CharacterAttribute::Dexterity);
+			break;
+		case IMISC_ELIXVIT:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Vitality) < player.GetMaximumAttributeValue(CharacterAttribute::Vitality);
+			break;
+		case IMISC_SPECELIX:
+			canGainStat = player.GetBaseAttributeValue(CharacterAttribute::Strength) < player.GetMaximumAttributeValue(CharacterAttribute::Strength)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Magic) < player.GetMaximumAttributeValue(CharacterAttribute::Magic)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Dexterity) < player.GetMaximumAttributeValue(CharacterAttribute::Dexterity)
+			    || player.GetBaseAttributeValue(CharacterAttribute::Vitality) < player.GetMaximumAttributeValue(CharacterAttribute::Vitality);
+			break;
+		default:
+			break;
+		}
+		if (!canGainStat) {
+			player.Say(HeroSpeech::ICantUseThisYet);
+			EventPlrMsg(_("That attribute is already at its class maximum."), UiFlags::ColorWhitegold);
+			return true;
+		}
+	}
+
+	// Pre-check Spellbook validity and max spell level before consuming.
+	if (miscId == IMISC_BOOK) {
+		const size_t spellIdx = static_cast<size_t>(spellId);
+		if (!IsValidSpell(spellId) || spellId == SpellID::Null || GetSpellBookLevel(spellId) == -1 || spellIdx >= sizeof(player._pSplLvl)) {
+			player.Say(HeroSpeech::ICantUseThisYet);
+			return true;
+		}
+		if (player._pSplLvl[spellIdx] >= MaxSpellLevel) {
+			player.Say(HeroSpeech::ICantUseThisYet);
+			EventPlrMsg(_("That spell is already at maximum level."), UiFlags::ColorWhitegold);
+			return true;
+		}
+	}
+
+	// Closed Realm atomic commit & rollback for permanent Hero-mutating consumables (Stat Elixirs & Spellbooks):
+	// Enforce Stash-before-Hero sync ordering and roll back Hero state completely if Server rejects the save.
+	const bool isClosedRealmPermanentConsumable = gbIsClosedRealm
+	    && IsAnyOf(miscId, IMISC_ELIXSTR, IMISC_ELIXMAG, IMISC_ELIXDEX, IMISC_ELIXVIT, IMISC_SPECELIX, IMISC_BOOK);
+	if (isClosedRealmPermanentConsumable) {
+		ScopedStashTransferGuard transferGuard;
+		if (Stash.dirty && !sfile_write_stash_sync(true)) {
+			EventPlrMsg("Could not use item: failed to save stash.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return true;
+		}
+
+		std::array<Item, NUM_INVLOC> invBodyBefore {};
+		std::array<Item, InventoryGridCells> invListBefore {};
+		std::array<Item, MaxBeltItems> spdListBefore {};
+		std::array<int8_t, InventoryGridCells> invGridBefore {};
+		std::copy_n(player.InvBody, NUM_INVLOC, invBodyBefore.begin());
+		std::copy_n(player.InvList, InventoryGridCells, invListBefore.begin());
+		std::copy_n(player.SpdList, MaxBeltItems, spdListBefore.begin());
+		std::copy_n(player.InvGrid, InventoryGridCells, invGridBefore.begin());
+		const Item holdItemBefore = player.HoldItem;
+		const int numInvBefore = player._pNumInv;
+		const int goldBefore = player._pGold;
+		const int baseStrBefore = player._pBaseStr;
+		const int baseMagBefore = player._pBaseMag;
+		const int baseDexBefore = player._pBaseDex;
+		const int baseVitBefore = player._pBaseVit;
+		const int statPtsBefore = player._pStatPts;
+		const int hpBefore = player._pHitPoints;
+		const int maxHpBefore = player._pMaxHP;
+		const int hpBaseBefore = player._pHPBase;
+		const int maxHpBaseBefore = player._pMaxHPBase;
+		const int manaBefore = player._pMana;
+		const int maxManaBefore = player._pMaxMana;
+		const int manaBaseBefore = player._pManaBase;
+		const int maxManaBaseBefore = player._pMaxManaBase;
+		const uint64_t memSpellsBefore = player._pMemSpells;
+		int8_t splLvlBefore[64];
+		std::copy(std::begin(player._pSplLvl), std::end(player._pSplLvl), std::begin(splLvlBefore));
+		const SpellID rSpellBefore = player._pRSpell;
+		const SpellType rSplTypeBefore = player._pRSplType;
+
+		UseItem(player.getId(), miscId, spellId, cii);
+		if (speedlist) {
+			player.RemoveSpdBarItem(c);
+		} else {
+			player.RemoveInvItem(c);
+		}
+		CalcPlrInv(player, true);
+		GetRealmClient().SealLocalPlayerGuardStats();
+
+		if (!pfile_write_hero_sync(false)) {
+			std::copy_n(invBodyBefore.begin(), NUM_INVLOC, player.InvBody);
+			std::copy_n(invListBefore.begin(), InventoryGridCells, player.InvList);
+			std::copy_n(spdListBefore.begin(), MaxBeltItems, player.SpdList);
+			std::copy_n(invGridBefore.begin(), InventoryGridCells, player.InvGrid);
+			player.HoldItem = holdItemBefore;
+			player._pNumInv = numInvBefore;
+			player._pGold = goldBefore;
+			player._pBaseStr = baseStrBefore;
+			player._pBaseMag = baseMagBefore;
+			player._pBaseDex = baseDexBefore;
+			player._pBaseVit = baseVitBefore;
+			player._pStatPts = statPtsBefore;
+			player._pHitPoints = hpBefore;
+			player._pMaxHP = maxHpBefore;
+			player._pHPBase = hpBaseBefore;
+			player._pMaxHPBase = maxHpBaseBefore;
+			player._pMana = manaBefore;
+			player._pMaxMana = maxManaBefore;
+			player._pManaBase = manaBaseBefore;
+			player._pMaxManaBase = maxManaBaseBefore;
+			player._pMemSpells = memSpellsBefore;
+			std::copy(std::begin(splLvlBefore), std::end(splLvlBefore), std::begin(player._pSplLvl));
+			player._pRSpell = rSpellBefore;
+			player._pRSplType = rSplTypeBefore;
+			CalcPlrInv(player, true);
+			GetRealmClient().SealLocalPlayerGuardStats();
+			RedrawComponent(PanelDrawComponent::Health);
+			RedrawComponent(PanelDrawComponent::Mana);
+			RedrawComponent(PanelDrawComponent::Belt);
+			EventPlrMsg("Could not use item: server rejected hero save. Item restored.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return true;
+		}
+
+		if (miscId == IMISC_BOOK)
+			PlaySFX(IS_RBOOK);
+		else if (&player == MyPlayer)
+			PlaySFX(ItemInvSnds[idata]);
+		return true;
+	}
+
+	if (miscId == IMISC_BOOK)
 		PlaySFX(IS_RBOOK);
 	else if (&player == MyPlayer)
 		PlaySFX(ItemInvSnds[idata]);
 
-	UseItem(player.getId(), item->_iMiscId, item->_iSpell, cii);
+	UseItem(player.getId(), miscId, spellId, cii);
 
 	if (speedlist) {
 		if (player.SpdList[c]._iMiscId == IMISC_NOTE) {

@@ -5,14 +5,19 @@
  */
 #include "loadsave.h"
 
+#include <cctype>
 #include <climits>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <numeric>
 #include <unordered_map>
 
 #include <SDL.h>
 #include <fmt/core.h>
+
+#define SI_NO_CONVERSION
+#include <SimpleIni.h>
 
 #include "automap.h"
 #include "codec.h"
@@ -36,8 +41,11 @@
 #include "qol/stash.h"
 #include "stores.h"
 #include "utils/endian.hpp"
+#include "utils/file_util.h"
 #include "utils/language.h"
+#include "utils/paths.h"
 #include "utils/stdcompat/algorithm.hpp"
+#include "utils/str_cat.hpp"
 #include "utils/utf8.hpp"
 
 namespace devilution {
@@ -2225,14 +2233,14 @@ bool IsHeaderValid(uint32_t magicNumber)
 	if (magicNumber == LoadLE32("SHAR")) {
 		return true;
 	}
-	if (magicNumber == LoadLE32("SHLF")) {
+	if (gbIsHellfire && magicNumber == LoadLE32("SHLF")) {
 		gbIsHellfireSaveGame = true;
 		return true;
 	}
 	if (!gbIsSpawn && magicNumber == LoadLE32("RETL")) {
 		return true;
 	}
-	if (!gbIsSpawn && magicNumber == LoadLE32("HELF")) {
+	if (gbIsHellfire && !gbIsSpawn && magicNumber == LoadLE32("HELF")) {
 		gbIsHellfireSaveGame = true;
 		return true;
 	}
@@ -2247,21 +2255,289 @@ size_t HotkeysSize(size_t nHotkeys = NumHotkeys)
 	return sizeof(uint8_t) + (nHotkeys * sizeof(int32_t)) + (nHotkeys * sizeof(uint8_t)) + sizeof(int32_t) + sizeof(uint8_t);
 }
 
+namespace {
+
+std::string SanitizeSpellPrefToken(string_view raw)
+{
+	std::string out;
+	out.reserve(std::min<size_t>(raw.size(), 48));
+	for (char ch : raw) {
+		if (out.size() >= 48) {
+			break;
+		}
+		const auto uch = static_cast<unsigned char>(ch);
+		if (std::isalnum(uch) != 0 || ch == '_' || ch == '-') {
+			out.push_back(static_cast<char>(std::tolower(uch)));
+		} else {
+			out.push_back('_');
+		}
+	}
+	if (out.empty()) {
+		return "unknown";
+	}
+	return out;
+}
+
+std::string GetSpellPrefsIniPath()
+{
+	const std::string &prefDir = paths::PrefPath();
+	if (prefDir.empty()) {
+		return {};
+	}
+	return StrCat(prefDir, "spell_prefs.ini");
+}
+
+std::string BuildHeroSpellPrefsSectionKey(const Player &player, uint32_t saveNum)
+{
+	if (player._pName[0] == '\0') {
+		return {};
+	}
+	const uint32_t effectiveSaveNum = (saveNum == UINT32_MAX) ? gSaveNumber : saveNum;
+	const std::string heroTok = SanitizeSpellPrefToken(player._pName);
+	if (gbIsClosedRealm) {
+		const uint64_t accountId = GetRealmClient().GetAccountId();
+		const std::string userTok = SanitizeSpellPrefToken(GetRealmClient().GetUsername());
+		uint64_t charId = GetRealmClient().GetActiveCharId();
+		if (charId == 0 && effectiveSaveNum < MAX_CHARACTERS) {
+			charId = GetRealmClient().GetSlotCharId(effectiveSaveNum);
+		}
+		if (accountId == 0 && charId == 0 && GetRealmClient().GetUsername().empty()) {
+			return {};
+		}
+		return fmt::format("realm_a{}_u{}_c{}_h{}", accountId, userTok, charId, heroTok);
+	}
+	const char *mode = gbIsMultiplayer ? "mp" : "sp";
+	return fmt::format("{}_s{}_c{}_h{}", mode, effectiveSaveNum, static_cast<int>(player._pClass), heroTok);
+}
+
+SpellID ParseStoredSpellId(long rawVal)
+{
+	if (rawVal == static_cast<long>(SpellID::Invalid)) {
+		return SpellID::Invalid;
+	}
+	if (rawVal > static_cast<long>(SpellID::Null) && rawVal <= static_cast<long>(SpellID::LAST)) {
+		const auto id = static_cast<SpellID>(rawVal);
+		if (IsValidSpell(id)) {
+			return id;
+		}
+	}
+	return SpellID::Invalid;
+}
+
+SpellType ParseStoredSpellType(long rawVal)
+{
+	switch (rawVal) {
+	case static_cast<long>(SpellType::Skill):
+		return SpellType::Skill;
+	case static_cast<long>(SpellType::Spell):
+		return SpellType::Spell;
+	case static_cast<long>(SpellType::Scroll):
+		return SpellType::Scroll;
+	case static_cast<long>(SpellType::Charges):
+		return SpellType::Charges;
+	default:
+		return SpellType::Invalid;
+	}
+}
+
+} // namespace
+
+bool IsPlayerSpellOwned(const Player &player, SpellID spellId, SpellType spellType)
+{
+	if (!IsValidSpell(spellId)) {
+		return false;
+	}
+
+	const uint64_t mask = GetSpellBitmask(spellId);
+	switch (spellType) {
+	case SpellType::Skill: {
+		const size_t clsIdx = static_cast<size_t>(player._pClass);
+		if (clsIdx >= enum_size<HeroClass>::value) {
+			return false;
+		}
+		const SpellID classSkill = PlayersData[clsIdx].skill;
+		return IsValidSpell(classSkill) && classSkill == spellId;
+	}
+	case SpellType::Spell: {
+		const int8_t rawId = static_cast<int8_t>(spellId);
+		if (rawId <= 0 || rawId >= MAX_SPELLS) {
+			return false;
+		}
+		return (player._pMemSpells & mask) != 0
+		    && player._pSplLvl[rawId] > 0
+		    && player.GetSpellLevel(spellId) > 0;
+	}
+	case SpellType::Scroll:
+		return (player._pScrlSpells & mask) != 0;
+	case SpellType::Charges: {
+		if ((player._pISpells & mask) == 0) {
+			return false;
+		}
+		const Item &leftHand = player.InvBody[INVLOC_HAND_LEFT];
+		return !leftHand.isEmpty()
+		    && leftHand._iStatFlag
+		    && leftHand._iSpell == spellId
+		    && leftHand._iCharges > 0;
+	}
+	case SpellType::Invalid:
+		return false;
+	}
+	return false;
+}
+
+void ValidatePlayerSpellBindings(Player &player, bool fallbackDefaultActive)
+{
+	const size_t clsIdx = static_cast<size_t>(player._pClass);
+	const SpellID classSkill = (clsIdx < enum_size<HeroClass>::value)
+	    ? PlayersData[clsIdx].skill
+	    : SpellID::Invalid;
+	player._pAblSpells = IsValidSpell(classSkill) ? GetSpellBitmask(classSkill) : 0;
+
+	for (size_t i = 0; i < NumHotkeys; ++i) {
+		if (!IsPlayerSpellOwned(player, player._pSplHotKey[i], player._pSplTHotKey[i])) {
+			player._pSplHotKey[i] = SpellID::Invalid;
+			player._pSplTHotKey[i] = SpellType::Invalid;
+		}
+	}
+
+	const bool isExplicitEmpty = (player._pRSpell == SpellID::Invalid && player._pRSplType == SpellType::Invalid);
+	if (!isExplicitEmpty && !IsPlayerSpellOwned(player, player._pRSpell, player._pRSplType)) {
+		player._pRSpell = SpellID::Invalid;
+		player._pRSplType = SpellType::Invalid;
+	}
+
+	if (fallbackDefaultActive && player._pRSpell == SpellID::Invalid && player._pRSplType == SpellType::Invalid) {
+		if (player._pClass == HeroClass::Sorcerer
+		    && IsPlayerSpellOwned(player, SpellID::Firebolt, SpellType::Spell)) {
+			player._pRSpell = SpellID::Firebolt;
+			player._pRSplType = SpellType::Spell;
+		} else if (IsValidSpell(classSkill)) {
+			player._pRSpell = classSkill;
+			player._pRSplType = SpellType::Skill;
+		}
+	}
+
+	if (player.queuedSpell.spellId != SpellID::Invalid
+	    && !IsPlayerSpellOwned(player, player.queuedSpell.spellId, player.queuedSpell.spellType)) {
+		player.queuedSpell.spellId = SpellID::Invalid;
+		player.queuedSpell.spellType = SpellType::Invalid;
+	}
+}
+
+bool LoadHeroSpellPrefs(Player &player, uint32_t saveNum)
+{
+	const std::string iniPath = GetSpellPrefsIniPath();
+	const std::string section = BuildHeroSpellPrefsSectionKey(player, saveNum);
+	if (iniPath.empty() || section.empty()) {
+		return false;
+	}
+
+	FILE *file = OpenFile(iniPath.c_str(), "rb");
+	if (file == nullptr) {
+		return false;
+	}
+	CSimpleIni ini;
+	ini.SetUnicode();
+	const SI_Error rc = ini.LoadFile(file);
+	std::fclose(file);
+	if (rc < 0 || ini.GetSection(section.c_str()) == nullptr) {
+		return false;
+	}
+
+	std::fill(player._pSplHotKey, player._pSplHotKey + NumHotkeys, SpellID::Invalid);
+	std::fill(player._pSplTHotKey, player._pSplTHotKey + NumHotkeys, SpellType::Invalid);
+
+	for (size_t i = 0; i < NumHotkeys; ++i) {
+		const std::string idKey = fmt::format("hk{}_id", i);
+		const std::string typeKey = fmt::format("hk{}_type", i);
+		const long rawId = ini.GetLongValue(section.c_str(), idKey.c_str(), static_cast<long>(SpellID::Invalid));
+		const long rawType = ini.GetLongValue(section.c_str(), typeKey.c_str(), static_cast<long>(SpellType::Invalid));
+		player._pSplHotKey[i] = ParseStoredSpellId(rawId);
+		player._pSplTHotKey[i] = (player._pSplHotKey[i] == SpellID::Invalid)
+		    ? SpellType::Invalid
+		    : ParseStoredSpellType(rawType);
+		if (player._pSplTHotKey[i] == SpellType::Invalid) {
+			player._pSplHotKey[i] = SpellID::Invalid;
+		}
+	}
+
+	const long rawRSpell = ini.GetLongValue(section.c_str(), "rspell", static_cast<long>(SpellID::Invalid));
+	const long rawRType = ini.GetLongValue(section.c_str(), "rtype", static_cast<long>(SpellType::Invalid));
+	player._pRSpell = ParseStoredSpellId(rawRSpell);
+	player._pRSplType = (player._pRSpell == SpellID::Invalid)
+	    ? SpellType::Invalid
+	    : ParseStoredSpellType(rawRType);
+	if (player._pRSplType == SpellType::Invalid) {
+		player._pRSpell = SpellID::Invalid;
+	}
+	return true;
+}
+
+void SaveHeroSpellPrefs(const Player &player, uint32_t saveNum)
+{
+	const std::string iniPath = GetSpellPrefsIniPath();
+	const std::string section = BuildHeroSpellPrefsSectionKey(player, saveNum);
+	if (iniPath.empty() || section.empty()) {
+		return;
+	}
+
+	CSimpleIni ini;
+	ini.SetUnicode();
+	if (FILE *inFile = OpenFile(iniPath.c_str(), "rb"); inFile != nullptr) {
+		ini.LoadFile(inFile);
+		std::fclose(inFile);
+	}
+
+	ini.SetLongValue(section.c_str(), "version", 1);
+	const bool rValid = IsPlayerSpellOwned(player, player._pRSpell, player._pRSplType);
+	ini.SetLongValue(section.c_str(), "rspell", static_cast<long>(rValid ? player._pRSpell : SpellID::Invalid));
+	ini.SetLongValue(section.c_str(), "rtype", static_cast<long>(rValid ? player._pRSplType : SpellType::Invalid));
+
+	for (size_t i = 0; i < NumHotkeys; ++i) {
+		const std::string idKey = fmt::format("hk{}_id", i);
+		const std::string typeKey = fmt::format("hk{}_type", i);
+		const bool hkValid = IsPlayerSpellOwned(player, player._pSplHotKey[i], player._pSplTHotKey[i]);
+		ini.SetLongValue(section.c_str(), idKey.c_str(), static_cast<long>(hkValid ? player._pSplHotKey[i] : SpellID::Invalid));
+		ini.SetLongValue(section.c_str(), typeKey.c_str(), static_cast<long>(hkValid ? player._pSplTHotKey[i] : SpellType::Invalid));
+	}
+
+	RecursivelyCreateDir(paths::PrefPath().c_str());
+	FILE *outFile = OpenFile(iniPath.c_str(), "wb");
+	if (outFile != nullptr) {
+		ini.SaveFile(outFile, true);
+		std::fclose(outFile);
+	}
+}
+
 void LoadHotkeys()
 {
-	if (gbIsClosedRealm)
+	if (MyPlayer == nullptr) {
 		return;
-
-	LoadHelper file(OpenSaveArchive(gSaveNumber), "hotkeys");
-	if (!file.IsValid())
-		return;
+	}
 
 	Player &myPlayer = *MyPlayer;
-	size_t nHotkeys = 4; // Defaults to old save format number
 
-	// Refill the spell arrays with no selection
+	// Refill the spell arrays with no selection before loading
 	std::fill(myPlayer._pSplHotKey, myPlayer._pSplHotKey + NumHotkeys, SpellID::Invalid);
 	std::fill(myPlayer._pSplTHotKey, myPlayer._pSplTHotKey + NumHotkeys, SpellType::Invalid);
+
+	if (LoadHeroSpellPrefs(myPlayer)) {
+		ValidatePlayerSpellBindings(myPlayer, /*fallbackDefaultActive=*/false);
+		return;
+	}
+
+	if (gbIsClosedRealm) {
+		ValidatePlayerSpellBindings(myPlayer, /*fallbackDefaultActive=*/true);
+		return;
+	}
+
+	LoadHelper file(OpenSaveArchive(gSaveNumber), "hotkeys");
+	if (!file.IsValid()) {
+		ValidatePlayerSpellBindings(myPlayer, /*fallbackDefaultActive=*/true);
+		return;
+	}
+
+	size_t nHotkeys = 4; // Defaults to old save format number
 
 	// Checking if the save file has the old format with only 4 hotkeys and no header
 	if (file.IsValid(HotkeysSize(nHotkeys))) {
@@ -2273,7 +2549,7 @@ void LoadHotkeys()
 	for (size_t i = 0; i < nHotkeys; i++) {
 		// Do not load hotkeys past the size of the spell types array, discard the rest
 		if (i < NumHotkeys) {
-			myPlayer._pSplHotKey[i] = static_cast<SpellID>(file.NextLE<int32_t>());
+			myPlayer._pSplHotKey[i] = ParseStoredSpellId(file.NextLE<int32_t>());
 		} else {
 			file.Skip<int32_t>();
 		}
@@ -2281,15 +2557,16 @@ void LoadHotkeys()
 	for (size_t i = 0; i < nHotkeys; i++) {
 		// Do not load hotkeys past the size of the spells array, discard the rest
 		if (i < NumHotkeys) {
-			myPlayer._pSplTHotKey[i] = static_cast<SpellType>(file.NextLE<uint8_t>());
+			myPlayer._pSplTHotKey[i] = ParseStoredSpellType(file.NextLE<uint8_t>());
 		} else {
 			file.Skip<uint8_t>();
 		}
 	}
 
 	// Load the selected spell last
-	myPlayer._pRSpell = static_cast<SpellID>(file.NextLE<int32_t>());
-	myPlayer._pRSplType = static_cast<SpellType>(file.NextLE<uint8_t>());
+	myPlayer._pRSpell = ParseStoredSpellId(file.NextLE<int32_t>());
+	myPlayer._pRSplType = ParseStoredSpellType(file.NextLE<uint8_t>());
+	ValidatePlayerSpellBindings(myPlayer, /*fallbackDefaultActive=*/false);
 }
 
 void SaveHotkeys(SaveWriter &saveWriter, const Player &player)
@@ -2451,6 +2728,10 @@ void LoadGame(bool firstflag)
 	}
 
 	LoadGameLevel(firstflag, ENTRY_LOAD);
+	myPlayer.CalcScrolls();
+	CalcPlrStaff(myPlayer);
+	LoadHeroSpellPrefs(myPlayer);
+	ValidatePlayerSpellBindings(myPlayer, /*fallbackDefaultActive=*/false);
 	SetPlrAnims(myPlayer);
 	SyncPlrAnim(myPlayer);
 

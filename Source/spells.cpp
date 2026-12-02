@@ -16,6 +16,7 @@
 #include "gamemenu.h"
 #include "inv.h"
 #include "missiles.h"
+#include "pfile.h"
 
 namespace devilution {
 
@@ -30,21 +31,10 @@ namespace {
  */
 bool IsReadiedSpellValid(const Player &player)
 {
-	switch (player._pRSplType) {
-	case SpellType::Skill:
-	case SpellType::Spell:
-	case SpellType::Invalid:
+	if (player._pRSpell == SpellID::Invalid && player._pRSplType == SpellType::Invalid) {
 		return true;
-
-	case SpellType::Charges:
-		return (player._pISpells & GetSpellBitmask(player._pRSpell)) != 0;
-
-	case SpellType::Scroll:
-		return (player._pScrlSpells & GetSpellBitmask(player._pRSpell)) != 0;
-
-	default:
-		return false;
 	}
+	return IsPlayerSpellOwned(player, player._pRSpell, player._pRSplType);
 }
 
 /**
@@ -201,7 +191,13 @@ SpellCheckResult CheckSpell(const Player &player, SpellID sn, SpellType st, bool
 	}
 
 	if (st == SpellType::Skill) {
-		return SpellCheckResult::Success;
+		return IsPlayerSpellOwned(player, sn, SpellType::Skill)
+		    ? SpellCheckResult::Success
+		    : SpellCheckResult::Fail_Level0;
+	}
+
+	if (st == SpellType::Spell && !IsPlayerSpellOwned(player, sn, SpellType::Spell)) {
+		return SpellCheckResult::Fail_Level0;
 	}
 
 	if (player.GetSpellLevel(sn) <= 0) {

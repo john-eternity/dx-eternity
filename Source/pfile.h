@@ -146,4 +146,9 @@ void pfile_remove_temp_files();
 std::unique_ptr<byte[]> pfile_read(const char *pszName, size_t *pdwLen);
 void pfile_update(bool forceSave);
 
+bool IsPlayerSpellOwned(const Player &player, SpellID spellId, SpellType spellType);
+void ValidatePlayerSpellBindings(Player &player, bool fallbackDefaultActive = false);
+bool LoadHeroSpellPrefs(Player &player, uint32_t saveNum = UINT32_MAX);
+void SaveHeroSpellPrefs(const Player &player, uint32_t saveNum = UINT32_MAX);
+
 } // namespace devilution

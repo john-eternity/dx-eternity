@@ -235,7 +235,7 @@ int realm_relay::join(std::string /*addrstr*/)
 		joinData.bTheoQuest = 1;
 		joinData.bCowQuest = 1;
 		joinData.bFriendlyFire = *sgOptions.Gameplay.friendlyFire ? 1 : 0;
-		joinData.fullQuests = *sgOptions.Gameplay.multiplayerFullQuests ? 1 : 0;
+		joinData.fullQuests = 0; // Closed Realm always uses Classic Multiplayer quests; preserve user's SP/LAN preference.
 		joinData.swapLE();
 
 		game_init_info.resize(sizeof(GameData));

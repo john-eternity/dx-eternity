@@ -10,7 +10,6 @@
 
 #include <config.h>
 
-#include "DiabloUI/selstart.h"
 #include "automap.h"
 #include "capture.h"
 #include "cursor.h"
@@ -19,6 +18,7 @@
 #include "debug.h"
 #endif
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "controls/devices/kbcontroller.h"
 #include "controls/plrctrls.h"
 #include "controls/remap_keyboard.h"
@@ -35,6 +35,7 @@
 #include "engine/load_cel.hpp"
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
+#include "engine/render/day_night.h"
 #include "engine/render/ground_fog.h"
 #include "engine/render/weather.h"
 #include "engine/sound.h"
@@ -120,7 +121,8 @@ bool gbBarbarian;
 bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
-char gszProductName[64] = "DX-Eternity Beta v0.9a";
+std::optional<bool> gbForceSkipToRealm;
+char gszProductName[64] = "DX-Eternity Beta v0.9l";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -145,7 +147,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.9a";
+char gszVersionNumber[64] = "Beta v0.9l";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -170,6 +172,7 @@ void StartGame(interface_mode uMsg)
 #endif
 	assert(HeadlessMode || ghMainWnd);
 	OnWeatherNewGame();
+	OnDayNightNewGame();
 	sound_stop();
 	music_stop();
 	InitMonsterHealthBar();
@@ -429,8 +432,12 @@ void LeftMouseDown(uint16_t modState)
 					Point currentPosition = MyPlayer->position.tile;
 					std::optional<Point> itemTile = FindAdjacentPositionForItem(currentPosition, GetDirection(currentPosition, cursPosition));
 					if (itemTile) {
-						if (gbIsClosedRealm && IsHoldItemFromStash()) {
-							CommitClosedRealmStashGroundDrop(*MyPlayer, *itemTile);
+						if (gbIsClosedRealm) {
+							if (IsHoldItemFromStash()) {
+								CommitClosedRealmStashGroundDrop(*MyPlayer, *itemTile);
+							} else {
+								CommitClosedRealmHeroGroundDrop(*MyPlayer, *itemTile);
+							}
 						} else {
 							NetSendCmdPItem(true, CMD_PUTITEM, *itemTile, MyPlayer->HoldItem);
 							MyPlayer->HoldItem.clear();
@@ -1107,6 +1114,7 @@ void PrintHelpOption(string_view flags, string_view description)
 	PrintHelpOption("--config-dir", _(/* TRANSLATORS: Commandline Option */ "Specify the location of diablo.ini"));
 	PrintHelpOption("--lang", _(/* TRANSLATORS: Commandline Option */ "Specify the language code (e.g. en or pt_BR)"));
 	PrintHelpOption("-n", _(/* TRANSLATORS: Commandline Option */ "Skip startup videos"));
+	PrintHelpOption("--skiptorealm", _(/* TRANSLATORS: Commandline Option */ "Skip intro and Main Menu into Closed Realm login (overrides diablo.ini)"));
 	PrintHelpOption("-f", _(/* TRANSLATORS: Commandline Option */ "Display frames per second"));
 	PrintHelpOption("--verbose", _(/* TRANSLATORS: Commandline Option */ "Enable verbose logging"));
 #ifndef DISABLE_DEMOMODE
@@ -1119,9 +1127,6 @@ void PrintHelpOption(string_view flags, string_view description)
 	printNewlineInConsole();
 	PrintHelpOption("--spawn", _(/* TRANSLATORS: Commandline Option */ "Force Shareware mode"));
 	PrintHelpOption("--diablo", _(/* TRANSLATORS: Commandline Option */ "Force Diablo mode"));
-	PrintHelpOption("--hellfire", _(/* TRANSLATORS: Commandline Option */ "Force Hellfire mode"));
-	printInConsole(_(/* TRANSLATORS: Commandline Option */ "Hellfire options:"));
-	printNewlineInConsole();
 #ifdef _DEBUG
 	printNewlineInConsole();
 	printInConsole("Debug options:");
@@ -1221,11 +1226,45 @@ void DiabloParseFlags(int argc, char **argv)
 		} else if (arg == "--diablo") {
 			forceDiablo = true;
 		} else if (arg == "--hellfire") {
-			forceHellfire = true;
+			forceHellfire = false;
+			gbIsHellfire = false;
+			printInConsole("Hellfire mode is disabled in DX-Eternity; forcing Vanilla Diablo.");
+			printNewlineInConsole();
+			SDL_Log("Hellfire mode is disabled in DX-Eternity; forcing Vanilla Diablo.");
 		} else if (arg == "--vanilla") {
 			gbVanilla = true;
 		} else if (arg == "--verbose") {
 			SDL_LogSetAllPriority(SDL_LOG_PRIORITY_VERBOSE);
+		} else if (arg == "--skiptorealm" || (arg.size() > 14 && arg.substr(0, 14) == "--skiptorealm=")) {
+			auto parseBoolOverride = [](string_view val, bool &out) -> bool {
+				std::string lower(val.data(), val.size());
+				for (char &ch : lower)
+					ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+				if (lower == "1" || lower == "true" || lower == "on" || lower == "yes") {
+					out = true;
+					return true;
+				}
+				if (lower == "0" || lower == "false" || lower == "off" || lower == "no") {
+					out = false;
+					return true;
+				}
+				return false;
+			};
+			bool parsed = true;
+			if (arg.size() > 14) {
+				if (!parseBoolOverride(arg.substr(14), parsed)) {
+					printInConsole("invalid value for --skiptorealm");
+					printNewlineInConsole();
+					diablo_quit(64);
+				}
+			} else if (i + 1 < argc) {
+				bool nextParsed = true;
+				if (parseBoolOverride(argv[i + 1], nextParsed)) {
+					parsed = nextParsed;
+					++i;
+				}
+			}
+			gbForceSkipToRealm = parsed;
 #ifdef _DEBUG
 		} else if (arg == "-i") {
 			DebugDisableNetworkTimeout = true;
@@ -1263,6 +1302,7 @@ void DiabloParseFlags(int argc, char **argv)
 
 void DiabloInitScreen()
 {
+	ClearRealmTransitionFadeOut();
 	MousePosition = { gnScreenWidth / 2, gnScreenHeight / 2 };
 	if (ControlMode == ControlTypes::KeyboardAndMouse)
 		SetCursorPos(MousePosition);
@@ -1272,8 +1312,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.9a") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.9a") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.9l") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.9l") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1315,12 +1355,9 @@ void DiabloInit()
 {
 	if (forceSpawn || *sgOptions.GameMode.shareware)
 		gbIsSpawn = true;
-	if (forceDiablo || *sgOptions.GameMode.gameMode == StartUpGameMode::Diablo)
-		gbIsHellfire = false;
-	if (forceHellfire)
-		gbIsHellfire = true;
-
-	gbIsHellfireSaveGame = gbIsHellfire;
+	forceHellfire = false;
+	gbIsHellfire = false;
+	gbIsHellfireSaveGame = false;
 
 	for (size_t i = 0; i < QUICK_MESSAGE_OPTIONS; i++) {
 		auto &messages = sgOptions.Chat.szHotKeyMsgs[i];
@@ -1335,17 +1372,6 @@ void DiabloInit()
 
 	UiInitialize();
 	was_ui_init = true;
-
-	if (gbIsHellfire && !forceHellfire && *sgOptions.GameMode.gameMode == StartUpGameMode::Ask) {
-		UiSelStartUpGameOption();
-		if (!gbIsHellfire) {
-			// Reinitialize the UI Elements cause we changed the game
-			UnloadUiGFX();
-			UiInitialize();
-			if (IsHardwareCursor())
-				SetHardwareCursor(CursorInfo::UnknownCursor());
-		}
-	}
 
 	DiabloInitScreen();
 
@@ -1364,7 +1390,7 @@ void DiabloInit()
 
 void DiabloSplash()
 {
-	if (!gbShowIntro || (*sgOptions.Gameplay.skipToRealm && *sgOptions.Gameplay.showRealmMenu))
+	if (!gbShowIntro || ShouldSkipToRealm())
 		return;
 
 	if (*sgOptions.StartUp.splash == StartUpSplash::LogoAndTitleDialog)
@@ -2930,6 +2956,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	_music_id neededTrack = GetLevelMusic(leveltype);
 	ClearFloatingNumbers();
 	OnWeatherLevelLoad(firstflag, leveltype);
+	OnDayNightLevelEnter(firstflag, leveltype);
 	if (gbIsClosedRealm)
 		GetRealmClient().ResetMonsterCombatTracking(true);
 
@@ -3185,6 +3212,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 		ChangeLightXY(Players[MyPlayerId].lightId, Players[MyPlayerId].position.tile); // forces player light refresh
 		ProcessLightList();
 		ProcessVisionList();
+	} else {
+		OnDayNightLevelReady();
 	}
 
 	if (leveltype == DTYPE_CRYPT) {

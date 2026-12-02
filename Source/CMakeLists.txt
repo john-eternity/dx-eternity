@@ -115,6 +115,7 @@ set(libdevilutionx_SRCS
   engine/render/animated_gif.cpp
   engine/render/automap_render.cpp
   engine/render/clx_render.cpp
+  engine/render/day_night.cpp
   engine/render/dun_render.cpp
   engine/render/ground_fog.cpp
   engine/render/scrollrt.cpp
@@ -266,7 +267,7 @@ endif()
 file(GENERATE OUTPUT ${CONFIG_PATH} CONTENT
 "#pragma once
 #define PROJECT_NAME \"DevilutionX: Eternity\"
-#define PROJECT_VERSION \"Beta v0.9a\"
+#define PROJECT_VERSION \"Beta v0.9l\"
 #define PROJECT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}
 #define PROJECT_VERSION_MINOR ${PROJECT_VERSION_MINOR}
 #define PROJECT_VERSION_PATCH ${PROJECT_VERSION_PATCH}

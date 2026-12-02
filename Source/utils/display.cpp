@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 #ifdef __vita__
 #include <psp2/power.h>
@@ -16,8 +17,10 @@
 #endif
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "control.h"
 #include "controls/controller.h"
+#include "controls/input.h"
 #ifndef USE_SDL1
 #include "controls/devices/game_controller.h"
 #endif
@@ -28,6 +31,7 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/dx.h"
 #include "options.h"
+#include "utils/eternity_icon_data.hpp"
 #include "utils/log.hpp"
 #include "utils/sdl_geometry.h"
 #include "utils/sdl_wrap.h"
@@ -76,7 +80,61 @@ const Rectangle &GetUIRectangle()
 
 namespace {
 
+uint64_t gRendererGeneration = 0;
+
+bool IsDrainableInputEvent(Uint32 type)
+{
+	switch (type) {
+	case SDL_KEYDOWN:
+	case SDL_KEYUP:
+	case SDL_MOUSEMOTION:
+	case SDL_MOUSEBUTTONDOWN:
+	case SDL_MOUSEBUTTONUP:
+	case SDL_JOYAXISMOTION:
+	case SDL_JOYBALLMOTION:
+	case SDL_JOYHATMOTION:
+	case SDL_JOYBUTTONDOWN:
+	case SDL_JOYBUTTONUP:
 #ifndef USE_SDL1
+	case SDL_TEXTEDITING:
+	case SDL_TEXTINPUT:
+	case SDL_MOUSEWHEEL:
+	case SDL_CONTROLLERAXISMOTION:
+	case SDL_CONTROLLERBUTTONDOWN:
+	case SDL_CONTROLLERBUTTONUP:
+	case SDL_FINGERDOWN:
+	case SDL_FINGERUP:
+	case SDL_FINGERMOTION:
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+	case SDL_CONTROLLERTOUCHPADDOWN:
+	case SDL_CONTROLLERTOUCHPADMOTION:
+	case SDL_CONTROLLERTOUCHPADUP:
+#endif
+#endif
+		return true;
+	default:
+		return false;
+	}
+}
+
+#ifndef USE_SDL1
+void ApplyMainWindowIcon(SDL_Window *window)
+{
+	if (window == nullptr)
+		return;
+	SDL_Surface *iconSurface = SDL_CreateRGBSurfaceWithFormatFrom(
+	    const_cast<uint8_t *>(kEternityWindowIconRgba),
+	    kEternityWindowIconWidth,
+	    kEternityWindowIconHeight,
+	    32,
+	    kEternityWindowIconWidth * 4,
+	    SDL_PIXELFORMAT_RGBA32);
+	if (iconSurface != nullptr) {
+		SDL_SetWindowIcon(window, iconSurface);
+		SDL_FreeSurface(iconSurface);
+	}
+}
+
 void CalculatePreferredWindowSize(int &width, int &height)
 {
 	SDL_DisplayMode mode;
@@ -130,10 +188,13 @@ void FreeRenderer()
 	}
 #endif
 
+	ClearRealmTransitionFadeOut();
+
 	if (renderer != nullptr) {
 		SDL_DestroyRenderer(renderer);
 		renderer = nullptr;
 	}
+	++gRendererGeneration;
 
 #if defined(_WIN32) && !defined(NXDK) && !defined(USE_SDL1)
 	// On Windows 11 the directx9 VSYNC timer doesn't get recreated properly, see https://github.com/libsdl-org/SDL/issues/5099
@@ -153,6 +214,10 @@ void FreeRenderer()
 		    dimensions.size.width,
 		    dimensions.size.height,
 		    flags);
+		ApplyMainWindowIcon(ghMainWnd);
+		if (ghMainWnd != nullptr && (flags & SDL_WINDOW_MINIMIZED) == 0) {
+			SDL_RaiseWindow(ghMainWnd);
+		}
 	}
 #endif
 }
@@ -287,6 +352,36 @@ bool IsFullScreen()
 #endif
 }
 
+uint64_t GetRendererGeneration()
+{
+	return gRendererGeneration;
+}
+
+bool DrainPendingInputEvents()
+{
+	bool sawQuit = false;
+	std::vector<SDL_Event> preserved;
+	SDL_PumpEvents();
+
+	SDL_Event ev {};
+	while (PollEvent(&ev) != 0) {
+		if (ev.type == SDL_QUIT) {
+			sawQuit = true;
+			preserved.push_back(ev);
+			continue;
+		}
+		if (IsDrainableInputEvent(ev.type)) {
+			continue;
+		}
+		preserved.push_back(ev);
+	}
+
+	for (SDL_Event &keep : preserved) {
+		SDL_PushEvent(&keep);
+	}
+	return sawQuit;
+}
+
 bool SpawnWindow(const char *lpWindowName)
 {
 #ifdef __vita__
@@ -371,6 +466,7 @@ bool SpawnWindow(const char *lpWindowName)
 	}
 
 	ghMainWnd = SDL_CreateWindow(lpWindowName, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, windowSize.width, windowSize.height, flags);
+	ApplyMainWindowIcon(ghMainWnd);
 
 	// Note: https://github.com/libsdl-org/SDL/issues/962
 	// This is a solution to a problem related to SDL mouse grab.
@@ -475,6 +571,8 @@ void ReinitializeRenderer()
 		SDL_GetWindowSize(ghMainWnd, &windowSize.width, &windowSize.height);
 		AdjustToScreenGeometry(windowSize);
 	}
+	++gRendererGeneration;
+	DrainPendingInputEvents();
 #endif
 }
 
@@ -522,7 +620,9 @@ void SetFullscreenMode()
 	}
 	InitializeVirtualGamepad();
 #endif
+	++gRendererGeneration;
 	RedrawEverything();
+	DrainPendingInputEvents();
 }
 
 void ResizeWindow()
@@ -564,8 +664,10 @@ void ResizeWindow()
 	InitializeVirtualGamepad();
 #endif
 
+	++gRendererGeneration;
 	CreateBackBuffer();
 	RedrawEverything();
+	DrainPendingInputEvents();
 }
 
 SDL_Surface *GetOutputSurface()

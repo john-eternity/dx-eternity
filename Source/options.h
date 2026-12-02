@@ -127,11 +127,20 @@ public:
 	[[nodiscard]] virtual string_view GetValueDescription() const = 0;
 	virtual void LoadFromIni(string_view category) = 0;
 	virtual void SaveToIni(string_view category) const = 0;
+	void SetIniCategory(string_view iniCategory)
+	{
+		iniCategoryOverride = iniCategory;
+	}
+	[[nodiscard]] string_view GetIniCategory(string_view fallback) const
+	{
+		return iniCategoryOverride.empty() ? fallback : iniCategoryOverride;
+	}
 
 	OptionEntryFlags flags;
 
 protected:
 	string_view key;
+	string_view iniCategoryOverride;
 	const char *name;
 	const char *description;
 	void NotifyValueChanged();
@@ -468,6 +477,37 @@ enum class ReverbLevel : uint8_t {
 	High = 2,
 };
 
+enum class AudioOutputMode : uint8_t {
+	Auto = 0,
+	Speakers = 1,
+	Headphones = 2,
+};
+
+AudioOutputMode ResolveAudioOutputModeFromIniValues(const char *audioOutputRaw, const char *legacyHrtfRaw);
+
+class OptionEntryAudioOutput : public OptionEntryListBase {
+public:
+	OptionEntryAudioOutput();
+
+	void LoadFromIni(string_view category) override;
+	void SaveToIni(string_view category) const override;
+
+	[[nodiscard]] size_t GetListSize() const override;
+	[[nodiscard]] string_view GetListDescription(size_t index) const override;
+	[[nodiscard]] size_t GetActiveListIndex() const override;
+	void SetActiveListIndex(size_t index) override;
+
+	[[nodiscard]] AudioOutputMode operator*() const
+	{
+		return value_;
+	}
+
+	void SetValue(AudioOutputMode value);
+
+private:
+	AudioOutputMode value_ = AudioOutputMode::Auto;
+};
+
 struct AudioOptions : OptionCategoryBase {
 	AudioOptions();
 	std::vector<OptionEntryBase *> GetEntries() override;
@@ -484,7 +524,9 @@ struct AudioOptions : OptionCategoryBase {
 	OptionEntryBoolean itemPickupSound;
 	/** @brief OpenAL EFX environmental reverb intensity (Off, Normal, High). */
 	OptionEntryEnum<ReverbLevel> efxReverb;
-	/** @brief Enable 3D binaural HRTF spatial audio for headphones. */
+	/** @brief Audio output mode (Auto, Speakers, Headphones). */
+	OptionEntryAudioOutput audioOutput;
+	/** @brief Legacy boolean HRTF compatibility shim for in-game pause menu (synced with audioOutput). */
 	OptionEntryBoolean hrtf;
 
 	/** @brief Output sample rate (Hz). */
@@ -542,8 +584,21 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean showFPS;
 	/** @brief Randomize level color palettes (DevilutionXRandomizer). */
 	OptionEntryBoolean randomizePalette;
-	/** @brief Enable 3D isometric ground fog with entity dispersion. */
+	/** @brief Enable 3D isometric dungeon ground fog with entity dispersion. */
 	OptionEntryBoolean groundFog;
+	/** @brief Enable Tristram weather effects (Rain, Snow, AshStorm, lightning). */
+	OptionEntryBoolean weatherEffects;
+	/** @brief Enable Tristram 24-minute Day & Night cycle and warm Town lantern lighting. */
+	OptionEntryBoolean dayNightCycle;
+};
+
+struct EternalOptions : OptionCategoryBase {
+	EternalOptions(GraphicsOptions &graphics, AudioOptions &audio);
+	std::vector<OptionEntryBase *> GetEntries() override;
+
+private:
+	GraphicsOptions &graphics;
+	AudioOptions &audio;
 };
 
 struct GameplayOptions : OptionCategoryBase {
@@ -624,8 +679,6 @@ struct GameplayOptions : OptionCategoryBase {
 	OptionEntryInt<int> numFullRejuPotionPickup;
 	/** @brief Enable floating numbers. */
 	OptionEntryEnum<FloatingNumbers> enableFloatingNumbers;
-	/** @brief Enable DXE (Closed Realm) on the Main Menu (showrealmmenu in [Eternity]/[Game]). */
-	OptionEntryBoolean showRealmMenu;
 	/** @brief Enable standard Multiplayer on the Main Menu (showmpmenu in [Eternity]/[Game]). */
 	OptionEntryBoolean showMpMenu;
 	/** @brief Skip intro and Main Menu on launch and enter DXE (Closed Realm) login directly (skiptorealm in [Eternity]/[Game]). */
@@ -664,6 +717,12 @@ struct NetworkOptions : OptionCategoryBase {
 	OptionEntryInt<uint16_t> port;
 	/** @brief What Closed Realm TCP port to use. */
 	OptionEntryInt<uint16_t> realmPort;
+	/** @brief Last selected Create Game difficulty (0=Normal, 1=Nightmare, 2=Hell, 3=Torment). */
+	int lastCreateGameDifficulty = 0;
+	/** @brief Last selected Create Game max players (2..4). */
+	int lastCreateGameMaxPlayers = 4;
+	/** @brief Last selected Create Game speed (0=Normal 20Hz, 1=Fast 1.25x 25Hz). */
+	int lastCreateGameSpeed = 1;
 };
 
 struct ChatOptions : OptionCategoryBase {
@@ -835,6 +894,7 @@ struct Options {
 	AudioOptions Audio;
 	GameplayOptions Gameplay;
 	GraphicsOptions Graphics;
+	EternalOptions Eternal { Graphics, Audio };
 	ControllerOptions Controller;
 	NetworkOptions Network;
 	ChatOptions Chat;
@@ -845,8 +905,8 @@ struct Options {
 	[[nodiscard]] std::vector<OptionCategoryBase *> GetCategories()
 	{
 		return {
+			&Eternal,
 			&Language,
-			&GameMode,
 			&StartUp,
 			&Graphics,
 			&Audio,
@@ -863,6 +923,14 @@ struct Options {
 };
 
 extern DVL_API_FOR_TEST Options sgOptions;
+extern std::optional<bool> gbForceSkipToRealm;
+
+inline bool ShouldSkipToRealm()
+{
+	return gbForceSkipToRealm.has_value()
+	    ? *gbForceSkipToRealm
+	    : *sgOptions.Gameplay.skipToRealm;
+}
 
 bool HardwareCursorSupported();
 

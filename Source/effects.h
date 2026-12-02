@@ -1066,6 +1066,11 @@ enum _sfx_id : int16_t {
 	IS_CROPEN,
 	IS_CRCLOS,
 	IS_CAST5,
+	PS_BFIRE1,
+	PS_BFIRE2,
+	PS_BFIRE3,
+	PS_BFIRE4,
+	PS_BFIRE5,
 	SFX_NONE = -1,
 };
 
@@ -1106,5 +1111,14 @@ void sound_init();
 void ui_sound_init();
 void effects_play_sound(_sfx_id);
 int GetSFXLength(int nSFX);
+#ifdef NOSOUND
+inline TSnd *TryAcquireMonsterBowSfx(int & /*lVolume*/, bool &throttled)
+{
+	throttled = false;
+	return nullptr;
+}
+#else
+TSnd *TryAcquireMonsterBowSfx(int &lVolume, bool &throttled);
+#endif
 
 } // namespace devilution
