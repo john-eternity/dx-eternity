@@ -40,7 +40,7 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 <img src="assets/ss-hell1.png" width="24%" alt="Hell">
 </p>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Seamless Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
@@ -48,12 +48,13 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 - The Crypt is accessible via stairway up on **Hell Level 14**
 - Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells
 - Pure vanilla Diablo I drop and affix tables
----
+
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
 - **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
 - **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer & Monk
 Slayer is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
@@ -69,7 +70,7 @@ Slayer is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a
 The **Monk** is also included, rebalanced for vanilla.
 
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills (WiP)
 Power scales with level:
@@ -84,14 +85,14 @@ Power scales with level:
 
 
 
----
+
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Modern Audio (via OpenAL + EFX)
 - Surround sound with support for multichannel speakers and headphones (HRTF)
 - Custom reverb for every dungeon
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Uniques
 **Diablo** on Hell & Torment difficulties drops these new ~~legendary~~ unique weapons (to be balanced):
