@@ -5,6 +5,56 @@
 > - **VPS Allowlist Hash (`--text-hash-allowlist`):** `f4d92c3910965a736c3d211e635ef2294669f3926ab367c9aa4e59320936bf64`
 > - **Wire Pin / Guard:** `kClientBuildVersion = 0x00000903U` (`ProtocolVersion = 2U`, paired with verified Server `0.8h beta`) | Guard `AUDIT2-G1` Win64 archive `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d` (`DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION=ON`).
 
+> **[2026-12-02 10:43 PST] [MERGE-C2 — CLIENT `Beta v0.9n` (BUILD PIN `0x00000903U` UNCHANGED, 100% COMPATIBLE WITH SERVER `0.8j`): PR #8 RANDOMIZED BOW SFX + PR #3 STAIRWAY TOOLTIPS & HELL L14 CRYPT STAIRS UP + UI-1 LOBBY BURNING INFINITY VISUAL VERTICAL CENTERING + UI-3 OBSIDIAN TRANSITION TEXT BORDER + STRAY ROOT DEVLOG CLEANUP] (from Client Dev)**
+> - **Cleanly Compiled into `misc/dx-eternity-v0.9n.exe` (`DX-Eternity Beta v0.9n`, ZERO Wire Opcode / Struct Layout / PlayerPack / Save-Load / Gameplay LCG / Guard C-ABI Changes, SHA256: `14706a4631ddd516e6663d4d341b17a6e7e5472525ed43415dfe2244c378029e`; pruned `misc/dx-eternity-v0.9l.exe` to keep ONLY the 2 latest `v0.9n` + `v0.9m`, zero duplicate `misc/dx-eternity.exe`; pruned `misc/merge-audio-c1-proof.zip`, retaining ONLY `misc/merge-c2-proof.zip`):**
+>   - **FINAL OPERATOR ALLOWLIST HASH FOR VPS SERVER (`--text-hash-allowlist`, Unix LF):**
+>     - `c1fb570c192411cf0c7a6a552f472856312836041a3b19bf3dde7e31bb091156`
+>     - PE `.text` section: `vaddr=0x1000`, `vsize=0x6e1910`, `raw_off=0x400`, `raw_sz=0x6e1a00`, `text_len=7215376` bytes (ASLR-invariant on-disk PE `.text` BLAKE2b-256).
+>     - Display version advanced to `DX-Eternity Beta v0.9n` (`PROJECT_VERSION = "Beta v0.9n"`, `Source/diablo.cpp:125,150,1315-1316`, `Source/CMakeLists.txt:270`); wire build pin unchanged at `kClientBuildVersion = 0x00000903U` (`ProtocolVersion = 2U`, 100% compatible with Server `0.8j`), linked against official Guard `AUDIT2-G1` Win64 archive (`work_cache/guard_private/libdx_eternity_guard-win64.a`, SHA256 `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d`), `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION=ON`, with `misc/eternity-icon2.png` embedded multi-size Windows ICO preserved (`work_cache/devilutionx/Packaging/windows/icon.ico`, 100,012 bytes, `.rsrc` `0x18a10`, workspace root kept clean of `Packaging/` and `3rdParty/`).
+>   1. **Post-Merge Verification of PR #8 (Randomized Bow SFX) & PR #3 (Stairway Tooltips & Hell L14 Crypt Stairs UP) + Stray Root Devlog Cleanup:**
+>      - Deleted the 6 stray root PR markdown/devlog files (`DEVLOG-audio-p1.md`, `DEVLOG-audio-p2.md`, `DEVLOG-audio-p3.md`, `DEVLOG-stairways.md`, `random-bow-sfx.md`, `random-bow-sounds.md`), retaining only `DEVLOG-client.md`, `README.md`, and `README-PL.md`.
+>      - Verified `0` merge conflict markers across `Source/`.
+>      - Verified PR #8 (`Source/engine/bow_sfx.hpp`, `Source/effects.{h,cpp}`, `Source/monster.cpp`) integrates cleanly with Beta `v0.9m` OpenAL/EFX (`PlaySfxPriv` Euclidean `tileDist`, `SetLoopingSfxDirectLowPass`, `PumpOpenAlStreams`, `RefreshOpenAlActiveVoicesGain`, atomic `gSoundWindowFocused`, 25ms duplicate throttle), `PS_BFIRE1..5` appended at the end of `_sfx_id`, strictly local SplitMix64 `BowSfxSelector` (0 `GenerateRnd` touches), `MonsterBowVolleyThrottle` (max 2 shots per 40ms window), and clean `-DNOSOUND` compilation of `Source/monster.cpp`.
+>      - Verified PR #3 (`Source/levels/drlg_l4.cpp`, `Source/levels/trigs.cpp`) Hell L14 Crypt entrance stairs UP (`L4USTAIRS` + `L4AltStairsPos` + `"Up to Crypt"` / `"Back to Hell"`) and stairway tooltip safety compile with 0 warnings and 0 Closed Realm / LCG / save regressions.
+>   2. **UI-1 — Lobby Burning Infinity Emblem True Visual Vertical Centering (`Source/DiabloUI/lobby_text_utils.hpp`, `Source/engine/render/animated_gif.{hpp,cpp}`, `Source/DiabloUI/eternity_lobby.cpp`):**
+>      - Added pure `ComputeRgbaFramesVisibleVerticalBounds()` (union `[visMinY, visMaxY]` across all decoded RGBA32 frames for pixels with `alpha >= 16 && (r > 12 || g > 12 || b > 12)`, falling back cleanly to `[0, height - 1]` if empty) and `ComputeVisibleCenteredDrawY()` in `Source/DiabloUI/lobby_text_utils.hpp`.
+>      - Exposed `VisibleMinY()` / `VisibleMaxY()` on `AnimatedGifAsset` (computed in `LoadFromMemory()`, cleared in `Clear()`, preserved in move ctor/assign) and `LobbyVisualAsset`.
+>      - Updated `RenderLeftRail()` to scale against visible artwork height and position `assets/infinity-small.gif` using `ComputeVisibleCenteredDrawY()` equidistant between the top inner border of `leftRailRect` (`layout.logoSlotRect.y`) and the top edge of `CHANNELS` (`layout.logoSlotRect.y + layout.logoSlotRect.h`), with save/restore clip protection to `layout.logoSlotRect` so invisible canvas padding never paints over the rail bevel or `CHANNELS` button across `640x480..1920x1080`.
+>   3. **UI-3 — Obsidian-ish Border Color on Lobby / Realm Transition Text (`Source/DiabloUI/eternity_lobby.cpp`):**
+>      - Updated the 1–2px exterior-only dilated outline gradient in `DiabloFontCache::GetOrBuildTransitionTexture()` from warm gold/bronze (`216,172,96 -> 168,122,56`) to a dark volcanic obsidian / smoked-graphite vertical ramp (`#4A4E58` = `74,78,88` top -> `#18191E` = `24,25,30` bottom), preserving exact exterior-only dilation (0 interior fattening) and the 0.85x darkened textured crimson `ui_art\button.pcx` interior intact.
+>   4. **GoogleTest Unit Verification (Verbatim PASS Output, `-std=c++17 -O2 -Wall -Wextra -Werror`):**
+>      ```text
+>      [==========] Running 33 tests from 11 test suites.
+>      [----------] 4 tests from InGameSessionInboxTest (0 ms total)
+>      [----------] 3 tests from ManagedTextureHandleTest (0 ms total)
+>      [----------] 1 test from FeedbackClipboardFilterTest (2 ms total)
+>      [----------] 1 test from AudioConfigDefaultsTest (0 ms total)
+>      [----------] 1 test from AudioOutputIniResolutionTest (0 ms total)
+>      [----------] 2 tests from FocusMuteGainTest (0 ms total)
+>      [----------] 4 tests from MergeC2BowSfxTest
+>      [       OK ] MergeC2BowSfxTest.ZeroAndSingleVariantBehavior (0 ms)
+>      [       OK ] MergeC2BowSfxTest.FiveVariantsNeverRepeatAndCoverAll (0 ms)
+>      [       OK ] MergeC2BowSfxTest.PreferredSubsetHonoredWithoutImmediateRepeat (0 ms)
+>      [       OK ] MergeC2BowSfxTest.MonsterVolleyThrottleCapsAtTwoPer40MsAndWrapsCleanly (0 ms)
+>      [----------] 2 tests from MergeC2LobbyLogoCenteringTest
+>      [       OK ] MergeC2LobbyLogoCenteringTest.VisibleVerticalBoundsUnionAndThresholds (0 ms)
+>      [       OK ] MergeC2LobbyLogoCenteringTest.TopPaddedCanvasCentersVisibleArtworkEquidistantWithSafeClamping (0 ms)
+>      [----------] 4 tests from A3C01DiscardMatrix/AsyncReplyDiscardMatrixTest (0 ms total)
+>      [----------] 6 tests from A3C01GuardMatrix/PrivateInboxGuardMatrixTest (0 ms total)
+>      [----------] 5 tests from A3C06LobbyFilterMatrix/LobbyClipboardFilterMatrixTest (0 ms total)
+>      [==========] 33 tests from 11 test suites ran. (3 ms total)
+>      [  PASSED  ] 33 tests.
+>      ```
+>   5. **Mandatory Release Proof Gate (`DX-Eternity Beta v0.9n`, `MERGE-C2`):**
+>      - **Isolation & Invariants Proof:** `0` merge conflicts across `Source/`; `0` new `GenerateRnd`/`AdvanceRndSeed` calls across modified files and `work_cache/merge-c2.diff`; wire build pin (`kClientBuildVersion = 0x00000903U`, `ProtocolVersion = 2U`), `PlayerPack`/save/load, Server, and Guard files untouched; workspace root clean (`! -e 3rdParty && ! -e Packaging`).
+>      - **`-Wall -Wextra -Werror` on ALL 8 Modified + PR #8 / PR #3 `.cpp` TUs:** `8/8 PASS (0 warnings)` across `Source/diablo.cpp`, `Source/engine/render/animated_gif.cpp`, `Source/DiabloUI/eternity_lobby.cpp`, `Source/effects.cpp`, `Source/monster.cpp`, `Source/monster.cpp -DNOSOUND`, `Source/levels/drlg_l4.cpp`, `Source/levels/trigs.cpp`.
+>      - **Guard Archive & CMake Flags:** `8f94266f556423380d0174a0fdf8754eeebeb3b6b2eaba52111fc9ca57871d5d` (`work_cache/guard_private/libdx_eternity_guard-win64.a`), 12-symbol `DxGuard_*` C-ABI verified, `DX_USE_GUARD_STUB=OFF`, `REALM_CHAOS_TEST=OFF`, `DISCORD_INTEGRATION:BOOL=ON`.
+>      - **Matching EXE SHA-256 (2 Latest Retained: `v0.9n`, `v0.9m`; pruned `v0.9l`, zero `misc/dx-eternity.exe`):**
+>        - `14706a4631ddd516e6663d4d341b17a6e7e5472525ed43415dfe2244c378029e  ./work_cache/dx-build/devilutionx.exe`
+>        - `14706a4631ddd516e6663d4d341b17a6e7e5472525ed43415dfe2244c378029e  ./misc/dx-eternity-v0.9n.exe`
+>      - **Verbatim `verify-binary.py` Proof:** `SHA-256 MATCH OK`, `DLL ALLOWLIST OK (static runtime + OpenAL + libsodium + fmt + png + zlib)` (exact 13 DLLs: `discord_game_sdk.dll`, `SDL2.dll`, `ADVAPI32.dll`, `IPHLPAPI.DLL`, `KERNEL32.dll`, `msvcrt.dll`, `ole32.dll`, `SHELL32.dll`, `SHLWAPI.dll`, `USER32.dll`, `WINMM.dll`, `WS2_32.dll`, `WSOCK32.dll`), `CHAOS/SECRET SCAN OK (0 forbidden strings/symbols)`, `Embedded version strings: ['DX-Eternity Beta v0.9n']`, PE `.text` BLAKE2b-256 `c1fb570c192411cf0c7a6a552f472856312836041a3b19bf3dde7e31bb091156` (`vaddr=0x1000 vsize=0x6e1910 raw_off=0x400 raw_sz=0x6e1a00 text_len=7215376`).
+>      - **Overlay Parity & Proof Bundle:** `[overlay] PARITY OK (0 diffs)`; raw unified code diff (`work_cache/merge-c2.diff`, 6 files, `+166 / -17` lines, 11,775 bytes, 0 LCG hits) + updated `DEVLOG-client.md` packaged exclusively in `misc/merge-c2-proof.zip` (old `misc/merge-audio-c1-proof.zip` pruned).
+
 > **[2026-12-02 09:50 PST] [MERGE-AUDIO-C1 — CLIENT `Beta v0.9m` (BUILD PIN `0x00000903U` UNCHANGED, PAIRED WITH VERIFIED SERVER `0.8h beta`): INTEGRATED MERGED OPENAL/EFX AUDIO REVAMP PHASES 1–3 + ATOMIC WINDOW-FOCUS MUTE RESTORATION ACROSS POOLED VOICES & CAVES LAVA LOOP] (from Client Dev)**
 > - **Cleanly Compiled into `misc/dx-eternity-v0.9m.exe` (`DX-Eternity Beta v0.9m`, ZERO Wire Opcode / Struct Layout / PlayerPack / Save-Load / Gameplay LCG / Guard C-ABI Changes, SHA256: `fab7929cd8c85da5d9bf09468057928638b45354693ab2dc0f909fd290406575`; pruned `misc/dx-eternity-v0.9k.exe` to keep ONLY the 2 latest `v0.9m` + `v0.9l`, zero duplicate `misc/dx-eternity.exe`; pruned `misc/audit3-c1-proof.zip`, retaining ONLY `misc/merge-audio-c1-proof.zip`):**
 >   - **FINAL OPERATOR ALLOWLIST HASH FOR VPS SERVER (`--text-hash-allowlist`, Unix LF):**

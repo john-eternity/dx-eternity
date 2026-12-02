@@ -2015,10 +2015,10 @@ private:
 
 		for (int y = 0; y < h; ++y) {
 			const float vFrac = (h > 1) ? (static_cast<float>(y) / static_cast<float>(h - 1)) : 0.5f;
-			// Warm Diablo gold/bronze vertical gradient for exterior outline
-			const float bdR = 216.0f + (168.0f - 216.0f) * vFrac;
-			const float bdG = 172.0f + (122.0f - 172.0f) * vFrac;
-			const float bdB = 96.0f + (56.0f - 96.0f) * vFrac;
+			// Dark volcanic obsidian / smoked-graphite vertical gradient for exterior outline (#4A4E58 -> #18191E)
+			const float bdR = 74.0f + (24.0f - 74.0f) * vFrac;
+			const float bdG = 78.0f + (25.0f - 78.0f) * vFrac;
+			const float bdB = 88.0f + (30.0f - 88.0f) * vFrac;
 
 			for (int x = 0; x < w; ++x) {
 				const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x);
@@ -2043,7 +2043,7 @@ private:
 					fgB = std::clamp(sb * 1.08f + 4.0f, 0.0f, 255.0f);
 				}
 				// Darken interior crimson stone by ~15% so letters read deeper/richer over #000000
-				// while preserving the crisp exterior-only warm gold/bronze outline untouched.
+				// while preserving the crisp exterior-only obsidian/smoked-graphite outline untouched.
 				constexpr float kTransitionInteriorDarken = 0.85f;
 				fgR *= kTransitionInteriorDarken;
 				fgG *= kTransitionInteriorDarken;
@@ -2130,6 +2130,20 @@ struct LobbyVisualAsset {
 		if (gif.IsLoaded() && gif.GetCurrentTexture() != nullptr)
 			return gif.Height();
 		return staticTex.h;
+	}
+
+	int VisibleMinY() const
+	{
+		if (gif.IsLoaded() && gif.GetCurrentTexture() != nullptr)
+			return gif.VisibleMinY();
+		return 0;
+	}
+
+	int VisibleMaxY() const
+	{
+		if (gif.IsLoaded() && gif.GetCurrentTexture() != nullptr)
+			return gif.VisibleMaxY();
+		return std::max(0, staticTex.h - 1);
 	}
 
 	SDL_Texture *GetTexture() const
@@ -5474,29 +5488,47 @@ void RenderLeftRail(
 	DrawBevelOut(r, layout.leftRailRect);
 
 	// 1. Top-Left Logo Sprite (assets/infinity-small.gif priority, fallback assets/infinity-small.png; 599x337)
-	// Vertically centered inside the full top-left header space above CHANNELS with a subtle upward optical nudge.
+	// Vertically centers the visible pixel band [VisibleMinY..VisibleMaxY] equidistant between the top
+	// inner border of leftRailRect (logoSlotRect.y) and the top edge of CHANNELS (logoSlotRect.y + h).
 	SDL_Texture *logoTex = assets.logo.GetTexture();
 	const int logoW = assets.logo.Width();
 	const int logoH = assets.logo.Height();
 	if (logoTex != nullptr && logoW > 0 && logoH > 0) {
+		const int visMinY = std::clamp(assets.logo.VisibleMinY(), 0, logoH - 1);
+		const int visMaxY = std::clamp(assets.logo.VisibleMaxY(), visMinY, logoH - 1);
+		const int visH = std::max(1, visMaxY - visMinY + 1);
+		const int padY = ClampInt(layout.logoSlotRect.h / 16, 2, 4);
 		const int maxW = std::max(16, static_cast<int>(std::lround(static_cast<float>(layout.logoSlotRect.w) * 0.90f)));
-		const int maxH = std::max(16, layout.logoSlotRect.h - 8);
+		const int maxH = std::max(16, layout.logoSlotRect.h - padY * 2);
 		const float scale = std::min(
 		    static_cast<float>(maxW) / static_cast<float>(logoW),
-		    static_cast<float>(maxH) / static_cast<float>(logoH));
+		    static_cast<float>(maxH) / static_cast<float>(visH));
 		const int drawW = std::max(1, static_cast<int>(std::lround(static_cast<float>(logoW) * scale)));
 		const int drawH = std::max(1, static_cast<int>(std::lround(static_cast<float>(logoH) * scale)));
-		const int opticalUpNudge = ClampRound(static_cast<float>(layout.logoSlotRect.h) * 0.05f, 2, 6);
-		const int minLogoY = layout.logoSlotRect.y + 4;
-		const int maxLogoY = std::max(minLogoY, layout.logoSlotRect.y + layout.logoSlotRect.h - drawH - 4);
-		const int drawY = ClampInt(layout.logoSlotRect.y + (layout.logoSlotRect.h - drawH) / 2 - opticalUpNudge, minLogoY, maxLogoY);
+		const int drawY = ComputeVisibleCenteredDrawY(
+		    layout.logoSlotRect.y,
+		    layout.logoSlotRect.h,
+		    logoH,
+		    visMinY,
+		    visMaxY,
+		    drawH,
+		    padY);
 		SDL_Rect dst {
 			layout.logoSlotRect.x + (layout.logoSlotRect.w - drawW) / 2,
 			drawY,
 			drawW,
 			drawH
 		};
+		const bool hadClip = SDL_RenderIsClipEnabled(r) == SDL_TRUE;
+		SDL_Rect prevClip {};
+		if (hadClip)
+			SDL_RenderGetClipRect(r, &prevClip);
+		SDL_Rect logoClip = layout.logoSlotRect;
+		if (hadClip)
+			SDL_IntersectRect(&prevClip, &layout.logoSlotRect, &logoClip);
+		SDL_RenderSetClipRect(r, &logoClip);
 		SDL_RenderCopy(r, logoTex, nullptr, &dst);
+		SDL_RenderSetClipRect(r, hadClip ? &prevClip : nullptr);
 	} else {
 		FillRect(r, layout.logoSlotRect, LobbyPalette::BgWell);
 		DrawRectBorder(r, layout.logoSlotRect, LobbyPalette::BorderGold, 1);

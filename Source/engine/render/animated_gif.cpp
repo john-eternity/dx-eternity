@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "DiabloUI/lobby_text_utils.hpp"
 #include "engine/assets.hpp"
 #include "engine/surface.hpp"
 #include "utils/file_util.h"
@@ -502,6 +503,8 @@ AnimatedGifAsset::~AnimatedGifAsset()
 AnimatedGifAsset::AnimatedGifAsset(AnimatedGifAsset &&other) noexcept
     : width_(other.width_)
     , height_(other.height_)
+    , visibleMinY_(other.visibleMinY_)
+    , visibleMaxY_(other.visibleMaxY_)
     , frameCount_(other.frameCount_)
     , currentFrame_(other.currentFrame_)
     , lastFrameTick_(other.lastFrameTick_)
@@ -516,6 +519,8 @@ AnimatedGifAsset::AnimatedGifAsset(AnimatedGifAsset &&other) noexcept
 {
 	other.width_ = 0;
 	other.height_ = 0;
+	other.visibleMinY_ = 0;
+	other.visibleMaxY_ = 0;
 	other.frameCount_ = 0;
 	other.currentFrame_ = 0;
 	other.lastFrameTick_ = 0;
@@ -534,6 +539,8 @@ AnimatedGifAsset &AnimatedGifAsset::operator=(AnimatedGifAsset &&other) noexcept
 	ReleaseTextures();
 	width_ = other.width_;
 	height_ = other.height_;
+	visibleMinY_ = other.visibleMinY_;
+	visibleMaxY_ = other.visibleMaxY_;
 	frameCount_ = other.frameCount_;
 	currentFrame_ = other.currentFrame_;
 	lastFrameTick_ = other.lastFrameTick_;
@@ -548,6 +555,8 @@ AnimatedGifAsset &AnimatedGifAsset::operator=(AnimatedGifAsset &&other) noexcept
 
 	other.width_ = 0;
 	other.height_ = 0;
+	other.visibleMinY_ = 0;
+	other.visibleMaxY_ = 0;
 	other.frameCount_ = 0;
 	other.currentFrame_ = 0;
 	other.lastFrameTick_ = 0;
@@ -684,6 +693,13 @@ bool AnimatedGifAsset::LoadFromMemory(const uint8_t *data, std::size_t size)
 	frameCount_ = decodedDelays.size();
 	rgbaFrames_ = std::move(decodedPixels);
 	frameDelaysMs_ = std::move(decodedDelays);
+	ComputeRgbaFramesVisibleVerticalBounds(
+	    rgbaFrames_.data(),
+	    width_,
+	    height_,
+	    frameCount_,
+	    visibleMinY_,
+	    visibleMaxY_);
 
 	uint64_t totalDur = 0;
 	for (uint32_t d : frameDelaysMs_)
@@ -701,6 +717,8 @@ void AnimatedGifAsset::Clear()
 	ReleaseTextures();
 	width_ = 0;
 	height_ = 0;
+	visibleMinY_ = 0;
+	visibleMaxY_ = 0;
 	frameCount_ = 0;
 	currentFrame_ = 0;
 	lastFrameTick_ = 0;

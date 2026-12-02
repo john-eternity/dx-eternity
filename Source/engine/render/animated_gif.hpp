@@ -145,6 +145,8 @@ public:
 
 	[[nodiscard]] int Width() const { return width_; }
 	[[nodiscard]] int Height() const { return height_; }
+	[[nodiscard]] int VisibleMinY() const { return visibleMinY_; }
+	[[nodiscard]] int VisibleMaxY() const { return visibleMaxY_; }
 	[[nodiscard]] std::size_t FrameCount() const { return frameCount_; }
 	[[nodiscard]] std::size_t CurrentFrame() const { return currentFrame_; }
 
@@ -159,6 +161,8 @@ private:
 
 	int width_ = 0;
 	int height_ = 0;
+	int visibleMinY_ = 0;
+	int visibleMaxY_ = 0;
 	std::size_t frameCount_ = 0;
 	std::size_t currentFrame_ = 0;
 	uint32_t lastFrameTick_ = 0;
