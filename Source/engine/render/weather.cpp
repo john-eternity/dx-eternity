@@ -629,7 +629,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 	const int layer1Cutoff = isRainMode ? 78 : 80;
 	if (roll < layer0Cutoff) {
 		drop.layer = 0;
-		drop.parallaxScale = ComputeWeatherLayerParallaxScale(0U);
+		drop.parallaxScale = ComputeWeatherLayerParallaxScale(0U, isRainMode);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(9)) * 0.01F)
 		    : (ComputeSnowLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(10)) * 0.01F);
@@ -637,7 +637,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 3 + NextWeatherCosmeticRnd(2));
 	} else if (roll < layer1Cutoff) {
 		drop.layer = 1;
-		drop.parallaxScale = ComputeWeatherLayerParallaxScale(1U);
+		drop.parallaxScale = ComputeWeatherLayerParallaxScale(1U, isRainMode);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(15)) * 0.01F)
 		    : (ComputeSnowLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F);
@@ -645,7 +645,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 2 + NextWeatherCosmeticRnd(2));
 	} else {
 		drop.layer = 2;
-		drop.parallaxScale = ComputeWeatherLayerParallaxScale(2U);
+		drop.parallaxScale = ComputeWeatherLayerParallaxScale(2U, isRainMode);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(23)) * 0.01F)
 		    : (ComputeSnowLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(16)) * 0.01F);
@@ -1393,10 +1393,9 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			vy = (18.0F + thermalBias + eddyY) * (0.78F + 0.12F * static_cast<float>(drop.layer)) * zoomKinScale;
 		}
 
-		// D14e: Rain & Snow use exponentially smoothed camera deltas with gentle sub-1.0x
-		// horizontal parallax (0.25 / 0.42 / 0.60) and North/South-safe vertical tracking so
-		// no snow layer drifts upward when jogging North or reverses when jogging South.
-		// Ground splashes, puddles, and settling snow remain world-anchored in DrawWeatherGroundTile().
+		// Rain uses sub-1.0x horizontal parallax (0.25/0.42/0.60) with collinear velocity-aligned
+		// streaks; Snow uses world-anchored horizontal parallax (0.85/0.92/1.00) and 1:1 vertical
+		// tracking so flakes never follow the player East/South or drift upward North.
 		const float camTrackX = isAshMode ? kAirborneAshCamTrackX : kAirborneRainSnowCamTrackX;
 		const float camTrackY = isAshMode ? kAirborneAshCamTrackY : kAirborneRainSnowCamTrackY;
 		StepAirborneWeatherParticle(
@@ -1410,7 +1409,8 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		    drop.parallaxScale,
 		    camTrackX,
 		    camTrackY,
-		    isAshMode);
+		    isAshMode,
+		    isSnowMode);
 
 		const float minX = static_cast<float>(-marginX);
 		const float maxX = static_cast<float>(effViewW + marginX);

@@ -34,16 +34,20 @@ constexpr float kAirborneRainSnowMaxSouthCamCancelRatio = 0.45F;
 constexpr float kAirborneAshCamTrackX = 1.00F;
 constexpr float kAirborneAshCamTrackY = 1.00F;
 
-// Gentle sub-1.0x horizontal parallax across depth layers.
+// Gentle sub-1.0x horizontal parallax for Rain (prevents streak strobe);
+// world-anchored sub/unit horizontal parallax for Snow & Ash (prevents snowflakes following player).
 constexpr float kWeatherParallaxLayer0 = 0.25F;
 constexpr float kWeatherParallaxLayer1 = 0.42F;
 constexpr float kWeatherParallaxLayer2 = 0.60F;
+constexpr float kSnowParallaxLayer0 = 0.85F;
+constexpr float kSnowParallaxLayer1 = 0.92F;
+constexpr float kSnowParallaxLayer2 = 1.00F;
 
 // Maximum rain streak apparent slant |dx/dy| < 1 so Wu 1px-per-row AA stays contiguous with zero stretching.
 constexpr float kRainMaxApparentSlant = 0.68F;
 
-// Frame-rate-independent exponential low-pass drain for discrete 20Hz/25Hz camera steps.
-constexpr float kWeatherCamSmoothTauSec = 0.085F;
+// Frame-rate-independent exponential low-pass drain for discrete 20Hz/25Hz camera steps (40ms = responsive + smooth).
+constexpr float kWeatherCamSmoothTauSec = 0.040F;
 constexpr int kWeatherMaxInstantCamJumpPx = 128;
 constexpr float kWeatherMaxPendingCamDeltaPx = 96.0F;
 
@@ -141,8 +145,15 @@ constexpr float ComputeSnowLayerSpeedScale(uint8_t layer) noexcept
 	return 1.18F;
 }
 
-constexpr float ComputeWeatherLayerParallaxScale(uint8_t layer) noexcept
+constexpr float ComputeWeatherLayerParallaxScale(uint8_t layer, bool isRainMode = true) noexcept
 {
+	if (!isRainMode) {
+		if (layer == 0U)
+			return kSnowParallaxLayer0;
+		if (layer == 1U)
+			return kSnowParallaxLayer1;
+		return kSnowParallaxLayer2;
+	}
 	if (layer == 0U)
 		return kWeatherParallaxLayer0;
 	if (layer == 1U)
@@ -203,10 +214,16 @@ inline float ComputeAirborneVerticalCamShift(
     float camDeltaY,
     float parallaxScale,
     float camTrackY,
-    bool isAshMode) noexcept
+    bool isAshMode,
+    bool isSnowMode = false) noexcept
 {
 	if (isAshMode) {
 		return -camDeltaY * parallaxScale * camTrackY;
+	}
+	if (isSnowMode) {
+		// World-anchored 1:1 vertical tracking so Snow falls at constant world speed
+		// relative to Tristram ground/buildings whether standing still, moving North, or moving South.
+		return -camDeltaY;
 	}
 	if (camDeltaY < 0.0F) {
 		return -camDeltaY * kAirborneRainSnowCamTrackNorthY;
@@ -230,7 +247,7 @@ inline float ComputeRainApparentSlant(
 {
 	const float screenVx = vy * baseSlant - camVelX * parallaxScale * camTrackX;
 	const float screenVy = vy + ComputeAirborneVerticalCamShift(
-	    vy, 1.0F, camVelY, parallaxScale, camTrackY, /*isAshMode=*/false);
+	    vy, 1.0F, camVelY, parallaxScale, camTrackY, /*isAshMode=*/false, /*isSnowMode=*/false);
 	if (screenVy <= 1.0F) {
 		return std::clamp(baseSlant, -kRainMaxApparentSlant, kRainMaxApparentSlant);
 	}
@@ -248,10 +265,11 @@ inline void StepAirborneWeatherParticle(
     float parallaxScale,
     float camTrackX,
     float camTrackY,
-    bool isAshMode = false) noexcept
+    bool isAshMode = false,
+    bool isSnowMode = false) noexcept
 {
 	x += vx * dt - camDeltaX * parallaxScale * camTrackX;
-	y += vy * dt + ComputeAirborneVerticalCamShift(vy, dt, camDeltaY, parallaxScale, camTrackY, isAshMode);
+	y += vy * dt + ComputeAirborneVerticalCamShift(vy, dt, camDeltaY, parallaxScale, camTrackY, isAshMode, isSnowMode);
 }
 
 } // namespace devilution
