@@ -31,6 +31,7 @@ constexpr float kAirborneRainSnowCamTrackY = 0.82F;
 constexpr float kAirborneRainSnowCamTrackNorthY = 0.82F;
 constexpr float kAirborneRainSnowCamTrackSouthY = 0.35F;
 constexpr float kAirborneRainSnowMaxSouthCamCancelRatio = 0.45F;
+constexpr float kSnowCamTrackY = 0.50F;
 constexpr float kAirborneAshCamTrackX = 1.00F;
 constexpr float kAirborneAshCamTrackY = 1.00F;
 
@@ -139,10 +140,10 @@ constexpr float ComputeRainLayerSpeedScale(uint8_t layer) noexcept
 constexpr float ComputeSnowLayerSpeedScale(uint8_t layer) noexcept
 {
 	if (layer == 0U)
-		return 0.62F;
+		return 0.78F;
 	if (layer == 1U)
-		return 0.88F;
-	return 1.18F;
+		return 1.04F;
+	return 1.34F;
 }
 
 constexpr float ComputeWeatherLayerParallaxScale(uint8_t layer, bool isRainMode = true) noexcept
@@ -221,9 +222,10 @@ inline float ComputeAirborneVerticalCamShift(
 		return -camDeltaY * parallaxScale * camTrackY;
 	}
 	if (isSnowMode) {
-		// World-anchored 1:1 vertical tracking so Snow falls at constant world speed
-		// relative to Tristram ground/buildings whether standing still, moving North, or moving South.
-		return -camDeltaY;
+		// Minimax-optimal 0.50x vertical tracking with vy >= 113 px/s (> 0.50 * 160 px/s Run-in-Town):
+		// guarantees all 3 snow layers fall strictly downward vs ground when running North
+		// AND fall strictly downward on screen without lockstep when running South or South-West.
+		return -camDeltaY * kSnowCamTrackY;
 	}
 	if (camDeltaY < 0.0F) {
 		return -camDeltaY * kAirborneRainSnowCamTrackNorthY;
