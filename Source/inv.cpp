@@ -2088,6 +2088,7 @@ int SyncDropItem(Point position, _item_indexes idx, uint16_t icreateinfo, int is
 		return -1;
 
 	Item item;
+	item.dwBuff = ibuff;
 
 	RecreateItem(*MyPlayer, item, idx, icreateinfo, iseed, ivalue, (ibuff & CF_HELLFIRE) != 0);
 	if (id != 0)
