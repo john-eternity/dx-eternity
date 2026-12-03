@@ -1560,12 +1560,13 @@ bool InitNewSpell(Player &player, uint16_t wParamSpellID, uint16_t wParamSpellTy
 	if (!IsValidSpellFrom(spellFrom))
 		return false;
 
-	if (spellID == SpellID::Rage
-	    && (player.adrenalineActiveTicks > 0
-	        || player.adrenalineCooldownTicks > 0
-	        || (player._pmode == PM_SPELL && player.executedSpell.spellId == SpellID::Rage)
+	const auto spellType = static_cast<SpellType>(wParamSpellType);
+	if (player.IsReworkedClassSkill(spellID, spellType)
+	    && (player.classSkillActiveTicks > 0
+	        || player.classSkillCooldownTicks > 0
+	        || (player._pmode == PM_SPELL && player.executedSpell.spellId == spellID && player.executedSpell.spellType == spellType)
 	        || (IsAnyOf(player.destAction, ACTION_SPELL, ACTION_SPELLMON, ACTION_SPELLPLR, ACTION_SPELLWALL)
-	            && player.queuedSpell.spellId == SpellID::Rage))) {
+	            && player.queuedSpell.spellId == spellID && player.queuedSpell.spellType == spellType))) {
 		return false;
 	}
 
@@ -1574,7 +1575,7 @@ bool InitNewSpell(Player &player, uint16_t wParamSpellID, uint16_t wParamSpellTy
 	}
 
 	player.queuedSpell.spellId = spellID;
-	player.queuedSpell.spellType = static_cast<SpellType>(wParamSpellType);
+	player.queuedSpell.spellType = spellType;
 	player.queuedSpell.spellFrom = spellFrom;
 
 	return true;
@@ -1621,15 +1622,17 @@ size_t OnSpellTile(const TCmd *pCmd, Player &player)
 		return sizeof(message);
 
 	const int16_t rawSpellId = SDL_SwapLE16(message.wParam1);
-	if (rawSpellId == static_cast<int16_t>(SpellID::Rage)) {
-		const uint16_t rawSpellType = SDL_SwapLE16(message.wParam2);
+	const uint16_t rawSpellType = SDL_SwapLE16(message.wParam2);
+	if (rawSpellType <= static_cast<uint8_t>(SpellType::Invalid)
+	    && player.IsReworkedClassSkill(static_cast<SpellID>(rawSpellId), static_cast<SpellType>(rawSpellType))) {
+		const auto spellId = static_cast<SpellID>(rawSpellId);
+		const auto spellType = static_cast<SpellType>(rawSpellType);
 		const int16_t rawSpellFrom = SDL_SwapLE16(message.wParam3);
-		if (leveltype == DTYPE_TOWN && !GetSpellData(SpellID::Rage).isAllowedInTown()) {
+		if (leveltype == DTYPE_TOWN && !GetSpellData(spellId).isAllowedInTown()) {
 			LogError(_("{:s} has cast an illegal spell."), player._pName);
 			return sizeof(message);
 		}
-		if (rawSpellType > static_cast<uint8_t>(SpellType::Invalid)
-		    || rawSpellFrom > INVITEM_BELT_LAST
+		if (rawSpellFrom > INVITEM_BELT_LAST
 		    || !IsValidSpellFrom(static_cast<int8_t>(rawSpellFrom))) {
 			return sizeof(message);
 		}
@@ -1637,16 +1640,13 @@ size_t OnSpellTile(const TCmd *pCmd, Player &player)
 		    || (player._pHitPoints >> 6) <= 0) {
 			return sizeof(message);
 		}
-		const auto spellType = static_cast<SpellType>(rawSpellType);
-		if (spellType != SpellType::Skill
-		    || (player._pAblSpells & GetSpellBitmask(SpellID::Rage)) == 0
-		    || CheckSpell(player, SpellID::Rage, spellType, true) != SpellCheckResult::Success) {
+		if ((player._pAblSpells & GetSpellBitmask(spellId)) == 0
+		    || CheckSpell(player, spellId, spellType, true) != SpellCheckResult::Success) {
 			return sizeof(message);
 		}
 		// Instant off-GCD activation: never interrupts walk/attack/destAction and cannot fizzle on hit recovery.
-		PlaySfxLoc(GetSpellData(SpellID::Rage).sSFX, player.position.tile);
-		player.adrenalineActiveTicks = 240;
-		player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
+		PlaySfxLoc(GetSpellData(spellId).sSFX, player.position.tile);
+		player.classSkillActiveTicks = player.GetClassSkillDurationTicks();
 		CalcPlrInv(player, false);
 		RedrawEverything();
 		return sizeof(message);

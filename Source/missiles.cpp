@@ -208,8 +208,15 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 	auto &monster = Monsters[monsterId];
 	Player &player = Players[pnum];
 	const bool ignoreLightningRes = (t == MissileID::WeaponExplosion && damageType == DamageType::Lightning && HasUniqueEquipped(player, UITEM_KADISFURY));
+	const bool isElementalImmunity = ((monster.resistance & IMMUNE_MAGIC) != 0 && damageType == DamageType::Magic)
+	    || ((monster.resistance & IMMUNE_FIRE) != 0 && damageType == DamageType::Fire)
+	    || ((monster.resistance & IMMUNE_LIGHTNING) != 0 && damageType == DamageType::Lightning)
+	    || ((monster.resistance & IMMUNE_ACID) != 0 && damageType == DamageType::Acid);
+	const bool arcaneSurgeBreaksImmunity = player.IsArcaneSurgeActive()
+	    && isElementalImmunity
+	    && !(t == MissileID::HolyBolt && monster.type().type != MT_DIABLO && monster.data().monsterClass != MonsterClass::Undead);
 
-	if (!monster.isPossibleToHit() || (!ignoreLightningRes && monster.isImmune(t, damageType)))
+	if (!monster.isPossibleToHit() || (!ignoreLightningRes && !arcaneSurgeBreaksImmunity && monster.isImmune(t, damageType)))
 		return false;
 
 	int hit = GenerateRnd(100);
@@ -253,10 +260,12 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 			dam += player._pDamageMod;
 		else
 			dam += player._pDamageMod / 2;
+		if (player.IsDeadeyeActive() && GenerateRnd(100) < player.GetDeadeyeCritPct())
+			dam *= 2;
 		if (monster.data().monsterClass == MonsterClass::Demon && HasAnyOf(player._pIFlags, ItemSpecialEffect::TripleDemonDamage))
 			dam *= 3;
 	}
-	bool resist = !ignoreLightningRes && monster.isResistant(t, damageType);
+	bool resist = !ignoreLightningRes && (arcaneSurgeBreaksImmunity || monster.isResistant(t, damageType));
 	if (!shift)
 		dam <<= 6;
 	if (resist)
@@ -385,6 +394,10 @@ bool Plr2PlrMHit(const Player &player, int p, int mindam, int maxdam, int dist, 
 		return false;
 	}
 
+	if (mtype != MissileID::AcidPuddle && target.IsInnerFocusActive() && target.IsUnarmedOrStaff() && GenerateRnd(100) < target.GetInnerFocusDodgePct()) {
+		return false;
+	}
+
 	int blkper = 100;
 	if (!shift && (target._pmode == PM_STAND || target._pmode == PM_ATTACK) && target._pBlockFlag) {
 		blkper = GenerateRnd(100);
@@ -398,8 +411,11 @@ bool Plr2PlrMHit(const Player &player, int p, int mindam, int maxdam, int dist, 
 		dam = target._pHitPoints / 3;
 	} else {
 		dam = mindam + GenerateRnd(maxdam - mindam + 1);
-		if (missileData.isArrow() && damageType == DamageType::Physical)
+		if (missileData.isArrow() && damageType == DamageType::Physical) {
 			dam += player._pIBonusDamMod + player._pDamageMod + dam * player._pIBonusDam / 100;
+			if (player.IsDeadeyeActive() && GenerateRnd(100) < player.GetDeadeyeCritPct())
+				dam *= 2;
+		}
 		if (!shift)
 			dam <<= 6;
 	}
@@ -457,7 +473,9 @@ void CheckMissileCol(Missile &missile, DamageType damageType, int minDamage, int
 	int mid = dMonster[mx][my];
 	if (mid > 0 || (mid != 0 && Monsters[abs(mid) - 1].mode == MonsterMode::Petrified)) {
 		mid = abs(mid) - 1;
-		if (missile.IsTrap()
+		if (missile.isPiercingArrow && mid == missile.lastPiercedMonsterId) {
+			isMonsterHit = false;
+		} else if (missile.IsTrap()
 		    || (missile._micaster == TARGET_PLAYERS && (                                           // or was fired by a monster and
 		            Monsters[mid].isPlayerMinion() != Monsters[missile._misource].isPlayerMinion() //  the monsters are on opposing factions
 		            || (Monsters[missile._misource].flags & MFLAG_BERSERK) != 0                    //  or the attacker is berserked
@@ -471,8 +489,11 @@ void CheckMissileCol(Missile &missile, DamageType damageType, int minDamage, int
 	}
 
 	if (isMonsterHit) {
-		if (!dontDeleteOnCollision)
+		if (missile.isPiercingArrow) {
+			missile.lastPiercedMonsterId = mid;
+		} else if (!dontDeleteOnCollision) {
 			missile._mirange = 0;
+		}
 		missile._miHitFlag = true;
 	}
 
@@ -1108,6 +1129,10 @@ bool PlayerMHit(int pnum, Monster *monster, int dist, int mind, int maxd, Missil
 		return false;
 	}
 
+	if (mtype != MissileID::AcidPuddle && player.IsInnerFocusActive() && player.IsUnarmedOrStaff() && GenerateRnd(100) < player.GetInnerFocusDodgePct()) {
+		return false;
+	}
+
 	int dam;
 	if (mtype == MissileID::BoneSpirit) {
 		dam = player._pHitPoints / 3;
@@ -1183,15 +1208,14 @@ void InitMissiles()
 		}
 	}
 
-	const bool hadAdrenaline = myPlayer.adrenalineActiveTicks > 0 || HasAnyOf(myPlayer._pSpellFlags, SpellFlag::RageActive | SpellFlag::RageCooldown);
-	myPlayer.adrenalineActiveTicks = 0;
-	myPlayer.adrenalineCooldownTicks = 0;
+	const bool hadClassSkill = myPlayer.classSkillActiveTicks > 0;
+	myPlayer.classSkillActiveTicks = 0;
+	myPlayer.classSkillCooldownTicks = 0;
 	myPlayer.teleportCooldownTicks = 0;
 	myPlayer.acidPoolProcCooldown = 0;
 	myPlayer.apocProcCooldown = 0;
 	myPlayer.stoneNovaCooldown = 0;
-	myPlayer._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
-	if (hadAdrenaline) {
+	if (hadClassSkill) {
 		CalcPlrInv(myPlayer, false);
 	}
 
@@ -1661,9 +1685,21 @@ void AddRingOfFire(Missile &missile, AddMissileParameter & /*parameter*/)
 	missile._mirange = 7;
 }
 
-void AddSearch(Missile &missile, AddMissileParameter & /*parameter*/)
+void AddSearch(Missile &missile, AddMissileParameter &parameter)
 {
 	Player &player = Players[missile._misource];
+
+	if (player.IsReworkedClassSkill(SpellID::Search, player.executedSpell.spellType)) {
+		missile._miDelFlag = true;
+		if (player.classSkillActiveTicks > 0 || player.classSkillCooldownTicks > 0) {
+			parameter.spellFizzled = true;
+			return;
+		}
+		player.classSkillActiveTicks = player.GetClassSkillDurationTicks();
+		CalcPlrInv(player, false);
+		RedrawEverything();
+		return;
+	}
 
 	if (&player == MyPlayer)
 		AutoMapShowItems = true;
@@ -1712,6 +1748,9 @@ void AddElementalArrow(Missile &missile, AddMissileParameter &parameter)
 	int av = 32;
 	if (missile._micaster == TARGET_MONSTERS) {
 		const Player &player = Players[missile._misource];
+		if (player.IsDeadeyeActive()) {
+			missile.isPiercingArrow = true;
+		}
 		if (player._pClass == HeroClass::Rogue)
 			av += (player._pLevel) / 4;
 		else if (IsAnyOf(player._pClass, HeroClass::Warrior, HeroClass::Bard))
@@ -1749,6 +1788,9 @@ void AddArrow(Missile &missile, AddMissileParameter &parameter)
 	int av = 32;
 	if (missile._micaster == TARGET_MONSTERS) {
 		const Player &player = Players[missile._misource];
+		if (player.IsDeadeyeActive()) {
+			missile.isPiercingArrow = true;
+		}
 
 		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::RandomArrowVelocity)) {
 			av = GenerateRnd(32) + 16;
@@ -2555,65 +2597,29 @@ void AddRage(Missile &missile, AddMissileParameter &parameter)
 	Player &player = Players[missile._misource];
 
 	missile._miDelFlag = true;
-	if (player.adrenalineActiveTicks > 0 || player.adrenalineCooldownTicks > 0) {
+	if (player.classSkillActiveTicks > 0 || player.classSkillCooldownTicks > 0) {
 		parameter.spellFizzled = true;
 		return;
 	}
 
-	player.adrenalineActiveTicks = 240;
-	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
+	player.classSkillActiveTicks = player.GetClassSkillDurationTicks();
 	CalcPlrInv(player, false);
 	RedrawEverything();
 }
 
-void AddItemRepair(Missile &missile, AddMissileParameter & /*parameter*/)
+void AddItemRepair(Missile &missile, AddMissileParameter &parameter)
 {
-	Player &player = Players[missile._misource];
-
-	missile._miDelFlag = true;
-	if (&player == MyPlayer) {
-		if (sbookflag)
-			sbookflag = false;
-		if (!invflag) {
-			invflag = true;
-			if (ControlMode != ControlTypes::KeyboardAndMouse)
-				FocusOnInventory();
-		}
-		NewCursor(CURSOR_REPAIR);
-	}
+	AddRage(missile, parameter);
 }
 
-void AddStaffRecharge(Missile &missile, AddMissileParameter & /*parameter*/)
+void AddStaffRecharge(Missile &missile, AddMissileParameter &parameter)
 {
-	Player &player = Players[missile._misource];
-
-	missile._miDelFlag = true;
-	if (&player == MyPlayer) {
-		if (sbookflag)
-			sbookflag = false;
-		if (!invflag) {
-			invflag = true;
-			if (ControlMode != ControlTypes::KeyboardAndMouse)
-				FocusOnInventory();
-		}
-		NewCursor(CURSOR_RECHARGE);
-	}
+	AddRage(missile, parameter);
 }
 
-void AddTrapDisarm(Missile &missile, AddMissileParameter & /*parameter*/)
+void AddTrapDisarm(Missile &missile, AddMissileParameter &parameter)
 {
-	Player &player = Players[missile._misource];
-
-	missile._miDelFlag = true;
-	if (&player == MyPlayer) {
-		NewCursor(CURSOR_DISARM);
-		if (ControlMode != ControlTypes::KeyboardAndMouse) {
-			if (ObjectUnderCursor != nullptr)
-				NetSendCmdLoc(MyPlayerId, true, CMD_DISARMXY, cursPosition);
-			else
-				NewCursor(CURSOR_HAND);
-		}
-	}
+	AddRage(missile, parameter);
 }
 
 void AddApocalypse(Missile &missile, AddMissileParameter & /*parameter*/)
@@ -3212,14 +3218,15 @@ void ProcessAcidPuddle(Missile &missile)
 				if (monsterId >= 0 && static_cast<size_t>(monsterId) < std::size(Monsters)) {
 					Monster &monster = Monsters[monsterId];
 					Player &player = Players[missile._misource];
+					const bool acidImmunityBroken = player.IsArcaneSurgeActive() && ((monster.resistance & IMMUNE_ACID) != 0);
 					if ((mid > 0 || monster.mode == MonsterMode::Petrified)
 					    && !CanTalkToMonst(monster)
 					    && !monster.isPlayerMinion()
 					    && monster.isPossibleToHit()
-					    && !monster.isImmune(MissileID::AcidPuddle, DamageType::Acid)
+					    && (acidImmunityBroken || !monster.isImmune(MissileID::AcidPuddle, DamageType::Acid))
 					    && !monster.tryLiftGargoyle()) {
 						int dam = missile._midam << 6;
-						const bool resist = monster.isResistant(MissileID::AcidPuddle, DamageType::Acid);
+						const bool resist = acidImmunityBroken || monster.isResistant(MissileID::AcidPuddle, DamageType::Acid);
 						if (resist) {
 							dam >>= 2;
 						}

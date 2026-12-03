@@ -597,13 +597,12 @@ void LoadPlayer(LoadHelper &file, Player &player)
 	sgGameInitInfo.nDifficulty = static_cast<_difficulty>(file.NextLE<uint32_t>());
 	player.pDamAcFlags = static_cast<ItemSpecialEffectHf>(file.NextLE<uint32_t>());
 	file.Skip(20); // Available bytes
-	player.adrenalineActiveTicks = 0;
-	player.adrenalineCooldownTicks = 0;
+	player.classSkillActiveTicks = 0;
+	player.classSkillCooldownTicks = 0;
 	player.teleportCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
-	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
 	CalcPlrInv(player, false);
 
 	player.executedSpell = player.queuedSpell; // Ensures backwards compatibility

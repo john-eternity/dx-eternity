@@ -173,7 +173,7 @@ void StartWalkAnimation(Player &player, Direction dir, bool pmWillBeCalled)
 		int walkTier = 0; // 0 = base, 1 = FastWalk (+20%), 2 = FasterWalk (+35%), 3 = FastestWalk (+60%)
 		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestWalk) || HasAnyOf(player.pDamAcFlags, ItemSpecialEffectHf::FastWalk)) {
 			walkTier = 3;
-		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterWalk) || player.adrenalineActiveTicks > 0) {
+		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterWalk) || player.IsInnerFocusActive() || player.IsAdrenalineActive()) {
 			walkTier = 2;
 		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastWalk)) {
 			walkTier = 1;
@@ -273,11 +273,17 @@ void StartRangeAttack(Player &player, Direction d, WorldTileCoord cx, WorldTileC
 
 	int8_t skippedAnimationFrames = 0;
 	if (!gbIsHellfire) {
-		if (includesFirstFrame && HasAnyOf(player._pIFlags, ItemSpecialEffect::QuickAttack | ItemSpecialEffect::FastAttack)) {
-			skippedAnimationFrames += 1;
-		}
-		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastAttack)) {
-			skippedAnimationFrames += 1;
+		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
+			skippedAnimationFrames = includesFirstFrame ? 4 : 2;
+		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterAttack)) {
+			skippedAnimationFrames = includesFirstFrame ? 3 : 2;
+		} else {
+			if (includesFirstFrame && HasAnyOf(player._pIFlags, ItemSpecialEffect::QuickAttack | ItemSpecialEffect::FastAttack)) {
+				skippedAnimationFrames += 1;
+			}
+			if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastAttack)) {
+				skippedAnimationFrames += 1;
+			}
 		}
 	}
 
@@ -335,10 +341,15 @@ void StartSpell(Player &player, Direction d, WorldTileCoord cx, WorldTileCoord c
 	if (!isValid)
 		return;
 
+	int8_t skippedAnimationFrames = 0;
+	if (player.IsArcaneSurgeActive()) {
+		skippedAnimationFrames = 2;
+	}
+
 	auto animationFlags = AnimationDistributionFlags::ProcessAnimationPending;
 	if (player._pmode == PM_SPELL)
 		animationFlags = static_cast<AnimationDistributionFlags>(animationFlags | AnimationDistributionFlags::RepeatedAction);
-	NewPlrAnim(player, GetPlayerGraphicForSpell(player.queuedSpell.spellId), d, animationFlags, 0, player._pSFNum);
+	NewPlrAnim(player, GetPlayerGraphicForSpell(player.queuedSpell.spellId), d, animationFlags, skippedAnimationFrames, player._pSFNum);
 
 	PlaySfxLoc(GetSpellData(player.queuedSpell.spellId).sSFX, player.position.tile);
 
@@ -707,6 +718,9 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 	}
 
 	dam <<= 6;
+	if (player.IsAdrenalineActive()) {
+		dam += static_cast<int>((static_cast<int64_t>(dam) * player.GetAdrenalineMeleeDamagePct()) / 100);
+	}
 	if (HasAnyOf(player.pDamAcFlags, ItemSpecialEffectHf::Jesters)) {
 		int r = GenerateRnd(201);
 		if (r >= 100)
@@ -746,41 +760,50 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 		}
 		RedrawComponent(PanelDrawComponent::Health);
 	}
-	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealMana3 | ItemSpecialEffect::StealMana5) && HasNoneOf(player._pIFlags, ItemSpecialEffect::NoMana)) {
-		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealMana3)) {
-			skdam = 3 * dam / 100;
-		}
+	int manaStealPct = 0;
+	if (HasNoneOf(player._pIFlags, ItemSpecialEffect::NoMana)) {
 		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealMana5)) {
-			skdam = 5 * dam / 100;
+			manaStealPct = 5;
+		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealMana3)) {
+			manaStealPct = 3;
 		}
-		player._pMana += skdam;
-		if (player._pMana > player._pMaxMana) {
-			player._pMana = player._pMaxMana;
+		if (player.IsInnerFocusActive()) {
+			manaStealPct += player.GetInnerFocusManaLeechPct();
 		}
-		player._pManaBase += skdam;
-		if (player._pManaBase > player._pMaxManaBase) {
-			player._pManaBase = player._pMaxManaBase;
-		}
+	}
+	if (manaStealPct > 0 && dam > 0) {
+		skdam = static_cast<int>(std::max<int64_t>(1, (static_cast<int64_t>(manaStealPct) * dam) / 100));
+		player._pMana = std::min(player._pMana + skdam, player._pMaxMana);
+		player._pManaBase = std::min(player._pManaBase + skdam, player._pMaxManaBase);
 		RedrawComponent(PanelDrawComponent::Mana);
 	}
-	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealLife3 | ItemSpecialEffect::StealLife5)) {
-		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealLife3)) {
-			skdam = 3 * dam / 100;
-		}
-		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealLife5)) {
-			skdam = 5 * dam / 100;
-		}
-		player._pHitPoints += skdam;
-		if (player._pHitPoints > player._pMaxHP) {
-			player._pHitPoints = player._pMaxHP;
-		}
-		player._pHPBase += skdam;
-		if (player._pHPBase > player._pMaxHPBase) {
-			player._pHPBase = player._pMaxHPBase;
-		}
+	int lifeStealPct = 0;
+	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealLife5)) {
+		lifeStealPct = 5;
+	} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealLife3)) {
+		lifeStealPct = 3;
+	}
+	if (player.IsInnerFocusActive()) {
+		lifeStealPct += player.GetInnerFocusLifeLeechPct();
+	}
+	if (lifeStealPct > 0 && dam > 0) {
+		skdam = static_cast<int>(std::max<int64_t>(1, (static_cast<int64_t>(lifeStealPct) * dam) / 100));
+		player._pHitPoints = std::min(player._pHitPoints + skdam, player._pMaxHP);
+		player._pHPBase = std::min(player._pHPBase + skdam, player._pMaxHPBase);
 		RedrawComponent(PanelDrawComponent::Health);
 	}
 	if ((monster.hitPoints >> 6) <= 0) {
+		if (player.IsAdrenalineActive() && (player._pHitPoints >> 6) > 0 && player._pMaxHP > 0) {
+			const int healAmount = static_cast<int>(std::max<int64_t>(
+			    1, (static_cast<int64_t>(player._pMaxHP) * player.GetAdrenalineKillHealPct()) / 100));
+			const int missingHp = std::max(0, player._pMaxHP - player._pHitPoints);
+			const int actualHeal = std::min(healAmount, missingHp);
+			if (actualHeal > 0) {
+				player._pHitPoints += actualHeal;
+				player._pHPBase = std::min(player._pHPBase + actualHeal, player._pMaxHPBase);
+				RedrawComponent(PanelDrawComponent::Health);
+			}
+		}
 		const uint32_t savedRngState = GetLCGEngineState();
 		M_StartKill(monster, player);
 		SetRndSeed(static_cast<int32_t>(savedRngState));
@@ -873,6 +896,10 @@ bool PlrHitPlr(Player &attacker, Player &target)
 		return false;
 	}
 
+	if (target.IsInnerFocusActive() && target.IsUnarmedOrStaff() && GenerateRnd(100) < target.GetInnerFocusDodgePct()) {
+		return false;
+	}
+
 	if (blk < blkper) {
 		Direction dir = GetDirection(target.position.tile, attacker.position.tile);
 		StartPlrBlock(target, dir);
@@ -891,6 +918,9 @@ bool PlrHitPlr(Player &attacker, Player &target)
 		}
 	}
 	int skdam = dam << 6;
+	if (attacker.IsAdrenalineActive()) {
+		skdam += static_cast<int>((static_cast<int64_t>(skdam) * attacker.GetAdrenalineMeleeDamagePct()) / 100);
+	}
 	if (HasAnyOf(attacker._pIFlags, ItemSpecialEffect::RandomStealLife)) {
 		int tac = GenerateRnd(skdam / 8);
 		attacker._pHitPoints += tac;
@@ -2100,7 +2130,7 @@ void Player::UpdatePreviewCelSprite(_cmd_id cmdId, Point point, uint16_t wParam1
 		graphic = player_graphic::Attack;
 		break;
 	case _cmd_id::CMD_SPELLXY:
-		if (static_cast<SpellID>(wParam1) == SpellID::Rage)
+		if (IsReworkedClassSkill(static_cast<SpellID>(wParam1), static_cast<SpellType>(wParam2)))
 			return;
 		if (static_cast<SpellID>(wParam1) == SpellID::Teleport && teleportCooldownTicks > 0)
 			return;
@@ -2638,15 +2668,14 @@ void AddPlrMonstExper(int lvl, int exp, char pmask)
 
 void InitPlayer(Player &player, bool firstTime)
 {
-	const bool hadAdrenaline = player.adrenalineActiveTicks > 0;
-	player.adrenalineActiveTicks = 0;
-	player.adrenalineCooldownTicks = 0;
+	const bool hadClassSkill = player.classSkillActiveTicks > 0;
+	player.classSkillActiveTicks = 0;
+	player.classSkillCooldownTicks = 0;
 	player.teleportCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
-	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
-	if (hadAdrenaline) {
+	if (hadClassSkill) {
 		CalcPlrInv(player, false);
 	}
 
@@ -2824,10 +2853,10 @@ void StartPlrHit(Player &player, int dam, bool forcehit)
 	player.Say(HeroSpeech::ArghClang);
 
 	RedrawComponent(PanelDrawComponent::Health);
+	if (player.IsBulwarkActive()) {
+		return;
+	}
 	if (player._pClass == HeroClass::Barbarian) {
-		if (player.adrenalineActiveTicks > 0) {
-			return;
-		}
 		const int poiseThreshold = (player._pLevel + ((player._pStrength + player._pVitality) / 8)) << 6;
 		if (dam < poiseThreshold && !forcehit) {
 			return;
@@ -2896,15 +2925,14 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 	player._pBlockFlag = false;
 	player._pmode = PM_DEATH;
 	player._pInvincible = true;
-	const bool hadAdrenaline = player.adrenalineActiveTicks > 0;
-	player.adrenalineActiveTicks = 0;
-	player.adrenalineCooldownTicks = 0;
+	const bool hadClassSkill = player.classSkillActiveTicks > 0;
+	player.classSkillActiveTicks = 0;
+	player.classSkillCooldownTicks = 0;
 	player.teleportCooldownTicks = 0;
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
-	player._pSpellFlags &= ~(SpellFlag::RageActive | SpellFlag::RageCooldown);
-	if (hadAdrenaline) {
+	if (hadClassSkill) {
 		CalcPlrInv(player, false);
 	}
 	SetPlayerHitPoints(player, 0);
@@ -3019,6 +3047,9 @@ void StripTopGold(Player &player)
 void ApplyPlrDamage(DamageType damageType, Player &player, int dam, int minHP /*= 0*/, int frac /*= 0*/, DeathReason deathReason /*= DeathReason::MonsterOrTrap*/)
 {
 	int totalDamage = (dam << 6) + frac;
+	if (totalDamage > 0 && player.IsBulwarkActive()) {
+		totalDamage -= static_cast<int>((static_cast<int64_t>(totalDamage) * player.GetBulwarkDamageReductionPct()) / 100);
+	}
 	if (&player == MyPlayer && player._pHitPoints > 0) {
 		AddFloatingNumber(damageType, player, totalDamage);
 	}
@@ -3238,18 +3269,18 @@ void ProcessPlayers()
 		if (player.plractive && player.isOnActiveLevel() && (&player == MyPlayer || !player._pLvlChanging)) {
 			CheckCheatStats(player);
 
-			if (player.adrenalineActiveTicks > 0) {
-				player.adrenalineActiveTicks--;
-				if (player.adrenalineActiveTicks == 0) {
-					player.adrenalineCooldownTicks = 400;
+			if (player.classSkillActiveTicks > 0) {
+				player.classSkillActiveTicks--;
+				if (player.classSkillActiveTicks == 0) {
+					player.classSkillCooldownTicks = ClassSkillCooldownTicks;
 					CalcPlrInv(player, false);
 					RedrawEverything();
 				}
-			} else if (player.adrenalineCooldownTicks > 0) {
-				player.adrenalineCooldownTicks--;
-				if (player.adrenalineCooldownTicks == 0) {
+			} else if (player.classSkillCooldownTicks > 0) {
+				player.classSkillCooldownTicks--;
+				if (player.classSkillCooldownTicks == 0) {
 					if (IsAnyOf(player.destAction, ACTION_SPELL, ACTION_SPELLMON, ACTION_SPELLPLR, ACTION_SPELLWALL)
-					    && player.queuedSpell.spellId == SpellID::Rage) {
+					    && player.IsReworkedClassSkill(player.queuedSpell.spellId, player.queuedSpell.spellType)) {
 						player.destAction = ACTION_NONE;
 					}
 					RedrawEverything();
@@ -3421,11 +3452,13 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 		return;
 	}
 
+	const bool isReworkedClassSkill = myPlayer.IsReworkedClassSkill(spellID, spellType);
+
 	if (ControlMode == ControlTypes::KeyboardAndMouse) {
 		if (pcurs != CURSOR_HAND)
 			return;
 
-		if (spellID != SpellID::Rage && GetMainPanel().contains(MousePosition)) // inside main panel
+		if (!isReworkedClassSkill && GetMainPanel().contains(MousePosition)) // inside main panel
 			return;
 
 		if (
@@ -3434,10 +3467,8 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 		) {
 			if (spellID != SpellID::Healing
 			    && spellID != SpellID::Identify
-			    && spellID != SpellID::ItemRepair
 			    && spellID != SpellID::Infravision
-			    && spellID != SpellID::StaffRecharge
-			    && spellID != SpellID::Rage)
+			    && !isReworkedClassSkill)
 				return;
 		}
 	}
@@ -3482,7 +3513,7 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 				break;
 			}
 			LastMouseButtonAction = MouseActionType::None;
-		} else if (spellType == SpellType::Skill && spellID == SpellID::Rage) {
+		} else if (isReworkedClassSkill) {
 			myPlayer.Say(HeroSpeech::ICantDoThat);
 			if (IsAnyOf(LastMouseButtonAction, MouseActionType::Spell, MouseActionType::SpellMonsterTarget, MouseActionType::SpellPlayerTarget)) {
 				LastMouseButtonAction = MouseActionType::None;
@@ -3491,15 +3522,15 @@ void CheckPlrSpell(bool isShiftHeld, SpellID spellID, SpellType spellType)
 		return;
 	}
 
-	if (spellID == SpellID::Rage) {
+	if (isReworkedClassSkill) {
 		if (IsAnyOf(LastMouseButtonAction, MouseActionType::Spell, MouseActionType::SpellMonsterTarget, MouseActionType::SpellPlayerTarget)) {
 			LastMouseButtonAction = MouseActionType::None;
 		}
-		if (myPlayer.adrenalineActiveTicks > 0
-		    || myPlayer.adrenalineCooldownTicks > 0
-		    || (myPlayer._pmode == PM_SPELL && myPlayer.executedSpell.spellId == SpellID::Rage)
+		if (myPlayer.classSkillActiveTicks > 0
+		    || myPlayer.classSkillCooldownTicks > 0
+		    || (myPlayer._pmode == PM_SPELL && myPlayer.executedSpell.spellId == spellID && myPlayer.executedSpell.spellType == spellType)
 		    || (IsAnyOf(myPlayer.destAction, ACTION_SPELL, ACTION_SPELLMON, ACTION_SPELLPLR, ACTION_SPELLWALL)
-		        && myPlayer.queuedSpell.spellId == SpellID::Rage)) {
+		        && myPlayer.queuedSpell.spellId == spellID && myPlayer.queuedSpell.spellType == spellType)) {
 			return;
 		}
 		NetSendCmdLocParam3(true, CMD_SPELLXY, myPlayer.position.tile, static_cast<int8_t>(spellID), static_cast<uint8_t>(spellType), 0);

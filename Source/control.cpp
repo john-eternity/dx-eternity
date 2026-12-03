@@ -1168,9 +1168,15 @@ void CheckPanelInfo()
 		const SpellID spellId = myPlayer._pRSpell;
 		if (IsValidSpell(spellId)) {
 			switch (myPlayer._pRSplType) {
-			case SpellType::Skill:
-				AddPanelString(fmt::format(fmt::runtime(_("{:s} Skill")), pgettext("spell", GetSpellData(spellId).sNameText)));
-				break;
+			case SpellType::Skill: {
+				const auto timing = GetClassSkillDurationCooldownLabel(spellId);
+				if (timing) {
+					AddPanelString(fmt::format(fmt::runtime(_("{:s} Skill ({:s})")), GetSpellDisplayName(spellId, SpellType::Skill), *timing));
+					AddClassSkillPanelDescription(myPlayer, spellId);
+				} else {
+					AddPanelString(fmt::format(fmt::runtime(_("{:s} Skill")), GetSpellDisplayName(spellId, SpellType::Skill)));
+				}
+			} break;
 			case SpellType::Spell: {
 				AddPanelString(fmt::format(fmt::runtime(_("{:s} Spell")), pgettext("spell", GetSpellData(spellId).sNameText)));
 				const int spellLevel = myPlayer.GetSpellLevel(spellId);
