@@ -16,6 +16,7 @@
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/eternity_lobby.hpp"
+#include "DiabloUI/realm_nav.hpp"
 #include "DiabloUI/selok.h"
 #include "controls/input.h"
 #include "controls/menu_controls.h"
@@ -27,6 +28,7 @@
 #include "options.h"
 #include "stores.h"
 #include "storm/storm_net.hpp"
+#include "utils/display.h"
 #include "utils/file_util.h"
 #include "utils/language.h"
 #include "utils/paths.h"
@@ -1412,8 +1414,10 @@ bool RunClosedRealmAccountDialog()
 		UiInitList_clear();
 		ArtBackground = std::nullopt;
 
-		if (chosenAction < 0)
+		if (chosenAction < 0) {
+			DrainPendingInputEvents();
 			return false;
+		}
 
 		selectedMenuItem = static_cast<std::size_t>(chosenAction);
 
@@ -1647,12 +1651,37 @@ void SelconnSelect(int value)
 
 	SelconnFree();
 	if (provider == SELCONN_REALM) {
-		if (!RunClosedRealmAccountDialog()) {
-			gbIsClosedRealm = false;
-			SelconnLoad();
-			return;
+		while (true) {
+			if (DrainPendingInputEvents()) {
+				GetRealmClient().Disconnect();
+				gbIsClosedRealm = false;
+				SelconnLoad();
+				return;
+			}
+			if (!RunClosedRealmAccountDialog()) {
+				DrainPendingInputEvents();
+				GetRealmClient().Disconnect();
+				gbIsClosedRealm = false;
+				SelconnLoad();
+				return;
+			}
+			gbIsClosedRealm = true;
+			if (SNetInitializeProvider(provider, selconn_GameData)) {
+				DrainPendingInputEvents();
+				selconn_EndMenu = true;
+				SelconnLoad();
+				return;
+			}
+			const bool sawQuit = DrainPendingInputEvents();
+			ClearRealmTransitionFadeOut();
+			GetRealmClient().Disconnect();
+			if (sawQuit
+			    || ResolveRealmCharSelectCancelTarget(RealmCharSelectOrigin::RealmLogin) != RealmNavTarget::RealmLogin) {
+				gbIsClosedRealm = false;
+				SelconnLoad();
+				return;
+			}
 		}
-		gbIsClosedRealm = true;
 	} else {
 		gbIsClosedRealm = false;
 	}
@@ -1667,18 +1696,40 @@ bool UiSelectProvider(GameData *gameData)
 	selconn_GameData = gameData;
 	if (gbIsClosedRealm) {
 		provider = SELCONN_REALM;
-		if (!RunClosedRealmAccountDialog()) {
-			gbIsClosedRealm = false;
-			return false;
-		}
+		while (true) {
+			if (DrainPendingInputEvents()) {
+				GetRealmClient().Disconnect();
+				gbIsClosedRealm = false;
+				return false;
+			}
+			if (!RunClosedRealmAccountDialog()) {
+				DrainPendingInputEvents();
+				GetRealmClient().Disconnect();
+				if (ResolveRealmLoginCancelTarget(/*enteredFromMainMenu=*/true) == RealmNavTarget::MainMenu) {
+					gbIsClosedRealm = false;
+					return false;
+				}
+				gbIsClosedRealm = false;
+				return false;
+			}
 
-		gbIsClosedRealm = true;
-		if (!SNetInitializeProvider(provider, selconn_GameData)) {
-			gbIsClosedRealm = false;
-			return false;
-		}
+			gbIsClosedRealm = true;
+			if (SNetInitializeProvider(provider, selconn_GameData)) {
+				DrainPendingInputEvents();
+				return true;
+			}
 
-		return true;
+			// UI-5: ESC / Cancel on Closed Realm Character Select steps back exactly one
+			// submenu to Realm Login instead of dropping straight to Main Menu.
+			const bool sawQuit = DrainPendingInputEvents();
+			ClearRealmTransitionFadeOut();
+			GetRealmClient().Disconnect();
+			if (sawQuit
+			    || ResolveRealmCharSelectCancelTarget(RealmCharSelectOrigin::RealmLogin) != RealmNavTarget::RealmLogin) {
+				gbIsClosedRealm = false;
+				return false;
+			}
+		}
 	}
 
 	SelconnLoad();

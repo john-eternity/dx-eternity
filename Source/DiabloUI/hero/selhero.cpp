@@ -734,6 +734,10 @@ static void UiSelHeroDialog(
 		}
 	} while (selhero_navigateYesNo);
 
+	if (selhero_result == SELHERO_PREVIOUS) {
+		DrainPendingInputEvents();
+	}
+
 	*dlgresult = selhero_result;
 	*saveNumber = selhero_heroInfo.saveNumber;
 }

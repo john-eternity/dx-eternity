@@ -14,6 +14,7 @@
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/eternity_lobby.hpp"
+#include "DiabloUI/realm_nav.hpp"
 #include "DiabloUI/selok.h"
 #include "diablo.h"
 #include "engine/demomode.h"
@@ -547,6 +548,7 @@ bool InitMulti(GameData *gameData)
 			}
 
 			bool enteredGame = false;
+			bool returnToRealmLogin = false;
 			while (true) {
 				const uint64_t slotCharId = GetRealmClient().GetSlotCharId(gSaveNumber);
 				if (slotCharId != 0)
@@ -767,7 +769,36 @@ bool InitMulti(GameData *gameData)
 				}
 
 				// Character Select button returns straight to hero list without re-prompting Account Login.
-				if (!SNetInitializeProvider(SELCONN_REALM, gameData)) {
+				const uint32_t prevSaveNumber = gSaveNumber;
+				const uint64_t prevActiveCharId = GetRealmClient().GetActiveCharId();
+				const bool selectedHero = SNetInitializeProvider(SELCONN_REALM, gameData);
+				const bool sawQuitAfterCharSelect = DrainPendingInputEvents();
+				if (sawQuitAfterCharSelect) {
+					gbIsClosedRealm = false;
+					return false;
+				}
+				if (!selectedHero) {
+					// UI-5: ESC / Cancel on Closed Realm Character Select entered from Realm Lobby
+					// cancels hero switching and returns straight back to Realm Lobby with active hero
+					// and authenticated Realm session intact (NO disconnect, NO Main Menu drop).
+					const bool prevHeroStillValid = (prevActiveCharId == 0)
+					    || (GetRealmClient().GetSlotCharId(prevSaveNumber) == prevActiveCharId);
+					if (ResolveRealmCharSelectCancelTarget(RealmCharSelectOrigin::RealmLobby) == RealmNavTarget::RealmLobby
+					    && GetRealmClient().IsConnected()
+					    && GetRealmClient().IsAuthenticated()
+					    && prevHeroStillValid) {
+						gSaveNumber = prevSaveNumber;
+						if (prevActiveCharId != 0)
+							GetRealmClient().SetActiveCharId(prevActiveCharId);
+						RegisterNetEventHandlers();
+						returningToLobbyFromGame = true;
+						continue;
+					}
+					if (!prevHeroStillValid && GetRealmClient().IsConnected() && GetRealmClient().IsAuthenticated()) {
+						GetRealmClient().Disconnect();
+						returnToRealmLogin = true;
+						break;
+					}
 					gbIsClosedRealm = false;
 					return false;
 				}
@@ -775,6 +806,10 @@ bool InitMulti(GameData *gameData)
 			}
 			if (enteredGame)
 				break;
+			if (returnToRealmLogin) {
+				gbSelectProvider = true;
+				continue;
+			}
 			return false;
 		}
 

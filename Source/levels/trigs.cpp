@@ -14,6 +14,8 @@
 #include "cursor.h"
 #include "error.h"
 #include "init.h"
+#include "levels/town_shortcuts.hpp"
+#include "multi.h"
 #include "plrmsg.h"
 #include "utils/language.h"
 #include "utils/utf8.hpp"
@@ -83,7 +85,8 @@ bool IsWarpOpen(dungeon_type type)
 
 	Player &myPlayer = *MyPlayer;
 
-	if (IsAnyOf(type, DTYPE_CATACOMBS, DTYPE_CAVES, DTYPE_HELL))
+	if (IsAnyOf(type, DTYPE_CATACOMBS, DTYPE_CAVES, DTYPE_HELL)
+	    && ShouldOpenTownShortcutByDefault(gbIsMultiplayer, sgGameInitInfo.nDifficulty))
 		return true;
 
 	if (type == DTYPE_CATACOMBS && (myPlayer.pTownWarps & 1) != 0)
