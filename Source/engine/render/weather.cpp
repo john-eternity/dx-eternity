@@ -613,42 +613,50 @@ void RollSessionWeatherPhase(bool snapBlend = false)
 void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 {
 	const int effW = GetEffectiveWeatherViewportW(viewW);
-	const int marginX = 144;
-	drop.x = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, effW + marginX * 2)) - marginX);
-	if (gRenderWeatherKind == TownWeatherKind::AshStorm) {
-		drop.y = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH)));
-	} else {
+	const bool isRainMode = (gRenderWeatherKind == TownWeatherKind::Rain);
+	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
+	if (isSnowMode) {
+		drop.x = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, effW + kSnowWrapMarginX * 2)) - kSnowWrapMarginX);
 		drop.y = randomY
-		    ? static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH)))
-		    : -static_cast<float>(NextWeatherCosmeticRnd(64));
+		    ? static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH + kSnowWrapMarginY * 2)) - kSnowWrapMarginY)
+		    : -static_cast<float>(NextWeatherCosmeticRnd(kSnowWrapMarginY));
+	} else {
+		const int marginX = 144;
+		drop.x = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, effW + marginX * 2)) - marginX);
+		if (gRenderWeatherKind == TownWeatherKind::AshStorm) {
+			drop.y = static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH)));
+		} else {
+			drop.y = randomY
+			    ? static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH)))
+			    : -static_cast<float>(NextWeatherCosmeticRnd(64));
+		}
 	}
 
-	const bool isRainMode = (gRenderWeatherKind == TownWeatherKind::Rain);
 	const int roll = NextWeatherCosmeticRnd(100);
 	const int layer0Cutoff = 40;
 	const int layer1Cutoff = isRainMode ? 78 : 80;
 	if (roll < layer0Cutoff) {
 		drop.layer = 0;
-		drop.parallaxScale = ComputeWeatherLayerParallaxScale(0U, isRainMode);
+		drop.parallaxScale = ComputeWeatherLayerParallaxScale(0U, isRainMode, isSnowMode);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(9)) * 0.01F)
-		    : (ComputeSnowLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(10)) * 0.01F);
+		    : (ComputeSnowLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(6)) * 0.01F);
 		drop.length = static_cast<uint8_t>(9 + NextWeatherCosmeticRnd(5));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 3 + NextWeatherCosmeticRnd(2));
 	} else if (roll < layer1Cutoff) {
 		drop.layer = 1;
-		drop.parallaxScale = ComputeWeatherLayerParallaxScale(1U, isRainMode);
+		drop.parallaxScale = ComputeWeatherLayerParallaxScale(1U, isRainMode, isSnowMode);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(15)) * 0.01F)
-		    : (ComputeSnowLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F);
+		    : (ComputeSnowLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(7)) * 0.01F);
 		drop.length = static_cast<uint8_t>(17 + NextWeatherCosmeticRnd(8));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 2 + NextWeatherCosmeticRnd(2));
 	} else {
 		drop.layer = 2;
-		drop.parallaxScale = ComputeWeatherLayerParallaxScale(2U, isRainMode);
+		drop.parallaxScale = ComputeWeatherLayerParallaxScale(2U, isRainMode, isSnowMode);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(23)) * 0.01F)
-		    : (ComputeSnowLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(16)) * 0.01F);
+		    : (ComputeSnowLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(9)) * 0.01F);
 		drop.length = static_cast<uint8_t>(32 + NextWeatherCosmeticRnd(14));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_GRAY : PAL16_BLUE) + 2 + NextWeatherCosmeticRnd(2));
 	}
@@ -1326,15 +1334,25 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			rawCamDeltaY = newCamWorldPixel.y - gCamWorldPixel.y;
 		}
 	}
+	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
+	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
+
 	float camDeltaX = 0.0F;
 	float camDeltaY = 0.0F;
-	gWeatherCamSmoother.step(rawCamDeltaX, rawCamDeltaY, dt, camDiscontinuous, camDeltaX, camDeltaY);
-	if (dt > 1e-4F) {
-		gSmoothedCamVelX = camDeltaX / dt;
-		gSmoothedCamVelY = camDeltaY / dt;
-	} else {
+	if (isSnowMode) {
+		gWeatherCamSmoother.reset();
+		ComputeDirectSnowCameraDelta(rawCamDeltaX, rawCamDeltaY, camDiscontinuous, camDeltaX, camDeltaY);
 		gSmoothedCamVelX = 0.0F;
 		gSmoothedCamVelY = 0.0F;
+	} else {
+		gWeatherCamSmoother.step(rawCamDeltaX, rawCamDeltaY, dt, camDiscontinuous, camDeltaX, camDeltaY);
+		if (dt > 1e-4F) {
+			gSmoothedCamVelX = camDeltaX / dt;
+			gSmoothedCamVelY = camDeltaY / dt;
+		} else {
+			gSmoothedCamVelX = 0.0F;
+			gSmoothedCamVelY = 0.0F;
+		}
 	}
 	gCamWorldPixel = newCamWorldPixel;
 	gPrevLeftPanelOpen = curLeftPanel;
@@ -1347,11 +1365,8 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		return;
 	}
 
-	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
-	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
-
 	const float zoomKinScale = curZoom ? 0.62F : 1.00F;
-	// D14e: Snow keeps Light 145 px/s / Heavy 160.8 px/s with gentle 3-layer scales (0.62/0.88/1.18).
+	// Snow uses gentle 25-45 px/s world-space fall speeds across depth layers;
 	// Rain uses Light 460 px/s, Heavy 488 px/s with distinct 3-layer separation (0.72 / 1.06 / 1.75).
 	const float baseFallSpeed = ComputeWeatherBaseFallSpeed(isSnowMode, gHeavyBlend, curZoom);
 	const int marginX = 144;
@@ -1363,13 +1378,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		float vy = baseFallSpeed * drop.speedScale;
 		float vx = vy * GetLayerBaseSlant(drop.layer, gHeavyBlend);
 		if (isSnowMode) {
-			const float swayDepthScale = 0.65F + 0.35F * static_cast<float>(drop.layer);
-			const float lightSway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (18.0F * swayDepthScale * zoomKinScale);
-			const float lightVx = vx * 0.20F + lightSway;
-			const float gust = 1.0F + 0.15F * std::sin(simSec * 2.6F + static_cast<float>(i) * 0.19F);
-			const float heavySway = std::sin(simSec * 2.2F + static_cast<float>(i) * 0.37F) * (14.0F * swayDepthScale * zoomKinScale);
-			const float heavyVx = -vy * (0.12F + 0.03F * static_cast<float>(drop.layer)) * gust + heavySway;
-			vx = lightVx + (heavyVx - lightVx) * gHeavyBlend;
+			vx = ComputeSnowHorizontalVelocity(drop.layer, i, simSec, gHeavyBlend, curZoom);
 		} else if (isAshMode) {
 			const uint32_t h = CosmeticFastHash32(static_cast<uint32_t>(i * 0x9E3779B9U));
 			const float indivSpeed = 0.82F + 0.42F * (static_cast<float>(h & 63U) / 63.0F);
@@ -1394,10 +1403,13 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		}
 
 		// Rain uses sub-1.0x horizontal parallax (0.25/0.42/0.60) with collinear velocity-aligned
-		// streaks; Snow uses world-anchored horizontal parallax (0.85/0.92/1.00) and 1:1 vertical
-		// tracking so flakes never follow the player East/South or drift upward North.
-		const float camTrackX = isAshMode ? kAirborneAshCamTrackX : kAirborneRainSnowCamTrackX;
-		const float camTrackY = isAshMode ? kAirborneAshCamTrackY : kAirborneRainSnowCamTrackY;
+		// streaks; Snow uses direct isotropic 1:1 world-space tracking across all layers.
+		const float camTrackX = isSnowMode
+		    ? kSnowCamTrackX
+		    : (isAshMode ? kAirborneAshCamTrackX : kAirborneRainSnowCamTrackX);
+		const float camTrackY = isSnowMode
+		    ? kSnowCamTrackY
+		    : (isAshMode ? kAirborneAshCamTrackY : kAirborneRainSnowCamTrackY);
 		StepAirborneWeatherParticle(
 		    drop.x,
 		    drop.y,
@@ -1411,6 +1423,23 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		    camTrackY,
 		    isAshMode,
 		    isSnowMode);
+
+		if (isSnowMode) {
+			const float minX = static_cast<float>(-kSnowWrapMarginX);
+			const float maxX = static_cast<float>(effViewW + kSnowWrapMarginX);
+			const float minY = static_cast<float>(-kSnowWrapMarginY);
+			const float maxY = static_cast<float>(viewH + kSnowWrapMarginY);
+			bool wrappedX = false;
+			bool wrappedY = false;
+			drop.x = WrapWeatherCoord(drop.x, minX, maxX, wrappedX);
+			drop.y = WrapWeatherCoord(drop.y, minY, maxY, wrappedY);
+			if (wrappedX && !wrappedY) {
+				drop.y = minY + static_cast<float>(NextWeatherCosmeticRnd(std::max(1, viewH + kSnowWrapMarginY * 2)));
+			} else if (wrappedY && !wrappedX) {
+				drop.x = minX + static_cast<float>(NextWeatherCosmeticRnd(std::max(1, effViewW + kSnowWrapMarginX * 2)));
+			}
+			continue;
+		}
 
 		const float minX = static_cast<float>(-marginX);
 		const float maxX = static_cast<float>(effViewW + marginX);
