@@ -8,15 +8,18 @@
 
 namespace devilution {
 
-// D14 / D14b / D14c / D14d Town precipitation kinematics:
-// - Snow keeps D14 -20% heavy speed (Light: 145 px/s, Heavy: 201 * 0.80 = 160.8 px/s).
+// D14 / D14b / D14c / D14d / D14e Town precipitation kinematics:
+// - Snow keeps D14 -20% heavy speed (Light: 145 px/s, Heavy: 201 * 0.80 = 160.8 px/s)
+//   with dedicated gentle 3-layer snow scales (0.62 / 0.88 / 1.18) and compact 3x3
+//   4-fold symmetric flakes (eliminating 384 px/s foreground snowball "comets" and
+//   slow 61 px/s far-layer upward drift).
 // - Rain uses Light 460 px/s, Heavy 488 px/s with unmistakable 3-layer depth separation
-//   (Layer 0 far 0.72x, Layer 1 mid 1.06x, Layer 2 near 1.75x).
-// - D14d gentle sub-1.0x 3-layer parallax (0.38 / 0.60 / 0.82) + smoothed camera deltas
-//   with balanced vertical tracking (0.75F -> effective 0.285 / 0.450 / 0.615) so Rain & Snow
-//   never strobe horizontally on 20Hz walk steps and Snow never floats upward when walking north
-//   or reverses upward on screen when walking south.
-//   AshStorm keeps full 1.00F world-anchored camera tracking on both axes.
+//   (Layer 0 far 0.72x, Layer 1 mid 1.06x, Layer 2 near 1.75x) and velocity-aligned
+//   apparent slant so consecutive frames are 100% collinear (zero parallel-line strobe).
+// - D14e gentle sub-1.0x 3-layer parallax (0.25 / 0.42 / 0.60) + smoothed camera deltas
+//   with North/South-safe vertical tracking (0.82x North so Layer 0 never drifts upward
+//   relative to ground tiles; <= 0.35x South clamped to <= 45% of vy so no layer ever
+//   stalls or reverses upward on screen). AshStorm keeps full 1.00F tracking on both axes.
 constexpr float kLightRainBaseFallSpeed = 460.0F;
 constexpr float kHeavyRainBaseFallSpeed = 488.0F;
 constexpr float kLightSnowBaseFallSpeed = 145.0F;
@@ -24,21 +27,27 @@ constexpr float kPreD14HeavySnowFallSpeed = 201.0F;
 constexpr float kD14HeavySnowSpeedScale = 0.80F;
 
 constexpr float kAirborneRainSnowCamTrackX = 1.00F;
-constexpr float kAirborneRainSnowCamTrackY = 0.75F;
+constexpr float kAirborneRainSnowCamTrackY = 0.82F;
+constexpr float kAirborneRainSnowCamTrackNorthY = 0.82F;
+constexpr float kAirborneRainSnowCamTrackSouthY = 0.35F;
+constexpr float kAirborneRainSnowMaxSouthCamCancelRatio = 0.45F;
 constexpr float kAirborneAshCamTrackX = 1.00F;
 constexpr float kAirborneAshCamTrackY = 1.00F;
 
-// Sub-1.0x horizontal/vertical parallax across depth layers (eliminates 1.65x foreground strobe spike).
-constexpr float kWeatherParallaxLayer0 = 0.38F;
-constexpr float kWeatherParallaxLayer1 = 0.60F;
-constexpr float kWeatherParallaxLayer2 = 0.82F;
+// Gentle sub-1.0x horizontal parallax across depth layers.
+constexpr float kWeatherParallaxLayer0 = 0.25F;
+constexpr float kWeatherParallaxLayer1 = 0.42F;
+constexpr float kWeatherParallaxLayer2 = 0.60F;
+
+// Maximum rain streak apparent slant |dx/dy| < 1 so Wu 1px-per-row AA stays contiguous with zero stretching.
+constexpr float kRainMaxApparentSlant = 0.68F;
 
 // Frame-rate-independent exponential low-pass drain for discrete 20Hz/25Hz camera steps.
-constexpr float kWeatherCamSmoothTauSec = 0.075F;
+constexpr float kWeatherCamSmoothTauSec = 0.085F;
 constexpr int kWeatherMaxInstantCamJumpPx = 128;
 constexpr float kWeatherMaxPendingCamDeltaPx = 96.0F;
 
-// Snowflakes render strictly as compact, 4-fold symmetric flakes with zero comet trails.
+// Snowflakes render strictly as compact, 4-fold symmetric flakes (<= 3x3) with zero comet trails.
 constexpr uint32_t kSnowMotionTrailSegments = 0U;
 
 struct SnowFlakePixel {
@@ -48,7 +57,7 @@ struct SnowFlakePixel {
 };
 
 struct SnowFlakeStamp {
-	static constexpr std::size_t kMaxPixels = 13;
+	static constexpr std::size_t kMaxPixels = 9;
 	std::array<SnowFlakePixel, kMaxPixels> pixels {};
 	std::size_t count = 0;
 };
@@ -61,48 +70,44 @@ constexpr SnowFlakeStamp GetSnowFlakeStamp(uint8_t layer, uint8_t shape, bool zo
 	};
 
 	if (layer == 0U) {
-		// Layer 0 (far): crisp 1px dot or compact symmetric 3x3 cross (zero horizontal dash or streak).
-		add(0, 0, 175U);
+		// Layer 0 (far): crisp 1px dot or delicate symmetric 3x3 cross.
+		add(0, 0, 170U);
 		if (!zoomed && (shape % 3U) != 0U) {
-			add(-1, 0, 112U);
-			add(1, 0, 112U);
-			add(0, -1, 112U);
-			add(0, 1, 112U);
+			add(-1, 0, 96U);
+			add(1, 0, 96U);
+			add(0, -1, 96U);
+			add(0, 1, 96U);
 		}
 		return stamp;
 	}
 
 	if (layer == 1U || zoomed) {
-		// Layer 1 (mid) or zoomed: compact symmetric 3x3 cross or soft round crystal.
-		add(0, 0, 215U);
-		add(-1, 0, 158U);
-		add(1, 0, 158U);
-		add(0, -1, 158U);
-		add(0, 1, 158U);
+		// Layer 1 (mid) or zoomed: compact symmetric 3x3 cross or soft crystal.
+		add(0, 0, 200U);
+		add(-1, 0, 136U);
+		add(1, 0, 136U);
+		add(0, -1, 136U);
+		add(0, 1, 136U);
 		if (!zoomed && (shape % 3U) == 0U) {
-			add(-1, -1, 96U);
-			add(1, -1, 96U);
-			add(-1, 1, 96U);
-			add(1, 1, 96U);
+			add(-1, -1, 72U);
+			add(1, -1, 72U);
+			add(-1, 1, 72U);
+			add(1, 1, 72U);
 		}
 		return stamp;
 	}
 
-	// Layer 2 (near): compact 4-fold symmetric soft crystal (zero diagonal comet tails).
-	add(0, 0, 228U);
-	add(-1, 0, 184U);
-	add(1, 0, 184U);
-	add(0, -1, 184U);
-	add(0, 1, 184U);
-	add(-1, -1, 132U);
-	add(1, -1, 132U);
-	add(-1, 1, 132U);
-	add(1, 1, 132U);
+	// Layer 2 (near): compact 3x3 4-fold symmetric soft crystal (no oversized 5x5 comet glare).
+	add(0, 0, 216U);
+	add(-1, 0, 164U);
+	add(1, 0, 164U);
+	add(0, -1, 164U);
+	add(0, 1, 164U);
 	if ((shape % 3U) != 0U) {
-		add(-2, 0, 84U);
-		add(2, 0, 84U);
-		add(0, -2, 84U);
-		add(0, 2, 84U);
+		add(-1, -1, 104U);
+		add(1, -1, 104U);
+		add(-1, 1, 104U);
+		add(1, 1, 104U);
 	}
 	return stamp;
 }
@@ -125,6 +130,15 @@ constexpr float ComputeRainLayerSpeedScale(uint8_t layer) noexcept
 	if (layer == 1U)
 		return 1.06F;
 	return 1.75F;
+}
+
+constexpr float ComputeSnowLayerSpeedScale(uint8_t layer) noexcept
+{
+	if (layer == 0U)
+		return 0.62F;
+	if (layer == 1U)
+		return 0.88F;
+	return 1.18F;
 }
 
 constexpr float ComputeWeatherLayerParallaxScale(uint8_t layer) noexcept
@@ -183,6 +197,46 @@ struct WeatherCameraSmoother {
 	}
 };
 
+inline float ComputeAirborneVerticalCamShift(
+    float vy,
+    float dt,
+    float camDeltaY,
+    float parallaxScale,
+    float camTrackY,
+    bool isAshMode) noexcept
+{
+	if (isAshMode) {
+		return -camDeltaY * parallaxScale * camTrackY;
+	}
+	if (camDeltaY < 0.0F) {
+		return -camDeltaY * kAirborneRainSnowCamTrackNorthY;
+	}
+	if (camDeltaY > 0.0F) {
+		const float rawSub = camDeltaY * kAirborneRainSnowCamTrackSouthY;
+		const float maxSub = std::max(0.0F, vy * dt * kAirborneRainSnowMaxSouthCamCancelRatio);
+		return -std::min(rawSub, maxSub);
+	}
+	return 0.0F;
+}
+
+inline float ComputeRainApparentSlant(
+    float baseSlant,
+    float vy,
+    float parallaxScale,
+    float camVelX,
+    float camVelY,
+    float camTrackX,
+    float camTrackY) noexcept
+{
+	const float screenVx = vy * baseSlant - camVelX * parallaxScale * camTrackX;
+	const float screenVy = vy + ComputeAirborneVerticalCamShift(
+	    vy, 1.0F, camVelY, parallaxScale, camTrackY, /*isAshMode=*/false);
+	if (screenVy <= 1.0F) {
+		return std::clamp(baseSlant, -kRainMaxApparentSlant, kRainMaxApparentSlant);
+	}
+	return std::clamp(screenVx / screenVy, -kRainMaxApparentSlant, kRainMaxApparentSlant);
+}
+
 inline void StepAirborneWeatherParticle(
     float &x,
     float &y,
@@ -193,10 +247,11 @@ inline void StepAirborneWeatherParticle(
     float camDeltaY,
     float parallaxScale,
     float camTrackX,
-    float camTrackY) noexcept
+    float camTrackY,
+    bool isAshMode = false) noexcept
 {
 	x += vx * dt - camDeltaX * parallaxScale * camTrackX;
-	y += vy * dt - camDeltaY * parallaxScale * camTrackY;
+	y += vy * dt + ComputeAirborneVerticalCamShift(vy, dt, camDeltaY, parallaxScale, camTrackY, isAshMode);
 }
 
 } // namespace devilution
