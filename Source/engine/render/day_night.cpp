@@ -99,6 +99,7 @@ int gCachedStaticAmbientShade = -1;
 uint8_t gCachedStaticWarpMask = 0xFFU;
 int gCachedStaticObjCount = -1;
 int gCurrentEffectiveAmbientShade = 0;
+float gCurrentTownNightWeight = 0.0F;
 
 // Subtle 16 Hz hearth/forge flicker offsets
 uint32_t gLastFlickerStepTick = 0;
@@ -637,6 +638,7 @@ void RefreshTownDayNightInternal(bool forcePaletteRebuild, bool applySystemPalet
 {
 	if (leveltype != DTYPE_TOWN || setlevel) {
 		gCurrentEffectiveAmbientShade = 0;
+		gCurrentTownNightWeight = 0.0F;
 		return;
 	}
 
@@ -649,6 +651,7 @@ void RefreshTownDayNightInternal(bool forcePaletteRebuild, bool applySystemPalet
 	const bool isPaused = (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active()));
 	const DayNightEval ev = EvaluateCurrentTownState(nowTick, isPaused);
 	gCurrentEffectiveAmbientShade = ev.effectiveAmbientShade;
+	gCurrentTownNightWeight = ev.nightWeight;
 
 	const uint32_t stateKey = PackQuantizedStateKey(ev);
 	const int curGamma = *sgOptions.Graphics.gammaCorrection;
@@ -694,6 +697,7 @@ void OnDayNightNewGame()
 	gCachedStaticWarpMask = 0xFFU;
 	gCachedStaticObjCount = -1;
 	gCurrentEffectiveAmbientShade = 0;
+	gCurrentTownNightWeight = 0.0F;
 	gHasComposedSystemPalette = false;
 	EnsureDayNightSeeded();
 }
@@ -710,6 +714,7 @@ void OnDayNightLevelEnter(bool firstflag, dungeon_type levelType)
 		gAppliedPaletteStateKey = 0xFFFFFFFFU;
 		gCachedStaticAmbientShade = -1;
 		gCurrentEffectiveAmbientShade = 0;
+		gCurrentTownNightWeight = 0.0F;
 		gHasComposedSystemPalette = false;
 		if (!gbIsClosedRealm && !gInDungeonForClock) {
 			gInDungeonForClock = true;
@@ -740,6 +745,7 @@ void OnDayNightLevelReady()
 {
 	if (leveltype != DTYPE_TOWN || setlevel) {
 		gCurrentEffectiveAmbientShade = 0;
+		gCurrentTownNightWeight = 0.0F;
 		return;
 	}
 
@@ -759,6 +765,7 @@ void UpdateDayNightFrame()
 {
 	if (!gbRunGame || leveltype != DTYPE_TOWN || setlevel) {
 		gCurrentEffectiveAmbientShade = 0;
+		gCurrentTownNightWeight = 0.0F;
 		return;
 	}
 
@@ -779,6 +786,13 @@ int GetTownAmbientShade()
 	if (leveltype != DTYPE_TOWN || setlevel)
 		return 0;
 	return gCurrentEffectiveAmbientShade;
+}
+
+float GetTownNightWeight()
+{
+	if (leveltype != DTYPE_TOWN || setlevel || !*sgOptions.Graphics.dayNightCycle)
+		return 0.0F;
+	return std::clamp(gCurrentTownNightWeight, 0.0F, 1.0F);
 }
 
 void ComposeTownSystemPalette(uint8_t lightningStrength, bool protectUiPanels)

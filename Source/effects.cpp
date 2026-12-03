@@ -5,8 +5,11 @@
  */
 #include "effects.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <string>
 
 #include "diablo.h"
 #include "engine/random.hpp"
@@ -993,6 +996,8 @@ TSFX sgSFX[] = {
 /*PS_SWING_VAR1*/ { sfx_MISC,                  "sfx\\misc\\swing01.wav",      nullptr },
 /*PS_SWING_VAR2*/ { sfx_MISC,                  "sfx\\misc\\swing02.wav",      nullptr },
 /*PS_SWING_VAR3*/ { sfx_MISC,                  "sfx\\misc\\swing03.wav",      nullptr },
+/*LS_TRISTRAMDAY*/   { sfx_MISC,               "sfx\\misc\\tristramday.mp3",    nullptr },
+/*LS_TRISTRAMNIGHT*/ { sfx_MISC,               "sfx\\misc\\tristram-night.mp3", nullptr },
 	// clang-format on
 };
 
@@ -1242,6 +1247,23 @@ _sfx_id RndSFX(_sfx_id psfx)
 	return static_cast<_sfx_id>(psfx + GenerateRnd(nRand));
 }
 
+std::unique_ptr<TSnd> LoadSfxWithSlashFallback(const char *path)
+{
+	auto snd = sound_file_load(path);
+	if (snd != nullptr && snd->DSB.IsLoaded()) {
+		return snd;
+	}
+	if (path != nullptr && std::strchr(path, '\\') != nullptr) {
+		std::string slashPath(path);
+		std::replace(slashPath.begin(), slashPath.end(), '\\', '/');
+		auto slashSnd = sound_file_load(slashPath.c_str());
+		if (slashSnd != nullptr && slashSnd->DSB.IsLoaded()) {
+			return slashSnd;
+		}
+	}
+	return snd;
+}
+
 void PrivSoundInit(uint8_t bLoadMask)
 {
 	if (!gbSndInited) {
@@ -1267,6 +1289,12 @@ void PrivSoundInit(uint8_t bLoadMask)
 	if ((bLoadMask & sfx_MISC) != 0) {
 		LoadBowVariantFallbackPaths();
 		LoadSwingVariantFallbackPaths();
+		for (const _sfx_id clearSfx : { LS_TRISTRAMDAY, LS_TRISTRAMNIGHT }) {
+			TSFX &sfx = sgSFX[clearSfx];
+			if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
+				sfx.pSnd = LoadSfxWithSlashFallback(sfx.pszName);
+			}
+		}
 	}
 }
 
@@ -1334,7 +1362,7 @@ void PlayLoopingSFX(_sfx_id psfx, int lVolume)
 
 	TSFX &sfx = sgSFX[psfx];
 	if (sfx.pSnd == nullptr) {
-		sfx.pSnd = sound_file_load(sfx.pszName);
+		sfx.pSnd = LoadSfxWithSlashFallback(sfx.pszName);
 	}
 	if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
 		return;
@@ -1441,6 +1469,8 @@ void sound_update()
 		StopSFX(LS_SNOWHEAVY);
 		StopSFX(LS_ASHSTORMLIGHT);
 		StopSFX(LS_ASHSTORMHEAVY);
+		StopSFX(LS_TRISTRAMDAY);
+		StopSFX(LS_TRISTRAMNIGHT);
 		StopSFX(LS_THUNDERA);
 		StopSFX(LS_THUNDERB);
 	}
@@ -1519,6 +1549,8 @@ void effects_play_sound(_sfx_id id)
 		StopSFX(LS_SNOWHEAVY);
 		StopSFX(LS_ASHSTORMLIGHT);
 		StopSFX(LS_ASHSTORMHEAVY);
+		StopSFX(LS_TRISTRAMDAY);
+		StopSFX(LS_TRISTRAMNIGHT);
 		StopSFX(LS_THUNDERA);
 		StopSFX(LS_THUNDERB);
 		StopSFX(LS_LAVABUBBLES);

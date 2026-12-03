@@ -351,4 +351,35 @@ inline void StepAirborneWeatherParticle(
 	y += vy * dt + ComputeAirborneVerticalCamShift(vy, dt, camDeltaY, parallaxScale, camTrackY, isAshMode, false);
 }
 
+constexpr float kWeatherAmbienceStopThreshold = 0.02F;
+
+struct ClearWeatherAmbienceMix {
+	float dayGain = 0.0F;
+	float nightGain = 0.0F;
+};
+
+constexpr ClearWeatherAmbienceMix ComputeClearWeatherAmbienceGains(
+    bool isClearWeatherKind,
+    float weatherVisibility,
+    float nightWeight) noexcept
+{
+	const float precipVis = isClearWeatherKind
+	    ? 0.0F
+	    : ((weatherVisibility < 0.0F) ? 0.0F : ((weatherVisibility > 1.0F) ? 1.0F : weatherVisibility));
+	const float clearWeight = 1.0F - precipVis;
+	const float clampedNight = (nightWeight < 0.0F) ? 0.0F : ((nightWeight > 1.0F) ? 1.0F : nightWeight);
+	return ClearWeatherAmbienceMix {
+		clearWeight * (1.0F - clampedNight),
+		clearWeight * clampedNight,
+	};
+}
+
+inline int WeatherGainToMillibel(float gain) noexcept
+{
+	if (gain <= 0.015F) {
+		return -3600;
+	}
+	return std::clamp(static_cast<int>(std::lround(2000.0F * std::log10(gain))), -3600, 0);
+}
+
 } // namespace devilution

@@ -119,7 +119,9 @@ enum WeatherLoopSlot : size_t {
 	LoopSnowHeavy = 3,
 	LoopAshLight = 4,
 	LoopAshHeavy = 5,
-	WeatherLoopCount = 6
+	LoopClearDay = 6,
+	LoopClearNight = 7,
+	WeatherLoopCount = 8
 };
 
 constexpr std::array<_sfx_id, WeatherLoopCount> kWeatherLoopSfx = {
@@ -129,10 +131,12 @@ constexpr std::array<_sfx_id, WeatherLoopCount> kWeatherLoopSfx = {
 	LS_SNOWHEAVY,
 	LS_ASHSTORMLIGHT,
 	LS_ASHSTORMHEAVY,
+	LS_TRISTRAMDAY,
+	LS_TRISTRAMNIGHT,
 };
 
 std::array<int, WeatherLoopCount> gLastAppliedLoopVol = {
-	INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN
+	INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN
 };
 
 bool gHasPrevCamPos = false;
@@ -695,22 +699,31 @@ void PlayCrossfadedWeatherLoops(WeatherLoopSlot lightSlot, WeatherLoopSlot heavy
 	const float lightGain = vis * (1.0F - heavy);
 	const float heavyGain = vis * heavy;
 
-	auto gainToMillibel = [](float gain) -> int {
-		if (gain <= 0.015F)
-			return -3600;
-		return std::clamp(static_cast<int>(std::lround(2000.0F * std::log10(gain))), -3600, 0);
-	};
-
-	if (lightGain <= 0.02F) {
+	if (lightGain <= kWeatherAmbienceStopThreshold) {
 		StopWeatherLoopSlot(lightSlot);
 	} else {
-		SetWeatherLoopSlotVolume(lightSlot, -300 + gainToMillibel(lightGain));
+		SetWeatherLoopSlotVolume(lightSlot, -300 + WeatherGainToMillibel(lightGain));
 	}
 
-	if (heavyGain <= 0.02F) {
+	if (heavyGain <= kWeatherAmbienceStopThreshold) {
 		StopWeatherLoopSlot(heavySlot);
 	} else {
-		SetWeatherLoopSlotVolume(heavySlot, -200 + gainToMillibel(heavyGain));
+		SetWeatherLoopSlotVolume(heavySlot, -200 + WeatherGainToMillibel(heavyGain));
+	}
+}
+
+void PlayClearWeatherLoops(float dayGain, float nightGain)
+{
+	if (dayGain <= kWeatherAmbienceStopThreshold) {
+		StopWeatherLoopSlot(LoopClearDay);
+	} else {
+		SetWeatherLoopSlotVolume(LoopClearDay, -300 + WeatherGainToMillibel(dayGain));
+	}
+
+	if (nightGain <= kWeatherAmbienceStopThreshold) {
+		StopWeatherLoopSlot(LoopClearNight);
+	} else {
+		SetWeatherLoopSlotVolume(LoopClearNight, -300 + WeatherGainToMillibel(nightGain));
 	}
 }
 
@@ -718,13 +731,27 @@ void SyncWeatherAudio()
 {
 	const bool isMenuPaused = (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active()));
 	const bool isFocused = sound_is_window_focused() && diablo_is_focused();
-	if (!gbRunGame || !gbSoundOn || !isFocused || isMenuPaused || leveltype != DTYPE_TOWN || setlevel
-	    || gRenderWeatherKind == TownWeatherKind::Clear || gWeatherVisibility <= 0.02F) {
+	if (!gbRunGame || !gbSoundOn || !isFocused || isMenuPaused || leveltype != DTYPE_TOWN || setlevel) {
 		StopAllTownWeatherLoops();
 		if (!isFocused) {
 			StopSFX(LS_THUNDERA);
 			StopSFX(LS_THUNDERB);
 		}
+		return;
+	}
+
+	const bool isClearKind = (gRenderWeatherKind == TownWeatherKind::Clear);
+	const ClearWeatherAmbienceMix clearMix = ComputeClearWeatherAmbienceGains(
+	    isClearKind, gWeatherVisibility, GetTownNightWeight());
+	PlayClearWeatherLoops(clearMix.dayGain, clearMix.nightGain);
+
+	if (isClearKind || gWeatherVisibility <= kWeatherAmbienceStopThreshold) {
+		StopWeatherLoopSlot(LoopRainLight);
+		StopWeatherLoopSlot(LoopRainHeavy);
+		StopWeatherLoopSlot(LoopSnowLight);
+		StopWeatherLoopSlot(LoopSnowHeavy);
+		StopWeatherLoopSlot(LoopAshLight);
+		StopWeatherLoopSlot(LoopAshHeavy);
 		return;
 	}
 
