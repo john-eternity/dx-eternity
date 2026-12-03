@@ -13,6 +13,7 @@
 #include "engine/sound.h"
 #include "engine/sound_defs.hpp"
 #include "engine/bow_sfx.hpp"
+#include "engine/swing_sfx.hpp"
 #include "engine/sound_position.hpp"
 #include "init.h"
 #include "monster.h"
@@ -989,12 +990,18 @@ TSFX sgSFX[] = {
 /*PS_BFIRE3*/     { sfx_MISC,                  "sfx\\misc\\Bow03.wav",        nullptr },
 /*PS_BFIRE4*/     { sfx_MISC,                  "sfx\\misc\\Bow04.wav",        nullptr },
 /*PS_BFIRE5*/     { sfx_MISC,                  "sfx\\misc\\Bow05.wav",        nullptr },
+/*PS_SWING_VAR1*/ { sfx_MISC,                  "sfx\\misc\\swing01.wav",      nullptr },
+/*PS_SWING_VAR2*/ { sfx_MISC,                  "sfx\\misc\\swing02.wav",      nullptr },
+/*PS_SWING_VAR3*/ { sfx_MISC,                  "sfx\\misc\\swing03.wav",      nullptr },
 	// clang-format on
 };
 
 BowSfxSelector gBowSfxSelector;
 MonsterBowVolleyThrottle gMonsterBowVolleyThrottle;
 bool gBowVariantsProbed = false;
+
+SwingSfxSelector gSwingSfxSelector;
+bool gSwingVariantsProbed = false;
 
 void LoadBowVariantFallbackPaths()
 {
@@ -1048,6 +1055,60 @@ TSFX *PickPlayerBowVariantSfx(std::uint32_t nowTickMs)
 		return nullptr;
 	}
 	return &sgSFX[PS_BFIRE1 + idx];
+}
+
+void LoadSwingVariantFallbackPaths()
+{
+	if (!gbSndInited) {
+		return;
+	}
+	for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+		TSFX &sfx = sgSFX[PS_SWING_VAR1 + i];
+		if (sfx.pSnd == nullptr) {
+			sfx.pSnd = sound_file_load(kSwingSfxPathsBackslash[i]);
+		}
+		if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
+			auto slashSnd = sound_file_load(kSwingSfxPathsSlash[i]);
+			if (slashSnd != nullptr && slashSnd->DSB.IsLoaded()) {
+				sfx.pSnd = std::move(slashSnd);
+			}
+		}
+	}
+	gSwingVariantsProbed = true;
+}
+
+void EnsureSwingVariantsLoaded()
+{
+	if (!gSwingVariantsProbed) {
+		LoadSwingVariantFallbackPaths();
+	}
+}
+
+std::array<bool, kSwingSfxVariantCount> CollectLoadedSwingVariants()
+{
+	std::array<bool, kSwingSfxVariantCount> available {};
+	for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+		const TSFX &sfx = sgSFX[PS_SWING_VAR1 + i];
+		available[i] = (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded());
+	}
+	return available;
+}
+
+TSFX *PickSwingVariantSfx(std::uint32_t nowTickMs)
+{
+	EnsureSwingVariantsLoaded();
+	const auto available = CollectLoadedSwingVariants();
+	std::array<bool, kSwingSfxVariantCount> preferred {};
+	for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+		if (available[i]) {
+			preferred[i] = (nowTickMs - sgSFX[PS_SWING_VAR1 + i].pSnd->start_tc) >= kSwingSfxDebounceMs;
+		}
+	}
+	const int idx = gSwingSfxSelector.PickNext(available, &preferred);
+	if (idx < 0) {
+		return nullptr;
+	}
+	return &sgSFX[PS_SWING_VAR1 + idx];
 }
 
 void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 0, bool isPositional = false, bool applyReverb = false, bool isOccluded = false, int worldX = 0, int worldY = 0)
@@ -1128,6 +1189,10 @@ void PlaySfxPriv(TSFX *pSFX, bool loc, Point position)
 		if (TSFX *bowVariant = PickPlayerBowVariantSfx(SDL_GetTicks())) {
 			pSFX = bowVariant;
 		}
+	} else if (pSFX == &sgSFX[PS_SWING] || pSFX == &sgSFX[PS_SWING2]) {
+		if (TSFX *swingVariant = PickSwingVariantSfx(SDL_GetTicks())) {
+			pSFX = swingVariant;
+		}
 	}
 
 	if (pSFX->pSnd == nullptr)
@@ -1201,6 +1266,7 @@ void PrivSoundInit(uint8_t bLoadMask)
 
 	if ((bLoadMask & sfx_MISC) != 0) {
 		LoadBowVariantFallbackPaths();
+		LoadSwingVariantFallbackPaths();
 	}
 }
 
@@ -1398,6 +1464,8 @@ void effects_cleanup_sfx()
 	gBowVariantsProbed = false;
 	gBowSfxSelector.Reset();
 	gMonsterBowVolleyThrottle.Reset();
+	gSwingVariantsProbed = false;
+	gSwingSfxSelector.Reset();
 }
 
 void sound_init()
