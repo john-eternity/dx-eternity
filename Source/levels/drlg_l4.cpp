@@ -20,7 +20,7 @@ WorldTilePosition DiabloQuad1;
 WorldTilePosition DiabloQuad2;
 WorldTilePosition DiabloQuad3;
 WorldTilePosition DiabloQuad4;
-Point L4AltStairsPos;
+Point L4AltStairsPos { -1, -1 };
 
 namespace {
 
@@ -1085,6 +1085,7 @@ void GeneralFix()
 bool PlaceStairs(lvl_entry entry)
 {
 	std::optional<Point> position;
+	L4AltStairsPos = { -1, -1 };
 
 	// Place stairs up
 	position = PlaceMiniSet(L4USTAIRS);
@@ -1108,7 +1109,7 @@ bool PlaceStairs(lvl_entry entry)
 			}
 		}
 
-		// Place town warp stairs (or Crypt transition stairs down on Level 14)
+		// Place town warp stairs (or Crypt transition stairs up on Level 14)
 		if (currlevel == 13) {
 			position = PlaceMiniSet(L4TWARP);
 			if (!position)
@@ -1116,12 +1117,12 @@ bool PlaceStairs(lvl_entry entry)
 			if (entry == ENTRY_TWARPDN)
 				ViewPosition = position->megaToWorld() + Displacement { 6, 6 };
 		} else if (currlevel == 14) {
-			position = PlaceMiniSet(L4DSTAIRS);
+			position = PlaceMiniSet(L4USTAIRS);
 			if (!position)
 				return false;
 			L4AltStairsPos = *position;
 			if (entry == ENTRY_TWARPDN || entry == ENTRY_TWARPUP)
-				ViewPosition = position->megaToWorld() + Displacement { 7, 5 };
+				ViewPosition = position->megaToWorld() + Displacement { 6, 6 };
 		}
 	} else {
 		// Place hell gate
@@ -1230,6 +1231,7 @@ void CreateL4Dungeon(uint32_t rseed, lvl_entry entry)
 
 void LoadPreL4Dungeon(const char *path)
 {
+	L4AltStairsPos = { -1, -1 };
 	memset(dungeon, 30, sizeof(dungeon));
 
 	auto dunData = LoadFileInMem<uint16_t>(path);
@@ -1240,6 +1242,7 @@ void LoadPreL4Dungeon(const char *path)
 
 void LoadL4Dungeon(const char *path, Point spawn)
 {
+	L4AltStairsPos = { -1, -1 };
 	LoadDungeonBase(path, spawn, 6, 30);
 
 	Pass3();

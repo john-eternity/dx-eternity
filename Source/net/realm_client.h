@@ -26,6 +26,7 @@
 #include "levels/gendung.h"
 #include "monster.h"
 #include "net/realm_protocol.hpp"
+#include "net/realm_session_inbox.hpp"
 #include "objects.h"
 #include "pack.h"
 #include "player.h"
@@ -263,6 +264,8 @@ public:
 	bool PollInGamePrivateInboxNow();
 	void TickInGamePrivateInbox();
 	bool HandleInGameRealmChatCommand(std::string_view rawInput);
+	std::vector<realm::ChatMessageEntry> DrainInGameSessionInbox();
+	void ClearInGameSessionInbox();
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
@@ -547,6 +550,7 @@ private:
 	bool hasLatestChatRoster_ = false;
 	uint64_t sharedChatWatermark_ = 0;
 	std::string lastWhisperSender_;
+	InGameSessionInboxBuffer inGameSessionInbox_;
 	std::chrono::steady_clock::time_point lastInGameInboxPollTime_ {};
 	bool hasInGameInboxPollTime_ = false;
 	bool authInFlight_ = false;

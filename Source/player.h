@@ -93,6 +93,7 @@ constexpr int ScaleClassSkillFromLv50(int lv50Value, int clvl, int minValue = 1)
 
 constexpr size_t NumHotkeys = 12;
 constexpr int BaseHitChance = 50;
+constexpr uint16_t kTeleportCooldownTicks = 20; // 1.0s at 20 Hz
 
 /** Walking directions */
 enum {
@@ -433,6 +434,7 @@ struct Player {
 	ItemSpecialEffectHf pDamAcFlags;
 	uint16_t classSkillActiveTicks = 0;
 	uint16_t classSkillCooldownTicks = 0;
+	uint16_t teleportCooldownTicks = 0;
 	uint8_t acidPoolProcCooldown = 0;
 	uint8_t apocProcCooldown = 0;
 	uint8_t stoneNovaCooldown = 0;

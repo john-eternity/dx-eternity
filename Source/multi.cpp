@@ -14,6 +14,7 @@
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/eternity_lobby.hpp"
+#include "DiabloUI/realm_nav.hpp"
 #include "DiabloUI/selok.h"
 #include "diablo.h"
 #include "engine/demomode.h"
@@ -547,6 +548,7 @@ bool InitMulti(GameData *gameData)
 			}
 
 			bool enteredGame = false;
+			bool returnToRealmLogin = false;
 			while (true) {
 				const uint64_t slotCharId = GetRealmClient().GetSlotCharId(gSaveNumber);
 				if (slotCharId != 0)
@@ -767,7 +769,25 @@ bool InitMulti(GameData *gameData)
 				}
 
 				// Character Select button returns straight to hero list without re-prompting Account Login.
-				if (!SNetInitializeProvider(SELCONN_REALM, gameData)) {
+				const bool selectedHero = SNetInitializeProvider(SELCONN_REALM, gameData);
+				const bool sawQuitAfterCharSelect = DrainPendingInputEvents();
+				if (sawQuitAfterCharSelect) {
+					ClearRealmTransitionFadeOut();
+					GetRealmClient().Disconnect();
+					gbIsClosedRealm = false;
+					return false;
+				}
+				if (!selectedHero) {
+					// UI-5b (P0): Strict vanilla one-way upward menu exit (ZERO Lobby <-> CharSelect loop).
+					// Pressing ESC / Cancel on Closed Realm Character Selection ALWAYS steps strictly
+					// ONE level up to Closed Realm Account Login (cleanly disconnecting the Realm session
+					// so the player can log in again or press ESC once more to reach Main Menu).
+					ClearRealmTransitionFadeOut();
+					GetRealmClient().Disconnect();
+					if (ResolveRealmCharSelectCancelTarget(RealmCharSelectOrigin::RealmLobby) == RealmNavTarget::RealmLogin) {
+						returnToRealmLogin = true;
+						break;
+					}
 					gbIsClosedRealm = false;
 					return false;
 				}
@@ -775,6 +795,10 @@ bool InitMulti(GameData *gameData)
 			}
 			if (enteredGame)
 				break;
+			if (returnToRealmLogin) {
+				gbSelectProvider = true;
+				continue;
+			}
 			return false;
 		}
 

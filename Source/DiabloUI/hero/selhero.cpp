@@ -165,16 +165,16 @@ void SelheroListSelect(int value)
 		vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Rogue"), static_cast<int>(HeroClass::Rogue)));
 		vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Sorcerer"), static_cast<int>(HeroClass::Sorcerer)));
 		if (!gbIsSpawn) {
-			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(
-			    _("Monk (Not in Beta)"),
-			    static_cast<int>(HeroClass::Monk),
-			    UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled));
+			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Slayer"), static_cast<int>(HeroClass::Barbarian)));
 		}
 		if (!gbIsClosedRealm && (gbBard || *sgOptions.Gameplay.testBard)) {
 			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Bard"), static_cast<int>(HeroClass::Bard)));
 		}
 		if (!gbIsSpawn) {
-			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Slayer"), static_cast<int>(HeroClass::Barbarian)));
+			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(
+			    _("Monk (Not in Beta)"),
+			    static_cast<int>(HeroClass::Monk),
+			    UiFlags::ColorUiGoldDark | UiFlags::ElementDisabled));
 		}
 		if (vecSelHeroDlgItems.size() > 4)
 			itemH = 26;
@@ -733,6 +733,10 @@ static void UiSelHeroDialog(
 			DrainPendingInputEvents();
 		}
 	} while (selhero_navigateYesNo);
+
+	if (selhero_result == SELHERO_PREVIOUS) {
+		DrainPendingInputEvents();
+	}
 
 	*dlgresult = selhero_result;
 	*saveNumber = selhero_heroInfo.saveNumber;

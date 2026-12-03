@@ -26,6 +26,7 @@
 #include "engine/load_cel.hpp"
 #include "engine/random.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/infobox_layout.hpp"
 #include "engine/render/text_render.hpp"
 #include "init.h"
 #include "inv_iterators.hpp"
@@ -737,7 +738,7 @@ int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 	if (IsAnyOf(power.type, IPL_ACIDPOOL, IPL_APOCPROC, IPL_WORLDBREAKER))
 		return 0;
 
-	g_tormentMaxRoll = (sgGameInitInfo.nDifficulty == DIFF_TORMENT) || ((item.dwBuff & CF_TORMENT) != 0);
+	g_tormentMaxRoll = (item.dwBuff & CF_TORMENT) != 0;
 
 	if (!gbIsHellfire) {
 		if (power.type == IPL_TARGAC) {
@@ -1111,9 +1112,16 @@ int PLVal(int pv, int p1, int p2, int minv, int maxv)
 	return minv + (maxv - minv) * (100 * (pv - p1) / (p2 - p1)) / 100;
 }
 
-void SaveItemAffix(const Player &player, Item &item, const PLStruct &affix)
+void SaveItemAffix(const Player &player, Item &item, const PLStruct &affix, TormentAffixTrace *outTrace = nullptr)
 {
 	auto power = affix.power;
+	if (outTrace != nullptr) {
+		if (IsCursedAffixType(power.type)) {
+			outTrace->hasCursedAffix = true;
+		} else if (PowerUsesVariableRoll(power, gbIsHellfire)) {
+			outTrace->hasVariableAffix = true;
+		}
+	}
 	int value = SaveItemPower(player, item, power);
 
 	value = PLVal(value, power.param1, power.param2, affix.minVal, affix.maxVal);
@@ -1184,12 +1192,13 @@ std::string GenerateStaffNameMagical(const ItemData &baseItemData, SpellID spell
 	return identifiedName;
 }
 
-void GetStaffPower(const Player &player, Item &item, int lvl, SpellID bs, bool onlygood)
+void GetStaffPower(const Player &player, Item &item, int lvl, SpellID bs, bool onlygood, TormentAffixTrace *outTrace = nullptr)
 {
+	(void)bs;
 	int preidx = GetStaffPrefixId(lvl, onlygood, gbIsHellfire);
 	if (preidx != -1) {
 		item._iMagical = ITEM_QUALITY_MAGIC;
-		SaveItemAffix(player, item, ItemPrefixes[preidx]);
+		SaveItemAffix(player, item, ItemPrefixes[preidx], outTrace);
 		item._iPrePower = ItemPrefixes[preidx].power.type;
 	}
 
@@ -1287,21 +1296,21 @@ void GetItemPowerPrefixAndSuffix(int minlvl, int maxlvl, AffixItemType flgs, boo
 	}
 }
 
-void GetItemPower(const Player &player, Item &item, int minlvl, int maxlvl, AffixItemType flgs, bool onlygood)
+void GetItemPower(const Player &player, Item &item, int minlvl, int maxlvl, AffixItemType flgs, bool onlygood, TormentAffixTrace *outTrace = nullptr)
 {
 	const PLStruct *pPrefix = nullptr;
 	const PLStruct *pSufix = nullptr;
 	GetItemPowerPrefixAndSuffix(
 	    minlvl, maxlvl, flgs, onlygood, gbIsHellfire,
-	    [&item, &player, &pPrefix](const PLStruct &prefix) {
+	    [&item, &player, &pPrefix, outTrace](const PLStruct &prefix) {
 		    item._iMagical = ITEM_QUALITY_MAGIC;
-		    SaveItemAffix(player, item, prefix);
+		    SaveItemAffix(player, item, prefix, outTrace);
 		    item._iPrePower = prefix.power.type;
 		    pPrefix = &prefix;
 	    },
-	    [&item, &player, &pSufix](const PLStruct &suffix) {
+	    [&item, &player, &pSufix, outTrace](const PLStruct &suffix) {
 		    item._iMagical = ITEM_QUALITY_MAGIC;
-		    SaveItemAffix(player, item, suffix);
+		    SaveItemAffix(player, item, suffix, outTrace);
 		    item._iSufPower = suffix.power.type;
 		    pSufix = &suffix;
 	    });
@@ -1317,10 +1326,10 @@ void GetItemPower(const Player &player, Item &item, int minlvl, int maxlvl, Affi
 		CalcItemValue(item);
 }
 
-void GetStaffSpell(const Player &player, Item &item, int lvl, bool onlygood)
+void GetStaffSpell(const Player &player, Item &item, int lvl, bool onlygood, TormentAffixTrace *outTrace = nullptr)
 {
 	if (!gbIsHellfire && FlipCoin(4)) {
-		GetItemPower(player, item, lvl / 2, lvl, AffixItemType::Staff, onlygood);
+		GetItemPower(player, item, lvl / 2, lvl, AffixItemType::Staff, onlygood, outTrace);
 		return;
 	}
 
@@ -1350,7 +1359,7 @@ void GetStaffSpell(const Player &player, Item &item, int lvl, bool onlygood)
 			s = static_cast<int8_t>(SpellID::Firebolt);
 	}
 
-	const bool isTormentItem = (sgGameInitInfo.nDifficulty == DIFF_TORMENT) || ((item.dwBuff & CF_TORMENT) != 0);
+	const bool isTormentItem = (item.dwBuff & CF_TORMENT) != 0;
 	int minc = GetSpellData(bs).sStaffMin;
 	int maxc = GetSpellData(bs).sStaffMax - minc + 1;
 	item._iSpell = bs;
@@ -1362,7 +1371,7 @@ void GetStaffSpell(const Player &player, Item &item, int lvl, bool onlygood)
 	int v = item._iCharges * GetSpellData(bs).staffCost() / 5;
 	item._ivalue += v;
 	item._iIvalue += v;
-	GetStaffPower(player, item, lvl, bs, onlygood);
+	GetStaffPower(player, item, lvl, bs, onlygood, outTrace);
 }
 
 void GetOilType(Item &item, int maxLvl)
@@ -1392,7 +1401,7 @@ void GetOilType(Item &item, int maxLvl)
 	item._iIvalue = OilValues[t];
 }
 
-void GetItemBonus(const Player &player, Item &item, int minlvl, int maxlvl, bool onlygood, bool allowspells)
+void GetItemBonus(const Player &player, Item &item, int minlvl, int maxlvl, bool onlygood, bool allowspells, TormentAffixTrace *outTrace = nullptr)
 {
 	if (minlvl > 25)
 		minlvl = 25;
@@ -1401,29 +1410,29 @@ void GetItemBonus(const Player &player, Item &item, int minlvl, int maxlvl, bool
 	case ItemType::Sword:
 	case ItemType::Axe:
 	case ItemType::Mace:
-		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Weapon, onlygood);
+		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Weapon, onlygood, outTrace);
 		break;
 	case ItemType::Bow:
-		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Bow, onlygood);
+		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Bow, onlygood, outTrace);
 		break;
 	case ItemType::Shield:
-		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Shield, onlygood);
+		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Shield, onlygood, outTrace);
 		break;
 	case ItemType::LightArmor:
 	case ItemType::Helm:
 	case ItemType::MediumArmor:
 	case ItemType::HeavyArmor:
-		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Armor, onlygood);
+		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Armor, onlygood, outTrace);
 		break;
 	case ItemType::Staff:
 		if (allowspells)
-			GetStaffSpell(player, item, maxlvl, onlygood);
+			GetStaffSpell(player, item, maxlvl, onlygood, outTrace);
 		else
-			GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Staff, onlygood);
+			GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Staff, onlygood, outTrace);
 		break;
 	case ItemType::Ring:
 	case ItemType::Amulet:
-		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Misc, onlygood);
+		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Misc, onlygood, outTrace);
 		break;
 	case ItemType::None:
 	case ItemType::Misc:
@@ -1566,7 +1575,7 @@ void GetUniqueItem(const Player &player, Item &item, _unique_items uid)
 void ItemRndDur(Item &item)
 {
 	if (item._iDurability > 0 && item._iDurability != DUR_INDESTRUCTIBLE) {
-		const bool isTormentItem = (sgGameInitInfo.nDifficulty == DIFF_TORMENT) || ((item.dwBuff & CF_TORMENT) != 0);
+		const bool isTormentItem = (item.dwBuff & CF_TORMENT) != 0;
 		int durRoll = GenerateRnd(item._iMaxDur / 2) + (item._iMaxDur / 4) + 1;
 		item._iDurability = isTormentItem ? item._iMaxDur : durRoll;
 	}
@@ -1586,7 +1595,7 @@ int GetItemBLevel(int lvl, item_misc_id miscId, bool onlygood, bool uper15)
 	return iblvl;
 }
 
-void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t iseed, int lvl, int uper, bool onlygood, bool recreate, bool pregen)
+void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint32_t iseed, int lvl, int uper, bool onlygood, bool recreate, bool pregen, TormentAffixTrace *outTrace = nullptr)
 {
 	if (idx < 0 || idx > IDI_LAST || AllItemsList[static_cast<size_t>(idx)].iName == nullptr) {
 		item.clear();
@@ -1614,7 +1623,7 @@ void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t
 		if (iblvl != -1) {
 			_unique_items uid = CheckUnique(item, iblvl, uper, recreate);
 			if (uid == UITEM_INVALID) {
-				GetItemBonus(player, item, iblvl / 2, iblvl, onlygood, true);
+				GetItemBonus(player, item, iblvl / 2, iblvl, onlygood, true, outTrace);
 			} else {
 				GetUniqueItem(player, item, uid);
 			}
@@ -1639,6 +1648,23 @@ void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t
 	SetupItem(item);
 }
 
+void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t iseed, int lvl, int uper, bool onlygood, bool recreate, bool pregen, bool allowTormentPerfectRoll = false)
+{
+	TormentAffixTrace trace {};
+	SetupAllItemsCore(player, item, idx, iseed, lvl, uper, onlygood, recreate, pregen, allowTormentPerfectRoll ? &trace : nullptr);
+	if (allowTormentPerfectRoll && !gbIsClosedRealm && !recreate
+	    && sgGameInitInfo.nDifficulty == DIFF_TORMENT
+	    && (item.dwBuff & CF_TORMENT) == 0
+	    && IsEligibleForTormentPerfectRoll(item, trace)
+	    && GenerateRnd(100) < kTormentPerfectRollChancePercent) {
+		const Point savedPos = item.position;
+		item = {};
+		item.position = savedPos;
+		item.dwBuff = CF_TORMENT;
+		SetupAllItemsCore(player, item, idx, iseed, lvl, uper, onlygood, false, pregen, nullptr);
+	}
+}
+
 void SetupBaseItem(Point position, _item_indexes idx, bool onlygood, bool sendmsg, bool delta, bool spawn = false)
 {
 	if (ActiveItemCount >= MAXITEMS)
@@ -1646,7 +1672,7 @@ void SetupBaseItem(Point position, _item_indexes idx, bool onlygood, bool sendms
 	if (gbIsClosedRealm) {
 		Item dummyItem {};
 		int curlv = ItemsGetCurrlevel();
-		SetupAllItems(*MyPlayer, dummyItem, idx, AdvanceRndSeed(), 2 * curlv, 1, onlygood, false, delta);
+		SetupAllItems(*MyPlayer, dummyItem, idx, AdvanceRndSeed(), 2 * curlv, 1, onlygood, false, delta, false);
 		return;
 	}
 
@@ -1655,7 +1681,7 @@ void SetupBaseItem(Point position, _item_indexes idx, bool onlygood, bool sendms
 	GetSuperItemSpace(position, ii);
 	int curlv = ItemsGetCurrlevel();
 
-	SetupAllItems(*MyPlayer, item, idx, AdvanceRndSeed(), 2 * curlv, 1, onlygood, false, delta);
+	SetupAllItems(*MyPlayer, item, idx, AdvanceRndSeed(), 2 * curlv, 1, onlygood, false, delta, true);
 
 	if (sendmsg)
 		NetSendCmdPItem(false, CMD_DROPITEM, item.position, item);
@@ -2313,7 +2339,7 @@ void CreateMagicItem(Point position, int lvl, ItemType itemType, int imid, int i
 
 	while (true) {
 		item = {};
-		SetupAllItems(*MyPlayer, item, idx, AdvanceRndSeed(), 2 * lvl, 1, true, false, delta);
+		SetupAllItems(*MyPlayer, item, idx, AdvanceRndSeed(), 2 * lvl, 1, true, false, delta, true);
 		if (item._iCurs == icurs)
 			break;
 
@@ -2576,6 +2602,95 @@ bool IsItemAvailable(int i)
 	        // Bard items are technically Hellfire-exclusive
 	        // but are just normal items with adjusted stats.
 	        *sgOptions.Gameplay.testBard && IsAnyOf(i, IDI_BARDSWORD, IDI_BARDDAGGER));
+}
+
+bool IsCursedAffixType(item_effect_type type)
+{
+	switch (type) {
+	case IPL_TOHIT_CURSE:
+	case IPL_DAMP_CURSE:
+	case IPL_TOHIT_DAMP_CURSE:
+	case IPL_ACP_CURSE:
+	case IPL_AC_CURSE:
+	case IPL_STR_CURSE:
+	case IPL_MAG_CURSE:
+	case IPL_DEX_CURSE:
+	case IPL_VIT_CURSE:
+	case IPL_ATTRIBS_CURSE:
+	case IPL_GETHIT_CURSE:
+	case IPL_LIFE_CURSE:
+	case IPL_MANA_CURSE:
+	case IPL_DUR_CURSE:
+	case IPL_LIGHT_CURSE:
+	case IPL_FIRERES_CURSE:
+	case IPL_LIGHTRES_CURSE:
+	case IPL_MAGICRES_CURSE:
+	case IPL_NOMANA:
+	case IPL_ALLRESZERO:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool PowerUsesVariableRoll(ItemPower power, bool isHellfire)
+{
+	if (!isHellfire && power.type == IPL_TARGAC) {
+		power.param1 = 1 << power.param1;
+		power.param2 = 3 << power.param2;
+	}
+	if (power.param1 >= power.param2) {
+		return false;
+	}
+	switch (power.type) {
+	case IPL_TOHIT:
+	case IPL_DAMP:
+	case IPL_DOPPELGANGER:
+	case IPL_TOHIT_DAMP:
+	case IPL_ACP:
+	case IPL_SETAC:
+	case IPL_FIRERES:
+	case IPL_LIGHTRES:
+	case IPL_MAGICRES:
+	case IPL_ALLRES:
+	case IPL_SPLLVLADD:
+	case IPL_STR:
+	case IPL_MAG:
+	case IPL_DEX:
+	case IPL_VIT:
+	case IPL_ATTRIBS:
+	case IPL_GETHIT:
+	case IPL_LIFE:
+	case IPL_MANA:
+	case IPL_DUR:
+	case IPL_CRYSTALLINE:
+	case IPL_DAMMOD:
+	case IPL_DECAY:
+	case IPL_MAXDAM:
+		return true;
+	case IPL_TARGAC:
+		return !isHellfire;
+	default:
+		return false;
+	}
+}
+
+bool IsEligibleForTormentPerfectRoll(const Item &item, const TormentAffixTrace &trace)
+{
+	if (item.isEmpty() || item._iMagical != ITEM_QUALITY_MAGIC)
+		return false;
+	if (item.IDidx < 0 || item.IDidx > IDI_LAST)
+		return false;
+	if (trace.hasCursedAffix || IsCursedAffixType(item._iPrePower) || IsCursedAffixType(item._iSufPower))
+		return false;
+
+	const ItemData &base = AllItemsList[static_cast<size_t>(item.IDidx)];
+	const bool hasVariableBaseAC = base.iMinAC < base.iMaxAC;
+	const bool hasVariableStaffCharges = item._itype == ItemType::Staff
+	    && item._iSpell != SpellID::Null
+	    && GetSpellData(item._iSpell).sStaffMin < GetSpellData(item._iSpell).sStaffMax;
+
+	return hasVariableBaseAC || trace.hasVariableAffix || hasVariableStaffCharges;
 }
 
 uint8_t GetOutlineColor(const Item &item, bool checkReq)
@@ -3123,8 +3238,7 @@ void InitializeItem(Item &item, _item_indexes itemData)
 		return;
 	}
 	auto &pAllItem = AllItemsList[static_cast<size_t>(itemData)];
-	const uint32_t preservedTorment = item.dwBuff & CF_TORMENT;
-	const bool isTormentItem = (sgGameInitInfo.nDifficulty == DIFF_TORMENT) || (preservedTorment != 0);
+	const bool isTormentItem = (item.dwBuff & CF_TORMENT) != 0;
 
 	// zero-initialize struct
 	item = {};
@@ -3376,7 +3490,7 @@ void GetItemAttrs(Item &item, _item_indexes itemData, int lvl)
 	item._iClass = baseItemData.iClass;
 	item._iMinDam = baseItemData.iMinDam;
 	item._iMaxDam = baseItemData.iMaxDam;
-	const bool isTormentItem = (sgGameInitInfo.nDifficulty == DIFF_TORMENT) || ((item.dwBuff & CF_TORMENT) != 0);
+	const bool isTormentItem = (item.dwBuff & CF_TORMENT) != 0;
 	int acRoll = baseItemData.iMinAC + GenerateRnd(baseItemData.iMaxAC - baseItemData.iMinAC + 1);
 	item._iAC = isTormentItem ? baseItemData.iMaxAC : acRoll;
 	item._iFlags = baseItemData.iFlags;
@@ -3407,7 +3521,7 @@ void GetItemAttrs(Item &item, _item_indexes itemData, int lvl)
 	if (item._itype != ItemType::Gold)
 		return;
 
-	int rndv;
+	int rndv = 0;
 	int itemlevel = ItemsGetCurrlevel();
 	switch (sgGameInitInfo.nDifficulty) {
 	case DIFF_NORMAL:
@@ -3470,7 +3584,7 @@ Item *SpawnUnique(_unique_items uid, Point position, std::optional<int> level /*
 		_item_indexes idx = GetItemIndexForDroppableItem(false, [&uniqueItemData](const ItemData &item) {
 			return item.itype == uniqueItemData.itype;
 		});
-		SetupAllItems(*MyPlayer, item, idx, AdvanceRndSeed(), curlv * 2, 15, true, false, false);
+		SetupAllItems(*MyPlayer, item, idx, AdvanceRndSeed(), curlv * 2, 15, true, false, false, true);
 	}
 
 	if (sendmsg)
@@ -3532,7 +3646,7 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn /*= fa
 
 	int8_t mLevel = monster.data().level;
 
-	SetupAllItems(*MyPlayer, item, idx, AdvanceRndSeed(), mLevel, uper, onlygood, false, false);
+	SetupAllItems(*MyPlayer, item, idx, AdvanceRndSeed(), mLevel, uper, onlygood, false, false, true);
 
 	if (sendmsg)
 		NetSendCmdPItem(false, CMD_DROPITEM, item.position, item);
@@ -3633,7 +3747,7 @@ void RecreateItem(const Player &player, Item &item, _item_indexes idx, uint16_t 
 	bool recreate = (icreateinfo & CF_UNIQUE) != 0;
 	bool pregen = (icreateinfo & CF_PREGEN) != 0;
 
-	SetupAllItems(player, item, idx, iseed, level, uper, onlygood, recreate, pregen);
+	SetupAllItemsCore(player, item, idx, iseed, level, uper, onlygood, recreate, pregen, nullptr);
 	gbIsHellfire = tmpIsHellfire;
 }
 
@@ -4173,7 +4287,7 @@ bool DoOil(Player &player, int cii)
 	case IPL_APOCPROC:
 		return _("10% chance: Apocalypse (up to 5 targets)");
 	case IPL_WORLDBREAKER:
-		return _("360 cleave; 10% Stone Curse nova");
+		return _("360 cleave, 10% Stone Curse nova");
 	default:
 		return _("Another ability (NW)");
 	}
@@ -4188,29 +4302,66 @@ void DrawUniqueInfo(const Surface &out)
 
 	DrawUniqueInfoWindow(out);
 
-	Rectangle rect { position + Displacement { 32, 56 }, { 257, 0 } };
 	const UniqueItem &uitem = UniqueItems[curruitem._iUid];
-	DrawString(out, _(uitem.UIName), rect, UiFlags::AlignCenter);
+	const int textX = position.x + kUniqueInfoTextOffsetX;
+	const int glyphHeight = GetLineHeight("A", GameFont12);
+	auto measureUniqueLine = [](std::string_view sv) -> int {
+		return GetLineWidth(string_view(sv.data(), sv.size()), GameFont12, 1);
+	};
+
+	const string_view titleText = _(uitem.UIName);
+	const std::vector<std::string> titleLines = WrapTextToPixelWidth(
+	    std::string_view(titleText.data(), titleText.size()),
+	    kUniqueInfoTextWidth,
+	    measureUniqueLine);
+	if (titleLines.size() <= 1) {
+		Rectangle titleRect { { textX, position.y + 56 }, { kUniqueInfoTextWidth, 0 } };
+		DrawString(out, titleLines.empty() ? titleText : string_view(titleLines[0]), titleRect, UiFlags::AlignCenter);
+	} else {
+		const UniformLinesLayout titleLayout = ComputeUniformLinesLayout(
+		    static_cast<int>(titleLines.size()),
+		    position.y + kUniqueInfoTitleTop,
+		    position.y + kUniqueInfoTitleBottom,
+		    glyphHeight,
+		    4);
+		for (int i = 0; i < titleLayout.visibleCount; ++i) {
+			Rectangle lineRect { { textX, titleLayout.startY + i * titleLayout.lineStep }, { kUniqueInfoTextWidth, 0 } };
+			DrawString(out, titleLines[static_cast<std::size_t>(i)], lineRect, UiFlags::AlignCenter);
+		}
+	}
 
 	const Rectangle dividerLineRect { position + Displacement { 26, 25 }, { 267, 3 } };
 	out.BlitFrom(out, MakeSdlRect(dividerLineRect), dividerLineRect.position + Displacement { 0, 5 * 12 + 13 });
 
 	assert(uitem.UINumPL <= sizeof(uitem.powers) / sizeof(*uitem.powers));
-	int displayedLines = uitem.UINumPL;
-	for (const auto &power : uitem.powers) {
-		if (power.type == IPL_INVALID)
-			break;
-		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
-			displayedLines--;
-	}
-	rect.position.y += (10 - displayedLines) * 12;
+	std::vector<std::vector<std::string>> wrappedPowerGroups;
+	wrappedPowerGroups.reserve(sizeof(uitem.powers) / sizeof(*uitem.powers));
 	for (const auto &power : uitem.powers) {
 		if (power.type == IPL_INVALID)
 			break;
 		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
-		rect.position.y += 2 * 12;
-		DrawString(out, PrintItemPower(power.type, curruitem), rect, UiFlags::ColorWhite | UiFlags::AlignCenter);
+		const StringOrView powerText = PrintItemPower(power.type, curruitem);
+		const string_view powerSv = powerText.str();
+		std::vector<std::string> wrapped = WrapTextToPixelWidth(
+		    std::string_view(powerSv.data(), powerSv.size()),
+		    kUniqueInfoTextWidth,
+		    measureUniqueLine);
+		if (!wrapped.empty()) {
+			wrappedPowerGroups.push_back(std::move(wrapped));
+		}
+	}
+
+	const std::vector<PositionedTextLine> laidOutPowers = LayoutGroupedWrappedLines(
+	    wrappedPowerGroups,
+	    position.y + kUniqueInfoPowersTop,
+	    position.y + kUniqueInfoPowersBottom,
+	    glyphHeight,
+	    24,
+	    glyphHeight + 2);
+	for (const auto &line : laidOutPowers) {
+		Rectangle lineRect { { textX, line.y }, { kUniqueInfoTextWidth, 0 } };
+		DrawString(out, line.text, lineRect, UiFlags::ColorWhite | UiFlags::AlignCenter);
 	}
 }
 
@@ -4383,6 +4534,8 @@ void UseItem(size_t pnum, item_misc_id mid, SpellID spellID, int spellFrom)
 		break;
 	case IMISC_SCROLL:
 	case IMISC_SCROLLT:
+		if (spellID == SpellID::Teleport && player.teleportCooldownTicks > 0)
+			break;
 		if (ControlMode == ControlTypes::KeyboardAndMouse && GetSpellData(spellID).isTargeted()) {
 			prepareSpellID = spellID;
 		} else {

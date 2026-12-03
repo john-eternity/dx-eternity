@@ -11,6 +11,7 @@
 #include "controls/controller.h"
 #include "controls/controller_buttons.h"
 #include "controls/game_controls.h"
+#include "engine/audio_config_utils.hpp"
 #include "engine/sound_defs.hpp"
 #include "pack.h"
 #include "utils/enum_traits.h"
@@ -471,10 +472,29 @@ struct HellfireOptions : OptionCategoryBase {
 	OptionEntryInt<std::uint32_t> lastMultiplayerHero;
 };
 
-enum class ReverbLevel : uint8_t {
-	Off = 0,
-	Normal = 1,
-	High = 2,
+AudioOutputMode ResolveAudioOutputModeFromIniValues(const char *audioOutputRaw, const char *legacyHrtfRaw);
+
+class OptionEntryAudioOutput : public OptionEntryListBase {
+public:
+	OptionEntryAudioOutput();
+
+	void LoadFromIni(string_view category) override;
+	void SaveToIni(string_view category) const override;
+
+	[[nodiscard]] size_t GetListSize() const override;
+	[[nodiscard]] string_view GetListDescription(size_t index) const override;
+	[[nodiscard]] size_t GetActiveListIndex() const override;
+	void SetActiveListIndex(size_t index) override;
+
+	[[nodiscard]] AudioOutputMode operator*() const
+	{
+		return value_;
+	}
+
+	void SetValue(AudioOutputMode value);
+
+private:
+	AudioOutputMode value_ = kDefaultAudioOutputMode;
 };
 
 struct AudioOptions : OptionCategoryBase {
@@ -493,7 +513,9 @@ struct AudioOptions : OptionCategoryBase {
 	OptionEntryBoolean itemPickupSound;
 	/** @brief OpenAL EFX environmental reverb intensity (Off, Normal, High). */
 	OptionEntryEnum<ReverbLevel> efxReverb;
-	/** @brief Enable 3D binaural HRTF spatial audio for headphones. */
+	/** @brief Audio output mode (Auto, Speakers, Headphones). */
+	OptionEntryAudioOutput audioOutput;
+	/** @brief Legacy boolean HRTF compatibility shim for in-game pause menu (synced with audioOutput). */
 	OptionEntryBoolean hrtf;
 
 	/** @brief Output sample rate (Hz). */

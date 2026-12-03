@@ -29,6 +29,7 @@ constexpr size_t IndexPadTimerText = 2;
 
 bool endMenu = false;
 bool backToMain = false;
+bool gSettingsMenuActive = false;
 
 std::vector<std::unique_ptr<UiListItem>> vecDialogItems;
 std::vector<std::unique_ptr<UiItemBase>> vecDialog;
@@ -379,8 +380,26 @@ void FullscreenChanged()
 
 } // namespace
 
+bool IsSettingsMenuActive() noexcept
+{
+	return gSettingsMenuActive;
+}
+
 void UiSettingsMenu()
 {
+	struct ScopedSettingsMenuActive {
+		bool prev = false;
+		ScopedSettingsMenuActive() noexcept
+		    : prev(gSettingsMenuActive)
+		{
+			gSettingsMenuActive = true;
+		}
+		~ScopedSettingsMenuActive() noexcept
+		{
+			gSettingsMenuActive = prev;
+		}
+	} settingsMenuActiveGuard;
+
 	backToMain = false;
 	shownMenu = ShownMenuType::Categories;
 	selectedCategory = nullptr;

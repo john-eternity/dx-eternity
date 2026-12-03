@@ -2088,6 +2088,7 @@ int SyncDropItem(Point position, _item_indexes idx, uint16_t icreateinfo, int is
 		return -1;
 
 	Item item;
+	item.dwBuff = ibuff;
 
 	RecreateItem(*MyPlayer, item, idx, icreateinfo, iseed, ivalue, (ibuff & CF_HELLFIRE) != 0);
 	if (id != 0)
@@ -2398,6 +2399,10 @@ bool UseInvItem(int cii)
 	}
 
 	if (item->isScroll() && leveltype == DTYPE_TOWN && !GetSpellData(item->_iSpell).isAllowedInTown()) {
+		return true;
+	}
+
+	if (item->isScroll() && item->_iSpell == SpellID::Teleport && player.teleportCooldownTicks > 0) {
 		return true;
 	}
 

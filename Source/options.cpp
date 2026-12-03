@@ -12,6 +12,7 @@
 #define SI_NO_CONVERSION
 #include <SimpleIni.h>
 
+#include "DiabloUI/diabloui.h"
 #include "control.h"
 #include "controls/controller.h"
 #include "controls/game_controls.h"
@@ -307,7 +308,7 @@ void OptionShowFPSChanged()
 
 void OptionRandomizePaletteChanged()
 {
-	if (!gbRunGame || setlevel || leveltype == DTYPE_TOWN)
+	if (!gbRunGame || setlevel || leveltype == DTYPE_TOWN || IsSettingsMenuActive())
 		return;
 	LoadRndLvlPal(leveltype);
 	ApplyGamma(logical_palette, orig_palette, 256);
@@ -778,6 +779,10 @@ std::vector<OptionEntryBase *> HellfireOptions::GetEntries()
 	};
 }
 
+namespace {
+bool gSyncingAudioOutput = false;
+} // namespace
+
 AudioOptions::AudioOptions()
     : OptionCategoryBase("Audio", N_("Audio"), N_("Audio Settings"))
     , soundVolume("Sound Volume", OptionEntryFlags::Invisible, "Sound Volume", "Movie and SFX volume.", VOLUME_MAX)
@@ -785,21 +790,37 @@ AudioOptions::AudioOptions()
     , walkingSound("Walking Sound", OptionEntryFlags::None, N_("Walking Sound"), N_("Player emits sound when walking."), true)
     , autoEquipSound("Auto Equip Sound", OptionEntryFlags::None, N_("Auto Equip Sound"), N_("Automatically equipping items on pickup emits the equipment sound."), false)
     , itemPickupSound("Item Pickup Sound", OptionEntryFlags::None, N_("Item Pickup Sound"), N_("Picking up items emits the items pickup sound."), false)
-    , efxReverb("Reverb Level", OptionEntryFlags::None, N_("Reverb"), N_("Environmental EFX reverb intensity across Town and dungeons."), ReverbLevel::Normal,
+    , efxReverb("Reverb Level", OptionEntryFlags::None, N_("Reverb"), N_("Environmental EFX reverb intensity across Town and dungeons."), kDefaultReverbLevel,
           {
               { ReverbLevel::Off, N_("OFF") },
               { ReverbLevel::Normal, N_("Normal") },
               { ReverbLevel::High, N_("High") },
           })
-    , hrtf("HRTF", OptionEntryFlags::None, N_("Headphone Mode (HRTF)"), N_("Enable 3D binaural HRTF spatial audio for headphones."), true)
+    , hrtf("HRTF", OptionEntryFlags::Invisible, N_("Headphone Mode (HRTF)"), N_("Legacy headphone HRTF toggle synchronized with Audio Output."), false)
     , sampleRate("Sample Rate", OptionEntryFlags::CantChangeInGame, N_("Sample Rate"), N_("Output sample rate (Hz)."), DEFAULT_AUDIO_SAMPLE_RATE, { 22050, 44100, 48000 })
     , channels("Channels", OptionEntryFlags::Invisible | OptionEntryFlags::CantChangeInGame, N_("Channels"), N_("Number of output channels."), DEFAULT_AUDIO_CHANNELS, { 1, 2 })
     , bufferSize("Buffer Size", OptionEntryFlags::CantChangeInGame, N_("Buffer Size"), N_("Buffer size (number of frames per channel)."), DEFAULT_AUDIO_BUFFER_SIZE, { 1024, 2048, 5120 })
     , resamplingQuality("Resampling Quality", OptionEntryFlags::CantChangeInGame, N_("Resampling Quality"), N_("Quality of the resampler, from 0 (lowest) to 10 (highest)."), DEFAULT_AUDIO_RESAMPLING_QUALITY, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 })
 {
 	efxReverb.SetValueChangedCallback(ApplyOpenAlReverbOption);
-	hrtf.SetValueChangedCallback(ApplyOpenAlHrtfOption);
+	audioOutput.SetValueChangedCallback([this]() {
+		if (gSyncingAudioOutput)
+			return;
+		gSyncingAudioOutput = true;
+		hrtf.SetValue(*audioOutput == AudioOutputMode::Headphones);
+		gSyncingAudioOutput = false;
+		ApplyOpenAlHrtfOption();
+	});
+	hrtf.SetValueChangedCallback([this]() {
+		if (gSyncingAudioOutput)
+			return;
+		gSyncingAudioOutput = true;
+		audioOutput.SetValue(*hrtf ? AudioOutputMode::Headphones : AudioOutputMode::Speakers);
+		gSyncingAudioOutput = false;
+		ApplyOpenAlHrtfOption();
+	});
 	efxReverb.SetIniCategory("Audio");
+	audioOutput.SetIniCategory("Audio");
 	hrtf.SetIniCategory("Audio");
 	sampleRate.SetValueChangedCallback(OptionAudioChanged);
 	channels.SetValueChangedCallback(OptionAudioChanged);
@@ -1132,6 +1153,73 @@ string_view OptionEntryAudioDevice::GetDeviceName(size_t index) const
 	return "";
 }
 
+AudioOutputMode ResolveAudioOutputModeFromIniValues(const char *audioOutputRaw, const char *legacyHrtfRaw)
+{
+	return ResolveAudioOutputModeFromIniValuesInline(audioOutputRaw, legacyHrtfRaw);
+}
+
+OptionEntryAudioOutput::OptionEntryAudioOutput()
+    : OptionEntryListBase("Audio Output", OptionEntryFlags::None, N_("Audio Output"), N_("Select stereo speakers, binaural headphone HRTF, or automatic OS output detection."))
+{
+}
+
+void OptionEntryAudioOutput::LoadFromIni(string_view category)
+{
+	const std::string categoryStr { category };
+	const std::string keyStr { key };
+	const char *rawOutput = GetIni().GetValue(categoryStr.c_str(), keyStr.c_str());
+	const char *rawLegacyHrtf = GetIni().GetValue(categoryStr.c_str(), "HRTF");
+	value_ = ResolveAudioOutputModeFromIniValues(rawOutput, rawLegacyHrtf);
+	gSyncingAudioOutput = true;
+	sgOptions.Audio.hrtf.SetValue(value_ == AudioOutputMode::Headphones);
+	gSyncingAudioOutput = false;
+}
+
+void OptionEntryAudioOutput::SaveToIni(string_view category) const
+{
+	const std::string categoryStr { category };
+	const std::string keyStr { key };
+	SetIniValue(categoryStr.c_str(), keyStr.c_str(), static_cast<int>(value_));
+}
+
+size_t OptionEntryAudioOutput::GetListSize() const
+{
+	return 3;
+}
+
+string_view OptionEntryAudioOutput::GetListDescription(size_t index) const
+{
+	switch (index) {
+	case 0:
+		return _("Auto");
+	case 1:
+		return _("Speakers");
+	case 2:
+		return _("Headphones");
+	default:
+		return _("Auto");
+	}
+}
+
+size_t OptionEntryAudioOutput::GetActiveListIndex() const
+{
+	const auto idx = static_cast<size_t>(value_);
+	return idx < 3 ? idx : 0;
+}
+
+void OptionEntryAudioOutput::SetActiveListIndex(size_t index)
+{
+	const AudioOutputMode clamped = (index < 3) ? static_cast<AudioOutputMode>(index) : AudioOutputMode::Auto;
+	SetValue(clamped);
+}
+
+void OptionEntryAudioOutput::SetValue(AudioOutputMode value)
+{
+	const auto raw = static_cast<uint8_t>(value);
+	value_ = (raw <= static_cast<uint8_t>(AudioOutputMode::Headphones)) ? value : AudioOutputMode::Auto;
+	NotifyValueChanged();
+}
+
 GraphicsOptions::GraphicsOptions()
     : OptionCategoryBase("Graphics", N_("Graphics"), N_("Graphics Settings"))
     , fullscreen("Fullscreen", OnlyIfSupportsWindowed | OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI, N_("Fullscreen"), N_("Display the game in windowed or fullscreen mode."), true)
@@ -1255,7 +1343,7 @@ std::vector<OptionEntryBase *> EternalOptions::GetEntries()
 		&graphics.groundFog,
 		&graphics.randomizePalette,
 		&audio.efxReverb,
-		&audio.hrtf,
+		&audio.audioOutput,
 	};
 }
 

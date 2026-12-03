@@ -12,10 +12,452 @@
 #include "engine/load_file.hpp"
 #include "engine/palette.h"
 #include "lighting.h"
+#include "utils/language.h"
 
 namespace devilution {
 
 namespace {
+
+struct RampTarget {
+	uint8_t base;
+	uint8_t size;
+	int8_t shift;
+};
+
+struct MonsterRampSpec {
+	RampTarget pal8Blue;
+	RampTarget pal8Red;
+	RampTarget pal8Yellow;
+	RampTarget pal8Orange;
+	RampTarget pal16Beige;
+	RampTarget pal16Blue;
+	RampTarget pal16Yellow;
+	RampTarget pal16Orange;
+	RampTarget pal16Red;
+	RampTarget pal16Gray;
+};
+
+struct DungeonMonsterVariantEntry {
+	dungeon_type dungeonType;
+	_monster_id monsterId;
+	const char *nameEn;
+	const char *namePl;
+	MonsterRampSpec ramps;
+};
+
+constexpr RampTarget Ramp8(uint8_t base, int8_t shift = 0) noexcept
+{
+	return { base, 8, shift };
+}
+
+constexpr RampTarget Ramp16(uint8_t base, int8_t shift = 0) noexcept
+{
+	return { base, 16, shift };
+}
+
+void ApplyRampMapping(std::array<uint8_t, 256> &trn, uint8_t srcBase, uint8_t srcSize, RampTarget dst)
+{
+	const int dstMax = (dst.base == PAL16_GRAY) ? 14 : (static_cast<int>(dst.size) - 1);
+	for (uint8_t step = 0; step < srcSize; ++step) {
+		int mapped = 0;
+		if (srcSize == dst.size) {
+			mapped = static_cast<int>(step) + static_cast<int>(dst.shift);
+		} else if (srcSize == 8 && dst.size == 16) {
+			mapped = static_cast<int>(step) * 2 + static_cast<int>(dst.shift);
+		} else {
+			mapped = static_cast<int>(step) / 2 + static_cast<int>(dst.shift);
+		}
+		mapped = std::clamp(mapped, 0, dstMax);
+		trn[static_cast<size_t>(srcBase) + step] = static_cast<uint8_t>(dst.base + mapped);
+	}
+}
+
+std::array<uint8_t, 256> BuildDungeonMonsterTRN(const MonsterRampSpec &spec)
+{
+	std::array<uint8_t, 256> trn {};
+	for (size_t i = 0; i < 256; ++i) {
+		trn[i] = static_cast<uint8_t>(i);
+	}
+
+	// Keep 0..127 (transparent/black and level-specific tileset colors) strictly identity.
+	// Remap global sprite ramps 128..254 monotonically within valid LightTables ramp blocks.
+	ApplyRampMapping(trn, PAL8_BLUE, 8, spec.pal8Blue);
+	ApplyRampMapping(trn, PAL8_RED, 8, spec.pal8Red);
+	ApplyRampMapping(trn, PAL8_YELLOW, 8, spec.pal8Yellow);
+	ApplyRampMapping(trn, PAL8_ORANGE, 8, spec.pal8Orange);
+	ApplyRampMapping(trn, PAL16_BEIGE, 16, spec.pal16Beige);
+	ApplyRampMapping(trn, PAL16_BLUE, 16, spec.pal16Blue);
+	ApplyRampMapping(trn, PAL16_YELLOW, 16, spec.pal16Yellow);
+	ApplyRampMapping(trn, PAL16_ORANGE, 16, spec.pal16Orange);
+	ApplyRampMapping(trn, PAL16_RED, 16, spec.pal16Red);
+	ApplyRampMapping(trn, PAL16_GRAY, 16, spec.pal16Gray);
+
+	// Preserve transparency/outline index 0 and match InitMonsterTRN's 255 -> 0 rule.
+	trn[0] = 0;
+	trn[255] = 0;
+	return trn;
+}
+
+// D8: Client-side visual (.trn) and display-name overrides for vanilla Diablo 1 monsters
+// spawning in Hive (DTYPE_NEST) and Crypt (DTYPE_CRYPT). Native Hellfire/unused-art monsters
+// and unique bosses are intentionally excluded.
+constexpr std::array<DungeonMonsterVariantEntry, 18> kDungeonMonsterVariants = { {
+	// --- HIVE (DTYPE_NEST, Levels 17-20): bile, chitin, flesh, and acid-green tones ---
+	{
+	    DTYPE_NEST,
+	    MT_UNRAV, // base: sneak\sneak (Illusion Weaver) -> Acid-Green & Sickly Flesh
+	    P_("monster", "Acid Stalker"),
+	    "Kwasowy Łowca",
+	    {
+	        Ramp16(PAL16_YELLOW, 2), // PAL8_BLUE
+	        Ramp8(PAL8_ORANGE, 0),   // PAL8_RED
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_YELLOW
+	        Ramp16(PAL16_BEIGE, 0),  // PAL8_ORANGE
+	        Ramp16(PAL16_BEIGE, 0),  // PAL16_BEIGE
+	        Ramp16(PAL16_YELLOW, 2), // PAL16_BLUE -> olive/acid-green
+	        Ramp16(PAL16_YELLOW, 1), // PAL16_YELLOW
+	        Ramp16(PAL16_BEIGE, 1),  // PAL16_ORANGE
+	        Ramp16(PAL16_ORANGE, 0), // PAL16_RED
+	        Ramp16(PAL16_YELLOW, 2), // PAL16_GRAY -> bile-green hide
+	    },
+	},
+	{
+	    DTYPE_NEST,
+	    MT_HELLBOAR, // base: rhino\rhino (Obsidian Lord) -> Olive Chitin & Ivory Horn
+	    P_("monster", "Chitin Charger"),
+	    "Chitynowy Taran",
+	    {
+	        Ramp16(PAL16_YELLOW, 3), // PAL8_BLUE
+	        Ramp8(PAL8_RED, 1),      // PAL8_RED
+	        Ramp8(PAL8_YELLOW, 1),   // PAL8_YELLOW
+	        Ramp16(PAL16_YELLOW, 2), // PAL8_ORANGE
+	        Ramp16(PAL16_YELLOW, 2), // PAL16_BEIGE -> dark bile-chitin
+	        Ramp16(PAL16_YELLOW, 3), // PAL16_BLUE
+	        Ramp16(PAL16_YELLOW, 1), // PAL16_YELLOW
+	        Ramp16(PAL16_YELLOW, 2), // PAL16_ORANGE -> olive chitin
+	        Ramp16(PAL16_RED, 1),    // PAL16_RED -> raw hive-flesh accents
+	        Ramp16(PAL16_BEIGE, -1), // PAL16_GRAY -> pale ivory tusks/horns
+	    },
+	},
+	{
+	    DTYPE_NEST,
+	    MT_STINGER, // base: snake\snake (Fire Drake) -> Acid-Bile Scales & Flesh Belly
+	    P_("monster", "Bile Viper"),
+	    "Żmija Żółciowa",
+	    {
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_BLUE
+	        Ramp16(PAL16_YELLOW, 1), // PAL8_RED
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_YELLOW
+	        Ramp16(PAL16_YELLOW, 1), // PAL8_ORANGE
+	        Ramp16(PAL16_BEIGE, 0),  // PAL16_BEIGE -> bruised flesh belly
+	        Ramp16(PAL16_YELLOW, 0), // PAL16_BLUE
+	        Ramp16(PAL16_YELLOW, 1), // PAL16_YELLOW
+	        Ramp16(PAL16_YELLOW, 1), // PAL16_ORANGE -> bile-green scales
+	        Ramp16(PAL16_YELLOW, 2), // PAL16_RED -> deep olive scales
+	        Ramp16(PAL16_BEIGE, 1),  // PAL16_GRAY
+	    },
+	},
+	{
+	    DTYPE_NEST,
+	    MT_PSYCHORB, // base: magma\magma (Blood Stone) -> Pale Necrotic Flesh & Bile Glow
+	    P_("monster", "Hive Sporeling"),
+	    "Zarodnik Roju",
+	    {
+	        Ramp16(PAL16_YELLOW, 3), // PAL8_BLUE
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_RED
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_YELLOW
+	        Ramp16(PAL16_BEIGE, 0),  // PAL8_ORANGE
+	        Ramp16(PAL16_BEIGE, -1), // PAL16_BEIGE -> pale spore-flesh
+	        Ramp16(PAL16_YELLOW, 3), // PAL16_BLUE -> dark olive crevices
+	        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> bright acid-bile glow
+	        Ramp16(PAL16_BEIGE, 0),  // PAL16_ORANGE -> flesh exterior
+	        Ramp16(PAL16_YELLOW, 0), // PAL16_RED -> toxic bile fissures
+	        Ramp16(PAL16_BEIGE, -1), // PAL16_GRAY -> pale necrotic husk
+	    },
+	},
+	{
+	    DTYPE_NEST,
+	    MT_HORKSPWN, // base: acid\acid (Lava Maw) -> Raw Hive-Flesh & Crimson Maw
+	    P_("monster", "Flesh Maw"),
+	    "Krwiopaszczy",
+	    {
+	        Ramp16(PAL16_YELLOW, 1), // PAL8_BLUE -> bile pustules
+	        Ramp8(PAL8_RED, 0),      // PAL8_RED
+	        Ramp16(PAL16_BEIGE, 0),  // PAL8_YELLOW -> pale flesh hide
+	        Ramp16(PAL16_RED, 1),    // PAL8_ORANGE -> raw crimson veins
+	        Ramp16(PAL16_BEIGE, 1),  // PAL16_BEIGE -> fleshy tan-rose
+	        Ramp16(PAL16_YELLOW, 1), // PAL16_BLUE -> toxic acid spots
+	        Ramp16(PAL16_BEIGE, 0),  // PAL16_YELLOW -> raw hive flesh
+	        Ramp16(PAL16_RED, 1),    // PAL16_ORANGE -> flayed crimson flesh
+	        Ramp16(PAL16_RED, 0),    // PAL16_RED -> visceral blood-red
+	        Ramp16(PAL16_BEIGE, 1),  // PAL16_GRAY
+	    },
+	},
+	{
+	    DTYPE_NEST,
+	    MT_VENMTAIL, // base: snake\snake (Azure Drake) -> Deep Crimson Chitin & Bone Spines
+	    P_("monster", "Venom Fang"),
+	    "Jadowity Kieł",
+	    {
+	        Ramp8(PAL8_ORANGE, 0),   // PAL8_BLUE -> amber venom crest
+	        Ramp8(PAL8_RED, 1),      // PAL8_RED
+	        Ramp16(PAL16_RED, 1),    // PAL8_YELLOW
+	        Ramp16(PAL16_RED, 1),    // PAL8_ORANGE
+	        Ramp16(PAL16_GRAY, -1),  // PAL16_BEIGE -> pale bone underbelly
+	        Ramp16(PAL16_ORANGE, 0), // PAL16_BLUE -> amber accents
+	        Ramp16(PAL16_RED, 1),    // PAL16_YELLOW -> deep crimson chitin
+	        Ramp16(PAL16_RED, 1),    // PAL16_ORANGE -> crimson scales
+	        Ramp16(PAL16_RED, 2),    // PAL16_RED -> dark oxblood chitin
+	        Ramp16(PAL16_GRAY, -1),  // PAL16_GRAY -> bone spines
+	    },
+	},
+	{
+	    DTYPE_NEST,
+	    MT_NECRMORB, // base: magma\magma (Hell Stone) -> Dark Chitin Husk & Visceral Crimson
+	    P_("monster", "Blight Husk"),
+	    "Skorupa Zarazy",
+	    {
+	        Ramp16(PAL16_ORANGE, 3), // PAL8_BLUE -> dark chitin shell
+	        Ramp8(PAL8_RED, 0),      // PAL8_RED
+	        Ramp8(PAL8_RED, 0),      // PAL8_YELLOW -> crimson glow
+	        Ramp16(PAL16_RED, 0),    // PAL8_ORANGE -> crimson core
+	        Ramp16(PAL16_ORANGE, 3), // PAL16_BEIGE -> dark umber chitin
+	        Ramp16(PAL16_ORANGE, 3), // PAL16_BLUE -> dark chitin
+	        Ramp16(PAL16_RED, 0),    // PAL16_YELLOW -> glowing scarlet fissures
+	        Ramp16(PAL16_RED, 0),    // PAL16_ORANGE -> visceral crimson veins
+	        Ramp16(PAL16_RED, 0),    // PAL16_RED -> bright crimson core
+	        Ramp16(PAL16_ORANGE, 3), // PAL16_GRAY -> dark chitin exterior
+	    },
+	},
+	{
+	    DTYPE_NEST,
+	    MT_LASHWORM, // base: thin\thin (Maelstrom) -> Luminous Bile-Green & Pale Flesh
+	    P_("monster", "Hive Wraith"),
+	    "Upiór Roju",
+	    {
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_BLUE -> luminous bile-green
+	        Ramp8(PAL8_YELLOW, 1),   // PAL8_RED
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_YELLOW
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_ORANGE
+	        Ramp16(PAL16_BEIGE, -1), // PAL16_BEIGE -> pale tendrils
+	        Ramp16(PAL16_YELLOW, 0), // PAL16_BLUE -> acid-bile aura
+	        Ramp16(PAL16_YELLOW, 1), // PAL16_YELLOW
+	        Ramp16(PAL16_YELLOW, 0), // PAL16_ORANGE -> toxic bile-green
+	        Ramp16(PAL16_YELLOW, 1), // PAL16_RED -> olive-acid body
+	        Ramp16(PAL16_BEIGE, -1), // PAL16_GRAY -> pale ivory wisps
+	    },
+	},
+	// --- CRYPT (DTYPE_CRYPT, Levels 21-24): spectral, bone, obsidian, and cursed tones ---
+	{
+	    DTYPE_CRYPT,
+	    MT_GRAVEDIG, // base: scav\scav (Bone Gasher) -> Spectral Slate-Blue & Bleached Bone
+	    P_("monster", "Tomb Gnawer"),
+	    "Grobowy Gryzoń",
+	    {
+	        Ramp8(PAL8_BLUE, 0),     // PAL8_BLUE
+	        Ramp16(PAL16_GRAY, -1),  // PAL8_RED -> pale bone claws/eyes
+	        Ramp8(PAL8_BLUE, 0),     // PAL8_YELLOW
+	        Ramp8(PAL8_BLUE, 0),     // PAL8_ORANGE
+	        Ramp16(PAL16_BLUE, 0),   // PAL16_BEIGE -> spectral slate-blue hide
+	        Ramp16(PAL16_BLUE, 0),   // PAL16_BLUE
+	        Ramp16(PAL16_BLUE, 1),   // PAL16_YELLOW -> cold blue-slate
+	        Ramp16(PAL16_BLUE, 0),   // PAL16_ORANGE -> spectral blue-gray
+	        Ramp16(PAL16_GRAY, -1),  // PAL16_RED -> bleached bone highlights
+	        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY -> obsidian-ash shadow
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_TOMBRAT, // base: skelsd\sklsr (Horror Captain) -> Spectral Frost-Bone & Silver Steel
+	    P_("monster", "Crypt Warden"),
+	    "Strażnik Krypty",
+	    {
+	        Ramp8(PAL8_BLUE, 0),     // PAL8_BLUE
+	        Ramp16(PAL16_BLUE, -1),  // PAL8_RED -> ghostly frost-bone
+	        Ramp16(PAL16_BLUE, -1),  // PAL8_YELLOW
+	        Ramp16(PAL16_BLUE, -1),  // PAL8_ORANGE
+	        Ramp16(PAL16_GRAY, -1),  // PAL16_BEIGE -> burnished silver shield
+	        Ramp16(PAL16_BLUE, 0),   // PAL16_BLUE
+	        Ramp16(PAL16_BLUE, -1),  // PAL16_YELLOW -> spectral ice-blue
+	        Ramp16(PAL16_BLUE, -1),  // PAL16_ORANGE -> spectral frost-bone
+	        Ramp16(PAL16_BLUE, -1),  // PAL16_RED -> luminous ghostly bone
+	        Ramp16(PAL16_GRAY, -1),  // PAL16_GRAY -> tarnished silver steel
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_FIREBAT, // base: bat\bat (Firebat) -> Bleached Bone-Ash & Cursed Ember-Gold
+	    P_("monster", "Cinder Wing"),
+	    "Skrzydło Popiołu",
+	    {
+	        Ramp16(PAL16_GRAY, 2),   // PAL8_BLUE -> charcoal wing shadows
+	        Ramp8(PAL8_YELLOW, 0),   // PAL8_RED -> cursed ember-gold
+	        Ramp16(PAL16_GRAY, -1),  // PAL8_YELLOW
+	        Ramp16(PAL16_GRAY, -1),  // PAL8_ORANGE -> pale ash-bone
+	        Ramp16(PAL16_GRAY, -1),  // PAL16_BEIGE -> bleached bone-ash
+	        Ramp16(PAL16_GRAY, 2),   // PAL16_BLUE -> dark ash
+	        Ramp16(PAL16_GRAY, 0),   // PAL16_YELLOW -> pale funerary ash
+	        Ramp16(PAL16_GRAY, -1),  // PAL16_ORANGE -> bleached bone wings
+	        Ramp16(PAL16_YELLOW, 0), // PAL16_RED -> cursed ember accents
+	        Ramp16(PAL16_GRAY, 0),   // PAL16_GRAY
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_LICH, // base: mage\mage (Counselor) -> Spectral Sapphire Robes & Bone-Silver Trim
+	    P_("monster", "Crypt Acolyte"),
+	    "Akolita Krypty",
+	    {
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_BLUE
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_RED -> spectral sapphire robes
+	        Ramp16(PAL16_GRAY, -1), // PAL8_YELLOW -> bone-silver trim
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_ORANGE
+	        Ramp16(PAL16_GRAY, -1), // PAL16_BEIGE -> bleached bone trim/staff
+	        Ramp16(PAL16_BLUE, 0),  // PAL16_BLUE
+	        Ramp16(PAL16_GRAY, -1), // PAL16_YELLOW -> silver funerary trim
+	        Ramp16(PAL16_BLUE, 0),  // PAL16_ORANGE -> spectral azure robes
+	        Ramp16(PAL16_BLUE, 0),  // PAL16_RED -> spectral sapphire robes
+	        Ramp16(PAL16_BLUE, 3),  // PAL16_GRAY -> obsidian-slate hood
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_CRYPTDMN, // base: magma\magma (Lava Lord) -> Dark Obsidian Stone & Spectral Cyan Core
+	    P_("monster", "Obsidian Fiend"),
+	    "Obsydianowy Bies",
+	    {
+	        Ramp16(PAL16_BLUE, -1), // PAL8_BLUE -> spectral cyan core
+	        Ramp16(PAL16_BLUE, -1), // PAL8_RED -> cursed cyan fissures
+	        Ramp16(PAL16_BLUE, -1), // PAL8_YELLOW -> spectral frost glow
+	        Ramp16(PAL16_GRAY, 2),  // PAL8_ORANGE -> dark obsidian stone
+	        Ramp16(PAL16_GRAY, 2),  // PAL16_BEIGE -> charcoal-obsidian hide
+	        Ramp16(PAL16_BLUE, -1), // PAL16_BLUE -> glowing spectral veins
+	        Ramp16(PAL16_BLUE, -1), // PAL16_YELLOW -> icy cyan cracks
+	        Ramp16(PAL16_GRAY, 2),  // PAL16_ORANGE -> obsidian stone shell
+	        Ramp16(PAL16_BLUE, -1), // PAL16_RED -> spectral cyan lava core
+	        Ramp16(PAL16_GRAY, 2),  // PAL16_GRAY -> dark obsidian rock
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_HELLBAT, // base: bat\bat (Hellbat) -> Midnight Indigo & Cursed Blood-Crimson
+	    P_("monster", "Dread Wing"),
+	    "Skrzydło Grozy",
+	    {
+	        Ramp8(PAL8_BLUE, 1),   // PAL8_BLUE
+	        Ramp8(PAL8_RED, 0),    // PAL8_RED -> cursed crimson highlights
+	        Ramp16(PAL16_BLUE, 2), // PAL8_YELLOW -> midnight indigo
+	        Ramp16(PAL16_BLUE, 2), // PAL8_ORANGE -> dark midnight wings
+	        Ramp16(PAL16_BLUE, 2), // PAL16_BEIGE -> obsidian-indigo hide
+	        Ramp16(PAL16_BLUE, 2), // PAL16_BLUE
+	        Ramp16(PAL16_BLUE, 2), // PAL16_YELLOW -> midnight indigo
+	        Ramp16(PAL16_BLUE, 2), // PAL16_ORANGE -> dark indigo wings
+	        Ramp16(PAL16_RED, 0),  // PAL16_RED -> cursed blood-crimson
+	        Ramp16(PAL16_RED, 1),  // PAL16_GRAY -> dark crimson claws/eyes
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_ARCHLICH, // base: mage\mage (Advocate) -> Bleached Bone-White Robes & Cursed Crimson
+	    P_("monster", "Tomb Lich"),
+	    "Grobowy Lisz",
+	    {
+	        Ramp16(PAL16_GRAY, 3),  // PAL8_BLUE -> deep obsidian hood shadow
+	        Ramp16(PAL16_GRAY, -2), // PAL8_RED -> pale bone-white vestments
+	        Ramp8(PAL8_RED, 0),     // PAL8_YELLOW -> cursed crimson runes
+	        Ramp16(PAL16_GRAY, -2), // PAL8_ORANGE -> spectral bone-white
+	        Ramp16(PAL16_ORANGE, -1), // PAL16_BEIGE -> cursed tarnished-gold trim
+	        Ramp16(PAL16_GRAY, 3),  // PAL16_BLUE -> obsidian hood interior
+	        Ramp16(PAL16_RED, 0),   // PAL16_YELLOW -> cursed crimson trim
+	        Ramp16(PAL16_GRAY, -2), // PAL16_ORANGE -> bleached bone robes
+	        Ramp16(PAL16_GRAY, -2), // PAL16_RED -> ghostly funerary white robes
+	        Ramp16(PAL16_GRAY, 2),  // PAL16_GRAY -> obsidian accents
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_BICLOPS, // base: fat\fat (Flayed One) -> Corpse Ash-Bone & Cursed Crimson-Iron
+	    P_("monster", "Crypt Butcher"),
+	    "Rzeźnik Krypty",
+	    {
+	        Ramp16(PAL16_RED, 2),  // PAL8_BLUE -> cursed dark crimson-iron
+	        Ramp16(PAL16_GRAY, 0), // PAL8_RED -> pallid corpse-ash flesh
+	        Ramp16(PAL16_RED, 2),  // PAL8_YELLOW -> oxblood-iron straps
+	        Ramp16(PAL16_GRAY, 0), // PAL8_ORANGE -> ash-bone flesh
+	        Ramp16(PAL16_GRAY, 0), // PAL16_BEIGE -> marble-ash corpse skin
+	        Ramp16(PAL16_RED, 2),  // PAL16_BLUE -> dark crimson-iron cleaver
+	        Ramp16(PAL16_RED, 2),  // PAL16_YELLOW -> cursed crimson leather
+	        Ramp16(PAL16_GRAY, 0), // PAL16_ORANGE -> pallid ash-bone body
+	        Ramp16(PAL16_GRAY, 0), // PAL16_RED -> bleached corpse skin
+	        Ramp16(PAL16_GRAY, 1), // PAL16_GRAY -> shadowed ash-stone
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_FLESTHNG, // base: zombie\zombie (Black Death) -> Spectral Frost-Pallor & Obsidian
+	    P_("monster", "Cursed Dead"),
+	    "Przeklęty Zmarły",
+	    {
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_BLUE
+	        Ramp8(PAL8_RED, 1),     // PAL8_RED -> cursed blood stains
+	        Ramp16(PAL16_BLUE, -1), // PAL8_YELLOW -> pale frost-undead skin
+	        Ramp16(PAL16_BLUE, -1), // PAL8_ORANGE -> spectral cyan pallor
+	        Ramp16(PAL16_BLUE, -1), // PAL16_BEIGE -> eerie spectral frost-flesh
+	        Ramp16(PAL16_BLUE, 0),  // PAL16_BLUE
+	        Ramp16(PAL16_BLUE, -1), // PAL16_YELLOW -> frost-pallor flesh
+	        Ramp16(PAL16_BLUE, -1), // PAL16_ORANGE -> spectral corpse skin
+	        Ramp16(PAL16_RED, 1),   // PAL16_RED -> cursed crimson shroud/wounds
+	        Ramp16(PAL16_GRAY, 2),  // PAL16_GRAY -> obsidian burial shroud
+	    },
+	},
+	{
+	    DTYPE_CRYPT,
+	    MT_REAPER, // base: black\black (Blood Knight) -> Bone-Silver Plate & Spectral Azure
+	    P_("monster", "Crypt Knight"),
+	    "Rycerz Krypty",
+	    {
+	        Ramp8(PAL8_YELLOW, 0),  // PAL8_BLUE -> tarnished funerary gold
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_RED -> spectral azure cape/crest
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_YELLOW -> spectral blue trim
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_ORANGE -> spectral blue trim
+	        Ramp16(PAL16_GRAY, -2), // PAL16_BEIGE -> gleaming bone-silver plate
+	        Ramp16(PAL16_YELLOW, 0), // PAL16_BLUE -> tarnished gold filigree
+	        Ramp16(PAL16_BLUE, 0),  // PAL16_YELLOW -> spectral azure accents
+	        Ramp16(PAL16_BLUE, 0),  // PAL16_ORANGE -> spectral blue plume/cape
+	        Ramp16(PAL16_BLUE, 0),  // PAL16_RED -> spectral ice-blue cloak
+	        Ramp16(PAL16_GRAY, -2), // PAL16_GRAY -> pale bone-silver armor
+	    },
+	},
+} };
+
+const std::array<std::array<uint8_t, 256>, kDungeonMonsterVariants.size()> &GetDungeonMonsterVariantTables()
+{
+	static const std::array<std::array<uint8_t, 256>, kDungeonMonsterVariants.size()> Tables = []() {
+		std::array<std::array<uint8_t, 256>, kDungeonMonsterVariants.size()> tables {};
+		for (size_t i = 0; i < kDungeonMonsterVariants.size(); ++i) {
+			tables[i] = BuildDungeonMonsterTRN(kDungeonMonsterVariants[i].ramps);
+		}
+		return tables;
+	}();
+	return Tables;
+}
+
+// B8: Procedural charred volcanic obsidian palette for MT_DIABLO on DIFF_TORMENT only.
+// Maps crimson/orange body ramps into deep charcoal-obsidian (PAL16_GRAY+3..14) with
+// smoked ash-bone horns/claws (PAL16_GRAY+1..14) and subtle smoldering ember eye/aura accents
+// so Torment Diablo remains unmistakably dark yet clearly readable against dark L16 stone.
+constexpr MonsterRampSpec kTormentDiabloRampSpec = {
+	Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep slate-obsidian shadow
+	Ramp16(PAL16_GRAY, 4),   // PAL8_RED    -> charred volcanic obsidian
+	Ramp8(PAL8_ORANGE, 0),   // PAL8_YELLOW -> smoldering amber-ember glow (eyes/cast)
+	Ramp16(PAL16_RED, 2),    // PAL8_ORANGE -> deep smoldering crimson ember edge
+	Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE -> smoked ash-bone horns, teeth & claws
+	Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> deep obsidian shadow
+	Ramp16(PAL16_ORANGE, 1), // PAL16_YELLOW -> smoldering molten ember accents
+	Ramp16(PAL16_GRAY, 3),   // PAL16_ORANGE -> smoked obsidian-ash body crests
+	Ramp16(PAL16_GRAY, 4),   // PAL16_RED   -> charred volcanic black body (244..254)
+	Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY  -> darkened volcanic charcoal
+};
 
 const SplitClassTRN &BuildSlayerSplitTRN(int armorTier)
 {
@@ -348,6 +790,50 @@ std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player)
 		return trn;
 	}
 	return std::nullopt;
+}
+
+const uint8_t *GetDungeonMonsterVariantTRN(dungeon_type dungeonType, _monster_id monsterId)
+{
+	if (dungeonType != DTYPE_NEST && dungeonType != DTYPE_CRYPT) {
+		return nullptr;
+	}
+	const auto &tables = GetDungeonMonsterVariantTables();
+	for (size_t i = 0; i < kDungeonMonsterVariants.size(); ++i) {
+		if (kDungeonMonsterVariants[i].dungeonType == dungeonType && kDungeonMonsterVariants[i].monsterId == monsterId) {
+			return tables[i].data();
+		}
+	}
+	return nullptr;
+}
+
+string_view GetDungeonMonsterVariantName(dungeon_type dungeonType, _monster_id monsterId)
+{
+	if (dungeonType != DTYPE_NEST && dungeonType != DTYPE_CRYPT) {
+		return {};
+	}
+	for (const auto &entry : kDungeonMonsterVariants) {
+		if (entry.dungeonType == dungeonType && entry.monsterId == monsterId) {
+			const string_view translated = pgettext("monster", entry.nameEn);
+			if (translated.data() != entry.nameEn) {
+				return translated;
+			}
+			const string_view lang = GetLanguageCode();
+			if (lang.size() >= 2 && lang[0] == 'p' && lang[1] == 'l') {
+				return entry.namePl;
+			}
+			return translated;
+		}
+	}
+	return {};
+}
+
+const uint8_t *GetTormentDiabloTRN(_monster_id monsterId, _difficulty difficulty)
+{
+	if (monsterId != MT_DIABLO || difficulty != DIFF_TORMENT) {
+		return nullptr;
+	}
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kTormentDiabloRampSpec);
+	return Table.data();
 }
 
 } // namespace devilution

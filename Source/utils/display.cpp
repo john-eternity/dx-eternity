@@ -17,6 +17,7 @@
 #endif
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/eternity_lobby.hpp"
 #include "control.h"
 #include "controls/controller.h"
 #include "controls/input.h"
@@ -186,6 +187,8 @@ void FreeRenderer()
 		wasD3D9 = (std::string_view(previousRendererInfo.name) == "direct3d");
 	}
 #endif
+
+	ClearRealmTransitionFadeOut();
 
 	if (renderer != nullptr) {
 		SDL_DestroyRenderer(renderer);

@@ -26,6 +26,7 @@
 
 #include "diablo.h"
 #include "effects.h"
+#include "engine/audio_config_utils.hpp"
 #include "engine/backbuffer_state.hpp"
 #include "engine/palette.h"
 #include "engine/render/cosmetic_rng.hpp"
@@ -1042,6 +1043,53 @@ std::array<LavaBubble, MaxLavaBubbles> gLavaBubbles;
 std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> gBubbleCountOnTile;
 CosmeticPrng gLavaBubbleRng;
 int gLastLavaBubbleMillibel = INT32_MIN;
+bool gLastLavaWindowFocused = true;
+bool gLastLavaLowPassEnabled = false;
+float gLastLavaLowPassGain = 1.0F;
+float gLastLavaLowPassGainHf = 1.0F;
+LavaAudioOcclusionState gLavaOcclusionState {};
+
+void ResetLavaAudioState()
+{
+	gLastLavaBubbleMillibel = INT32_MIN;
+	gLastLavaWindowFocused = true;
+	gLastLavaLowPassEnabled = false;
+	gLastLavaLowPassGain = 1.0F;
+	gLastLavaLowPassGainHf = 1.0F;
+	gLavaOcclusionState = LavaAudioOcclusionState {};
+}
+
+inline bool IsLavaAudioTileOccluding(Point pt)
+{
+	if (!InDungeonBounds(pt))
+		return true;
+	const uint16_t piece = dPiece[pt.x][pt.y];
+	if (piece == 0)
+		return true;
+	// Standard rock walls (BlockLight) and cave cliff/plateau edge tiles (BlockMissile).
+	// Open lava rivers have neither BlockLight nor BlockMissile so sound propagates freely over open lava.
+	if (TileHasAny(piece, TileProperties::BlockLight | TileProperties::BlockMissile))
+		return true;
+	// Elevated cave cliff overhang pieces sharing lava dPiece IDs with solid upper rock microtiles.
+	if (IsCavesLavaTile(pt) && TileHasAny(piece, TileProperties::Solid)) {
+		const MICROS &micros = DPieceMicros[piece];
+		for (int i = 2; i < MicroTileLen; i++) {
+			if (micros.mt[i] != 0)
+				return true;
+		}
+	}
+	return false;
+}
+
+bool IsLavaTileOccluded(Point listenerTile, Point lavaTile)
+{
+	return !LineClear([listenerTile, lavaTile](Point pt) {
+		if (pt == listenerTile || pt == lavaTile)
+			return true;
+		return !IsLavaAudioTileOccluding(pt);
+	},
+	    listenerTile, lavaTile);
+}
 
 uint32_t gCachedLavaPaletteVersion = 0xFFFFFFFFU;
 uint8_t gLavaCrustIdx = 1;
@@ -1085,8 +1133,9 @@ void EnsureLiveLavaBubbleShades()
 }
 
 /**
- * Plays LS_LAVABUBBLES with a 15-tile hearing radius, smooth quadratic attenuation,
- * and OpenAL millibel caching to avoid redundant audio-thread updates.
+ * Plays LS_LAVABUBBLES strictly on non-positional stereo direct channels (no HRTF, no 3D panning)
+ * with a 15-tile hearing radius, continuous tile-cached wall/cliff occlusion (no tileDist > 4 exemption),
+ * 2-tick hysteresis, smooth 300ms occlusion ramp, and direct low-pass filter muffling.
  */
 void SyncLavaBubbleAudio()
 {
@@ -1094,48 +1143,107 @@ void SyncLavaBubbleAudio()
 	if (!gbRunGame || !gbSoundOn || isMenuPaused || leveltype != DTYPE_CAVES || setlevel) {
 		if (gLastLavaBubbleMillibel != INT32_MIN) {
 			StopSFX(LS_LAVABUBBLES);
-			gLastLavaBubbleMillibel = INT32_MIN;
+			ResetLavaAudioState();
 		}
 		return;
 	}
 
 	const Point center = MyPlayer != nullptr ? Point(MyPlayer->position.tile) : ViewPosition;
 	constexpr int MaxHearRadius = 15;
-	int minDistSq = (MaxHearRadius + 1) * (MaxHearRadius + 1);
+	constexpr int MaxHearRadiusSq = MaxHearRadius * MaxHearRadius;
 
-	const int minX = std::max(0, center.x - MaxHearRadius);
-	const int maxX = std::min(MAXDUNX - 1, center.x + MaxHearRadius);
-	const int minY = std::max(0, center.y - MaxHearRadius);
-	const int maxY = std::min(MAXDUNY - 1, center.y + MaxHearRadius);
+	if (gLavaOcclusionState.cachedPlayerX != center.x
+	    || gLavaOcclusionState.cachedPlayerY != center.y
+	    || gLavaOcclusionState.cachedLevel != static_cast<int>(currlevel)) {
+		struct LavaCandidate {
+			int dSq;
+			Point tile;
+		};
+		std::array<LavaCandidate, (MaxHearRadius * 2 + 1) * (MaxHearRadius * 2 + 1)> candidates {};
+		size_t candidateCount = 0;
 
-	for (int x = minX; x <= maxX; x++) {
-		const int dx = x - center.x;
-		for (int y = minY; y <= maxY; y++) {
-			const int dy = y - center.y;
-			const int dSq = dx * dx + dy * dy;
-			if (dSq >= minDistSq)
-				continue;
-			if (IsCavesLavaTile({ x, y })) {
-				minDistSq = dSq;
+		const int minX = std::max(0, center.x - MaxHearRadius);
+		const int maxX = std::min(MAXDUNX - 1, center.x + MaxHearRadius);
+		const int minY = std::max(0, center.y - MaxHearRadius);
+		const int maxY = std::min(MAXDUNY - 1, center.y + MaxHearRadius);
+
+		for (int x = minX; x <= maxX; x++) {
+			const int dx = x - center.x;
+			for (int y = minY; y <= maxY; y++) {
+				const int dy = y - center.y;
+				const int dSq = dx * dx + dy * dy;
+				if (dSq > MaxHearRadiusSq)
+					continue;
+				if (IsCavesLavaTile({ x, y })) {
+					candidates[candidateCount++] = { dSq, { x, y } };
+				}
 			}
 		}
+
+		float nearestUnoccludedDist = -1.0F;
+		float nearestOccludedDist = -1.0F;
+		if (candidateCount > 0) {
+			std::sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(candidateCount),
+			    [](const LavaCandidate &a, const LavaCandidate &b) {
+				    return a.dSq < b.dSq;
+			    });
+			nearestOccludedDist = std::sqrt(static_cast<float>(candidates[0].dSq));
+			for (size_t i = 0; i < candidateCount; i++) {
+				if (!IsLavaTileOccluded(center, candidates[i].tile)) {
+					nearestUnoccludedDist = std::sqrt(static_cast<float>(candidates[i].dSq));
+					break;
+				}
+			}
+		}
+
+		gLavaOcclusionState.cachedPlayerX = center.x;
+		gLavaOcclusionState.cachedPlayerY = center.y;
+		gLavaOcclusionState.cachedLevel = static_cast<int>(currlevel);
+		gLavaOcclusionState.cachedHasLava = (candidateCount > 0);
+		gLavaOcclusionState.cachedNearestUnoccludedDist = nearestUnoccludedDist;
+		gLavaOcclusionState.cachedNearestOccludedDist = nearestOccludedDist;
 	}
 
-	if (minDistSq > MaxHearRadius * MaxHearRadius) {
+	const LavaAudioStepResult step = EvaluateLavaAudioOcclusionStep(
+	    gLavaOcclusionState,
+	    gLavaOcclusionState.cachedHasLava,
+	    gLavaOcclusionState.cachedNearestUnoccludedDist,
+	    gLavaOcclusionState.cachedNearestOccludedDist,
+	    SDL_GetTicks());
+
+	if (!step.shouldPlay) {
 		if (gLastLavaBubbleMillibel != INT32_MIN) {
 			StopSFX(LS_LAVABUBBLES);
 			gLastLavaBubbleMillibel = INT32_MIN;
+			gLastLavaLowPassEnabled = false;
+			gLastLavaLowPassGain = 1.0F;
+			gLastLavaLowPassGainHf = 1.0F;
 		}
 		return;
 	}
 
-	const float dist = std::sqrt(static_cast<float>(minDistSq));
-	const float normDist = std::clamp(dist / static_cast<float>(MaxHearRadius), 0.0F, 1.0F);
-	const float smoothCurve = normDist * (0.45F + 0.55F * normDist);
-	const int lavaVolume = -150 - static_cast<int>(smoothCurve * 2200.0F);
-	if (!effect_is_playing(LS_LAVABUBBLES) || gLastLavaBubbleMillibel == INT32_MIN || std::abs(lavaVolume - gLastLavaBubbleMillibel) >= 8) {
-		PlayLoopingSFX(LS_LAVABUBBLES, lavaVolume);
-		gLastLavaBubbleMillibel = lavaVolume;
+	const bool isFocused = sound_is_window_focused() && diablo_is_focused();
+	const bool needsVolUpdate = ShouldSyncLoopingLavaAudio(
+	    effect_is_playing(LS_LAVABUBBLES),
+	    gLastLavaBubbleMillibel,
+	    step.volumeMillibels,
+	    gLastLavaWindowFocused,
+	    isFocused);
+	if (needsVolUpdate) {
+		PlayLoopingSFX(LS_LAVABUBBLES, step.volumeMillibels);
+		gLastLavaBubbleMillibel = step.volumeMillibels;
+		gLastLavaWindowFocused = isFocused;
+	}
+
+	const bool needsFilterUpdate = needsVolUpdate
+	    || step.lowPassEnabled != gLastLavaLowPassEnabled
+	    || std::fabs(step.lowPassGain - gLastLavaLowPassGain) >= 0.01F
+	    || std::fabs(step.lowPassGainHf - gLastLavaLowPassGainHf) >= 0.01F;
+	if (needsFilterUpdate) {
+		SetLoopingSfxDirectLowPass(LS_LAVABUBBLES, step.lowPassEnabled, step.lowPassGain, step.lowPassGainHf);
+		gLastLavaLowPassEnabled = step.lowPassEnabled;
+		gLastLavaLowPassGain = step.lowPassGain;
+		gLastLavaLowPassGainHf = step.lowPassGainHf;
 	}
 }
 
@@ -1180,7 +1288,7 @@ void TrySpawnCavesLavaBubble(Point center, bool randomInitialAge)
 void ResetCavesLavaBubbles()
 {
 	StopSFX(LS_LAVABUBBLES);
-	gLastLavaBubbleMillibel = INT32_MIN;
+	ResetLavaAudioState();
 	for (LavaBubble &b : gLavaBubbles) {
 		b.active = false;
 	}
@@ -1205,7 +1313,7 @@ void UpdateCavesLavaBubblesSimulation()
 	if (leveltype != DTYPE_CAVES) {
 		if (gLastLavaBubbleMillibel != INT32_MIN) {
 			StopSFX(LS_LAVABUBBLES);
-			gLastLavaBubbleMillibel = INT32_MIN;
+			ResetLavaAudioState();
 		}
 		return;
 	}
@@ -1213,7 +1321,7 @@ void UpdateCavesLavaBubblesSimulation()
 	if (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active())) {
 		if (gLastLavaBubbleMillibel != INT32_MIN) {
 			StopSFX(LS_LAVABUBBLES);
-			gLastLavaBubbleMillibel = INT32_MIN;
+			ResetLavaAudioState();
 		}
 		return;
 	}

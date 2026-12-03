@@ -14,6 +14,8 @@
 #include "cursor.h"
 #include "error.h"
 #include "init.h"
+#include "levels/town_shortcuts.hpp"
+#include "multi.h"
 #include "plrmsg.h"
 #include "utils/language.h"
 #include "utils/utf8.hpp"
@@ -65,6 +67,8 @@ const uint16_t L5DownList[] = { 124, 125, 128, 130, 131, 134, 135, 139, 141 };
 const uint16_t L6TWarpUpList[] = { 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91 };
 const uint16_t L6UpList[] = { 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77 };
 const uint16_t L6DownList[] = { 56, 57, 58, 59, 60, 61, 62, 63 };
+
+uint8_t gTormentSessionTownWarps = 0;
 } // namespace
 
 void InitNoTriggers()
@@ -73,33 +77,65 @@ void InitNoTriggers()
 	trigflag = false;
 }
 
+void ResetTormentSessionTownWarps() noexcept
+{
+	gTormentSessionTownWarps = 0;
+}
+
+void UnlockTormentSessionTownWarpForLevel(uint8_t level) noexcept
+{
+	gTormentSessionTownWarps |= TownShortcutBitForLevel(level);
+}
+
+void UnlockTormentSessionTownWarpForDungeonType(dungeon_type type) noexcept
+{
+	gTormentSessionTownWarps |= TownShortcutBitForDungeonType(type);
+}
+
+uint8_t GetTormentSessionTownWarps() noexcept
+{
+	return gTormentSessionTownWarps;
+}
+
 bool IsWarpOpen(dungeon_type type)
 {
 	if (gbIsSpawn)
 		return false;
 
+	Player &myPlayer = *MyPlayer;
+
+	if (type == DTYPE_CATACOMBS) {
+		return IsTownShortcutOpen(
+		    gbIsMultiplayer,
+		    sgGameInitInfo.nDifficulty,
+		    myPlayer._pLevel,
+		    myPlayer.pTownWarps,
+		    gTormentSessionTownWarps,
+		    TownShortcutKind::Catacombs);
+	}
+	if (type == DTYPE_CAVES) {
+		return IsTownShortcutOpen(
+		    gbIsMultiplayer,
+		    sgGameInitInfo.nDifficulty,
+		    myPlayer._pLevel,
+		    myPlayer.pTownWarps,
+		    gTormentSessionTownWarps,
+		    TownShortcutKind::Caves);
+	}
+	if (type == DTYPE_HELL) {
+		return IsTownShortcutOpen(
+		    gbIsMultiplayer,
+		    sgGameInitInfo.nDifficulty,
+		    myPlayer._pLevel,
+		    myPlayer.pTownWarps,
+		    gTormentSessionTownWarps,
+		    TownShortcutKind::Hell);
+	}
+
 	if (gbIsMultiplayer && type != DTYPE_NEST) // Opening the nest is part of in town quest
 		return true;
 
-	Player &myPlayer = *MyPlayer;
-
-	if (IsAnyOf(type, DTYPE_CATACOMBS, DTYPE_CAVES, DTYPE_HELL))
-		return true;
-
-	if (type == DTYPE_CATACOMBS && (myPlayer.pTownWarps & 1) != 0)
-		return true;
-	if (type == DTYPE_CAVES && (myPlayer.pTownWarps & 2) != 0)
-		return true;
-	if (type == DTYPE_HELL && (myPlayer.pTownWarps & 4) != 0)
-		return true;
-
 	if (gbIsHellfire) {
-		if (type == DTYPE_CATACOMBS && myPlayer._pLevel >= 10)
-			return true;
-		if (type == DTYPE_CAVES && myPlayer._pLevel >= 15)
-			return true;
-		if (type == DTYPE_HELL && myPlayer._pLevel >= 20)
-			return true;
 		if (type == DTYPE_NEST && IsAnyOf(Quests[Q_FARMER]._qactive, QUEST_DONE, QUEST_HIVE_DONE))
 			return true;
 		if (type == DTYPE_CRYPT && Quests[Q_GRAVE]._qactive == QUEST_DONE)
@@ -240,7 +276,13 @@ void InitL4Triggers()
 		for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
 			if (dPiece[i][j] == 82) {
 				trigs[numtrigs].position = { i, j };
-				trigs[numtrigs]._tmsg = WM_DIABPREVLVL;
+				if (currlevel == 14 && L4AltStairsPos.x >= 0 && L4AltStairsPos.y >= 0
+				    && WorldTileRectangle { L4AltStairsPos.megaToWorld(), { 8, 10 } }.contains(i, j)) {
+					trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
+					trigs[numtrigs]._tlvl = 21;
+				} else {
+					trigs[numtrigs]._tmsg = WM_DIABPREVLVL;
+				}
 				numtrigs++;
 			}
 
@@ -253,12 +295,7 @@ void InitL4Triggers()
 
 			if (dPiece[i][j] == 119) {
 				trigs[numtrigs].position = { i, j };
-				if (currlevel == 14 && WorldTileRectangle { L4AltStairsPos.megaToWorld(), { 10, 10 } }.contains(i, j)) {
-					trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-					trigs[numtrigs]._tlvl = 21;
-				} else {
-					trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
-				}
+				trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
 				numtrigs++;
 			}
 		}
@@ -443,12 +480,12 @@ bool ForceL1Trig()
 {
 	for (const uint16_t tileId : L1UpList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			if (currlevel > 1)
-				InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), currlevel - 1);
-			else
-				InfoString = _("Up to town");
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABPREVLVL) {
+					if (currlevel > 1)
+						InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), currlevel - 1);
+					else
+						InfoString = _("Up to town");
 					cursPosition = trigs[j].position;
 					return true;
 				}
@@ -457,9 +494,9 @@ bool ForceL1Trig()
 	}
 	for (const uint16_t tileId : L1DownList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
+					InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
 					cursPosition = trigs[j].position;
 					return true;
 				}
@@ -490,9 +527,9 @@ bool ForceL2Trig()
 
 	for (const uint16_t tileId : L2DownList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
+					InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
 					cursPosition = trigs[j].position;
 					return true;
 				}
@@ -525,12 +562,12 @@ bool ForceL3Trig()
 {
 	for (const uint16_t tileId : L3UpList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), currlevel - 1);
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABPREVLVL) {
 					int dx = abs(trigs[j].position.x - cursPosition.x);
 					int dy = abs(trigs[j].position.y - cursPosition.y);
 					if (dx < 4 && dy < 4) {
+						InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), currlevel - 1);
 						cursPosition = trigs[j].position;
 						return true;
 					}
@@ -547,9 +584,10 @@ bool ForceL3Trig()
 					int dx = abs(trigs[j].position.x - cursPosition.x);
 					int dy = abs(trigs[j].position.y - cursPosition.y);
 					if (dx < 4 && dy < 4) {
-						InfoString = (trigs[j]._tmsg == WM_DIABTOWNWARP)
-						    ? _("Down to Hive")
-						    : fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
+						if (trigs[j]._tmsg == WM_DIABTOWNWARP)
+							InfoString = _("Down to Hive");
+						else
+							InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
 						cursPosition = trigs[j].position;
 						return true;
 					}
@@ -583,11 +621,18 @@ bool ForceL4Trig()
 {
 	for (const uint16_t tileId : L4UpList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), currlevel - 1);
 			for (int j = 0; j < numtrigs; j++) {
-				if (trigs[j]._tmsg == WM_DIABPREVLVL) {
-					cursPosition = trigs[j].position;
-					return true;
+				if (trigs[j]._tmsg == WM_DIABPREVLVL || trigs[j]._tmsg == WM_DIABTOWNWARP) {
+					int dx = abs(trigs[j].position.x - cursPosition.x);
+					int dy = abs(trigs[j].position.y - cursPosition.y);
+					if (dx < 4 && dy < 4) {
+						if (trigs[j]._tmsg == WM_DIABTOWNWARP)
+							InfoString = _("Up to Crypt");
+						else
+							InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), currlevel - 1);
+						cursPosition = trigs[j].position;
+						return true;
+					}
 				}
 			}
 		}
@@ -596,13 +641,11 @@ bool ForceL4Trig()
 	for (const uint16_t tileId : L4DownList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
 			for (int j = 0; j < numtrigs; j++) {
-				if (trigs[j]._tmsg == WM_DIABNEXTLVL || trigs[j]._tmsg == WM_DIABTOWNWARP) {
+				if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
 					int dx = abs(trigs[j].position.x - cursPosition.x);
 					int dy = abs(trigs[j].position.y - cursPosition.y);
 					if (dx < 4 && dy < 4) {
-						InfoString = (trigs[j]._tmsg == WM_DIABTOWNWARP)
-						    ? _("Down to Crypt")
-						    : fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
+						InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
 						cursPosition = trigs[j].position;
 						return true;
 					}
@@ -655,9 +698,9 @@ bool ForceHiveTrig()
 {
 	for (const uint16_t tileId : L6UpList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			InfoString = fmt::format(fmt::runtime(_("Up to Nest level {:d}")), currlevel - 17);
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABPREVLVL) {
+					InfoString = fmt::format(fmt::runtime(_("Up to Nest level {:d}")), currlevel - 17);
 					cursPosition = trigs[j].position;
 					return true;
 				}
@@ -668,9 +711,9 @@ bool ForceHiveTrig()
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId
 		    || dPiece[cursPosition.x + 1][cursPosition.y] == tileId
 		    || dPiece[cursPosition.x + 2][cursPosition.y] == tileId) {
-			InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel - 15);
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
+					InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel - 15);
 					cursPosition = trigs[j].position;
 					return true;
 				}
@@ -703,9 +746,9 @@ bool ForceCryptTrig()
 {
 	for (const uint16_t tileId : L5UpList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			InfoString = fmt::format(fmt::runtime(_("Up to Crypt level {:d}")), currlevel - 21);
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABPREVLVL) {
+					InfoString = fmt::format(fmt::runtime(_("Up to Crypt level {:d}")), currlevel - 21);
 					cursPosition = trigs[j].position;
 					return true;
 				}
@@ -718,9 +761,9 @@ bool ForceCryptTrig()
 	}
 	for (const uint16_t tileId : L5DownList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			InfoString = fmt::format(fmt::runtime(_("Down to Crypt level {:d}")), currlevel - 19);
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
+					InfoString = fmt::format(fmt::runtime(_("Down to Crypt level {:d}")), currlevel - 19);
 					cursPosition = trigs[j].position;
 					return true;
 				}
@@ -735,7 +778,7 @@ bool ForceCryptTrig()
 						int dx = abs(trigs[j].position.x - cursPosition.x);
 						int dy = abs(trigs[j].position.y - cursPosition.y);
 						if (dx < 4 && dy < 4) {
-							InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), 14);
+							InfoString = _("Back to Hell");
 							cursPosition = trigs[j].position;
 							return true;
 						}

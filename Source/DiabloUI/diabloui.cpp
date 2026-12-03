@@ -1366,9 +1366,9 @@ void Render(const UiList &uiList)
 			DrawSelector(rect, item.m_text == "eternal.monster");
 
 		UiFlags itemFlags = uiList.GetFlags() | item.uiFlags;
-		if (HasAnyOf(item.uiFlags, UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled)) {
+		if (HasAnyOf(item.uiFlags, UiFlags::ColorUiGoldDark | UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled)) {
 			itemFlags &= ~UiFlags::ColorUiGold;
-			if (!HasAnyOf(item.uiFlags, UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark))
+			if (!HasAnyOf(item.uiFlags, UiFlags::ColorUiGoldDark | UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark))
 				itemFlags |= UiFlags::ColorUiSilver;
 		}
 
@@ -1812,16 +1812,29 @@ bool UiConfirmClosedRealmHeroDelete(const char *heroName)
 	const std::string rawWarning = fmt::format(
 	    fmt::runtime(_("Permanently delete \"{:s}\"? This cannot be undone.")),
 	    gClosedRealmDeleteHeroName);
-	CopyUtf8(warningText, WordWrapString(rawWarning, 540, GameFont24), sizeof(warningText));
+	CopyUtf8(warningText, WordWrapString(rawWarning, 520, GameFont24), sizeof(warningText));
 
 	char promptText[256] = {};
 	const std::string rawPrompt = fmt::format(
 	    fmt::runtime(_("Type \"{:s}\" or DELETE with your keyboard to confirm:")),
 	    gClosedRealmDeleteHeroName);
-	CopyUtf8(promptText, WordWrapString(rawPrompt, 540, GameFont12), sizeof(promptText));
+	CopyUtf8(promptText, WordWrapString(rawPrompt, 520, GameFont12), sizeof(promptText));
 
-	char statusText[160] = {};
-	CopyUtf8(statusText, _("Gamepad confirm is disabled. Press Esc or B to cancel."), sizeof(statusText));
+	const std::string statusDefault = WordWrapString(
+	    _("Gamepad confirm is disabled. Press Esc or B to cancel."),
+	    540,
+	    GameFont12);
+	const std::string statusConfirmed = WordWrapString(
+	    _("Match confirmed. Press Enter or click Delete\nto permanently remove hero."),
+	    540,
+	    GameFont12);
+	const std::string statusMismatch = WordWrapString(
+	    _("Name does not match. Type the exact hero name or DELETE."),
+	    540,
+	    GameFont12);
+
+	char statusText[256] = {};
+	CopyUtf8(statusText, statusDefault, sizeof(statusText));
 
 	SDL_Rect titleRect = MakeSdlRect(uiPosition.x + 24, uiPosition.y + 158, 592, 35);
 	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
@@ -1836,7 +1849,7 @@ bool UiConfirmClosedRealmHeroDelete(const char *heroName)
 	    warningRect,
 	    UiFlags::AlignCenter | UiFlags::FontSize24 | UiFlags::ColorUiSilver));
 
-	SDL_Rect promptRect = MakeSdlRect(uiPosition.x + 50, uiPosition.y + 272, 540, 28);
+	SDL_Rect promptRect = MakeSdlRect(uiPosition.x + 50, uiPosition.y + 270, 540, 32);
 	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
 	    promptText,
 	    promptRect,
@@ -1851,7 +1864,7 @@ bool UiConfirmClosedRealmHeroDelete(const char *heroName)
 	    editRect,
 	    UiFlags::FontSize24 | UiFlags::ColorUiGold));
 
-	SDL_Rect statusRect = MakeSdlRect(uiPosition.x + 40, uiPosition.y + 354, 560, 36);
+	SDL_Rect statusRect = MakeSdlRect(uiPosition.x + 40, uiPosition.y + 352, 560, 44);
 	vecDeleteDialog.push_back(std::make_unique<UiArtText>(
 	    statusText,
 	    statusRect,
@@ -1942,13 +1955,13 @@ bool UiConfirmClosedRealmHeroDelete(const char *heroName)
 		const bool canDelete = IsClosedRealmDeleteConfirmationMatch(gClosedRealmDeleteTyped, gClosedRealmDeleteHeroName);
 		if (canDelete) {
 			deleteButtonPtr->SetFlags(UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold);
-			CopyUtf8(statusText, _("Match confirmed. Press Enter or click Delete to permanently remove hero."), sizeof(statusText));
+			CopyUtf8(statusText, statusConfirmed, sizeof(statusText));
 		} else {
 			deleteButtonPtr->SetFlags(UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled);
 			if (gClosedRealmDeleteShowMismatch) {
-				CopyUtf8(statusText, _("Name does not match. Type the exact hero name or DELETE."), sizeof(statusText));
+				CopyUtf8(statusText, statusMismatch, sizeof(statusText));
 			} else {
-				CopyUtf8(statusText, _("Gamepad confirm is disabled. Press Esc or B to cancel."), sizeof(statusText));
+				CopyUtf8(statusText, statusDefault, sizeof(statusText));
 			}
 		}
 

@@ -1211,6 +1211,7 @@ void InitMissiles()
 	const bool hadClassSkill = myPlayer.classSkillActiveTicks > 0;
 	myPlayer.classSkillActiveTicks = 0;
 	myPlayer.classSkillCooldownTicks = 0;
+	myPlayer.teleportCooldownTicks = 0;
 	myPlayer.acidPoolProcCooldown = 0;
 	myPlayer.apocProcCooldown = 0;
 	myPlayer.stoneNovaCooldown = 0;

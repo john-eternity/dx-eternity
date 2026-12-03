@@ -1,4 +1,7 @@
+docs/
+misc/
 .aistudio
 work_cache
 .deps
 node_modules
+public

@@ -5,6 +5,8 @@
  */
 #pragma once
 
+#include <cstdint>
+
 #include "engine/point.hpp"
 #include "interfac.h"
 #include "levels/gendung.h"
@@ -25,6 +27,10 @@ extern TriggerStruct trigs[MAXTRIGGERS];
 extern int TWarpFrom;
 
 void InitNoTriggers();
+void ResetTormentSessionTownWarps() noexcept;
+void UnlockTormentSessionTownWarpForLevel(uint8_t level) noexcept;
+void UnlockTormentSessionTownWarpForDungeonType(dungeon_type type) noexcept;
+uint8_t GetTormentSessionTownWarps() noexcept;
 bool IsWarpOpen(dungeon_type type);
 void InitTownTriggers();
 void InitL1Triggers();

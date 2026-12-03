@@ -1,17 +1,13 @@
 <p align="center">
-  <img src="assets/new-splash2.png" alt="Eternity Splash" width="70%">
+  <img src="assets/eternity-icon.png" alt="Splash" width="40%">
 </p>
 
-# DX:Eternity
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), **Eternity** to dodatek do _Diablo_, który robi *Hellfire* jak należy i znacznie wiecej. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego _Diablo_. Bez zbędnych zapychaczy, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
 
 ---
 
-## Główne cechy
-
-
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący – w trakcie rozwoju)
-Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym sprawdza obecność cheatów. <details> <summary><b>Więcej</b></summary>
+Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym szuka cheatów. <details> <summary><b>Więcej</b></summary>
 
 - Postacie są przechowywane na serwerze
 - Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym
@@ -22,7 +18,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 - Śledzi prędkość chodzenia i pozycję, aby wyłapywać teleportację i hacki desynchronizacji
 </details>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogoda w Tristram
 - Deszcz, padający śnieg oraz unoszące się w powietrzu cząsteczki popiołu w całym mieście
@@ -32,10 +28,10 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 <img src="assets/ss-twn-rain.png" width="24%" alt="Deszcz w Tristram"><img src="assets/ss-twn-snw.png" width="24%" alt="Śnieg w Tristram">
 </div>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowe palety kolorów podziemi
-- Nowe palety kolorów dla każdego poziomu podziemi losowane z ręcznie przygotowanej puli
+- Nowe palety kolorów dla podziemi losowane z ręcznie przygotowanej puli
 - Zaadaptowane i zintegrowane z [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) autorstwa **stoffelkopf**
 
 <p align="center">
@@ -44,54 +40,54 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 <img src="assets/ss-hell1.png" width="24%" alt="Piekło">
 </p>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- **Lęgowisko:** Dostępne przez schody w dół na poziomie 12
-- **Krypta:** Dostępna przez schody w górę na poziomie 14
+- Lęgowisko dostępne przez schody w dół na poziomie 12
+- Krypta dostępna przez schody w górę na poziomie 14
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, ale zachowały ataki i zaklęcia
-- Czyste tabele łupów i afiksów z podstawowego _Diablo_ I
----
+- Czyste tabele loota i afiksów z podstawowego _Diablo_ I
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
 - **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na trudności Piekło
 - **Przedmioty Wyższej Jakości:** Dostępne wyłącznie na Udręce, losujące statystyki o 30% wyższe niż przedmioty magiczne
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
-Wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy, przerobiony na wojowniczkę walczącą bronią dwuręczną:
+Pogromczyni to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy i przerobiony na wojowniczkę walczącą bronią dwuręczną:
 - Wysokie limity Siły i Witalności, umiarkowana Zręczność oraz bazowa Magia wynosząca 0.
 - Zyskuje `+VIT/2` do Klasy Pancerza oraz `+STR/5` do Celności przy użyciu broni dwuręcznej
 - Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
 - Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej)
 
-Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
-
 <div align="center">
 <img src="assets/ss-slayer.png" width="24%" alt="Pogromczyni">
 </div>
 
----
+Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe
-Aktywne umiejętności z kołowym licznikiem na HUD (25s czasu odnowienia po zakończeniu działania). Premie liczbowe skalują się deterministycznie z poziomem postaci (25% na poz. 1, 37,5% na poz. 27, przyspieszając do 100% poniższych wartości na poz. 50; minimum ≥ 1, stały czas trwania i CD):
-| Klasa | Umiejętność | Czas trwania / CD | Efekty *(na poz. 50)* |
+
+
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe (w trakcie prac)
+Moc skaluje się z poziomem:
+| Klasa | Umiejętność | Czas trwania / CD | Efekty |
 | :--- | :--- | :--- | :--- |
-| **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +35% AC, +20% odporności na wszystko (limit 85%), -25% otrzymywanych obrażeń, niewrażliwość na utratę równowagi (hit-recovery) |
-| **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 25s | Przeszywające strzały, 20% szansy na cios krytyczny (2× obrażenia fizyczne), +40 do Celności, szybsze strzelanie z łuku; pułapki rozbrajają się pasywnie |
-| **Czarownik** | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +2 do wszystkich poziomów zaklęć, szybsze rzucanie zaklęć, obniża odporności potworów z niewrażliwością do 75% |
-| **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 25s | +15% szansy na unik bez broni/z kosturem, szybszy atak i chodzenie, 4% wykradania życia i 3% wykradania many |
-| **Pogromczyni** | **Adrenalina** *(Szał)* | 10s / 25s | +20% obrażeń w zwarciu, szybsze chodzenie, szybsze odzyskiwanie równowagi (hit-recovery), +5% przywracanego maks. życia za zabicie w zwarciu |
+| **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +40% AC, +25% odporności na wszystko (limit 85%), -30% otrzymywanych obrażeń, odbija `2×Poziom` obrażeń w zwarciu |
+| **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 22s | Przeszywające strzały, 35% szansy na cios krytyczny (2× obrażenia fizyczne), +50 do Celności, szybsze strzelanie z łuku; pułapki rozbrajają się pasywnie |
+| **Czarownik** | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +3 do wszystkich poziomów zaklęć, -50% kosztu many, szybsze rzucanie zaklęć, obniża odporności potworów z niewrażliwością do 75% |
+| **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Unik bez broni/z kosturem, większa szybkość ataku i chodzenia, wykradanie życia i many |
+| **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | `+1.5×Poziom` STR i VIT, `+1×Poziom` DEX, szybsze chodzenie (+35%), niewrażliwość na utratę równowagi (hit-recovery) |
 
----
+
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowoczesny dźwięk (poprzez OpenAL + EFX)
 - Dźwięk przestrzenny z obsługą głośników wielokanałowych i słuchawek (HRTF)
 - Indywidualny pogłos (reverb) dla każdego podziemia
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowe przedmioty unikatowe
 **Diablo** na trudności Piekło i Udręka upuszcza nowe ~~legendarne~~ unikatowe bronie (do zbalansowania):
@@ -109,8 +105,8 @@ Aktywne umiejętności z kołowym licznikiem na HUD (25s czasu odnowienia po zak
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pozostałe zmiany
 
 - Przywraca losowe efekty dźwiękowe chodzenia, oryginalnie zakomentowane w kodzie źródłowym Blizzard North z 1996 roku
-- Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Ula
-- Zabicie Diablo powoduje wypadnięcie pełnego łupu z bossa i pozostawia grę otwartą
-- Miejskie skróty do wszystkich podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
+- Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Lęgowiska
+- Zabicie Diablo powoduje wypadnięcie pełnego loota z bossa i pozostawia grę otwartą
+- Skróty do podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
 
 ```

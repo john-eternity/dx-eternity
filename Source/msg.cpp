@@ -1570,6 +1570,10 @@ bool InitNewSpell(Player &player, uint16_t wParamSpellID, uint16_t wParamSpellTy
 		return false;
 	}
 
+	if (spellID == SpellID::Teleport && player.teleportCooldownTicks > 0) {
+		return false;
+	}
+
 	player.queuedSpell.spellId = spellID;
 	player.queuedSpell.spellType = spellType;
 	player.queuedSpell.spellFrom = spellFrom;

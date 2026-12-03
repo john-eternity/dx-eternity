@@ -1,32 +1,24 @@
 <p align="center">
-  <img src="assets/new-splash2.png" alt="Splash" width="70%">
+  <img src="assets/eternity-icon.png" alt="Splash" width="40%">
 </p>
 
-# DX:Eternity
-
-
-
-
-Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, **Eternity** is a Diablo expansion that does _Hellfire_ right and goes far beyond it. Instead of cutting the weird stuff out of Hellfire, it brings the good parts into vanilla Diablo. Free of bloat, it adds more variety, new visual effects and modern audio output while keeping the pace and tone of the original.
+Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, **Eternity** is a _Diablo_ expansion that does _Hellfire_ right and goes far beyond it. Instead of cutting the weird stuff out of Hellfire, it brings the good parts into vanilla Diablo. Free of bloat, it adds more variety, new visual effects and modern audio output while keeping the pace and tone of the original.
 
 ---
 
-## Key Features
-
-
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm Server (in development)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server - in development)
 A lightweight closed realm built to stop save editing,  duping and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer and checks for cheats in real time. <details> <summary><b>Details</b></summary>
 
 - Characters are stored on the server
-- Tracks gold and items across your inventory, stash and alts in real time to block item duping
+- Tracks gold and items across your inventory, stash and alts in real time to block duping
 - Drops are rolled on the server so players can't spawn or fake items
 - Vendor stock and item repairs are checked and processed by the server
 - Smooth gameplay up to ~200ms ping
-- Flags impossible damage, unrealistic boss kill speeds and skipped dungeon levels
+- Flags impossible damage, unrealistic kill speeds and skipped dungeon levels
 - Continuously tracks walking speed and position to catch teleport and desync hacks
 </details>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Tristram Weather
 - Ambient rain, falling snow and drifting ash particles across town
@@ -36,10 +28,10 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 <img src="assets/ss-twn-rain.png" width="24%" alt="Tristram Rain"><img src="assets/ss-twn-snw.png" width="24%" alt="Tristram Snow">
 </div> 
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Dungeon Color Palettes
-- New color palettes for each dungeon level, randomized from a hand-crafted pool.
+- New color palettes for dungeons, randomized from a hand-crafted pool.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
 <p align="center">
@@ -48,26 +40,27 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 <img src="assets/ss-hell1.png" width="24%" alt="Hell">
 </p>
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Seamless Hive & Crypt
 *Hellfire's* dungeons are built straight into the labirynth:
-- **The Hive:** Accessible via stairway down on **Caves Level 12**
-- **The Crypt:** Accessible via stairway up on **Hell Level 14**
+- The Hive is accessible via stairway down on **Caves Level 12**
+- The Crypt is accessible via stairway up on **Hell Level 14**
 - Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells
 - Pure vanilla Diablo I drop and affix tables
----
+
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
 - **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
 - **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer & Monk
-The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
+Slayer is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0
 - Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons
-- Gains passive +1 AC per level, +1% all res every 4 levels and a higher hit-recovery threshold (`Lvl + (STR + VIT)/8`)
+- Gains passive +1 AC per level, +1% all res every 4 levels and a higher hit recovery threshold (`Lvl + (STR + VIT)/8`)
 - Active Skill - **Adrenaline** (replaces Rage, details below)
 
 <div align="center">
@@ -77,26 +70,27 @@ The cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-han
 The **Monk** is also included, rebalanced for vanilla.
 
 
----
-
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills
-Active cooldown skills with radial HUD timers (25s cooldown starting once the effect ends). Numeric bonuses scale deterministically with character level (25% at Lv 1, 37.5% at Lv 27, accelerating to 100% of the values below at Lv 50; minimum floor ≥ 1, fixed duration & CD):
-| Class | Skill | Duration / CD | Effects *(at Lv 50)* |
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills (WiP)
+Power scales with level:
+| Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
-| **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +35% AC, +20% All Res (85% cap), -25% damage taken, hit-recovery immunity |
-| **Rogue** | **Deadeye** *(Disarm)* | 10s / 25s | Piercing arrows, 20% crit (2× physical), +40 To-Hit, faster bow speed; traps disarm passively |
-| **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +2 All Spell Levels, faster cast, lowers monster immunities to 75% res |
-| **Monk** | **Inner Focus** *(Search)* | 10s / 25s | +15% unarmed/staff dodge, faster attack & walk speed, 4% life leech & 3% mana leech |
-| **Slayer** | **Adrenaline** *(Rage)* | 10s / 25s | +20% melee damage, faster walk speed, faster hit recovery, +5% Max HP restored on melee kill |
+| **Warrior** | **Bulwark** *(Repair)* | 10s / 25s | +35% Armor Class, +20% All Resistances (max 85%), -25% damage taken, Hit-recovery immunity |
+| **Rogue** | **Deadeye** *(Disarm)* | 10s / 22s | +40 Ranged To-Hit, Faster Attack, 20% critical strike chance, Piercing arrows, Passive trap disarming |
+| **Sorcerer** | **Arcane Surge** *(Recharge)* | 8s / 25s | +2 to all spell levels, Faster cast speed, reduces immunities to 75% resistance) |
+| **Monk** | **Inner Focus** *(Search)* | 10s / 22s | Faster attack speed, fast walk speed, +15% dodge chance (unarmed or staff only), 4% life leech on hit, 3% mana leech on hit |
+| **Slayer** | **Adrenaline** *(Rage)* | 12s / 20s | +20% melee damage, faster walk speed, faster hit recovery, +5% max HP restored per melee kill
 
----
+
+
+
+
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Modern Audio (via OpenAL + EFX)
 - Surround sound with support for multichannel speakers and headphones (HRTF)
 - Custom reverb for every dungeon
 
----
+
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Uniques
 **Diablo** on Hell & Torment difficulties drops these new ~~legendary~~ unique weapons (to be balanced):

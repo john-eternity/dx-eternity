@@ -88,21 +88,32 @@ struct SpellTimerOverlay {
 	int maxActiveTicks = 0;
 	int cooldownTicks = 0;
 	int maxCooldownTicks = 0;
+	bool showTenths = false;
 };
 
 constexpr int kSweepIconSize = SPLICONLENGTH; // 56x56
 
 SpellTimerOverlay GetSpellTimerOverlay(const Player &player, SpellID spell, SpellType spellType = SpellType::Skill)
 {
-	if (!player.IsReworkedClassSkill(spell, spellType)) {
-		return {};
+	if (player.IsReworkedClassSkill(spell, spellType)) {
+		return {
+			static_cast<int>(player.classSkillActiveTicks),
+			static_cast<int>(player.GetClassSkillDurationTicks()),
+			static_cast<int>(player.classSkillCooldownTicks),
+			static_cast<int>(ClassSkillCooldownTicks),
+			false,
+		};
 	}
-	return {
-		static_cast<int>(player.classSkillActiveTicks),
-		static_cast<int>(player.GetClassSkillDurationTicks()),
-		static_cast<int>(player.classSkillCooldownTicks),
-		static_cast<int>(ClassSkillCooldownTicks),
-	};
+	if (spell == SpellID::Teleport) {
+		return {
+			0,
+			0,
+			static_cast<int>(player.teleportCooldownTicks),
+			static_cast<int>(kTeleportCooldownTicks),
+			true,
+		};
+	}
+	return {};
 }
 
 const std::array<std::array<uint16_t, kSweepIconSize>, kSweepIconSize> &GetRadialSweepAngleLut()
@@ -126,10 +137,16 @@ const std::array<std::array<uint16_t, kSweepIconSize>, kSweepIconSize> &GetRadia
 	return kRadialSweepAngle;
 }
 
-void DrawSpellTimerSecondsText(const Surface &out, Point topLeft, int ticksRemaining, UiFlags colorFlags, bool shiftAboveLabel)
+void DrawSpellTimerSecondsText(const Surface &out, Point topLeft, int ticksRemaining, UiFlags colorFlags, bool shiftAboveLabel, bool showTenths = false)
 {
-	const int secondsLeft = std::max(1, (ticksRemaining + 19) / 20);
-	const std::string label = fmt::format("{}s", secondsLeft);
+	std::string label;
+	if (showTenths) {
+		const int tenthsLeft = std::max(1, (ticksRemaining + 1) / 2);
+		label = fmt::format("{}.{}s", tenthsLeft / 10, tenthsLeft % 10);
+	} else {
+		const int secondsLeft = std::max(1, (ticksRemaining + 19) / 20);
+		label = fmt::format("{}s", secondsLeft);
+	}
 	const int baseOffsetY = IsSmallFontTall() ? 19 : 15;
 	const int extraShiftY = shiftAboveLabel ? 12 : 0;
 	const Point textPos {
@@ -139,7 +156,7 @@ void DrawSpellTimerSecondsText(const Surface &out, Point topLeft, int ticksRemai
 	DrawString(out, label, textPos, colorFlags | UiFlags::Outlined);
 }
 
-void DrawSpellCooldownRadialSweep(const Surface &out, Point topLeft, int cooldownTicks, int maxCooldownTicks, bool shiftAboveLabel = false)
+void DrawSpellCooldownRadialSweep(const Surface &out, Point topLeft, int cooldownTicks, int maxCooldownTicks, bool shiftAboveLabel = false, bool showTenths = false)
 {
 	if (cooldownTicks <= 0 || maxCooldownTicks <= 0)
 		return;
@@ -223,7 +240,7 @@ void DrawSpellCooldownRadialSweep(const Surface &out, Point topLeft, int cooldow
 	}
 
 	// 3. Subtle remaining seconds readout near bottom edge
-	DrawSpellTimerSecondsText(out, topLeft, cooldownTicks, UiFlags::ColorWhitegold, shiftAboveLabel);
+	DrawSpellTimerSecondsText(out, topLeft, cooldownTicks, UiFlags::ColorWhitegold, shiftAboveLabel, showTenths);
 }
 
 void DrawSpellActiveOverlay(const Surface &out, Point topLeft, int activeTicks, bool shiftAboveLabel = false)
@@ -279,7 +296,7 @@ void DrawSpellTimerOverlay(const Surface &out, Point topLeft, const Player &play
 	if (overlay.activeTicks > 0) {
 		DrawSpellActiveOverlay(out, topLeft, overlay.activeTicks, shiftAboveLabel);
 	} else if (overlay.cooldownTicks > 0 && overlay.maxCooldownTicks > 0) {
-		DrawSpellCooldownRadialSweep(out, topLeft, overlay.cooldownTicks, overlay.maxCooldownTicks, shiftAboveLabel);
+		DrawSpellCooldownRadialSweep(out, topLeft, overlay.cooldownTicks, overlay.maxCooldownTicks, shiftAboveLabel, overlay.showTenths);
 	}
 }
 
@@ -408,7 +425,8 @@ void DrawSpell(const Surface &out)
 
 	if (st == SpellType::Spell) {
 		int tlvl = myPlayer.GetSpellLevel(spl);
-		if (CheckSpell(*MyPlayer, spl, st, true) != SpellCheckResult::Success)
+		const SpellCheckResult check = CheckSpell(*MyPlayer, spl, st, true);
+		if (check != SpellCheckResult::Success && !(spl == SpellID::Teleport && check == SpellCheckResult::Fail_Busy))
 			st = SpellType::Invalid;
 		if (tlvl <= 0)
 			st = SpellType::Invalid;
