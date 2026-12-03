@@ -23,7 +23,7 @@ constexpr size_t PacketKxSecretKeySize = 32U;   // X25519 ephemeral secret key
 constexpr uint32_t MaxPayloadSize = 65536U;     // 64 KB max plaintext payload
 constexpr uint32_t MaxWirePayloadSize = MaxPayloadSize + static_cast<uint32_t>(PacketAeadTagSize); // 65552 B max AEAD ciphertext
 constexpr uint16_t DefaultRealmPort = 6112U;
-constexpr uint32_t kClientBuildVersion = 0x00000903U; // Beta v0.9i+ / Server 0.8h beta: (0 << 16) | (9 << 8) | 3
+constexpr uint32_t kClientBuildVersion = 0x00000904U; // Beta v0.9v+ / Server 0.8m beta: (0 << 16) | (9 << 8) | 4
 constexpr uint32_t ClientBuildVersion = kClientBuildVersion;
 
 enum RealmPacketFlags : uint16_t {
@@ -1248,8 +1248,8 @@ static_assert(sizeof(ServerTimeResponsePayload) == 16, "ServerTimeResponsePayloa
 struct ServerInfoResponsePayload {
 	uint16_t statusCode;           // [0..1]   0 = OK
 	uint16_t protocolVersion;      // [2..3]   2
-	uint32_t requiredClientBuild;  // [4..7]   0x00000903U
-	char serverVersion[32];        // [8..39]  NUL-terminated (e.g. "0.8h beta")
+	uint32_t requiredClientBuild;  // [4..7]   0x00000904U
+	char serverVersion[32];        // [8..39]  NUL-terminated (e.g. "0.8m beta")
 };
 static_assert(sizeof(ServerInfoResponsePayload) == 40, "ServerInfoResponsePayload must be 40 bytes");
 static_assert(offsetof(ServerInfoResponsePayload, statusCode) == 0, "ServerInfoResponsePayload.statusCode offset must be 0");
