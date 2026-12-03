@@ -67,6 +67,8 @@ const uint16_t L5DownList[] = { 124, 125, 128, 130, 131, 134, 135, 139, 141 };
 const uint16_t L6TWarpUpList[] = { 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91 };
 const uint16_t L6UpList[] = { 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77 };
 const uint16_t L6DownList[] = { 56, 57, 58, 59, 60, 61, 62, 63 };
+
+uint8_t gTormentSessionTownWarps = 0;
 } // namespace
 
 void InitNoTriggers()
@@ -75,34 +77,65 @@ void InitNoTriggers()
 	trigflag = false;
 }
 
+void ResetTormentSessionTownWarps() noexcept
+{
+	gTormentSessionTownWarps = 0;
+}
+
+void UnlockTormentSessionTownWarpForLevel(uint8_t level) noexcept
+{
+	gTormentSessionTownWarps |= TownShortcutBitForLevel(level);
+}
+
+void UnlockTormentSessionTownWarpForDungeonType(dungeon_type type) noexcept
+{
+	gTormentSessionTownWarps |= TownShortcutBitForDungeonType(type);
+}
+
+uint8_t GetTormentSessionTownWarps() noexcept
+{
+	return gTormentSessionTownWarps;
+}
+
 bool IsWarpOpen(dungeon_type type)
 {
 	if (gbIsSpawn)
 		return false;
 
+	Player &myPlayer = *MyPlayer;
+
+	if (type == DTYPE_CATACOMBS) {
+		return IsTownShortcutOpen(
+		    gbIsMultiplayer,
+		    sgGameInitInfo.nDifficulty,
+		    myPlayer._pLevel,
+		    myPlayer.pTownWarps,
+		    gTormentSessionTownWarps,
+		    TownShortcutKind::Catacombs);
+	}
+	if (type == DTYPE_CAVES) {
+		return IsTownShortcutOpen(
+		    gbIsMultiplayer,
+		    sgGameInitInfo.nDifficulty,
+		    myPlayer._pLevel,
+		    myPlayer.pTownWarps,
+		    gTormentSessionTownWarps,
+		    TownShortcutKind::Caves);
+	}
+	if (type == DTYPE_HELL) {
+		return IsTownShortcutOpen(
+		    gbIsMultiplayer,
+		    sgGameInitInfo.nDifficulty,
+		    myPlayer._pLevel,
+		    myPlayer.pTownWarps,
+		    gTormentSessionTownWarps,
+		    TownShortcutKind::Hell);
+	}
+
 	if (gbIsMultiplayer && type != DTYPE_NEST) // Opening the nest is part of in town quest
 		return true;
 
-	Player &myPlayer = *MyPlayer;
-
-	if (IsAnyOf(type, DTYPE_CATACOMBS, DTYPE_CAVES, DTYPE_HELL)
-	    && ShouldOpenTownShortcutByDefault(gbIsMultiplayer, sgGameInitInfo.nDifficulty))
-		return true;
-
-	if (type == DTYPE_CATACOMBS && (myPlayer.pTownWarps & 1) != 0)
-		return true;
-	if (type == DTYPE_CAVES && (myPlayer.pTownWarps & 2) != 0)
-		return true;
-	if (type == DTYPE_HELL && (myPlayer.pTownWarps & 4) != 0)
-		return true;
-
 	if (gbIsHellfire) {
-		if (type == DTYPE_CATACOMBS && myPlayer._pLevel >= 10)
-			return true;
-		if (type == DTYPE_CAVES && myPlayer._pLevel >= 15)
-			return true;
-		if (type == DTYPE_HELL && myPlayer._pLevel >= 20)
-			return true;
 		if (type == DTYPE_NEST && IsAnyOf(Quests[Q_FARMER]._qactive, QUEST_DONE, QUEST_HIVE_DONE))
 			return true;
 		if (type == DTYPE_CRYPT && Quests[Q_GRAVE]._qactive == QUEST_DONE)

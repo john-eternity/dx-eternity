@@ -3118,8 +3118,14 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 		player.setLevel(setlvlnum);
 		break;
 	case WM_DIABTWARPUP:
-		if (lvl == 0)
-			MyPlayer->pTownWarps |= 1 << (leveltype - 2);
+		if (lvl == 0) {
+			if (sgGameInitInfo.nDifficulty == DIFF_TORMENT) {
+				if (&player == MyPlayer)
+					UnlockTormentSessionTownWarpForDungeonType(leveltype);
+			} else {
+				MyPlayer->pTownWarps |= 1 << (leveltype - 2);
+			}
+		}
 		player.setLevel(lvl);
 		break;
 	case WM_DIABRETOWN:

@@ -122,7 +122,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v0.9t";
+char gszProductName[64] = "DX-Eternity Beta v0.9u";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -147,7 +147,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.9t";
+char gszVersionNumber[64] = "Beta v0.9u";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -171,6 +171,7 @@ void StartGame(interface_mode uMsg)
 	LoadDebugGFX();
 #endif
 	assert(HeadlessMode || ghMainWnd);
+	ResetTormentSessionTownWarps();
 	OnWeatherNewGame();
 	OnDayNightNewGame();
 	sound_stop();
@@ -205,6 +206,7 @@ void FreeGame()
 	FreeDebugGFX();
 #endif
 	FreeGameMem();
+	ResetTormentSessionTownWarps();
 	ResetWeatherState();
 	sound_stop();
 	stream_stop();
@@ -1312,8 +1314,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.9t") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.9t") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.9u") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.9u") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -2550,6 +2552,7 @@ void FreeGameMem()
 	for (auto &player : Players) {
 		player.teleportCooldownTicks = 0;
 	}
+	ResetTormentSessionTownWarps();
 
 	pDungeonCels = nullptr;
 	pMegaTiles = nullptr;
@@ -3028,6 +3031,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	Player &myPlayer = *MyPlayer;
 
 	if (!setlevel) {
+		if (sgGameInitInfo.nDifficulty == DIFF_TORMENT)
+			UnlockTormentSessionTownWarpForLevel(currlevel);
 		CreateLevel(lvldir);
 		IncProgress();
 		LoadLevelSOLData();
