@@ -1071,6 +1071,9 @@ enum _sfx_id : int16_t {
 	PS_BFIRE3,
 	PS_BFIRE4,
 	PS_BFIRE5,
+	PS_SWING_VAR1,
+	PS_SWING_VAR2,
+	PS_SWING_VAR3,
 	SFX_NONE = -1,
 };
 
