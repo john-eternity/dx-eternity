@@ -10,11 +10,11 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, *
 A lightweight closed realm built to stop save editing,  duping and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer and checks for cheats in real time. <details> <summary><b>Details</b></summary>
 
 - Characters are stored on the server
-- Tracks gold and items across your inventory, stash and alts in real time to block item duping
+- Tracks gold and items across your inventory, stash and alts in real time to block duping
 - Drops are rolled on the server so players can't spawn or fake items
 - Vendor stock and item repairs are checked and processed by the server
 - Smooth gameplay up to ~200ms ping
-- Flags impossible damage, unrealistic boss kill speeds and skipped dungeon levels
+- Flags impossible damage, unrealistic kill speeds and skipped dungeon levels
 - Continuously tracks walking speed and position to catch teleport and desync hacks
 </details>
 
