@@ -424,6 +424,71 @@ void TestRainAndAshUntouched()
 	EXPECT_TRUE(ApproxEq(devilution::ComputeWeatherLayerParallaxScale(2U, false, false), 1.00F));
 }
 
+void TestClearWeatherAmbienceDayNightAndTransitions()
+{
+	// Full Clear Day: day track at 1.0, night track silenced (<= stop threshold)
+	{
+		const auto mix = devilution::ComputeClearWeatherAmbienceGains(/*isClearWeatherKind=*/true, 0.0F, 0.0F);
+		EXPECT_TRUE(ApproxEq(mix.dayGain, 1.0F));
+		EXPECT_TRUE(ApproxEq(mix.nightGain, 0.0F));
+		EXPECT_TRUE(mix.dayGain > devilution::kWeatherAmbienceStopThreshold);
+		EXPECT_TRUE(mix.nightGain <= devilution::kWeatherAmbienceStopThreshold);
+		EXPECT_TRUE(devilution::WeatherGainToMillibel(mix.dayGain) == 0);
+	}
+
+	// Full Clear Night: night track at 1.0, day track silenced
+	{
+		const auto mix = devilution::ComputeClearWeatherAmbienceGains(/*isClearWeatherKind=*/true, 0.0F, 1.0F);
+		EXPECT_TRUE(ApproxEq(mix.dayGain, 0.0F));
+		EXPECT_TRUE(ApproxEq(mix.nightGain, 1.0F));
+		EXPECT_TRUE(mix.dayGain <= devilution::kWeatherAmbienceStopThreshold);
+		EXPECT_TRUE(mix.nightGain > devilution::kWeatherAmbienceStopThreshold);
+		EXPECT_TRUE(devilution::WeatherGainToMillibel(mix.nightGain) == 0);
+	}
+
+	// Smooth Dusk/Dawn crossfade: monotonic dayGain down, nightGain up, sum == 1.0
+	{
+		float prevDay = 2.0F;
+		float prevNight = -1.0F;
+		for (int step = 0; step <= 20; ++step) {
+			const float nightWeight = static_cast<float>(step) / 20.0F;
+			const auto mix = devilution::ComputeClearWeatherAmbienceGains(/*isClearWeatherKind=*/true, 0.0F, nightWeight);
+			EXPECT_TRUE(mix.dayGain <= prevDay + 1e-5F);
+			EXPECT_TRUE(mix.nightGain >= prevNight - 1e-5F);
+			EXPECT_TRUE(ApproxEq(mix.dayGain + mix.nightGain, 1.0F));
+			prevDay = mix.dayGain;
+			prevNight = mix.nightGain;
+		}
+	}
+
+	// Full Rain/Snow/Ash (visibility == 1.0): both Clear ambience tracks silenced
+	{
+		const auto dayStorm = devilution::ComputeClearWeatherAmbienceGains(/*isClearWeatherKind=*/false, 1.0F, 0.0F);
+		const auto nightStorm = devilution::ComputeClearWeatherAmbienceGains(/*isClearWeatherKind=*/false, 1.0F, 1.0F);
+		EXPECT_TRUE(dayStorm.dayGain <= devilution::kWeatherAmbienceStopThreshold);
+		EXPECT_TRUE(dayStorm.nightGain <= devilution::kWeatherAmbienceStopThreshold);
+		EXPECT_TRUE(nightStorm.dayGain <= devilution::kWeatherAmbienceStopThreshold);
+		EXPECT_TRUE(nightStorm.nightGain <= devilution::kWeatherAmbienceStopThreshold);
+	}
+
+	// Mid-transition Clear <-> Rain/Snow (visibility == 0.4, dusk nightWeight == 0.25)
+	{
+		const auto mix = devilution::ComputeClearWeatherAmbienceGains(/*isClearWeatherKind=*/false, 0.4F, 0.25F);
+		EXPECT_TRUE(ApproxEq(mix.dayGain, 0.6F * 0.75F));
+		EXPECT_TRUE(ApproxEq(mix.nightGain, 0.6F * 0.25F));
+		EXPECT_TRUE(devilution::WeatherGainToMillibel(mix.dayGain) < 0);
+		EXPECT_TRUE(devilution::WeatherGainToMillibel(mix.nightGain) < devilution::WeatherGainToMillibel(mix.dayGain));
+		EXPECT_TRUE(devilution::WeatherGainToMillibel(0.01F) == -3600);
+	}
+
+	// Out-of-range inputs are safely clamped
+	{
+		const auto clamped = devilution::ComputeClearWeatherAmbienceGains(/*isClearWeatherKind=*/false, -0.5F, 1.5F);
+		EXPECT_TRUE(ApproxEq(clamped.dayGain, 0.0F));
+		EXPECT_TRUE(ApproxEq(clamped.nightGain, 1.0F));
+	}
+}
+
 } // namespace
 
 int main()
@@ -435,6 +500,7 @@ int main()
 	TestZeroCameraSmootherLagOnStartStop();
 	TestSeamlessViewportWrapNoEmptyBands();
 	TestRainAndAshUntouched();
+	TestClearWeatherAmbienceDayNightAndTransitions();
 
 	if (gFailures != 0) {
 		std::fprintf(stderr, "snow_world_space_test FAILED (%d failures)\n", gFailures);

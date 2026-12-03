@@ -59,6 +59,13 @@ int GetTownTileLight(Point tilePosition);
 int GetTownAmbientShade();
 
 /**
+ * @brief Returns the smooth [0.0, 1.0] night blend weight for the Tristram Day/Night
+ * cycle (0.0 during full day or when day/night cycle is disabled, smoothly ramping across
+ * dusk and dawn, 1.0 during night).
+ */
+float GetTownNightWeight();
+
+/**
  * @brief Unified Town system_palette composer combining user Gamma, current Town
  * Day/Night + Storm Overcast grading, and active lightning flash boost while
  * protecting UI ramp [128..255] when panels/dialogs are open.
