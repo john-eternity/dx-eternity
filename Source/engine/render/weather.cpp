@@ -1364,11 +1364,11 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		float vx = vy * GetLayerBaseSlant(drop.layer, gHeavyBlend);
 		if (isSnowMode) {
 			const float swayDepthScale = 0.65F + 0.35F * static_cast<float>(drop.layer);
-			const float lightSway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (20.0F * swayDepthScale * zoomKinScale);
-			const float lightVx = vx * 0.45F + lightSway;
-			const float gust = 1.0F + 0.18F * std::sin(simSec * 2.6F + static_cast<float>(i) * 0.19F);
-			const float heavySway = std::sin(simSec * 2.2F + static_cast<float>(i) * 0.37F) * (15.0F * swayDepthScale * zoomKinScale);
-			const float heavyVx = -vy * (0.30F + 0.05F * static_cast<float>(drop.layer)) * gust + heavySway;
+			const float lightSway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (18.0F * swayDepthScale * zoomKinScale);
+			const float lightVx = vx * 0.20F + lightSway;
+			const float gust = 1.0F + 0.15F * std::sin(simSec * 2.6F + static_cast<float>(i) * 0.19F);
+			const float heavySway = std::sin(simSec * 2.2F + static_cast<float>(i) * 0.37F) * (14.0F * swayDepthScale * zoomKinScale);
+			const float heavyVx = -vy * (0.12F + 0.03F * static_cast<float>(drop.layer)) * gust + heavySway;
 			vx = lightVx + (heavyVx - lightVx) * gHeavyBlend;
 		} else if (isAshMode) {
 			const uint32_t h = CosmeticFastHash32(static_cast<uint32_t>(i * 0x9E3779B9U));
