@@ -67,7 +67,7 @@ struct RainDrop {
 	float x = 0.0F;
 	float y = 0.0F;
 	float speedScale = 1.0F;
-	float parallaxScale = 0.60F; // 0.38 (Layer 0 far), 0.60 (Layer 1 mid), 0.82 (Layer 2 near camera)
+	float parallaxScale = 0.42F; // 0.25 (Layer 0 far), 0.42 (Layer 1 mid), 0.60 (Layer 2 near camera)
 	uint8_t length = 12;
 	uint8_t layer = 0;          // 0 = far/occluded, 1 = mid, 2 = near/DoF blurred
 	uint8_t colorIndex = PAL16_BLUE + 4;
@@ -82,6 +82,7 @@ RainMode gCurrentRainMode = RainMode::Light;
 float gHeavyBlend = 0.0F;        // 0.0 = Light, 1.0 = Heavy
 float gWeatherVisibility = 0.0F; // 0.0 = Clear/faded out, 1.0 = Full active precipitation
 uint32_t gLastWeatherTick = 0;
+uint64_t gLastWeatherPerfCounter = 0;
 uint32_t gWeatherSimTick = 0;
 uint32_t gNextSinglePlayerPhaseTick = 0;
 
@@ -137,6 +138,8 @@ std::array<int, WeatherLoopCount> gLastAppliedLoopVol = {
 bool gHasPrevCamPos = false;
 Point gCamWorldPixel { 0, 0 };
 WeatherCameraSmoother gWeatherCamSmoother;
+float gSmoothedCamVelX = 0.0F;
+float gSmoothedCamVelY = 0.0F;
 bool gPrevLeftPanelOpen = false;
 bool gPrevRightPanelOpen = false;
 bool gPrevZoomActive = false;
@@ -629,7 +632,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.parallaxScale = ComputeWeatherLayerParallaxScale(0U);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(9)) * 0.01F)
-		    : (0.42F + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F);
+		    : (ComputeSnowLayerSpeedScale(0U) + static_cast<float>(NextWeatherCosmeticRnd(10)) * 0.01F);
 		drop.length = static_cast<uint8_t>(9 + NextWeatherCosmeticRnd(5));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 3 + NextWeatherCosmeticRnd(2));
 	} else if (roll < layer1Cutoff) {
@@ -637,7 +640,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.parallaxScale = ComputeWeatherLayerParallaxScale(1U);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(15)) * 0.01F)
-		    : (0.92F + static_cast<float>(NextWeatherCosmeticRnd(22)) * 0.01F);
+		    : (ComputeSnowLayerSpeedScale(1U) + static_cast<float>(NextWeatherCosmeticRnd(14)) * 0.01F);
 		drop.length = static_cast<uint8_t>(17 + NextWeatherCosmeticRnd(8));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_BLUE : PAL16_GRAY) + 2 + NextWeatherCosmeticRnd(2));
 	} else {
@@ -645,7 +648,7 @@ void InitRainDrop(RainDrop &drop, int viewW, int viewH, bool randomY)
 		drop.parallaxScale = ComputeWeatherLayerParallaxScale(2U);
 		drop.speedScale = isRainMode
 		    ? (ComputeRainLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(23)) * 0.01F)
-		    : (1.95F + static_cast<float>(NextWeatherCosmeticRnd(45)) * 0.01F);
+		    : (ComputeSnowLayerSpeedScale(2U) + static_cast<float>(NextWeatherCosmeticRnd(16)) * 0.01F);
 		drop.length = static_cast<uint8_t>(32 + NextWeatherCosmeticRnd(14));
 		drop.colorIndex = static_cast<uint8_t>((NextWeatherCosmeticRnd(2) == 0 ? PAL16_GRAY : PAL16_BLUE) + 2 + NextWeatherCosmeticRnd(2));
 	}
@@ -1004,11 +1007,17 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 			StopSFX(LS_THUNDERB);
 			gHasPrevCamPos = false;
 			gWeatherCamSmoother.reset();
+			gSmoothedCamVelX = 0.0F;
+			gSmoothedCamVelY = 0.0F;
+			gLastWeatherPerfCounter = 0;
 		} else {
 			StopSFX(LS_LAVABUBBLES);
 			gCachedSnowLutPaletteVersion = 0xFFFFFFFFU;
 			gHasPrevCamPos = false;
 			gWeatherCamSmoother.reset();
+			gSmoothedCamVelX = 0.0F;
+			gSmoothedCamVelY = 0.0F;
+			gLastWeatherPerfCounter = 0;
 			gNextLightningTick = 0;
 		}
 		return;
@@ -1031,6 +1040,9 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 		StopSFX(LS_THUNDERB);
 		gHasPrevCamPos = false;
 		gWeatherCamSmoother.reset();
+		gSmoothedCamVelX = 0.0F;
+		gSmoothedCamVelY = 0.0F;
+		gLastWeatherPerfCounter = 0;
 
 		if (!gInDungeon) {
 			gInDungeon = true;
@@ -1049,6 +1061,9 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 		}
 		gHasPrevCamPos = false;
 		gWeatherCamSmoother.reset();
+		gSmoothedCamVelX = 0.0F;
+		gSmoothedCamVelY = 0.0F;
+		gLastWeatherPerfCounter = 0;
 		ScheduleNextLightning(nowTick);
 	}
 }
@@ -1113,6 +1128,9 @@ void ResetWeatherState()
 	StopSFX(LS_THUNDERB);
 	gHasPrevCamPos = false;
 	gWeatherCamSmoother.reset();
+	gSmoothedCamVelX = 0.0F;
+	gSmoothedCamVelY = 0.0F;
+	gLastWeatherPerfCounter = 0;
 	gSecondaryFlashTick = 0;
 	gPendingThunderTick = 0;
 	gFlashPeakStrength = 0;
@@ -1126,6 +1144,8 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	}
 
 	const uint32_t nowTick = SDL_GetTicks();
+	const uint64_t nowPerf = SDL_GetPerformanceCounter();
+	const uint64_t perfFreq = SDL_GetPerformanceFrequency();
 
 	EnsureSnowBlendLutUpdated();
 
@@ -1147,6 +1167,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		}
 		gWeatherInitialized = true;
 		gLastWeatherTick = nowTick;
+		gLastWeatherPerfCounter = nowPerf;
 		if (gWeatherSimTick == 0) {
 			gWeatherSimTick = nowTick;
 		}
@@ -1167,8 +1188,17 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		dtMs = 33U;
 	}
 
+	float dt = static_cast<float>(dtMs) * 0.001F;
+	if (perfFreq > 0ULL && gLastWeatherPerfCounter != 0ULL && nowPerf >= gLastWeatherPerfCounter) {
+		const double rawDt = static_cast<double>(nowPerf - gLastWeatherPerfCounter) / static_cast<double>(perfFreq);
+		dt = (rawDt > 0.1) ? 0.033F : static_cast<float>(rawDt);
+	}
+	gLastWeatherPerfCounter = nowPerf;
+
 	if (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active())) {
 		gWeatherCamSmoother.reset();
+		gSmoothedCamVelX = 0.0F;
+		gSmoothedCamVelY = 0.0F;
 		SyncWeatherAudio();
 		return;
 	}
@@ -1194,7 +1224,6 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			RollSessionWeatherPhase(/*snapBlend=*/false);
 		}
 	}
-	const float dt = static_cast<float>(dtMs) * 0.001F;
 
 	// Smooth transitions:
 	// - Weather <-> Clear: 10.0 seconds (0.10F / sec)
@@ -1300,6 +1329,13 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	float camDeltaX = 0.0F;
 	float camDeltaY = 0.0F;
 	gWeatherCamSmoother.step(rawCamDeltaX, rawCamDeltaY, dt, camDiscontinuous, camDeltaX, camDeltaY);
+	if (dt > 1e-4F) {
+		gSmoothedCamVelX = camDeltaX / dt;
+		gSmoothedCamVelY = camDeltaY / dt;
+	} else {
+		gSmoothedCamVelX = 0.0F;
+		gSmoothedCamVelY = 0.0F;
+	}
 	gCamWorldPixel = newCamWorldPixel;
 	gPrevLeftPanelOpen = curLeftPanel;
 	gPrevRightPanelOpen = curRightPanel;
@@ -1315,7 +1351,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
 
 	const float zoomKinScale = curZoom ? 0.62F : 1.00F;
-	// D14c/D14d: Snow keeps D14 -20% heavy speed (Light: 145 px/s, Heavy: 160.8 px/s).
+	// D14e: Snow keeps Light 145 px/s / Heavy 160.8 px/s with gentle 3-layer scales (0.62/0.88/1.18).
 	// Rain uses Light 460 px/s, Heavy 488 px/s with distinct 3-layer separation (0.72 / 1.06 / 1.75).
 	const float baseFallSpeed = ComputeWeatherBaseFallSpeed(isSnowMode, gHeavyBlend, curZoom);
 	const int marginX = 144;
@@ -1327,11 +1363,12 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		float vy = baseFallSpeed * drop.speedScale;
 		float vx = vy * GetLayerBaseSlant(drop.layer, gHeavyBlend);
 		if (isSnowMode) {
-			const float lightSway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (24.0F * drop.parallaxScale * zoomKinScale);
+			const float swayDepthScale = 0.65F + 0.35F * static_cast<float>(drop.layer);
+			const float lightSway = std::sin(simSec * 2.1F + static_cast<float>(i) * 0.37F) * (20.0F * swayDepthScale * zoomKinScale);
 			const float lightVx = vx * 0.45F + lightSway;
-			const float gust = 1.0F + 0.22F * std::sin(simSec * 2.8F + static_cast<float>(i) * 0.19F);
-			const float heavySway = std::sin(simSec * 2.2F + static_cast<float>(i) * 0.37F) * (18.0F * drop.parallaxScale * zoomKinScale);
-			const float heavyVx = -vy * (0.56F + 0.11F * static_cast<float>(drop.layer)) * gust + heavySway;
+			const float gust = 1.0F + 0.18F * std::sin(simSec * 2.6F + static_cast<float>(i) * 0.19F);
+			const float heavySway = std::sin(simSec * 2.2F + static_cast<float>(i) * 0.37F) * (15.0F * swayDepthScale * zoomKinScale);
+			const float heavyVx = -vy * (0.30F + 0.05F * static_cast<float>(drop.layer)) * gust + heavySway;
 			vx = lightVx + (heavyVx - lightVx) * gHeavyBlend;
 		} else if (isAshMode) {
 			const uint32_t h = CosmeticFastHash32(static_cast<uint32_t>(i * 0x9E3779B9U));
@@ -1356,10 +1393,9 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 			vy = (18.0F + thermalBias + eddyY) * (0.78F + 0.12F * static_cast<float>(drop.layer)) * zoomKinScale;
 		}
 
-		// D14d: Rain & Snow use exponentially smoothed camera deltas with gentle sub-1.0x
-		// depth parallax (0.38 / 0.60 / 0.82) and balanced vertical tracking (0.75x) so
-		// walking east/west never strobes on 20Hz steps and walking north/south never makes
-		// snow float upward relative to the world or reverse on screen. AshStorm stays 1.00x.
+		// D14e: Rain & Snow use exponentially smoothed camera deltas with gentle sub-1.0x
+		// horizontal parallax (0.25 / 0.42 / 0.60) and North/South-safe vertical tracking so
+		// no snow layer drifts upward when jogging North or reverses when jogging South.
 		// Ground splashes, puddles, and settling snow remain world-anchored in DrawWeatherGroundTile().
 		const float camTrackX = isAshMode ? kAirborneAshCamTrackX : kAirborneRainSnowCamTrackX;
 		const float camTrackY = isAshMode ? kAirborneAshCamTrackY : kAirborneRainSnowCamTrackY;
@@ -1373,7 +1409,8 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		    camDeltaY,
 		    drop.parallaxScale,
 		    camTrackX,
-		    camTrackY);
+		    camTrackY,
+		    isAshMode);
 
 		const float minX = static_cast<float>(-marginX);
 		const float maxX = static_cast<float>(effViewW + marginX);
@@ -1577,7 +1614,8 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
 	const bool isZoomed = *sgOptions.Graphics.zoom;
-	const float slant0 = GetLayerBaseSlant(0, gHeavyBlend);
+	const float baseSlant0 = GetLayerBaseSlant(0, gHeavyBlend);
+	const float rainBaseFallSpeed = ComputeWeatherBaseFallSpeed(/*isSnowMode=*/false, gHeavyBlend, isZoomed);
 	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
 	const float visAlpha = GetVisibilityAlphaScale();
 	const int vis64 = std::clamp(static_cast<int>(visAlpha * 64.0F + 0.5F), 0, 64);
@@ -1622,9 +1660,9 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 		if (drop.layer != 0)
 			continue;
 
-		const int x0 = static_cast<int>(drop.x);
-		const int y0 = static_cast<int>(drop.y);
 		if (isSnowMode) {
+			const int x0 = static_cast<int>(std::floor(drop.x + 0.5F));
+			const int y0 = static_cast<int>(std::floor(drop.y + 0.5F));
 			const SnowFlakeStamp stamp = GetSnowFlakeStamp(0U, static_cast<uint8_t>(idx % 3U), isZoomed);
 			for (size_t p = 0; p < stamp.count; ++p) {
 				const uint8_t w = static_cast<uint8_t>(std::clamp((static_cast<int>(stamp.pixels[p].weight) * vis256) >> 8, 0, 240));
@@ -1636,6 +1674,8 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 		}
 
 		if (isAshMode) {
+			const int x0 = static_cast<int>(drop.x);
+			const int y0 = static_cast<int>(drop.y);
 			const bool isEmber = ((idx % 10U) == 0U);
 			if (isEmber) {
 				// Compact Layer-0 distant glowing cinder spark (stays 100% vivid at night!)
@@ -1668,11 +1708,18 @@ void DrawWeatherBackground(const Surface &out, Point /*startTilePosition*/, Disp
 			continue;
 		}
 
-		// Layer 0 Wu subpixel anti-aliased rain streak
+		// Layer 0 Wu subpixel anti-aliased rain streak (velocity-aligned slant + subpixel Y-phase lock)
+		const float dropVy = rainBaseFallSpeed * drop.speedScale;
+		const float slant0 = ComputeRainApparentSlant(
+		    baseSlant0, dropVy, drop.parallaxScale, gSmoothedCamVelX, gSmoothedCamVelY,
+		    kAirborneRainSnowCamTrackX, kAirborneRainSnowCamTrackY);
+		const float yFloor = std::floor(drop.y);
+		const int y0 = static_cast<int>(yFloor);
+		const float xAtY0 = drop.x - (drop.y - yFloor) * slant0;
 		const int rawLen = static_cast<int>(drop.length);
 		const int len = isZoomed ? std::max(4, (rawLen * 17) >> 5) : rawLen;
 		for (int i = 0; i < len; ++i) {
-			const float fx = drop.x + static_cast<float>(i) * slant0;
+			const float fx = xAtY0 + static_cast<float>(i) * slant0;
 			const float fxFloor = std::floor(fx);
 			const int ix = static_cast<int>(fxFloor);
 			const int frac64 = static_cast<int>((fx - fxFloor) * 64.0F);
@@ -1699,8 +1746,9 @@ void DrawWeatherAir(const Surface &out, Point /*startTilePosition*/, Displacemen
 	const bool isSnowMode = (gRenderWeatherKind == TownWeatherKind::Snow);
 	const bool isAshMode = (gRenderWeatherKind == TownWeatherKind::AshStorm);
 	const bool isZoomed = *sgOptions.Graphics.zoom;
-	const float slant1 = GetLayerBaseSlant(1, gHeavyBlend);
-	const float slant2 = GetLayerBaseSlant(2, gHeavyBlend);
+	const float baseSlant1 = GetLayerBaseSlant(1, gHeavyBlend);
+	const float baseSlant2 = GetLayerBaseSlant(2, gHeavyBlend);
+	const float rainBaseFallSpeed = ComputeWeatherBaseFallSpeed(/*isSnowMode=*/false, gHeavyBlend, isZoomed);
 	const size_t activeDropCount = GetActiveWeatherDropCount(viewW, viewH);
 	const float visAlpha = GetVisibilityAlphaScale();
 	const int vis64 = std::clamp(static_cast<int>(visAlpha * 64.0F + 0.5F), 0, 64);
@@ -1721,12 +1769,9 @@ void DrawWeatherAir(const Surface &out, Point /*startTilePosition*/, Displacemen
 		if (drop.layer == 0)
 			continue;
 
-		const int x0 = static_cast<int>(drop.x);
-		const int y0 = static_cast<int>(drop.y);
-		const int rawLen = static_cast<int>(drop.length);
-		const int len = isZoomed ? std::max(5, (rawLen * 17) >> 5) : rawLen;
-
 		if (isSnowMode) {
+			const int x0 = static_cast<int>(std::floor(drop.x + 0.5F));
+			const int y0 = static_cast<int>(std::floor(drop.y + 0.5F));
 			if (x0 < -6 || x0 >= viewW + 6 || y0 < -6 || y0 >= viewH + 6)
 				continue;
 
@@ -1739,6 +1784,8 @@ void DrawWeatherAir(const Surface &out, Point /*startTilePosition*/, Displacemen
 		}
 
 		if (isAshMode) {
+			const int x0 = static_cast<int>(drop.x);
+			const int y0 = static_cast<int>(drop.y);
 			if (x0 < -10 || x0 >= viewW + 10 || y0 < -10 || y0 >= viewH + 10)
 				continue;
 
@@ -1813,10 +1860,21 @@ void DrawWeatherAir(const Surface &out, Point /*startTilePosition*/, Displacemen
 		}
 
 		// Layer 1 & Layer 2 Wu subpixel anti-aliased rain streaks + specular leading droplet tip
-		const float slant = (drop.layer == 1) ? slant1 : slant2;
+		// Align streak slope to exact smoothed screen-space velocity + subpixel Y-phase lock
+		// so consecutive frames glide collinearly with zero parallel-line strobe.
+		const float baseSlant = (drop.layer == 1) ? baseSlant1 : baseSlant2;
+		const float dropVy = rainBaseFallSpeed * drop.speedScale;
+		const float slant = ComputeRainApparentSlant(
+		    baseSlant, dropVy, drop.parallaxScale, gSmoothedCamVelX, gSmoothedCamVelY,
+		    kAirborneRainSnowCamTrackX, kAirborneRainSnowCamTrackY);
+		const float yFloor = std::floor(drop.y);
+		const int y0 = static_cast<int>(yFloor);
+		const float xAtY0 = drop.x - (drop.y - yFloor) * slant;
+		const int rawLen = static_cast<int>(drop.length);
+		const int len = isZoomed ? std::max(5, (rawLen * 17) >> 5) : rawLen;
 		const uint8_t tipSpecCol = static_cast<uint8_t>(PAL16_GRAY + 2);
 		for (int i = 0; i < len; ++i) {
-			const float fx = drop.x + static_cast<float>(i) * slant;
+			const float fx = xAtY0 + static_cast<float>(i) * slant;
 			const float fxFloor = std::floor(fx);
 			const int ix = static_cast<int>(fxFloor);
 			const int frac64 = static_cast<int>((fx - fxFloor) * 64.0F);
