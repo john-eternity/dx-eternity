@@ -7,7 +7,7 @@ Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), 
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący – w trakcie rozwoju)
-Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym sprawdza obecność cheatów. <details> <summary><b>Więcej</b></summary>
+Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym szuka cheatów. <details> <summary><b>Więcej</b></summary>
 
 - Postacie są przechowywane na serwerze
 - Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym
@@ -31,7 +31,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowe palety kolorów podziemi
-- Nowe palety kolorów dla każdego poziomu podziemi losowane z ręcznie przygotowanej puli
+- Nowe palety kolorów dla podziemi losowane z ręcznie przygotowanej puli
 - Zaadaptowane i zintegrowane z [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) autorstwa **stoffelkopf**
 
 <p align="center">
@@ -56,7 +56,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
-Pogromczyni to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy, przerobiony na wojowniczkę walczącą bronią dwuręczną:
+Pogromczyni to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy i przerobiony na wojowniczkę walczącą bronią dwuręczną:
 - Wysokie limity Siły i Witalności, umiarkowana Zręczność oraz bazowa Magia wynosząca 0.
 - Zyskuje `+VIT/2` do Klasy Pancerza oraz `+STR/5` do Celności przy użyciu broni dwuręcznej
 - Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
