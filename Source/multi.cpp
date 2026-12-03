@@ -769,33 +769,22 @@ bool InitMulti(GameData *gameData)
 				}
 
 				// Character Select button returns straight to hero list without re-prompting Account Login.
-				const uint32_t prevSaveNumber = gSaveNumber;
-				const uint64_t prevActiveCharId = GetRealmClient().GetActiveCharId();
 				const bool selectedHero = SNetInitializeProvider(SELCONN_REALM, gameData);
 				const bool sawQuitAfterCharSelect = DrainPendingInputEvents();
 				if (sawQuitAfterCharSelect) {
+					ClearRealmTransitionFadeOut();
+					GetRealmClient().Disconnect();
 					gbIsClosedRealm = false;
 					return false;
 				}
 				if (!selectedHero) {
-					// UI-5: ESC / Cancel on Closed Realm Character Select entered from Realm Lobby
-					// cancels hero switching and returns straight back to Realm Lobby with active hero
-					// and authenticated Realm session intact (NO disconnect, NO Main Menu drop).
-					const bool prevHeroStillValid = (prevActiveCharId == 0)
-					    || (GetRealmClient().GetSlotCharId(prevSaveNumber) == prevActiveCharId);
-					if (ResolveRealmCharSelectCancelTarget(RealmCharSelectOrigin::RealmLobby) == RealmNavTarget::RealmLobby
-					    && GetRealmClient().IsConnected()
-					    && GetRealmClient().IsAuthenticated()
-					    && prevHeroStillValid) {
-						gSaveNumber = prevSaveNumber;
-						if (prevActiveCharId != 0)
-							GetRealmClient().SetActiveCharId(prevActiveCharId);
-						RegisterNetEventHandlers();
-						returningToLobbyFromGame = true;
-						continue;
-					}
-					if (!prevHeroStillValid && GetRealmClient().IsConnected() && GetRealmClient().IsAuthenticated()) {
-						GetRealmClient().Disconnect();
+					// UI-5b (P0): Strict vanilla one-way upward menu exit (ZERO Lobby <-> CharSelect loop).
+					// Pressing ESC / Cancel on Closed Realm Character Selection ALWAYS steps strictly
+					// ONE level up to Closed Realm Account Login (cleanly disconnecting the Realm session
+					// so the player can log in again or press ESC once more to reach Main Menu).
+					ClearRealmTransitionFadeOut();
+					GetRealmClient().Disconnect();
+					if (ResolveRealmCharSelectCancelTarget(RealmCharSelectOrigin::RealmLobby) == RealmNavTarget::RealmLogin) {
 						returnToRealmLogin = true;
 						break;
 					}

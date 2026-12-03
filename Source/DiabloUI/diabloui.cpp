@@ -1366,9 +1366,9 @@ void Render(const UiList &uiList)
 			DrawSelector(rect, item.m_text == "eternal.monster");
 
 		UiFlags itemFlags = uiList.GetFlags() | item.uiFlags;
-		if (HasAnyOf(item.uiFlags, UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled)) {
+		if (HasAnyOf(item.uiFlags, UiFlags::ColorUiGoldDark | UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark | UiFlags::ElementDisabled)) {
 			itemFlags &= ~UiFlags::ColorUiGold;
-			if (!HasAnyOf(item.uiFlags, UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark))
+			if (!HasAnyOf(item.uiFlags, UiFlags::ColorUiGoldDark | UiFlags::ColorUiSilver | UiFlags::ColorUiSilverDark))
 				itemFlags |= UiFlags::ColorUiSilver;
 		}
 

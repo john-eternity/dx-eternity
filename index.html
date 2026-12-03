@@ -93,6 +93,57 @@
       color: #a89578;
     }
     .msg.err { color: #d97762; }
+    .release {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid #352719;
+      text-align: left;
+      display: none;
+    }
+    .release-label {
+      font-size: 0.74rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #8f7b5d;
+      margin-bottom: 6px;
+    }
+    .release-header {
+      font-size: 0.9rem;
+      line-height: 1.45;
+      color: #dfd0b2;
+      margin-bottom: 14px;
+    }
+    .hash-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .hash-code {
+      flex: 1;
+      min-width: 0;
+      padding: 7px 9px;
+      border: 1px solid #3d2d1d;
+      background: #0d0a08;
+      color: #e6c786;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.74rem;
+      word-break: break-all;
+      user-select: all;
+    }
+    .copy-btn {
+      padding: 7px 11px;
+      border: 1px solid #6c502b;
+      background: #23160c;
+      color: #e6c786;
+      font-family: inherit;
+      font-size: 0.78rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .copy-btn:hover {
+      border-color: #b58947;
+      background: #332011;
+    }
   </style>
 </head>
 <body>
@@ -104,12 +155,25 @@
       <div id="file-links" class="files"></div>
       <div id="dl-msg" class="msg"></div>
     </div>
+    <section id="release-box" class="release">
+      <div class="release-label">Latest Build</div>
+      <div id="release-header" class="release-header"></div>
+      <div class="release-label">Allowlist Hash (--text-hash-allowlist)</div>
+      <div class="hash-row">
+        <code id="allowlist-hash" class="hash-code"></code>
+        <button id="copy-hash" class="copy-btn" type="button">Copy</button>
+      </div>
+    </section>
   </main>
   <script>
     (async () => {
       const btn = document.getElementById('dl-both');
       const linksEl = document.getElementById('file-links');
       const msgEl = document.getElementById('dl-msg');
+      const relBox = document.getElementById('release-box');
+      const relHeader = document.getElementById('release-header');
+      const hashEl = document.getElementById('allowlist-hash');
+      const copyBtn = document.getElementById('copy-hash');
       const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB' : (n / 1024).toFixed(1) + ' KB';
 
       async function fetchBlob(item) {
@@ -138,6 +202,29 @@
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         const items = [data.binary, data.proof].filter(Boolean);
+
+        if (data.release && (data.release.header || data.release.allowlistHash)) {
+          relHeader.textContent = data.release.header || '';
+          hashEl.textContent = data.release.allowlistHash || '';
+          relBox.style.display = 'block';
+          copyBtn.addEventListener('click', async () => {
+            const val = data.release.allowlistHash || '';
+            if (!val) return;
+            try {
+              await navigator.clipboard.writeText(val);
+            } catch {
+              const ta = document.createElement('textarea');
+              ta.value = val;
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              ta.remove();
+            }
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+          });
+        }
+
         if (!items.length) {
           btn.textContent = 'No release files found in misc/';
           return;

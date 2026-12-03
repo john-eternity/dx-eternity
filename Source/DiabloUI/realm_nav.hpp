@@ -21,9 +21,8 @@ constexpr RealmNavTarget ResolveRealmCharSelectCancelTarget(RealmCharSelectOrigi
 {
 	switch (origin) {
 	case RealmCharSelectOrigin::RealmLogin:
-		return RealmNavTarget::RealmLogin;
 	case RealmCharSelectOrigin::RealmLobby:
-		return RealmNavTarget::RealmLobby;
+		return RealmNavTarget::RealmLogin;
 	case RealmCharSelectOrigin::SinglePlayerOrLan:
 	default:
 		return RealmNavTarget::PreviousLocalMenu;

@@ -1660,6 +1660,7 @@ void SelconnSelect(int value)
 			}
 			if (!RunClosedRealmAccountDialog()) {
 				DrainPendingInputEvents();
+				ClearRealmTransitionFadeOut();
 				GetRealmClient().Disconnect();
 				gbIsClosedRealm = false;
 				SelconnLoad();
@@ -1698,12 +1699,15 @@ bool UiSelectProvider(GameData *gameData)
 		provider = SELCONN_REALM;
 		while (true) {
 			if (DrainPendingInputEvents()) {
+				ClearRealmTransitionFadeOut();
 				GetRealmClient().Disconnect();
 				gbIsClosedRealm = false;
 				return false;
 			}
+			ClearRealmTransitionFadeOut();
 			if (!RunClosedRealmAccountDialog()) {
 				DrainPendingInputEvents();
+				ClearRealmTransitionFadeOut();
 				GetRealmClient().Disconnect();
 				if (ResolveRealmLoginCancelTarget(/*enteredFromMainMenu=*/true) == RealmNavTarget::MainMenu) {
 					gbIsClosedRealm = false;
