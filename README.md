@@ -31,7 +31,7 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Dungeon Color Palettes
-- New color palettes for each dungeon level, randomized from a hand-crafted pool.
+- New color palettes for dungeons, randomized from a hand-crafted pool.
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
 <p align="center">
@@ -68,8 +68,6 @@ Slayer is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a
 </div>
   
 The **Monk** is also included, rebalanced for vanilla.
-
-
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills (WiP)
