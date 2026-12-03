@@ -169,6 +169,9 @@ void EnsureCustomInvalidTransTable()
 
 DownsampledRgbaIcon LoadAndDownsamplePngIcon(const CustomIconSpec &spec, int dstW, int dstH)
 {
+	if (dstW <= 0 || dstH <= 0)
+		return {};
+
 	auto openValidRw = [](const char *path) -> SDL_RWops * {
 		SDL_RWops *rw = OpenAssetAsSdlRwOps(path);
 		if (rw != nullptr && SDL_RWsize(rw) <= 0) {
@@ -186,9 +189,16 @@ DownsampledRgbaIcon LoadAndDownsamplePngIcon(const CustomIconSpec &spec, int dst
 
 	SDL_Surface *pngSurface = IMG_LoadPNG_RW(rwops);
 	SDL_RWclose(rwops);
-	if (pngSurface == nullptr || pngSurface->w <= 0 || pngSurface->h <= 0) {
+	if (pngSurface == nullptr || pngSurface->w <= 0 || pngSurface->h <= 0
+	    || pngSurface->format == nullptr || pngSurface->pixels == nullptr) {
 		if (pngSurface != nullptr)
 			SDL_FreeSurface(pngSurface);
+		return {};
+	}
+
+	const bool needsLock = SDL_MUSTLOCK(pngSurface);
+	if (needsLock && SDL_LockSurface(pngSurface) != 0) {
+		SDL_FreeSurface(pngSurface);
 		return {};
 	}
 
@@ -196,9 +206,6 @@ DownsampledRgbaIcon LoadAndDownsamplePngIcon(const CustomIconSpec &spec, int dst
 	out.width = dstW;
 	out.height = dstH;
 	out.rgba.resize(static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4);
-
-	if (SDL_MUSTLOCK(pngSurface))
-		SDL_LockSurface(pngSurface);
 
 	const int srcW = pngSurface->w;
 	const int srcH = pngSurface->h;
@@ -245,7 +252,7 @@ DownsampledRgbaIcon LoadAndDownsamplePngIcon(const CustomIconSpec &spec, int dst
 		}
 	}
 
-	if (SDL_MUSTLOCK(pngSurface))
+	if (needsLock)
 		SDL_UnlockSurface(pngSurface);
 	SDL_FreeSurface(pngSurface);
 
@@ -416,6 +423,7 @@ void FreeLargeSpellIcons()
 	LargeSpellIcons = std::nullopt;
 	for (auto &entry : LargeCustomIcons)
 		entry = {};
+	CustomInvalidTransReady = false;
 }
 
 void LoadSmallSpellIcons()
@@ -444,6 +452,7 @@ void FreeSmallSpellIcons()
 	SmallSpellIcons = std::nullopt;
 	for (auto &entry : SmallCustomIcons)
 		entry = {};
+	CustomInvalidTransReady = false;
 }
 
 void DrawLargeSpellIcon(const Surface &out, Point position, SpellID spell)

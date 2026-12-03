@@ -43,6 +43,7 @@
 #include "engine/sound_position.hpp"
 #include "options.h"
 #include "utils/aulib.hpp"
+#include "utils/openal_stream_list.hpp"
 #include "utils/log.hpp"
 #include "utils/math.h"
 #include "utils/stubs.h"
@@ -368,38 +369,22 @@ std::shared_ptr<OpenAlRuntime> GetActiveOpenAlRuntime()
 
 void RegisterTrackedSpatialSampleLocked(OpenAlRuntime &runtime, SoundSample *sample)
 {
-	auto &list = runtime.trackedSpatialSamples;
-	if (std::find(list.begin(), list.end(), sample) == list.end()) {
-		list.push_back(sample);
-	}
+	RegisterTrackedPointer(runtime.trackedSpatialSamples, sample);
 }
 
 void UnregisterTrackedSpatialSampleLocked(OpenAlRuntime &runtime, SoundSample *sample)
 {
-	auto &list = runtime.trackedSpatialSamples;
-	auto it = std::find(list.begin(), list.end(), sample);
-	if (it != list.end()) {
-		*it = list.back();
-		list.pop_back();
-	}
+	UnregisterTrackedPointer(runtime.trackedSpatialSamples, sample);
 }
 
 void RegisterActiveStreamingSampleLocked(OpenAlRuntime &runtime, SoundSample *sample)
 {
-	auto &list = runtime.activeStreamingSamples;
-	if (std::find(list.begin(), list.end(), sample) == list.end()) {
-		list.push_back(sample);
-	}
+	RegisterTrackedPointer(runtime.activeStreamingSamples, sample);
 }
 
 void UnregisterActiveStreamingSampleLocked(OpenAlRuntime &runtime, SoundSample *sample)
 {
-	auto &list = runtime.activeStreamingSamples;
-	auto it = std::find(list.begin(), list.end(), sample);
-	if (it != list.end()) {
-		*it = list.back();
-		list.pop_back();
-	}
+	UnregisterTrackedPointer(runtime.activeStreamingSamples, sample);
 }
 
 void ResetPooledSourceLocked(OpenAlRuntime &runtime, PooledVoice &voice)
@@ -481,17 +466,9 @@ void OpenAlRuntime::EnsureStreamPumpThreadLocked(const std::shared_ptr<OpenAlRun
 			if (rt->stopStreamPump || !rt->active.load(std::memory_order_acquire) || !IsOpenAlActive())
 				return;
 
-			auto &streams = rt->activeStreamingSamples;
-			std::size_t i = 0;
-			while (i < streams.size()) {
-				SoundSample *sample = streams[i];
-				if (sample == nullptr || !sample->RefillOpenAlStreamLocked(*rt)) {
-					streams[i] = streams.back();
-					streams.pop_back();
-				} else {
-					++i;
-				}
-			}
+			PumpTrackedPointers(rt->activeStreamingSamples, [&rt](SoundSample *sample) {
+				return sample->RefillOpenAlStreamLocked(*rt);
+			});
 		}
 	});
 }
@@ -1624,17 +1601,9 @@ void PumpOpenAlStreams()
 	if (!runtime->active.load(std::memory_order_acquire) || runtime->activeStreamingSamples.empty())
 		return;
 
-	auto &streams = runtime->activeStreamingSamples;
-	std::size_t i = 0;
-	while (i < streams.size()) {
-		SoundSample *sample = streams[i];
-		if (sample == nullptr || !sample->RefillOpenAlStreamLocked(*runtime)) {
-			streams[i] = streams.back();
-			streams.pop_back();
-		} else {
-			++i;
-		}
-	}
+	PumpTrackedPointers(runtime->activeStreamingSamples, [&runtime](SoundSample *sample) {
+		return sample->RefillOpenAlStreamLocked(*runtime);
+	});
 }
 
 bool IsOpenAlVoicePoolReady()
@@ -1677,64 +1646,13 @@ const void *SoundSample::GetThrottleKey() const
 }
 
 SoundSample::SoundSample(SoundSample &&other) noexcept
-    : al_buffer_(std::move(other.al_buffer_))
-    , al_stream_(std::move(other.al_stream_))
-    , al_runtime_(std::move(other.al_runtime_))
-    , al_voice_slot_(kInvalidVoiceSlot)
-    , voice_priority_(other.voice_priority_)
-    , pending_seek_ms_(std::exchange(other.pending_seek_ms_, std::nullopt))
-    , saved_gain_(other.saved_gain_)
-    , fade_scale_(other.fade_scale_)
-    , muted_(other.muted_)
-    , direct_lowpass_enabled_(std::exchange(other.direct_lowpass_enabled_, false))
-    , direct_lowpass_gain_(std::exchange(other.direct_lowpass_gain_, 1.0F))
-    , direct_lowpass_gainhf_(std::exchange(other.direct_lowpass_gainhf_, 1.0F))
-    , spatial_tracked_(false)
-    , spatial_world_x_(other.spatial_world_x_)
-    , spatial_world_y_(other.spatial_world_y_)
-    , spatial_user_volume_(other.spatial_user_volume_)
-    , spatial_apply_reverb_(other.spatial_apply_reverb_)
-    , spatial_last_occluded_(other.spatial_last_occluded_)
-    , spatial_last_reverb_attached_(other.spatial_last_reverb_attached_)
-    , spatial_last_wet_gain_(other.spatial_last_wet_gain_)
-    , spatial_last_wet_gain_hf_(other.spatial_last_wet_gain_hf_)
-    , file_data_(std::move(other.file_data_))
-    , file_data_size_(std::exchange(other.file_data_size_, 0))
-    , file_path_(std::move(other.file_path_))
-    , isMp3_(other.isMp3_)
-    , stream_(std::move(other.stream_))
 {
-	if (al_runtime_ != nullptr) {
-		std::lock_guard<std::mutex> lock(al_runtime_->mutex);
-		al_voice_slot_ = std::exchange(other.al_voice_slot_, kInvalidVoiceSlot);
-		if (al_voice_slot_ != kInvalidVoiceSlot && al_voice_slot_ < al_runtime_->voices.size()
-		    && al_runtime_->voices[al_voice_slot_].owner == &other) {
-			al_runtime_->voices[al_voice_slot_].owner = this;
-		} else {
-			al_voice_slot_ = kInvalidVoiceSlot;
-		}
-		spatial_tracked_ = std::exchange(other.spatial_tracked_, false);
-		if (spatial_tracked_) {
-			UnregisterTrackedSpatialSampleLocked(*al_runtime_, &other);
-			RegisterTrackedSpatialSampleLocked(*al_runtime_, this);
-		}
-		auto &streams = al_runtime_->activeStreamingSamples;
-		auto it = std::find(streams.begin(), streams.end(), &other);
-		if (it != streams.end()) {
-			*it = this;
-		}
-	} else {
-		other.al_voice_slot_ = kInvalidVoiceSlot;
-		other.spatial_tracked_ = false;
+	std::shared_ptr<OpenAlRuntime> rt = other.al_runtime_;
+	std::unique_lock<std::mutex> lock;
+	if (rt != nullptr) {
+		lock = std::unique_lock<std::mutex>(rt->mutex);
 	}
-}
 
-SoundSample &SoundSample::operator=(SoundSample &&other) noexcept
-{
-	if (this == &other)
-		return *this;
-
-	Release();
 	al_buffer_ = std::move(other.al_buffer_);
 	al_stream_ = std::move(other.al_stream_);
 	al_runtime_ = std::move(other.al_runtime_);
@@ -1760,25 +1678,82 @@ SoundSample &SoundSample::operator=(SoundSample &&other) noexcept
 	isMp3_ = other.isMp3_;
 	stream_ = std::move(other.stream_);
 
-	if (al_runtime_ != nullptr) {
-		std::lock_guard<std::mutex> lock(al_runtime_->mutex);
+	if (rt != nullptr) {
 		al_voice_slot_ = std::exchange(other.al_voice_slot_, kInvalidVoiceSlot);
-		if (al_voice_slot_ != kInvalidVoiceSlot && al_voice_slot_ < al_runtime_->voices.size()
-		    && al_runtime_->voices[al_voice_slot_].owner == &other) {
-			al_runtime_->voices[al_voice_slot_].owner = this;
+		if (al_voice_slot_ != kInvalidVoiceSlot && al_voice_slot_ < rt->voices.size()
+		    && rt->voices[al_voice_slot_].owner == &other) {
+			rt->voices[al_voice_slot_].owner = this;
 		} else {
 			al_voice_slot_ = kInvalidVoiceSlot;
 		}
 		spatial_tracked_ = std::exchange(other.spatial_tracked_, false);
 		if (spatial_tracked_) {
-			UnregisterTrackedSpatialSampleLocked(*al_runtime_, &other);
-			RegisterTrackedSpatialSampleLocked(*al_runtime_, this);
+			ReplaceTrackedPointer(rt->trackedSpatialSamples, &other, this);
+		} else {
+			UnregisterTrackedSpatialSampleLocked(*rt, &other);
 		}
-		auto &streams = al_runtime_->activeStreamingSamples;
-		auto it = std::find(streams.begin(), streams.end(), &other);
-		if (it != streams.end()) {
-			*it = this;
+		ReplaceTrackedPointer(rt->activeStreamingSamples, &other, this);
+	} else {
+		al_voice_slot_ = kInvalidVoiceSlot;
+		spatial_tracked_ = false;
+		other.al_voice_slot_ = kInvalidVoiceSlot;
+		other.spatial_tracked_ = false;
+	}
+}
+
+SoundSample &SoundSample::operator=(SoundSample &&other) noexcept
+{
+	if (this == &other)
+		return *this;
+
+	Release();
+
+	std::shared_ptr<OpenAlRuntime> rt = other.al_runtime_;
+	std::unique_lock<std::mutex> lock;
+	if (rt != nullptr) {
+		lock = std::unique_lock<std::mutex>(rt->mutex);
+	}
+
+	al_buffer_ = std::move(other.al_buffer_);
+	al_stream_ = std::move(other.al_stream_);
+	al_runtime_ = std::move(other.al_runtime_);
+	voice_priority_ = other.voice_priority_;
+	pending_seek_ms_ = std::exchange(other.pending_seek_ms_, std::nullopt);
+	saved_gain_ = other.saved_gain_;
+	fade_scale_ = other.fade_scale_;
+	muted_ = other.muted_;
+	direct_lowpass_enabled_ = std::exchange(other.direct_lowpass_enabled_, false);
+	direct_lowpass_gain_ = std::exchange(other.direct_lowpass_gain_, 1.0F);
+	direct_lowpass_gainhf_ = std::exchange(other.direct_lowpass_gainhf_, 1.0F);
+	spatial_world_x_ = other.spatial_world_x_;
+	spatial_world_y_ = other.spatial_world_y_;
+	spatial_user_volume_ = other.spatial_user_volume_;
+	spatial_apply_reverb_ = other.spatial_apply_reverb_;
+	spatial_last_occluded_ = other.spatial_last_occluded_;
+	spatial_last_reverb_attached_ = other.spatial_last_reverb_attached_;
+	spatial_last_wet_gain_ = other.spatial_last_wet_gain_;
+	spatial_last_wet_gain_hf_ = other.spatial_last_wet_gain_hf_;
+	file_data_ = std::move(other.file_data_);
+	file_data_size_ = std::exchange(other.file_data_size_, 0);
+	file_path_ = std::move(other.file_path_);
+	isMp3_ = other.isMp3_;
+	stream_ = std::move(other.stream_);
+
+	if (rt != nullptr) {
+		al_voice_slot_ = std::exchange(other.al_voice_slot_, kInvalidVoiceSlot);
+		if (al_voice_slot_ != kInvalidVoiceSlot && al_voice_slot_ < rt->voices.size()
+		    && rt->voices[al_voice_slot_].owner == &other) {
+			rt->voices[al_voice_slot_].owner = this;
+		} else {
+			al_voice_slot_ = kInvalidVoiceSlot;
 		}
+		spatial_tracked_ = std::exchange(other.spatial_tracked_, false);
+		if (spatial_tracked_) {
+			ReplaceTrackedPointer(rt->trackedSpatialSamples, &other, this);
+		} else {
+			UnregisterTrackedSpatialSampleLocked(*rt, &other);
+		}
+		ReplaceTrackedPointer(rt->activeStreamingSamples, &other, this);
 	} else {
 		al_voice_slot_ = kInvalidVoiceSlot;
 		spatial_tracked_ = false;
@@ -1887,6 +1862,8 @@ bool SoundSample::IsPlaying()
 			ReleaseVoiceLocked(*rt, /*clearSpatialTracking=*/true);
 			return false;
 		}
+		UnregisterActiveStreamingSampleLocked(*rt, this);
+		UnregisterSpatialTrackingLocked(*rt);
 		al_voice_slot_ = kInvalidVoiceSlot;
 		return false;
 	}
@@ -2577,17 +2554,9 @@ void UpdateOpenAlSpatialSources(float listenerTileX, float listenerTileY, bool a
 	if (runtime->hasDeferredUpdates)
 		alDeferUpdatesSOFT();
 
-	auto &tracked = runtime->trackedSpatialSamples;
-	std::size_t i = 0;
-	while (i < tracked.size()) {
-		SoundSample *sample = tracked[i];
-		if (sample == nullptr || !sample->UpdateSpatialStateLocked(*runtime, listenerTileX, listenerTileY, allowOcclusion, isOccludedAt)) {
-			tracked[i] = tracked.back();
-			tracked.pop_back();
-		} else {
-			++i;
-		}
-	}
+	PumpTrackedPointers(runtime->trackedSpatialSamples, [&](SoundSample *sample) {
+		return sample->UpdateSpatialStateLocked(*runtime, listenerTileX, listenerTileY, allowOcclusion, isOccludedAt);
+	});
 
 	if (runtime->hasDeferredUpdates)
 		alProcessUpdatesSOFT();
