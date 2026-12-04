@@ -29,7 +29,7 @@ Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), 
 
 ---
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący – w trakcie rozwoju)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący)
 Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym szuka cheatów. <details> <summary><b>Więcej</b></summary>
 
 - Postacie są przechowywane na serwerze
