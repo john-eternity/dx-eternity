@@ -6,7 +6,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, *
 
 ---
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server - in development)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server)
 A lightweight closed realm built to stop save editing,  duping and hacked drops. Your PC handles running the game, while the server stores your characters, rolls all loot drops, syncs multiplayer and checks for cheats in real time. <details> <summary><b>Details</b></summary>
 
 - Characters are stored on the server
