@@ -16,7 +16,7 @@
    Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
    > **Warning:** Turning this off is permanent unless you reset Windows.
    
-Closed realm IP/address is: dxeternity.net 
+C**losed realm IP/address:** dxeternity.net 
 
 <p align="center">
 <img src="assets/eternity-ip.png" width="24%" alt="IP">
