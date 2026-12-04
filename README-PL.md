@@ -2,6 +2,29 @@
   <img src="assets/eternity-icon.png" alt="Splash" width="40%">
 </p>
 
+
+### Instalacja
+
+1. Utwórz folder `Eternity` i skopiuj do niego legalnie zdobyte pliki `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` oraz `hfvoice.mpq`.
+2. Wypakuj zawartość `dx-eternity-0.9z-win64.zip` do tego folderu i uruchom `dx-eternity.exe`.
+
+### Uruchamianie niepodpisanej bety (`.exe`)
+
+1. **Windows SmartScreen („System Windows ochronił ten komputer”):**  
+   Kliknij **Więcej informacji** → **Uruchom mimo to**.
+2. **Windows 11 Smart App Control (twarda blokada, brak „Uruchom mimo to”):**  
+   Wejdź w **Zabezpieczenia systemu Windows** → **Kontrola aplikacji i przeglądarki** → **Ustawienia funkcji Kontrola aplikacji systemu Windows (Smart App Control)** → **Wyłączone**.  
+   > **Uwaga:** Wyłączenie tej funkcji jest stałe, chyba że zresetujesz system Windows.
+
+**IP/adres zamkniętego serwera:** dxeternity.net
+
+<p align="center">
+<img src="assets/eternity-ip.png" width="24%" alt="IP">
+</p>
+
+
+---
+
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX), **Eternity** to dodatek do _Diablo_, który robi *Hellfire* jak należy i znacznie wiecej. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego _Diablo_. Bez zbędnych zapychaczy, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
 
 ---
@@ -14,6 +37,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 - Loot losuje serwer, więc gracze nie mogą fałszować przedmiotów
 - Asortyment vendorów i naprawy przedmiotów są sprawdzane przez serwer
 - Płynna rozgrywka do ~200 ms pingu
+- System handlu
 - Wykrywa niemożliwe obrażenia, nierealistyczne czasy zabijania i pomijane poziomy podziemi
 - Śledzi prędkość chodzenia i pozycję, aby wyłapywać teleportację i hacki desynchronizacji
 </details>
@@ -51,8 +75,8 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
-- **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na trudności Piekło
-- **Przedmioty Wyższej Jakości:** Dostępne wyłącznie na Udręce, losujące statystyki o 30% wyższe niż przedmioty magiczne
+- **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na trudności Piekło i osiągnięciu 33. poziomu
+- **Przedmioty Wyższej Jakości:** 10% szansy na drop przedmiotu Superior z maksymalnymi statystykami
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
@@ -74,11 +98,11 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 Moc skaluje się z poziomem:
 | Klasa | Umiejętność | Czas trwania / CD | Efekty |
 | :--- | :--- | :--- | :--- |
-| **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +40% AC, +25% odporności na wszystko (limit 85%), -30% otrzymywanych obrażeń, odbija `2×Poziom` obrażeń w zwarciu |
-| **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 22s | Przeszywające strzały, 35% szansy na cios krytyczny (2× obrażenia fizyczne), +50 do Celności, szybsze strzelanie z łuku; pułapki rozbrajają się pasywnie |
-| **Czarownik** | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +3 do wszystkich poziomów zaklęć, -50% kosztu many, szybsze rzucanie zaklęć, obniża odporności potworów z niewrażliwością do 75% |
-| **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Unik bez broni/z kosturem, większa szybkość ataku i chodzenia, wykradanie życia i many |
-| **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | `+1.5×Poziom` STR i VIT, `+1×Poziom` DEX, szybsze chodzenie (+35%), niewrażliwość na utratę równowagi (hit-recovery) |
+| **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +35% Klasy Pancerza, +20% odporności na wszystko (limit 85%), -25% otrzymywanych obrażeń, niewrażliwość na utratę równowagi (hit-recovery) |
+| **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 22s | +40 do Celności dystansowej, szybszy atak, 20% szansy na cios krytyczny, przeszywające strzały, pasywne rozbrajanie pułapek |
+| **Czarownik** | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +2 do wszystkich poziomów zaklęć, szybsze rzucanie zaklęć, obniża niewrażliwości do 75% odporności |
+| **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Szybszy atak, szybkie chodzenie, +15% szansy na unik (bez broni lub z kosturem), 4% wykradania życia przy trafieniu, 3% wykradania many przy trafieniu |
+| **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | +20% obrażeń w zwarciu, szybsze chodzenie, szybsze odzyskiwanie równowagi (hit-recovery), +5% maks. HP za każde zabójstwo w zwarciu |
 
 
 
@@ -105,8 +129,9 @@ Moc skaluje się z poziomem:
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pozostałe zmiany
 
 - Przywraca losowe efekty dźwiękowe chodzenia, oryginalnie zakomentowane w kodzie źródłowym Blizzard North z 1996 roku
+- Przypisania klawiszy zapisują się między grami
+- Opcja „Napraw założone” u Griswolda
 - Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Lęgowiska
 - Zabicie Diablo powoduje wypadnięcie pełnego loota z bossa i pozostawia grę otwartą
 - Skróty do podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
-
-```
+```[cite: 2, 3]
