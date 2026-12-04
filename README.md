@@ -16,7 +16,14 @@
    Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
    > **Warning:** Turning this off is permanent unless you reset Windows.
    
-Closed realm address is: dxeternity.net 
+Closed realm IP/address is: dxeternity.net 
+
+<p align="center">
+<img src="assets/eternity-ip.png" width="24%" alt="IP">
+</p>
+
+
+---
 
 Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, **Eternity** is a _Diablo_ expansion that does _Hellfire_ right and goes far beyond it. Instead of cutting the weird stuff out of Hellfire, it brings the good parts into vanilla. Free of bloat, it adds more variety, new visual effects and modern audio output while keeping the pace and tone of the original.
 
