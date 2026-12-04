@@ -70,7 +70,7 @@ Slayer is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a
 The **Monk** is also included, rebalanced for vanilla.
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills (WiP)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills
 Power scales with level:
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
