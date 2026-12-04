@@ -53,7 +53,7 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
 - **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
-- **Superior Items:** Torment-exclusive, rolling 30% higher stats than magic items
+- **Superior Items:** 10% chance for a Superior drop with max stats
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer & Monk
