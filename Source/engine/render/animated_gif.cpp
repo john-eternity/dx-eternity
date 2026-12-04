@@ -179,10 +179,11 @@ bool DecodeGifRgbaFrames(
 
 	std::size_t pos = 13u;
 	const bool hasGlobalPal = (lsdFlags & 0x80u) != 0u;
+	std::size_t globalPalEntries = 0u;
 	uint8_t globalPal[256][3] {};
 	if (hasGlobalPal) {
-		const std::size_t gctEntries = static_cast<std::size_t>(2u) << (lsdFlags & 0x07u);
-		const std::size_t gctBytes = gctEntries * 3u;
+		globalPalEntries = static_cast<std::size_t>(2u) << (lsdFlags & 0x07u);
+		const std::size_t gctBytes = globalPalEntries * 3u;
 		if (size - pos < gctBytes)
 			return false;
 		std::memcpy(globalPal, data + pos, gctBytes);
@@ -195,6 +196,7 @@ bool DecodeGifRgbaFrames(
 		return false;
 
 	std::vector<uint8_t> canvas(frameStride, 0u);
+	std::vector<stbi_uc> history(static_cast<std::size_t>(canvasW) * static_cast<std::size_t>(canvasH), 0u);
 	std::vector<uint8_t> prevSubRect;
 	auto gifState = std::make_unique<stbi__gif>();
 
@@ -265,9 +267,10 @@ bool DecodeGifRgbaFrames(
 
 			uint8_t localPal[256][3] {};
 			const uint8_t *activePal = nullptr;
+			std::size_t activePalEntries = 0u;
 			if ((imgFlags & 0x80u) != 0u) {
-				const std::size_t lctEntries = static_cast<std::size_t>(2u) << (imgFlags & 0x07u);
-				const std::size_t lctBytes = lctEntries * 3u;
+				activePalEntries = static_cast<std::size_t>(2u) << (imgFlags & 0x07u);
+				const std::size_t lctBytes = activePalEntries * 3u;
 				if (size - pos < lctBytes)
 					return false;
 				std::memcpy(localPal, data + pos, lctBytes);
@@ -275,6 +278,7 @@ bool DecodeGifRgbaFrames(
 				activePal = &localPal[0][0];
 			} else if (hasGlobalPal) {
 				activePal = &globalPal[0][0];
+				activePalEntries = globalPalEntries;
 			} else {
 				return false;
 			}
@@ -314,9 +318,11 @@ bool DecodeGifRgbaFrames(
 			}
 
 			std::memset(gifState.get(), 0, sizeof(*gifState));
+			std::fill(history.begin(), history.end(), static_cast<stbi_uc>(0));
 			gifState->w = canvasW;
 			gifState->h = canvasH;
 			gifState->out = canvas.data();
+			gifState->history = history.data();
 			gifState->line_size = canvasW * 4;
 			gifState->start_x = fx * 4;
 			gifState->start_y = fy * gifState->line_size;
@@ -332,7 +338,13 @@ bool DecodeGifRgbaFrames(
 				gifState->step = gifState->line_size;
 				gifState->parse = 0;
 			}
-			gifState->color_table = const_cast<stbi_uc *>(activePal);
+			for (std::size_t i = 0u; i < activePalEntries; ++i) {
+				gifState->pal[i][2] = activePal[i * 3u + 0u];
+				gifState->pal[i][1] = activePal[i * 3u + 1u];
+				gifState->pal[i][0] = activePal[i * 3u + 2u];
+				gifState->pal[i][3] = (static_cast<int>(i) == gce.transparentIndex) ? 0u : 255u;
+			}
+			gifState->color_table = &gifState->pal[0][0];
 			gifState->transparent = gce.transparentIndex;
 
 			stbi__context ctx;
