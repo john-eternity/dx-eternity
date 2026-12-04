@@ -14,7 +14,7 @@
    Kliknij **Więcej informacji** → **Uruchom mimo to**.
 2. **Windows 11 Smart App Control (twarda blokada, brak „Uruchom mimo to”):**  
    Wejdź w **Zabezpieczenia systemu Windows** → **Kontrola aplikacji i przeglądarki** → **Ustawienia funkcji Kontrola aplikacji systemu Windows (Smart App Control)** → **Wyłączone**.  
-   > **Uwaga:** Wyłączenie tej funkcji jest stałe, chyba że zresetujesz system Windows.
+**Uwaga:** Uwaga: W starszych wersjach Windows 11 wyłączenie tej funkcji jest stałe, chyba że zresetujesz lub przeinstalujesz system (nowsze aktualizacje Windows 11 z 2026 roku pozwalają włączyć ją ponownie).
 
 **IP/adres zamkniętego serwera:** dxeternity.net
 
