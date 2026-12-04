@@ -112,4 +112,4 @@ Power scales with level:
 - 'Repair equipped' at Griswald's
 - Silences the repetitive Defiler monologue pop-ups upon entering the Hive
 - Killing Diablo drops full boss loot + leaves the game open
-- Town shortcuts to all dungeons are unlocked from the start of a single player campaign on Nightmare and Hell
+- Shortcuts to dungeons are unlocked in single player on Nightmare and Hell
