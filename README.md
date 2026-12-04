@@ -1,12 +1,12 @@
 <p align="center">
   <img src="assets/eternity-icon.png" alt="Splash" width="40%">
 </p>
-## Installation
+### Installation
 
 1. Create an `Eternity` folder and copy your legally obtained `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
 2. Extract the contents of `dx-eternity-0.9z-win64.zip` into that folder and run `dx-eternity.exe`.
 
-## Running the Unsigned Beta (`.exe`)
+### Running the Unsigned Beta (`.exe`)
 
 1. **Windows SmartScreen ("Windows protected your PC"):**  
    Click **More info** → **Run anyway**.
