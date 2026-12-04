@@ -133,7 +133,7 @@ Power scales with level:
 
 - Restores randomized walking sound effects originally commented out in the 1996 Blizzard North source code
 - Key binds persist between games
-- 'Repair equipped' at Griswald's
+- 'Repair equipped' at Griswold's
 - Silences the repetitive Defiler monologue upon entering the Hive
 - Killing Diablo drops full boss loot + leaves the game open
 - Shortcuts to dungeons are unlocked in single player on Nightmare and Hell
