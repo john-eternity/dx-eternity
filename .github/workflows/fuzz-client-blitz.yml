@@ -1,0 +1,218 @@
+name: Fuzz Client Blitz (Phase 2 - 4 Parallel Workers)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: "Fuzzing duration per worker in seconds (default 7500 = 125m; max 7500)"
+        required: false
+        default: "7500"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Fuzz Binaries (Once)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout dx-eternity overlay
+        uses: actions/checkout@v4
+
+      - name: Install headless Linux build & Clang libFuzzer dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            clang \
+            llvm \
+            cmake \
+            ninja-build \
+            ccache \
+            pkg-config \
+            libsdl2-dev \
+            libsdl2-image-dev \
+            libsodium-dev \
+            libfmt-dev \
+            libbz2-dev \
+            zlib1g-dev \
+            libpng-dev \
+            libstb-dev
+          CLANG_MAJOR="$(clang -dumpversion | cut -d. -f1)"
+          sudo apt-get install -y -qq "libclang-rt-${CLANG_MAJOR}-dev"
+          clang++ --version
+          cmake --version
+
+      - name: Restore ccache for headless fuzz objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: fuzz-ccache-${{ runner.os }}-${{ hashFiles('fuzz/UPSTREAM_PIN.env', 'Source/CMakeLists.txt') }}
+          restore-keys: |
+            fuzz-ccache-${{ runner.os }}-
+
+      - name: Overlay-merge with pinned upstream DevilutionX and build 3 fuzz targets once
+        run: |
+          ccache --max-size=500M
+          bash fuzz/overlay_merge.sh "${RUNNER_TEMP}/dx-fuzz-work"
+          ccache --show-stats
+
+      - name: Stage portable fuzz bundle (3 binaries + minimal font assets)
+        run: |
+          BUNDLE_DIR="${RUNNER_TEMP}/fuzz-bundle"
+          rm -rf "${BUNDLE_DIR}"
+          mkdir -p "${BUNDLE_DIR}/assets"
+          cp \
+            "${RUNNER_TEMP}/dx-fuzz-work/build/fuzz/fuzz_realm_protocol" \
+            "${RUNNER_TEMP}/dx-fuzz-work/build/fuzz/fuzz_pack_and_msg" \
+            "${RUNNER_TEMP}/dx-fuzz-work/build/fuzz/fuzz_icons_and_weather" \
+            "${BUNDLE_DIR}/"
+          cp -a "${RUNNER_TEMP}/dx-fuzz-work/merged/Packaging/resources/assets/fonts" "${BUNDLE_DIR}/assets/"
+          chmod +x "${BUNDLE_DIR}"/fuzz_*
+          ls -lh "${BUNDLE_DIR}"
+          du -sh "${BUNDLE_DIR}"
+          GZIP_BYTES="$(tar -cf - -C "${BUNDLE_DIR}" . | gzip -9 | wc -c)"
+          GZIP_MB=$(( GZIP_BYTES / 1024 / 1024 ))
+          echo "Estimated compressed artifact size: ${GZIP_MB} MB (${GZIP_BYTES} bytes)"
+          if [ "${GZIP_MB}" -ge 200 ]; then
+            echo "ERROR: Compressed fuzz bundle (${GZIP_MB} MB) exceeds 200 MB safety cap." >&2
+            exit 1
+          fi
+
+      - name: Upload prebuilt fuzz binaries (short-lived 1-day artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-client-binaries-${{ github.run_id }}
+          path: ${{ runner.temp }}/fuzz-bundle/
+          retention-days: 1
+          compression-level: 9
+
+  blitz:
+    name: Blitz (${{ matrix.worker }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - worker: realm-protocol
+            binary: fuzz_realm_protocol
+            seed: "3001"
+            profile: ""
+          - worker: pack-and-save
+            binary: fuzz_pack_and_msg
+            seed: "3002"
+            profile: "pack-save"
+          - worker: net-msg-cmd
+            binary: fuzz_pack_and_msg
+            seed: "3003"
+            profile: "msg-cmd"
+          - worker: icons-and-weather
+            binary: fuzz_icons_and_weather
+            seed: "3004"
+            profile: ""
+
+    steps:
+      - name: Install runtime shared libraries and symbolizer (no compiler/build)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libsdl2-2.0-0 \
+            libsdl2-image-2.0-0 \
+            libsodium23 \
+            libfmt9 \
+            llvm
+
+      - name: Download prebuilt fuzz bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: fuzz-client-binaries-${{ github.run_id }}
+          path: ${{ runner.temp }}/fuzz-bundle
+
+      - name: Run headless libFuzzer worker (${{ matrix.worker }})
+        id: fuzz
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DX_FUZZ_ASSETS_DIR: ${{ runner.temp }}/fuzz-bundle/assets
+          DX_FUZZ_PROFILE: ${{ matrix.profile }}
+          ASAN_OPTIONS: "detect_leaks=0:symbolize=1:halt_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          DURATION_INPUT: ${{ inputs.duration_seconds }}
+          WORKER_NAME: ${{ matrix.worker }}
+          BINARY_NAME: ${{ matrix.binary }}
+          SEED_VAL: ${{ matrix.seed }}
+        run: |
+          set -uo pipefail
+          SYM="$(command -v llvm-symbolizer || true)"
+          if [ -n "${SYM}" ]; then
+            export ASAN_SYMBOLIZER_PATH="${SYM}"
+            export UBSAN_SYMBOLIZER_PATH="${SYM}"
+          fi
+
+          DURATION="${DURATION_INPUT:-7500}"
+          if ! [[ "${DURATION}" =~ ^[0-9]+$ ]] || [ "${DURATION}" -lt 1 ]; then
+            echo "Invalid duration_seconds '${DURATION}', defaulting to 7500"
+            DURATION=7500
+          elif [ "${DURATION}" -gt 7500 ]; then
+            echo "Clamping duration_seconds '${DURATION}' to 7500 (budget cap)"
+            DURATION=7500
+          fi
+
+          BIN_PATH="${RUNNER_TEMP}/fuzz-bundle/${BINARY_NAME}"
+          chmod +x "${BIN_PATH}"
+
+          CORPUS_DIR="${RUNNER_TEMP}/corpus-${WORKER_NAME}"
+          CRASH_DIR="${RUNNER_TEMP}/fuzz-crashes-${WORKER_NAME}"
+          LOG_FILE="${RUNNER_TEMP}/fuzz-${WORKER_NAME}.log"
+          mkdir -p "${CORPUS_DIR}" "${CRASH_DIR}" /tmp/dx-eternity-fuzz-pref
+
+          echo "=== Running ${WORKER_NAME} (${BINARY_NAME}, profile='${DX_FUZZ_PROFILE}', seed=${SEED_VAL}, duration=${DURATION}s) ==="
+          STATUS=0
+          "${BIN_PATH}" \
+            "${CORPUS_DIR}" \
+            -max_total_time="${DURATION}" \
+            -seed="${SEED_VAL}" \
+            -len_control=0 \
+            -max_len=4096 \
+            -print_final_stats=1 \
+            -artifact_prefix="${CRASH_DIR}/${WORKER_NAME}_" \
+            2>&1 | tee "${LOG_FILE}" || STATUS=$?
+
+          if [ "${STATUS}" -ne 0 ]; then
+            tail -n 200 "${LOG_FILE}" > "${CRASH_DIR}/${WORKER_NAME}_tail.log" || true
+            ls -lh "${CRASH_DIR}"
+          fi
+          exit "${STATUS}"
+
+      - name: Write worker summary to GITHUB_STEP_SUMMARY
+        if: always()
+        env:
+          WORKER_NAME: ${{ matrix.worker }}
+          BINARY_NAME: ${{ matrix.binary }}
+          SEED_VAL: ${{ matrix.seed }}
+          PROFILE_VAL: ${{ matrix.profile }}
+        run: |
+          LOG_FILE="${RUNNER_TEMP}/fuzz-${WORKER_NAME}.log"
+          {
+            echo "### Blitz Worker: \`${WORKER_NAME}\` (\`${BINARY_NAME}\`, profile=\`${PROFILE_VAL:-all}\`, seed=\`${SEED_VAL}\`)"
+            echo '```'
+            if [ -f "${LOG_FILE}" ]; then
+              grep -E "DONE|stat::number_of_executed_units|stat::average_exec_per_sec|stat::new_units_added|stat::peak_rss_mb|ERROR:|SUMMARY:|runtime error:" "${LOG_FILE}" | tail -n 20 || true
+            else
+              echo "No log file produced."
+            fi
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload minimal crash reproducers (only if crashes occurred)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-client-blitz-${{ matrix.worker }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/fuzz-crashes-${{ matrix.worker }}/
+          if-no-files-found: ignore
+          retention-days: 7

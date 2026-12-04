@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <string>
@@ -42,8 +43,14 @@ void EnsureInitialized()
 	sgOptions.Graphics.hardwareCursor.SetValue(false);
 	(void)sodium_init();
 	paths::SetPrefPath("/tmp/dx-eternity-fuzz-pref/");
+	const char *envAssets = std::getenv("DX_FUZZ_ASSETS_DIR");
+	if (envAssets != nullptr && envAssets[0] != '\0') {
+		paths::SetAssetsPath(envAssets);
+	}
 #ifdef DX_FUZZ_ASSETS_DIR
-	paths::SetAssetsPath(DX_FUZZ_ASSETS_DIR);
+	else {
+		paths::SetAssetsPath(DX_FUZZ_ASSETS_DIR);
+	}
 #endif
 	Players.resize(MAX_PLRS);
 	MyPlayerId = 0;
