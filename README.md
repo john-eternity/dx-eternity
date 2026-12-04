@@ -108,6 +108,8 @@ Power scales with level:
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Other Changes
 
 - Restores randomized walking sound effects originally commented out in the 1996 Blizzard North source code
+- Key binds persist between games
+- 'Repair equipped' at Griswald's
 - Silences the repetitive Defiler monologue pop-ups upon entering the Hive
 - Killing Diablo drops full boss loot + leaves the game open
 - Town shortcuts to all dungeons are unlocked from the start of a single player campaign on Nightmare and Hell
