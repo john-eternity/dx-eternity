@@ -10,7 +10,7 @@ namespace devilution {
 
 // D14 / D14b / D14c / D14d / D14e Town precipitation kinematics:
 // - Snow is anchored strictly to isotropic 1:1 world space (trackX = 1.0F, trackY = 1.0F,
-//   zero camera smoothing lag) with gentle realistic snowfall speeds (25-45 px/s across
+//   zero camera smoothing lag) with medium snowfall speeds (100-120 px/s across
 //   depth layers), zero mean horizontal wind drift plus per-flake sinusoidal sway (+/-10 px/s),
 //   and compact 3x3 4-fold symmetric flakes.
 // - Rain uses Light 460 px/s, Heavy 488 px/s with unmistakable 3-layer depth separation
@@ -22,8 +22,8 @@ namespace devilution {
 //   stalls or reverses upward on screen). AshStorm keeps full 1.00F tracking on both axes.
 constexpr float kLightRainBaseFallSpeed = 460.0F;
 constexpr float kHeavyRainBaseFallSpeed = 488.0F;
-constexpr float kLightSnowBaseFallSpeed = 32.0F;
-constexpr float kHeavySnowBaseFallSpeed = 36.0F;
+constexpr float kLightSnowBaseFallSpeed = 108.0F;
+constexpr float kHeavySnowBaseFallSpeed = 112.0F;
 
 constexpr float kAirborneRainSnowCamTrackX = 1.00F;
 constexpr float kAirborneRainSnowCamTrackY = 0.82F;
@@ -149,10 +149,10 @@ constexpr float ComputeRainLayerSpeedScale(uint8_t layer) noexcept
 constexpr float ComputeSnowLayerSpeedScale(uint8_t layer) noexcept
 {
 	if (layer == 0U)
-		return 0.80F;
+		return 0.93F;
 	if (layer == 1U)
-		return 0.96F;
-	return 1.14F;
+		return 0.99F;
+	return 1.05F;
 }
 
 constexpr float ComputeWeatherLayerParallaxScale(uint8_t layer, bool isRainMode = true, bool isSnowMode = false) noexcept
