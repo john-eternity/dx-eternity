@@ -52,7 +52,7 @@ A lightweight closed realm built to stop save editing,  duping and hacked drops.
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
-- **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty.
+- **Torment Difficulty:** Unlocked after defeating Diablo on Hell difficulty and reaching level 33.
 - **Superior Items:** 10% chance for a Superior drop with max stats
 
 
