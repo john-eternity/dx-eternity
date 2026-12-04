@@ -1,0 +1,127 @@
+name: Fuzz Client (Headless Clang libFuzzer)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: "Total fuzzing duration in seconds (split across fuzz targets)"
+        required: false
+        default: "120"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout dx-eternity overlay
+        uses: actions/checkout@v4
+
+      - name: Install headless Linux build & Clang libFuzzer dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            clang \
+            llvm \
+            cmake \
+            ninja-build \
+            ccache \
+            pkg-config \
+            libsdl2-dev \
+            libsdl2-image-dev \
+            libsodium-dev \
+            libfmt-dev \
+            libbz2-dev \
+            zlib1g-dev \
+            libpng-dev \
+            libstb-dev
+          CLANG_MAJOR="$(clang -dumpversion | cut -d. -f1)"
+          sudo apt-get install -y -qq "libclang-rt-${CLANG_MAJOR}-dev"
+          clang++ --version
+          cmake --version
+
+      - name: Restore ccache for headless fuzz objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: fuzz-ccache-${{ runner.os }}-${{ hashFiles('fuzz/UPSTREAM_PIN.env', 'Source/CMakeLists.txt') }}
+          restore-keys: |
+            fuzz-ccache-${{ runner.os }}-
+
+      - name: Overlay-merge with pinned upstream DevilutionX and build fuzz targets
+        run: |
+          ccache --max-size=500M
+          bash fuzz/overlay_merge.sh "${RUNNER_TEMP}/dx-fuzz-work"
+          ccache --show-stats
+
+      - name: Run headless Clang libFuzzer dry-run
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          ASAN_OPTIONS: "detect_leaks=0:symbolize=1:halt_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          DURATION_INPUT: ${{ inputs.duration_seconds }}
+        run: |
+          set -uo pipefail
+          SYM="$(command -v llvm-symbolizer || true)"
+          if [ -n "${SYM}" ]; then
+            export ASAN_SYMBOLIZER_PATH="${SYM}"
+            export UBSAN_SYMBOLIZER_PATH="${SYM}"
+          fi
+          TOTAL_SECS="${DURATION_INPUT:-120}"
+          if ! [[ "${TOTAL_SECS}" =~ ^[0-9]+$ ]] || [ "${TOTAL_SECS}" -lt 2 ]; then
+            echo "Invalid duration_seconds '${TOTAL_SECS}', defaulting to 120"
+            TOTAL_SECS=120
+          fi
+          HALF_SECS=$(( TOTAL_SECS / 2 ))
+          REM_SECS=$(( TOTAL_SECS - HALF_SECS ))
+
+          FUZZ_BIN_DIR="${RUNNER_TEMP}/dx-fuzz-work/build/fuzz"
+          CRASH_DIR="${RUNNER_TEMP}/fuzz-crashes"
+          CORPUS_REALM="${RUNNER_TEMP}/corpus-realm"
+          CORPUS_PACK="${RUNNER_TEMP}/corpus-pack"
+          mkdir -p "${CRASH_DIR}" "${CORPUS_REALM}" "${CORPUS_PACK}" /tmp/dx-eternity-fuzz-pref
+
+          STATUS=0
+
+          echo "=== Running fuzz_realm_protocol for ${HALF_SECS}s ==="
+          "${FUZZ_BIN_DIR}/fuzz_realm_protocol" \
+            "${CORPUS_REALM}" \
+            -max_total_time="${HALF_SECS}" \
+            -max_len=4096 \
+            -print_final_stats=1 \
+            -artifact_prefix="${CRASH_DIR}/realm_" \
+            2>&1 | tee "${RUNNER_TEMP}/fuzz_realm_protocol.log" || STATUS=$?
+
+          echo "=== Running fuzz_pack_and_msg for ${REM_SECS}s ==="
+          "${FUZZ_BIN_DIR}/fuzz_pack_and_msg" \
+            "${CORPUS_PACK}" \
+            -max_total_time="${REM_SECS}" \
+            -max_len=4096 \
+            -print_final_stats=1 \
+            -artifact_prefix="${CRASH_DIR}/pack_msg_" \
+            2>&1 | tee "${RUNNER_TEMP}/fuzz_pack_and_msg.log" || STATUS=$?
+
+          echo "=== Fuzz Coverage & Execution Summary ==="
+          grep -E "DONE|stat::number_of_executed_units|stat::average_exec_per_sec|stat::peak_rss_mb|ERROR:|SUMMARY:" \
+            "${RUNNER_TEMP}/fuzz_realm_protocol.log" "${RUNNER_TEMP}/fuzz_pack_and_msg.log" || true
+
+          if [ "${STATUS}" -ne 0 ]; then
+            tail -n 200 "${RUNNER_TEMP}/fuzz_realm_protocol.log" > "${CRASH_DIR}/fuzz_realm_protocol_tail.log" || true
+            tail -n 200 "${RUNNER_TEMP}/fuzz_pack_and_msg.log" > "${CRASH_DIR}/fuzz_pack_and_msg_tail.log" || true
+            ls -lh "${CRASH_DIR}"
+          fi
+          exit "${STATUS}"
+
+      - name: Upload minimal crash reproducers (only if crashes occurred)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-client-crashes-${{ github.run_id }}
+          path: ${{ runner.temp }}/fuzz-crashes/
+          if-no-files-found: ignore
+          retention-days: 7
