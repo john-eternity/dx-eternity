@@ -609,6 +609,8 @@ void ActivateVision(Point position, int r, int id)
 
 void ChangeVisionRadius(int id, int r)
 {
+	if (id < 0 || static_cast<size_t>(id) >= std::size(VisionList))
+		return;
 	auto &vision = VisionList[id];
 	vision.hasChanged = true;
 	vision.position.old = vision.position.tile;
@@ -619,6 +621,8 @@ void ChangeVisionRadius(int id, int r)
 
 void ChangeVisionXY(int id, Point position)
 {
+	if (id < 0 || static_cast<size_t>(id) >= std::size(VisionList))
+		return;
 	auto &vision = VisionList[id];
 	vision.hasChanged = true;
 	vision.position.old = vision.position.tile;

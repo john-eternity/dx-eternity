@@ -8,6 +8,17 @@ on:
         required: false
         default: "7500"
         type: string
+      worker:
+        description: "Worker to run ('all' or a single blitz worker)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - realm-protocol
+          - pack-and-save
+          - net-msg-cmd
+          - icons-and-weather
 
 permissions:
   contents: read
@@ -17,8 +28,40 @@ jobs:
     name: Build Fuzz Binaries (Once)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.select-workers.outputs.matrix }}
 
     steps:
+      - name: Select blitz worker matrix
+        id: select-workers
+        env:
+          WORKER_FILTER: ${{ inputs.worker }}
+        run: |
+          SELECTED="${WORKER_FILTER:-all}"
+          case "${SELECTED}" in
+            all)
+              MATRIX='{"include":[{"worker":"realm-protocol","binary":"fuzz_realm_protocol","seed":"3001","profile":""},{"worker":"pack-and-save","binary":"fuzz_pack_and_msg","seed":"3002","profile":"pack-save"},{"worker":"net-msg-cmd","binary":"fuzz_pack_and_msg","seed":"3003","profile":"msg-cmd"},{"worker":"icons-and-weather","binary":"fuzz_icons_and_weather","seed":"3004","profile":""}]}'
+              ;;
+            realm-protocol)
+              MATRIX='{"include":[{"worker":"realm-protocol","binary":"fuzz_realm_protocol","seed":"3001","profile":""}]}'
+              ;;
+            pack-and-save)
+              MATRIX='{"include":[{"worker":"pack-and-save","binary":"fuzz_pack_and_msg","seed":"3002","profile":"pack-save"}]}'
+              ;;
+            net-msg-cmd)
+              MATRIX='{"include":[{"worker":"net-msg-cmd","binary":"fuzz_pack_and_msg","seed":"3003","profile":"msg-cmd"}]}'
+              ;;
+            icons-and-weather)
+              MATRIX='{"include":[{"worker":"icons-and-weather","binary":"fuzz_icons_and_weather","seed":"3004","profile":""}]}'
+              ;;
+            *)
+              echo "ERROR: Unknown worker filter '${SELECTED}'. Expected all|realm-protocol|pack-and-save|net-msg-cmd|icons-and-weather." >&2
+              exit 1
+              ;;
+          esac
+          echo "Selected worker filter: ${SELECTED}"
+          echo "matrix=${MATRIX}" >> "${GITHUB_OUTPUT}"
+
       - name: Checkout dx-eternity overlay
         uses: actions/checkout@v4
 
@@ -96,24 +139,7 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - worker: realm-protocol
-            binary: fuzz_realm_protocol
-            seed: "3001"
-            profile: ""
-          - worker: pack-and-save
-            binary: fuzz_pack_and_msg
-            seed: "3002"
-            profile: "pack-save"
-          - worker: net-msg-cmd
-            binary: fuzz_pack_and_msg
-            seed: "3003"
-            profile: "msg-cmd"
-          - worker: icons-and-weather
-            binary: fuzz_icons_and_weather
-            seed: "3004"
-            profile: ""
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
 
     steps:
       - name: Install runtime shared libraries and symbolizer (no compiler/build)
