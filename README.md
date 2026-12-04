@@ -1,6 +1,8 @@
 <p align="center">
   <img src="assets/eternity-icon.png" alt="Splash" width="40%">
 </p>
+
+
 ### Installation
 
 1. Create an `Eternity` folder and copy your legally obtained `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
