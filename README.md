@@ -70,7 +70,7 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 *Hellfire's* dungeons are built straight into the labyrinth: 
 - The Hive is accessible via stairway down on **Caves Level 12**
 - The Crypt is accessible via stairway up on **Hell Level 14**
-- Cartoonish *Hellfire* monsters have been replaced with D1 counterparts while keeping their attacks and spells
+- Cartoonish *Hellfire* monsters have been replaced with D1 recolors
 - Pure vanilla Diablo I drop and affix tables
 
 
