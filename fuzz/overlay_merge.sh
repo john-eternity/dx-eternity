@@ -77,7 +77,8 @@ for req in \
   "Source/items/validation.cpp" \
   "Source/realm/dx_eternity_guard_stub.cpp" \
   "fuzz/fuzz_realm_protocol.cpp" \
-  "fuzz/fuzz_pack_and_msg.cpp"; do
+  "fuzz/fuzz_pack_and_msg.cpp" \
+  "fuzz/fuzz_icons_and_weather.cpp"; do
   if [ ! -f "${MERGED_DIR}/${req}" ]; then
     echo "ERROR: Expected overlaid file missing: ${req}" >&2
     exit 1
@@ -108,7 +109,10 @@ cmake -S "${MERGED_DIR}" -B "${BUILD_DIR}" -G Ninja \
   -DUBSAN=OFF
 
 echo "=== [4/4] Building fuzz targets ONLY (no GUI release binary) ==="
-cmake --build "${BUILD_DIR}" --target fuzz_realm_protocol fuzz_pack_and_msg
+cmake --build "${BUILD_DIR}" --target fuzz_realm_protocol fuzz_pack_and_msg fuzz_icons_and_weather
 
-ls -lh "${BUILD_DIR}/fuzz/fuzz_realm_protocol" "${BUILD_DIR}/fuzz/fuzz_pack_and_msg"
+ls -lh \
+  "${BUILD_DIR}/fuzz/fuzz_realm_protocol" \
+  "${BUILD_DIR}/fuzz/fuzz_pack_and_msg" \
+  "${BUILD_DIR}/fuzz/fuzz_icons_and_weather"
 echo "Fuzz build succeeded."

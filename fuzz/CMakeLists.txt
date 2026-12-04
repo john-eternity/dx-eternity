@@ -22,3 +22,4 @@ endfunction()
 
 dx_add_fuzzer(fuzz_realm_protocol fuzz_realm_protocol.cpp)
 dx_add_fuzzer(fuzz_pack_and_msg fuzz_pack_and_msg.cpp)
+dx_add_fuzzer(fuzz_icons_and_weather fuzz_icons_and_weather.cpp)

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -31,7 +32,14 @@
 namespace devilution {
 namespace {
 
+enum class FuzzProfile : uint8_t {
+	All = 0,
+	PackSave = 1,
+	MsgCmd = 2,
+};
+
 bool gInitialized = false;
+FuzzProfile gProfile = FuzzProfile::All;
 
 void ResetWorldState()
 {
@@ -84,9 +92,23 @@ void EnsureInitialized()
 	SDL_LogSetAllPriority(SDL_LOG_PRIORITY_CRITICAL);
 	sgOptions.Graphics.hardwareCursor.SetValue(false);
 	paths::SetPrefPath("/tmp/dx-eternity-fuzz-pref/");
+	const char *envAssets = std::getenv("DX_FUZZ_ASSETS_DIR");
+	if (envAssets != nullptr && envAssets[0] != '\0') {
+		paths::SetAssetsPath(envAssets);
+	}
 #ifdef DX_FUZZ_ASSETS_DIR
-	paths::SetAssetsPath(DX_FUZZ_ASSETS_DIR);
+	else {
+		paths::SetAssetsPath(DX_FUZZ_ASSETS_DIR);
+	}
 #endif
+	const char *profileEnv = std::getenv("DX_FUZZ_PROFILE");
+	if (profileEnv != nullptr) {
+		if (std::strcmp(profileEnv, "pack-save") == 0) {
+			gProfile = FuzzProfile::PackSave;
+		} else if (std::strcmp(profileEnv, "msg-cmd") == 0) {
+			gProfile = FuzzProfile::MsgCmd;
+		}
+	}
 	Players.resize(MAX_PLRS);
 	gbIsMultiplayer = true;
 	gbIsClosedRealm = false;
@@ -238,7 +260,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		return 0;
 
 	FuzzedDataProvider fdp(data, size);
-	const uint8_t mode = fdp.ConsumeIntegralInRange<uint8_t>(0, 3);
+	if (gProfile == FuzzProfile::MsgCmd) {
+		FuzzMsgParseCmd(fdp);
+		return 0;
+	}
+
+	const uint8_t maxMode = (gProfile == FuzzProfile::PackSave) ? 2 : 3;
+	const uint8_t mode = fdp.ConsumeIntegralInRange<uint8_t>(0, maxMode);
 	switch (mode) {
 	case 0:
 		FuzzItemPackAndValidation(fdp);
