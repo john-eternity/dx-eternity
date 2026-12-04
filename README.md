@@ -1,19 +1,18 @@
 <p align="center">
   <img src="assets/eternity-icon.png" alt="Splash" width="40%">
 </p>
+## Installation
 
-Installation:
-Create Eternity folder and copy your legally obtained DIABDAT.MPQ, hellfire.mpq, hfmonk.mpq, 
+1. Create an `Eternity` folder and copy your legally obtained `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
+2. Extract the contents of `dx-eternity-0.9z-win64.zip` into that folder and run `dx-eternity.exe`.
 
+## Running the Unsigned Beta (`.exe`)
 
-Running the Unsigned Beta (.exe)
-1. Windows SmartScreen ("Windows protected your PC"):
-   Click "More info" -> "Run anyway".
-
-2. Windows 11 Smart App Control (Hard block, no "Run anyway"):
-   Windows Security -> App & browser control -> Smart App Control settings -> Off.
-   (Warning: Turning this off is permanent unless you reset Windows.)
-
+1. **Windows SmartScreen ("Windows protected your PC"):**  
+   Click **More info** → **Run anyway**.
+2. **Windows 11 Smart App Control (hard block, no "Run anyway"):**  
+   Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
+   > **Warning:** Turning this off is permanent unless you reset Windows.
 
 Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine, **Eternity** is a _Diablo_ expansion that does _Hellfire_ right and goes far beyond it. Instead of cutting the weird stuff out of Hellfire, it brings the good parts into vanilla. Free of bloat, it adds more variety, new visual effects and modern audio output while keeping the pace and tone of the original.
 
