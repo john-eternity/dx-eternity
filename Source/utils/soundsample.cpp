@@ -2370,7 +2370,8 @@ bool SoundSample::PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, 
 		float posZ = 0.0F;
 		float tileDist = 0.0F;
 		if (use3DSpatial) {
-			ComputeOpenAlSpatialPosition(static_cast<float>(deltaX), static_cast<float>(deltaY), IsOpenAlHrtfActive(), posX, posY, posZ);
+			const bool allow360Surround = IsOpenAlHrtfActive() || IsOpenAlMultichannelSurroundActive();
+			ComputeOpenAlSpatialPosition(static_cast<float>(deltaX), static_cast<float>(deltaY), allow360Surround, posX, posY, posZ);
 			tileDist = std::hypot(static_cast<float>(deltaX), static_cast<float>(deltaY));
 		}
 		const int numIterations = loop ? 0 : 1;
@@ -2475,7 +2476,8 @@ bool SoundSample::UpdateSpatialStateLocked(OpenAlRuntime &runtime, float listene
 	float posX = 0.0F;
 	float posY = 0.0F;
 	float posZ = 0.0F;
-	ComputeOpenAlSpatialPosition(deltaX, deltaY, IsOpenAlHrtfActive(), posX, posY, posZ);
+	const bool allow360Surround = IsOpenAlHrtfActive() || IsOpenAlMultichannelSurroundActive();
+	ComputeOpenAlSpatialPosition(deltaX, deltaY, allow360Surround, posX, posY, posZ);
 	alSource3f(voice.sourceId, AL_POSITION, posX, posY, posZ);
 
 	const float tileDist = std::hypot(deltaX, deltaY);

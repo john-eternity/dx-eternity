@@ -63,6 +63,7 @@ ALuint gFilterStereoSend = 0;
 dungeon_type gActiveReverbDungeon = DTYPE_NONE;
 std::atomic<bool> gSoundWindowFocused { true };
 std::atomic<bool> gOpenAlHrtfActive { false };
+std::atomic<bool> gOpenAlMultichannelSurroundActive { false };
 
 float GetOpenAlReverbGain()
 {
@@ -310,16 +311,34 @@ void BuildOpenAlContextAttrs(ALCdevice *device, ALCint (&attrs)[16])
 
 void RefreshOpenAlHrtfStatus(ALCdevice *device)
 {
-	if (device == nullptr || alcIsExtensionPresent(device, "ALC_SOFT_HRTF") != ALC_TRUE) {
+	if (device == nullptr) {
 		gOpenAlHrtfActive.store(false, std::memory_order_release);
+		gOpenAlMultichannelSurroundActive.store(false, std::memory_order_release);
 		return;
 	}
-	ALCint hrtfStatus = ALC_HRTF_DISABLED_SOFT;
-	alcGetIntegerv(device, ALC_HRTF_STATUS_SOFT, 1, &hrtfStatus);
-	const bool active = (hrtfStatus == ALC_HRTF_ENABLED_SOFT
-	    || hrtfStatus == ALC_HRTF_REQUIRED_SOFT
-	    || hrtfStatus == ALC_HRTF_HEADPHONES_DETECTED_SOFT);
-	gOpenAlHrtfActive.store(active, std::memory_order_release);
+
+	if (alcIsExtensionPresent(device, "ALC_SOFT_HRTF") == ALC_TRUE) {
+		ALCint hrtfStatus = ALC_HRTF_DISABLED_SOFT;
+		alcGetIntegerv(device, ALC_HRTF_STATUS_SOFT, 1, &hrtfStatus);
+		const bool active = (hrtfStatus == ALC_HRTF_ENABLED_SOFT
+		    || hrtfStatus == ALC_HRTF_REQUIRED_SOFT
+		    || hrtfStatus == ALC_HRTF_HEADPHONES_DETECTED_SOFT);
+		gOpenAlHrtfActive.store(active, std::memory_order_release);
+	} else {
+		gOpenAlHrtfActive.store(false, std::memory_order_release);
+	}
+
+	if (alcIsExtensionPresent(device, "ALC_SOFT_output_mode") == ALC_TRUE) {
+		ALCint outputMode = 0;
+		alcGetIntegerv(device, ALC_OUTPUT_MODE_SOFT, 1, &outputMode);
+		const bool multichannel = (outputMode == ALC_QUAD_SOFT
+		    || outputMode == ALC_SURROUND_5_1_SOFT
+		    || outputMode == ALC_SURROUND_6_1_SOFT
+		    || outputMode == ALC_SURROUND_7_1_SOFT);
+		gOpenAlMultichannelSurroundActive.store(multichannel, std::memory_order_release);
+	} else {
+		gOpenAlMultichannelSurroundActive.store(false, std::memory_order_release);
+	}
 }
 
 void LogOpenAlNegotiatedCaps(ALCdevice *device)
@@ -530,6 +549,7 @@ void DeinitOpenAl()
 	// Always stop/detach/delete all pooled voices and registered OpenAL buffers BEFORE deleting EFX or context.
 	DeinitOpenAlVoicePool();
 	gOpenAlHrtfActive.store(false, std::memory_order_release);
+	gOpenAlMultichannelSurroundActive.store(false, std::memory_order_release);
 
 	if (gAlContext == nullptr && gAlDevice == nullptr)
 		return;
@@ -761,6 +781,11 @@ bool IsOpenAlHrtfActive()
 	return IsOpenAlActive() && gOpenAlHrtfActive.load(std::memory_order_acquire);
 }
 
+bool IsOpenAlMultichannelSurroundActive()
+{
+	return IsOpenAlActive() && gOpenAlMultichannelSurroundActive.load(std::memory_order_acquire);
+}
+
 void BuildOpenAlContextAttributes(AudioOutputMode mode, uint32_t requestedSampleRate, bool hasHrtfExt, bool hasOutputModeExt, int (&attrs)[16])
 {
 	static_assert(sizeof(int) == sizeof(ALCint), "ALCint must match int");
@@ -780,7 +805,7 @@ void BuildOpenAlContextAttributes(AudioOutputMode mode, uint32_t requestedSample
 	switch (mode) {
 	case AudioOutputMode::Speakers:
 		hrtfReq = ALC_FALSE;
-		outModeReq = ALC_STEREO_BASIC_SOFT;
+		outModeReq = ALC_ANY_SOFT;
 		break;
 	case AudioOutputMode::Headphones:
 		hrtfReq = ALC_TRUE;

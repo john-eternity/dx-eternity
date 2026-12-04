@@ -59,6 +59,7 @@ enum class AudioOutputMode : uint8_t;
 
 bool IsOpenAlActive();
 bool IsOpenAlHrtfActive();
+bool IsOpenAlMultichannelSurroundActive();
 void BuildOpenAlContextAttributes(AudioOutputMode mode, uint32_t requestedSampleRate, bool hasHrtfExt, bool hasOutputModeExt, int (&attrs)[16]);
 uint32_t GetOpenAlEfxSlot();
 uint32_t GetOpenAlOccludedDirectFilter();
