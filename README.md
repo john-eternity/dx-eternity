@@ -16,7 +16,7 @@
    Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
    > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow toggling it back on).
    
-C**losed realm IP/address:** _dxeternity.net_ or *89.144.32.160*
+**Closed realm IP/address:** _dxeternity.net_ or *89.144.32.160*
 
 <p align="center">
 <img src="assets/eternity-ip.png" width="24%" alt="IP">
