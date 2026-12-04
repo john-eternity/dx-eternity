@@ -133,5 +133,4 @@ Moc skaluje się z poziomem:
 - Opcja „Napraw założone” u Griswolda
 - Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Lęgowiska
 - Zabicie Diablo powoduje wypadnięcie pełnego loota z bossa i pozostawia grę otwartą
-- Skróty do podziemi są odblokowane od początku kampanii dla jednego gracza na poziomach trudności Koszmar i Piekło
-```[cite: 2, 3]
+- Skróty do podziemi są odblokowane dla jednego gracza na poziomach Koszmar i Piekło
