@@ -16,7 +16,7 @@
    Wejdź w **Zabezpieczenia systemu Windows** → **Kontrola aplikacji i przeglądarki** → **Ustawienia funkcji Kontrola aplikacji systemu Windows (Smart App Control)** → **Wyłączone**.  
 >**Uwaga:** W starszych wersjach Windows 11 wyłączenie tej funkcji jest stałe, chyba że zresetujesz lub przeinstalujesz system (nowsze aktualizacje Windows 11 z 2026 roku pozwalają włączyć ją ponownie).
 
-**IP/adres zamkniętego serwera:** dxeternity.net
+**IP/adres zamkniętego serwera:** dxeternity.net lub *89.144.32.160*
 
 <p align="center">
 <img src="assets/eternity-ip.png" width="24%" alt="IP">
