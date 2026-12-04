@@ -561,7 +561,9 @@ bool UnPackNetPlayer(const PlayerNetPack &packed, Player &player)
 	int32_t baseHpMax = SDL_SwapLE32(packed.pMaxHPBase);
 	int32_t baseHp = SDL_SwapLE32(packed.pHPBase);
 	int32_t hpMax = SDL_SwapLE32(packed.pMaxHP);
-	ValidateFields(baseHp, baseHpMax, baseHp >= (baseHpMax - hpMax) && baseHp <= baseHpMax);
+	ValidateFields(baseHp, baseHpMax,
+	    static_cast<int64_t>(baseHp) >= (static_cast<int64_t>(baseHpMax) - static_cast<int64_t>(hpMax))
+	        && baseHp <= baseHpMax);
 
 	int32_t baseManaMax = SDL_SwapLE32(packed.pMaxManaBase);
 	int32_t baseMana = SDL_SwapLE32(packed.pManaBase);
@@ -691,9 +693,11 @@ bool UnPackNetPlayer(const PlayerNetPack &packed, Player &player)
 	ValidateFields(player._pIFMaxDam, SDL_SwapLE32(packed.pIFMaxDam), player._pIFMaxDam == SDL_SwapLE32(packed.pIFMaxDam));
 	ValidateFields(player._pILMinDam, SDL_SwapLE32(packed.pILMinDam), player._pILMinDam == SDL_SwapLE32(packed.pILMinDam));
 	ValidateFields(player._pILMaxDam, SDL_SwapLE32(packed.pILMaxDam), player._pILMaxDam == SDL_SwapLE32(packed.pILMaxDam));
-	const int32_t realmBaseSlack = gbIsClosedRealm ? (20 << 6) : 0;
-	ValidateFields(player._pMaxHPBase, player.calculateBaseLife() + realmBaseSlack, player._pMaxHPBase <= player.calculateBaseLife() + realmBaseSlack);
-	ValidateFields(player._pMaxManaBase, player.calculateBaseMana() + realmBaseSlack, player._pMaxManaBase <= player.calculateBaseMana() + realmBaseSlack);
+	const int64_t realmBaseSlack = gbIsClosedRealm ? (20LL << 6) : 0LL;
+	const int64_t maxAllowedBaseLife = static_cast<int64_t>(player.calculateBaseLife()) + realmBaseSlack;
+	const int64_t maxAllowedBaseMana = static_cast<int64_t>(player.calculateBaseMana()) + realmBaseSlack;
+	ValidateFields(player._pMaxHPBase, maxAllowedBaseLife, static_cast<int64_t>(player._pMaxHPBase) <= maxAllowedBaseLife);
+	ValidateFields(player._pMaxManaBase, maxAllowedBaseMana, static_cast<int64_t>(player._pMaxManaBase) <= maxAllowedBaseMana);
 
 	return true;
 }
