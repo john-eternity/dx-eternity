@@ -107,17 +107,30 @@ void TestCameraDeltaMatchesRenderedGroundScroll()
 				EXPECT_TRUE(groundDeltaX == -rawCamDeltaX);
 				EXPECT_TRUE(groundDeltaY == -rawCamDeltaY);
 
-				// Verify a zero-velocity world-anchored snowflake tracks the static ground point identically.
-				float fx = static_cast<float>(prevScreen.x);
-				float fy = static_cast<float>(prevScreen.y);
+				// Verify depth-staggered partial horizontal tracking and North/South vertical tracking.
 				float snowCamDX = 0.0F;
 				float snowCamDY = 0.0F;
 				devilution::ComputeDirectSnowCameraDelta(rawCamDeltaX, rawCamDeltaY, false, snowCamDX, snowCamDY);
-				devilution::StepAirborneWeatherParticle(
-				    fx, fy, 0.0F, 0.0F, 1.0F / 60.0F, snowCamDX, snowCamDY, 0.25F, 0.50F, 0.50F,
-				    /*isAshMode=*/false, /*isSnowMode=*/true);
-				EXPECT_TRUE(ApproxEq(fx, static_cast<float>(curScreen.x)));
-				EXPECT_TRUE(ApproxEq(fy, static_cast<float>(curScreen.y)));
+				EXPECT_TRUE(ApproxEq(snowCamDX, static_cast<float>(rawCamDeltaX)));
+				EXPECT_TRUE(ApproxEq(snowCamDY, static_cast<float>(rawCamDeltaY)));
+
+				for (uint8_t layer = 0; layer < 3U; ++layer) {
+					const float parallax = devilution::ComputeWeatherLayerParallaxScale(layer, /*isRainMode=*/false, /*isSnowMode=*/true);
+					float fx = static_cast<float>(prevScreen.x);
+					float fy = static_cast<float>(prevScreen.y);
+					devilution::StepAirborneWeatherParticle(
+					    fx, fy, 0.0F, 0.0F, 1.0F / 60.0F, snowCamDX, snowCamDY, parallax,
+					    devilution::kSnowCamTrackX, devilution::kSnowCamTrackYNorth,
+					    /*isAshMode=*/false, /*isSnowMode=*/true);
+					EXPECT_TRUE(ApproxEq(fx, static_cast<float>(prevScreen.x) + static_cast<float>(groundDeltaX) * parallax));
+					if (rawCamDeltaY < 0) {
+						EXPECT_TRUE(ApproxEq(
+						    fy, static_cast<float>(prevScreen.y) - snowCamDY * devilution::kSnowCamTrackYNorth));
+					} else {
+						// With vy == 0 and moving South (or horizontal), southward guard prevents upward shift.
+						EXPECT_TRUE(ApproxEq(fy, static_cast<float>(prevScreen.y)));
+					}
+				}
 
 				prevScreen = curScreen;
 				prevCam = curCam;
@@ -128,96 +141,149 @@ void TestCameraDeltaMatchesRenderedGroundScroll()
 	}
 }
 
-void TestIsotropicTrackingAndStandingStillFallSpeed()
+void TestPartialTrackingAndStandingStillFallSpeed()
 {
-	// Strictly isotropic 1:1 world space across all Snow layers
-	EXPECT_TRUE(ApproxEq(devilution::kSnowCamTrackX, 1.0F));
-	EXPECT_TRUE(ApproxEq(devilution::kSnowCamTrackY, 1.0F));
-	for (uint8_t layer = 0; layer < 3U; ++layer) {
-		EXPECT_TRUE(ApproxEq(
-		    devilution::ComputeWeatherLayerParallaxScale(layer, /*isRainMode=*/false, /*isSnowMode=*/true),
-		    1.0F));
-	}
+	// Depth-staggered partial camera tracking constants
+	EXPECT_TRUE(ApproxEq(devilution::kSnowCamTrackX, 1.00F));
+	EXPECT_TRUE(ApproxEq(devilution::kSnowCamTrackYNorth, 0.75F));
+	EXPECT_TRUE(ApproxEq(devilution::kSnowCamTrackYSouth, 0.50F));
+	EXPECT_TRUE(ApproxEq(devilution::kSnowMaxSouthCamCancelRatio, 0.45F));
 
-	// Standing still: vy in [100, 120] px/s across all layers, Light..Heavy, including max per-flake jitter
-	constexpr float kMaxLayerJitter[3] = { 0.02F, 0.02F, 0.02F };
+	const float p0 = devilution::ComputeWeatherLayerParallaxScale(0U, /*isRainMode=*/false, /*isSnowMode=*/true);
+	const float p1 = devilution::ComputeWeatherLayerParallaxScale(1U, /*isRainMode=*/false, /*isSnowMode=*/true);
+	const float p2 = devilution::ComputeWeatherLayerParallaxScale(2U, /*isRainMode=*/false, /*isSnowMode=*/true);
+	EXPECT_TRUE(ApproxEq(p0, 0.18F));
+	EXPECT_TRUE(ApproxEq(p1, 0.28F));
+	EXPECT_TRUE(ApproxEq(p2, 0.40F));
+	EXPECT_TRUE(0.0F < p0 && p0 < p1 && p1 < p2 && p2 < 1.0F);
+
+	// Standing still: vy in medium band (~46..114 px/s unzoomed) across Light..Heavy + max jitter (+0..4%)
+	// with strict L0 < L1 < L2 separation at every heavyBlend.
+	constexpr float kMaxLayerJitter[3] = { 0.04F, 0.04F, 0.04F };
 	for (int blendStep = 0; blendStep <= 10; ++blendStep) {
 		const float heavyBlend = static_cast<float>(blendStep) * 0.1F;
 		const float baseVy = devilution::ComputeWeatherBaseFallSpeed(/*isSnowMode=*/true, heavyBlend, /*zoomed=*/false);
+		float layerMinVy[3] = {};
+		float layerMaxVy[3] = {};
 		for (uint8_t layer = 0; layer < 3U; ++layer) {
 			const float minScale = devilution::ComputeSnowLayerSpeedScale(layer);
 			const float maxScale = minScale + kMaxLayerJitter[layer];
 			const float minVy = baseVy * minScale;
 			const float maxVy = baseVy * maxScale;
+			layerMinVy[layer] = minVy;
+			layerMaxVy[layer] = maxVy;
 
-			EXPECT_TRUE(minVy >= 100.0F && minVy <= 120.0F);
-			EXPECT_TRUE(maxVy >= 100.0F && maxVy <= 120.0F);
+			EXPECT_TRUE(minVy >= 46.0F && minVy <= 114.0F);
+			EXPECT_TRUE(maxVy >= 46.0F && maxVy <= 114.0F);
 
 			// Verify standing still StepAirborneWeatherParticle produces exact vy * dt
 			float x = 100.0F;
 			float y = 100.0F;
 			const float dt = 0.05F;
+			const float parallax = devilution::ComputeWeatherLayerParallaxScale(layer, false, true);
 			devilution::StepAirborneWeatherParticle(
-			    x, y, 0.0F, minVy, dt, 0.0F, 0.0F, 1.0F,
-			    devilution::kSnowCamTrackX, devilution::kSnowCamTrackY, false, true);
+			    x, y, 0.0F, minVy, dt, 0.0F, 0.0F, parallax,
+			    devilution::kSnowCamTrackX, devilution::kSnowCamTrackYNorth, false, true);
 			const float measuredVy = (y - 100.0F) / dt;
-			EXPECT_TRUE(measuredVy >= 100.0F && measuredVy <= 120.0F);
+			EXPECT_TRUE(ApproxEq(measuredVy, minVy, 1e-3F));
 		}
+		EXPECT_TRUE(layerMaxVy[0] < layerMinVy[1]);
+		EXPECT_TRUE(layerMaxVy[1] < layerMinVy[2]);
 	}
 }
 
 void TestWalkAndRunSouthNoStall()
 {
-	constexpr float kMaxLayerJitter[3] = { 0.02F, 0.02F, 0.02F };
+	constexpr float kMaxLayerJitter[3] = { 0.04F, 0.04F, 0.04F };
 	const float dt = 0.05F;
 
-	for (int blendStep = 0; blendStep <= 4; ++blendStep) {
-		const float heavyBlend = static_cast<float>(blendStep) * 0.25F;
-		const float baseVy = devilution::ComputeWeatherBaseFallSpeed(/*isSnowMode=*/true, heavyBlend, /*zoomed=*/false);
-		for (uint8_t layer = 0; layer < 3U; ++layer) {
-			const float scales[2] = {
-				devilution::ComputeSnowLayerSpeedScale(layer),
-				devilution::ComputeSnowLayerSpeedScale(layer) + kMaxLayerJitter[layer],
-			};
-			for (float sc : scales) {
-				const float vy = baseVy * sc;
+	struct SouthMoveCase {
+		float camX;
+		float camY;
+	};
+	constexpr SouthMoveCase kSouthCases[4] = {
+		{ 0.0F, 80.0F },    // Walk South
+		{ -160.0F, 80.0F }, // Run SW
+		{ 160.0F, 80.0F },  // Run SE
+		{ 0.0F, 160.0F },   // Run South
+	};
 
-				// Walk South (camY = +80) and Run SW/SE (camY = +80): screen_vy >= +20 px/s (downward, zero lockstep)
-				{
-					float x = 200.0F;
-					float y = 200.0F;
-					devilution::StepAirborneWeatherParticle(
-					    x, y, 0.0F, vy, dt, 0.0F, 80.0F * dt, 1.0F,
-					    devilution::kSnowCamTrackX, devilution::kSnowCamTrackY, false, true);
-					const float screenVy = (y - 200.0F) / dt;
-					EXPECT_TRUE(ApproxEq(screenVy, vy - 80.0F, 1e-3F));
-					EXPECT_TRUE(screenVy >= 20.0F);
+	for (bool zoomed : { false, true }) {
+		for (int blendStep = 0; blendStep <= 4; ++blendStep) {
+			const float heavyBlend = static_cast<float>(blendStep) * 0.25F;
+			const float baseVy = devilution::ComputeWeatherBaseFallSpeed(/*isSnowMode=*/true, heavyBlend, zoomed);
+
+			for (const SouthMoveCase &mc : kSouthCases) {
+				float minScreenVy[3] = {};
+				float maxScreenVy[3] = {};
+				for (uint8_t layer = 0; layer < 3U; ++layer) {
+					const float parallax = devilution::ComputeWeatherLayerParallaxScale(layer, false, true);
+					const float minScale = devilution::ComputeSnowLayerSpeedScale(layer);
+					const float maxScale = minScale + kMaxLayerJitter[layer];
+					const float scales[2] = { minScale, maxScale };
+
+					for (int si = 0; si < 2; ++si) {
+						const float vy = baseVy * scales[si];
+						float x = 200.0F;
+						float y = 200.0F;
+						devilution::StepAirborneWeatherParticle(
+						    x, y, 0.0F, vy, dt, mc.camX * dt, mc.camY * dt, parallax,
+						    devilution::kSnowCamTrackX, devilution::kSnowCamTrackYNorth, false, true);
+						const float screenVy = (y - 200.0F) / dt;
+						// Strictly positive downward >= 55% of standing-still vy (zero stall, lockstep, or upward reversal)
+						EXPECT_TRUE(screenVy > 0.0F);
+						EXPECT_TRUE(screenVy >= 0.55F * vy - 1e-3F);
+						if (si == 0) {
+							minScreenVy[layer] = screenVy;
+						} else {
+							maxScreenVy[layer] = screenVy;
+						}
+					}
 				}
+				// Preserve strict L0 < L1 < L2 layer speed ordering even under southward motion
+				EXPECT_TRUE(maxScreenVy[0] < minScreenVy[1]);
+				EXPECT_TRUE(maxScreenVy[1] < minScreenVy[2]);
+			}
 
-				// Run South (camY = +160): screen_vy <= -40 px/s (upward sweep, zero lockstep)
-				{
+			// Also verify moving North increases downward screen_vy by 0.75 * |camY| and preserves L0 < L1 < L2
+			float minNorthVy[3] = {};
+			float maxNorthVy[3] = {};
+			for (uint8_t layer = 0; layer < 3U; ++layer) {
+				const float parallax = devilution::ComputeWeatherLayerParallaxScale(layer, false, true);
+				const float scales[2] = {
+					devilution::ComputeSnowLayerSpeedScale(layer),
+					devilution::ComputeSnowLayerSpeedScale(layer) + kMaxLayerJitter[layer],
+				};
+				for (int si = 0; si < 2; ++si) {
+					const float vy = baseVy * scales[si];
 					float x = 200.0F;
 					float y = 200.0F;
 					devilution::StepAirborneWeatherParticle(
-					    x, y, 0.0F, vy, dt, 0.0F, 160.0F * dt, 1.0F,
-					    devilution::kSnowCamTrackX, devilution::kSnowCamTrackY, false, true);
+					    x, y, 0.0F, vy, dt, 0.0F, -160.0F * dt, parallax,
+					    devilution::kSnowCamTrackX, devilution::kSnowCamTrackYNorth, false, true);
 					const float screenVy = (y - 200.0F) / dt;
-					EXPECT_TRUE(ApproxEq(screenVy, vy - 160.0F, 1e-3F));
-					EXPECT_TRUE(screenVy <= -40.0F);
+					EXPECT_TRUE(ApproxEq(screenVy, vy + 160.0F * devilution::kSnowCamTrackYNorth, 1e-3F));
+					if (si == 0) {
+						minNorthVy[layer] = screenVy;
+					} else {
+						maxNorthVy[layer] = screenVy;
+					}
 				}
 			}
+			EXPECT_TRUE(maxNorthVy[0] < minNorthVy[1]);
+			EXPECT_TRUE(maxNorthVy[1] < minNorthVy[2]);
 		}
 	}
 }
 
 void TestWindSwayAndWalkRunSWSESymmetry()
 {
-	// Verify |meanWindX| <= 8 px/s and sway amplitude in [10, 15] px/s
-	EXPECT_TRUE(std::fabs(devilution::kSnowLightMeanWindX) <= 8.0F);
-	EXPECT_TRUE(std::fabs(devilution::kSnowHeavyMeanWindX) <= 8.0F);
-	EXPECT_TRUE(devilution::kSnowSwayAmplitudePxPerSec >= 10.0F && devilution::kSnowSwayAmplitudePxPerSec <= 15.0F);
+	// Verify zero mean horizontal wind + sinusoidal sway (+/-10 px/s)
+	EXPECT_TRUE(ApproxEq(devilution::kSnowLightMeanWindX, 0.0F));
+	EXPECT_TRUE(ApproxEq(devilution::kSnowHeavyMeanWindX, 0.0F));
+	EXPECT_TRUE(ApproxEq(devilution::kSnowSwayAmplitudePxPerSec, 10.0F));
 
-	constexpr float kMaxLayerJitter[3] = { 0.02F, 0.02F, 0.02F };
+	constexpr float kMaxLayerJitter[3] = { 0.04F, 0.04F, 0.04F };
 	const float dt = 0.05F;
 
 	struct MovePair {
@@ -225,13 +291,12 @@ void TestWindSwayAndWalkRunSWSESymmetry()
 		float leftCamY;
 		float rightCamX;
 		float rightCamY;
-		bool requireRunDiagonalDownward;
 	};
 	constexpr MovePair kPairs[4] = {
-		{ -80.0F, 0.0F, 80.0F, 0.0F, false },     // Walk West vs Walk East
-		{ -160.0F, 0.0F, 160.0F, 0.0F, false },   // Run West vs Run East
-		{ -80.0F, 40.0F, 80.0F, 40.0F, false },   // Walk SW vs Walk SE
-		{ -160.0F, 80.0F, 160.0F, 80.0F, true },  // Run SW vs Run SE (camY = +80)
+		{ -80.0F, 0.0F, 80.0F, 0.0F },    // Walk West vs Walk East
+		{ -160.0F, 0.0F, 160.0F, 0.0F },  // Run West vs Run East
+		{ -80.0F, 40.0F, 80.0F, 40.0F },  // Walk SW vs Walk SE
+		{ -160.0F, 80.0F, 160.0F, 80.0F }, // Run SW vs Run SE (camY = +80)
 	};
 
 	for (const MovePair &pair : kPairs) {
@@ -239,6 +304,7 @@ void TestWindSwayAndWalkRunSWSESymmetry()
 			const float heavyBlend = static_cast<float>(blendStep) * 0.5F;
 			const float baseVy = devilution::ComputeWeatherBaseFallSpeed(/*isSnowMode=*/true, heavyBlend, /*zoomed=*/false);
 			for (uint8_t layer = 0; layer < 3U; ++layer) {
+				const float parallax = devilution::ComputeWeatherLayerParallaxScale(layer, false, true);
 				const float scales[2] = {
 					devilution::ComputeSnowLayerSpeedScale(layer),
 					devilution::ComputeSnowLayerSpeedScale(layer) + kMaxLayerJitter[layer],
@@ -258,8 +324,8 @@ void TestWindSwayAndWalkRunSWSESymmetry()
 						float xL = 300.0F;
 						float yL = 200.0F;
 						devilution::StepAirborneWeatherParticle(
-						    xL, yL, vx, vy, dt, pair.leftCamX * dt, pair.leftCamY * dt, 1.0F,
-						    devilution::kSnowCamTrackX, devilution::kSnowCamTrackY, false, true);
+						    xL, yL, vx, vy, dt, pair.leftCamX * dt, pair.leftCamY * dt, parallax,
+						    devilution::kSnowCamTrackX, devilution::kSnowCamTrackYNorth, false, true);
 						const float svxL = (xL - 300.0F) / dt;
 						const float svyL = (yL - 200.0F) / dt;
 						const float speedL = std::hypot(svxL, svyL);
@@ -267,18 +333,14 @@ void TestWindSwayAndWalkRunSWSESymmetry()
 						float xR = 300.0F;
 						float yR = 200.0F;
 						devilution::StepAirborneWeatherParticle(
-						    xR, yR, vx, vy, dt, pair.rightCamX * dt, pair.rightCamY * dt, 1.0F,
-						    devilution::kSnowCamTrackX, devilution::kSnowCamTrackY, false, true);
+						    xR, yR, vx, vy, dt, pair.rightCamX * dt, pair.rightCamY * dt, parallax,
+						    devilution::kSnowCamTrackX, devilution::kSnowCamTrackYNorth, false, true);
 						const float svxR = (xR - 300.0F) / dt;
 						const float svyR = (yR - 200.0F) / dt;
 						const float speedR = std::hypot(svxR, svyR);
 
-						EXPECT_TRUE(speedL >= 70.0F - 1e-3F);
-						EXPECT_TRUE(speedR >= 70.0F - 1e-3F);
-						if (pair.requireRunDiagonalDownward) {
-							EXPECT_TRUE(svyL >= 20.0F - 1e-3F);
-							EXPECT_TRUE(svyR >= 20.0F - 1e-3F);
-						}
+						EXPECT_TRUE(svyL >= 0.55F * vy - 1e-3F);
+						EXPECT_TRUE(svyR >= 0.55F * vy - 1e-3F);
 
 						sumSpeedLeft += static_cast<double>(speedL);
 						sumSpeedRight += static_cast<double>(speedR);
@@ -288,9 +350,7 @@ void TestWindSwayAndWalkRunSWSESymmetry()
 					const float meanLeft = static_cast<float>(sumSpeedLeft / static_cast<double>(kSamples));
 					const float meanRight = static_cast<float>(sumSpeedRight / static_cast<double>(kSamples));
 
-					EXPECT_TRUE(std::fabs(meanVx) <= 8.0F);
-					EXPECT_TRUE(meanLeft >= 70.0F);
-					EXPECT_TRUE(meanRight >= 70.0F);
+					EXPECT_TRUE(std::fabs(meanVx) <= 1.0F);
 					// Symmetric West/East and SW/SE within sway amplitude
 					EXPECT_TRUE(std::fabs(meanLeft - meanRight) <= devilution::kSnowSwayAmplitudePxPerSec);
 				}
@@ -394,8 +454,10 @@ void TestSeamlessViewportWrapNoEmptyBands()
 			for (size_t i = 0; i < flakes.size(); ++i) {
 				Flake &f = flakes[i];
 				const float vx = devilution::ComputeSnowHorizontalVelocity(1U, i, static_cast<float>(frame) * dt, 0.5F, false);
+				const float parallax = devilution::ComputeWeatherLayerParallaxScale(1U, false, true);
 				devilution::StepAirborneWeatherParticle(
-				    f.x, f.y, vx, f.vy, dt, dir[0] * dt, dir[1] * dt, 1.0F, 1.0F, 1.0F, false, true);
+				    f.x, f.y, vx, f.vy, dt, dir[0] * dt, dir[1] * dt, parallax,
+				    devilution::kSnowCamTrackX, devilution::kSnowCamTrackYNorth, false, true);
 				bool wx = false;
 				bool wy = false;
 				f.x = devilution::WrapWeatherCoord(f.x, minX, maxX, wx);
@@ -513,7 +575,7 @@ void TestClearWeatherAmbienceDayNightAndTransitions()
 int main()
 {
 	TestCameraDeltaMatchesRenderedGroundScroll();
-	TestIsotropicTrackingAndStandingStillFallSpeed();
+	TestPartialTrackingAndStandingStillFallSpeed();
 	TestWalkAndRunSouthNoStall();
 	TestWindSwayAndWalkRunSWSESymmetry();
 	TestZeroCameraSmootherLagOnStartStop();
