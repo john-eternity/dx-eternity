@@ -41,6 +41,31 @@ enum class FuzzProfile : uint8_t {
 bool gInitialized = false;
 FuzzProfile gProfile = FuzzProfile::All;
 
+void ResetPlayerSlot(size_t idx)
+{
+	Players[idx] = {};
+	Players[idx]._pClass = HeroClass::Warrior;
+	Players[idx]._pLevel = 30;
+	Players[idx]._pBaseStr = 100;
+	Players[idx]._pStrength = 100;
+	Players[idx]._pBaseDex = 80;
+	Players[idx]._pDexterity = 80;
+	Players[idx]._pBaseMag = 50;
+	Players[idx]._pMagic = 50;
+	Players[idx]._pBaseVit = 90;
+	Players[idx]._pVitality = 90;
+	Players[idx]._pMaxHPBase = 200 << 6;
+	Players[idx]._pHPBase = 200 << 6;
+	Players[idx]._pMaxHP = 200 << 6;
+	Players[idx]._pHitPoints = 200 << 6;
+	Players[idx]._pMaxManaBase = 80 << 6;
+	Players[idx]._pManaBase = 80 << 6;
+	Players[idx].plrlevel = 1;
+	Players[idx].position.tile = { 25, 25 };
+	Players[idx].position.future = { 25, 25 };
+	Players[idx].plractive = true;
+}
+
 void ResetWorldState()
 {
 	ClearUniqueItemFlags();
@@ -53,27 +78,7 @@ void ResetWorldState()
 	ActiveMonsterCount = 0;
 	ActiveObjectCount = 0;
 	for (size_t i = 0; i < Players.size(); ++i) {
-		Players[i] = {};
-		Players[i]._pClass = HeroClass::Warrior;
-		Players[i]._pLevel = 30;
-		Players[i]._pBaseStr = 100;
-		Players[i]._pStrength = 100;
-		Players[i]._pBaseDex = 80;
-		Players[i]._pDexterity = 80;
-		Players[i]._pBaseMag = 50;
-		Players[i]._pMagic = 50;
-		Players[i]._pBaseVit = 90;
-		Players[i]._pVitality = 90;
-		Players[i]._pMaxHPBase = 200 << 6;
-		Players[i]._pHPBase = 200 << 6;
-		Players[i]._pMaxHP = 200 << 6;
-		Players[i]._pHitPoints = 200 << 6;
-		Players[i]._pMaxManaBase = 80 << 6;
-		Players[i]._pManaBase = 80 << 6;
-		Players[i].plrlevel = 1;
-		Players[i].position.tile = { 25, 25 };
-		Players[i].position.future = { 25, 25 };
-		Players[i].plractive = true;
+		ResetPlayerSlot(i);
 	}
 	MyPlayerId = 0;
 	MyPlayer = &Players[0];
@@ -161,6 +166,7 @@ void FuzzNetItemAndPlayerPack(FuzzedDataProvider &fdp)
 
 	const bool doFullPlayer = fdp.ConsumeBool();
 	if (!doFullPlayer) {
+		ResetPlayerSlot(0);
 		ItemNetPack netItem {};
 		const std::vector<uint8_t> raw = fdp.ConsumeBytes<uint8_t>(sizeof(netItem));
 		if (!raw.empty()) {
@@ -174,8 +180,9 @@ void FuzzNetItemAndPlayerPack(FuzzedDataProvider &fdp)
 		if (!raw.empty()) {
 			std::memcpy(&netPlayer, raw.data(), std::min(raw.size(), sizeof(netPlayer)));
 		}
-		Player remotePlayer {};
-		(void)UnPackNetPlayer(netPlayer, remotePlayer);
+		Players[0] = {};
+		(void)UnPackNetPlayer(netPlayer, Players[0]);
+		ResetPlayerSlot(0);
 	}
 
 	gbIsClosedRealm = false;
