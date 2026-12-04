@@ -1,0 +1,11 @@
+{
+  "name": "dx-eternity",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "node server.cjs",
+    "start": "node server.cjs",
+    "build": "mkdir -p dist && cp -f index.html dist/index.html",
+    "lint": "true"
+  }
+}

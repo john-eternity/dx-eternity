@@ -6,6 +6,8 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "DiabloUI/lobby_text_utils.hpp"
@@ -142,6 +144,44 @@ bool SkipGifSubBlocks(const uint8_t *data, std::size_t size, std::size_t &pos)
 		if (size - pos < subLen)
 			return false;
 		pos += subLen;
+	}
+}
+
+template <typename T, typename = void>
+struct StbiGifHasHistory : std::false_type {};
+
+template <typename T>
+struct StbiGifHasHistory<T, std::void_t<decltype(std::declval<T &>().history)>> : std::true_type {};
+
+template <typename GifT>
+void AttachStbiGifHistory(GifT &gifState, std::vector<stbi_uc> &history)
+{
+	if constexpr (StbiGifHasHistory<GifT>::value) {
+		std::fill(history.begin(), history.end(), static_cast<stbi_uc>(0));
+		gifState.history = history.data();
+	} else {
+		(void)gifState;
+		(void)history;
+	}
+}
+
+template <typename GifT>
+void PopulateStbiGifPalette(GifT &gifState, const uint8_t *activePal, std::size_t activePalEntries, int transparentIndex)
+{
+	constexpr std::size_t kEntryBytes = sizeof(gifState.pal[0]);
+	static_assert(kEntryBytes == 3u || kEntryBytes == 4u, "Unexpected stbi__gif::pal entry size");
+	for (std::size_t i = 0u; i < activePalEntries; ++i) {
+		if constexpr (kEntryBytes == 4u) {
+			gifState.pal[i][2] = activePal[i * 3u + 0u];
+			gifState.pal[i][1] = activePal[i * 3u + 1u];
+			gifState.pal[i][0] = activePal[i * 3u + 2u];
+			gifState.pal[i][3] = (static_cast<int>(i) == transparentIndex) ? 0u : 255u;
+		} else {
+			(void)transparentIndex;
+			gifState.pal[i][0] = activePal[i * 3u + 0u];
+			gifState.pal[i][1] = activePal[i * 3u + 1u];
+			gifState.pal[i][2] = activePal[i * 3u + 2u];
+		}
 	}
 }
 
@@ -318,11 +358,10 @@ bool DecodeGifRgbaFrames(
 			}
 
 			std::memset(gifState.get(), 0, sizeof(*gifState));
-			std::fill(history.begin(), history.end(), static_cast<stbi_uc>(0));
 			gifState->w = canvasW;
 			gifState->h = canvasH;
 			gifState->out = canvas.data();
-			gifState->history = history.data();
+			AttachStbiGifHistory(*gifState, history);
 			gifState->line_size = canvasW * 4;
 			gifState->start_x = fx * 4;
 			gifState->start_y = fy * gifState->line_size;
@@ -338,12 +377,7 @@ bool DecodeGifRgbaFrames(
 				gifState->step = gifState->line_size;
 				gifState->parse = 0;
 			}
-			for (std::size_t i = 0u; i < activePalEntries; ++i) {
-				gifState->pal[i][2] = activePal[i * 3u + 0u];
-				gifState->pal[i][1] = activePal[i * 3u + 1u];
-				gifState->pal[i][0] = activePal[i * 3u + 2u];
-				gifState->pal[i][3] = (static_cast<int>(i) == gce.transparentIndex) ? 0u : 255u;
-			}
+			PopulateStbiGifPalette(*gifState, activePal, activePalEntries, gce.transparentIndex);
 			gifState->color_table = &gifState->pal[0][0];
 			gifState->transparent = gce.transparentIndex;
 
