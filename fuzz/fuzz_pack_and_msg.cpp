@@ -176,13 +176,9 @@ void FuzzCodecAndSaveHelpers(FuzzedDataProvider &fdp)
 
 	std::vector<uint8_t> buf = fdp.ConsumeRemainingBytes<uint8_t>();
 	if (!buf.empty()) {
-		// Known Phase 1 finding (tracked for Phase 2): upstream Source/codec.cpp:101 checks
-		// `size % BlockSize` (16) instead of `size % BlockSizeBytes` (64). Exercise valid
-		// 64*N + 8 ciphertexts and encode->decode round-trips cleanly during Phase 1 dry-run.
+		// Fuzz codec_decode directly on arbitrary-length untrusted buffers, plus encode->decode round-trip.
 		const size_t rawLen = std::min<size_t>(buf.size(), 4032U);
-		const size_t blocks = (rawLen + 63U) / 64U;
-		const size_t alignedCipherLen = blocks * 64U + 8U;
-		std::vector<byte> work(alignedCipherLen, byte { 0 });
+		std::vector<byte> work(rawLen);
 		std::memcpy(work.data(), buf.data(), rawLen);
 		(void)codec_decode(work.data(), work.size(), password);
 
@@ -211,14 +207,14 @@ void FuzzMsgParseCmd(FuzzedDataProvider &fdp)
 
 	// Exercise ParseCmd on safe headless-compatible commands and bounds checks
 	// (including truncated buffers, CMD_SYNCDATA, CMD_SEND_PLRINFO, CMD_ACK_PLRINFO,
-	// CMD_STRING, CMD_DLEVEL..CMD_DLEVEL_END, and item/stat commands).
+	// CMD_STRING, CMD_KNOCKBACK, CMD_DLEVEL..CMD_DLEVEL_END, and item/stat commands).
 	const uint8_t cmd = payload[0];
 	// Skip commands that require a fully loaded dungeon/monster table or invoke upstream app_fatal
-	// in headless mode (Note: CMD_KNOCKBACK null-deref on unspawned Monsters[idx] is tracked for Phase 2).
+	// in headless mode.
 	if (cmd == CMD_NEWLVL || cmd == CMD_WARP || cmd == CMD_RETOWN
 	    || cmd == CMD_OPENHIVE || cmd == CMD_OPENGRAVE || cmd == CMD_NAKRUL
 	    || cmd == CMD_PLAYER_JOINLEVEL || cmd == CMD_PLRDEAD
-	    || cmd == CMD_KNOCKBACK || cmd == CMD_MONSTDAMAGE || cmd == CMD_MONSTDEATH
+	    || cmd == CMD_MONSTDAMAGE || cmd == CMD_MONSTDEATH
 	    || cmd == CMD_ATTACKID || cmd == CMD_RATTACKID || cmd == CMD_SPELLID
 	    || cmd == CMD_KILLGOLEM || cmd == CMD_AWAKEGOLEM
 	    || (!gbIsClosedRealm && cmd >= CMD_DLEVEL && cmd <= CMD_DLEVEL_END)) {

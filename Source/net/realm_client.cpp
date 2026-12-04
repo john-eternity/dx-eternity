@@ -489,7 +489,8 @@ void ConvertClientPackToRealmPack(const PlayerPack &src, realm::RealmPlayerPack 
 		if (dst.InvBody[i].idx == 0 || dst.InvBody[i].idx > IDI_LAST)
 			dst.InvBody[i].idx = 0xFFFF;
 	}
-	dst._pNumInv = std::clamp<int8_t>(src._pNumInv, 0, 40);
+	const int8_t srcNumInv = static_cast<int8_t>(src._pNumInv);
+	dst._pNumInv = std::clamp<int8_t>(srcNumInv, 0, 40);
 	int32_t invGoldSum = 0;
 	for (int i = 0; i < 40; ++i) {
 		if (i >= dst._pNumInv) {
@@ -509,7 +510,8 @@ void ConvertClientPackToRealmPack(const PlayerPack &src, realm::RealmPlayerPack 
 		} else if (dst.InvList[i].idx == IDI_GOLD) {
 			if (dst.InvList[i].wValue == 0 && dst.InvList[i].bDur > 0)
 				dst.InvList[i].wValue = dst.InvList[i].bDur;
-			dst.InvList[i].wValue = std::clamp<uint16_t>(dst.InvList[i].wValue, 1, 5000);
+			const uint16_t goldVal = dst.InvList[i].wValue;
+			dst.InvList[i].wValue = std::clamp<uint16_t>(goldVal, 1, 5000);
 			invGoldSum += static_cast<int32_t>(dst.InvList[i].wValue);
 		}
 	}
@@ -574,15 +576,20 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 	    ? static_cast<int8_t>(src.pClass)
 	    : static_cast<int8_t>(HeroClass::Warrior);
 	dst.pBaseStr = src.pBaseStr > 0 ? src.pBaseStr : 20;
+	const int8_t srcBaseMag = static_cast<int8_t>(src.pBaseMag);
 	dst.pBaseMag = (dst.pClass == static_cast<int8_t>(HeroClass::Barbarian))
-	    ? std::max<int8_t>(src.pBaseMag, 0)
+	    ? std::max<int8_t>(srcBaseMag, 0)
 	    : (src.pBaseMag > 0 ? src.pBaseMag : 10);
 	dst.pBaseDex = src.pBaseDex > 0 ? src.pBaseDex : 20;
 	dst.pBaseVit = src.pBaseVit > 0 ? src.pBaseVit : 20;
-	dst.pLevel = std::clamp<int8_t>(src.pLevel, 1, 50);
-	dst.pStatPts = std::max<int8_t>(src.pStatPts, 0);
-	dst.pExperience = std::max<int32_t>(src.pExperience, 0);
-	dst.pGold = std::max<int32_t>(src.pGold, 0);
+	const int8_t srcLevel = src.pLevel;
+	const int8_t srcStatPts = static_cast<int8_t>(src.pStatPts);
+	const int32_t srcExperience = src.pExperience;
+	const int32_t srcGold = src.pGold;
+	dst.pLevel = std::clamp<int8_t>(srcLevel, 1, 50);
+	dst.pStatPts = std::max<int8_t>(srcStatPts, 0);
+	dst.pExperience = std::max<int32_t>(srcExperience, 0);
+	dst.pGold = std::max<int32_t>(srcGold, 0);
 	dst.pMaxHPBase = src.pMaxHPBase >= 64 ? src.pMaxHPBase : (static_cast<int32_t>(dst.pBaseVit) + 10) << 6;
 	dst.pHPBase = (src.pHPBase >= 64 && src.pHPBase <= dst.pMaxHPBase) ? src.pHPBase : dst.pMaxHPBase;
 	dst.pMaxManaBase = src.pMaxManaBase >= 0 ? src.pMaxManaBase : static_cast<int32_t>(dst.pBaseMag) << 6;
@@ -596,7 +603,8 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 		if (dst.InvBody[i].idx == 0 || dst.InvBody[i].idx > IDI_LAST)
 			dst.InvBody[i].idx = 0xFFFF;
 	}
-	dst._pNumInv = std::clamp<int8_t>(src._pNumInv, 0, 40);
+	const int8_t realmNumInv = src._pNumInv;
+	dst._pNumInv = std::clamp<int8_t>(realmNumInv, 0, 40);
 	int32_t invGoldSum = 0;
 	for (int i = 0; i < 40; ++i) {
 		CopyRealmToItemPack(src.InvList[i], dst.InvList[i]);
@@ -610,7 +618,8 @@ void ConvertRealmPackToClientPack(const realm::RealmPlayerPack &src, PlayerPack 
 		} else if (dst.InvList[i].idx == IDI_GOLD) {
 			if (dst.InvList[i].wValue == 0 && dst.InvList[i].bDur > 0)
 				dst.InvList[i].wValue = dst.InvList[i].bDur;
-			dst.InvList[i].wValue = std::clamp<uint16_t>(dst.InvList[i].wValue, 1, 5000);
+			const uint16_t goldVal = dst.InvList[i].wValue;
+			dst.InvList[i].wValue = std::clamp<uint16_t>(goldVal, 1, 5000);
 			invGoldSum += static_cast<int32_t>(dst.InvList[i].wValue);
 		}
 	}

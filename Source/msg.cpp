@@ -897,10 +897,10 @@ void NetSendCmdGItem2(bool usonly, _cmd_id bCmd, uint8_t mast, uint8_t pnum, con
 		return;
 	}
 
-	int ticks = SDL_GetTicks();
+	uint32_t ticks = SDL_GetTicks();
 	if (cmd.dwTime == 0) {
 		cmd.dwTime = SDL_SwapLE32(ticks);
-	} else if (ticks - SDL_SwapLE32(cmd.dwTime) > 5000) {
+	} else if (ticks - static_cast<uint32_t>(SDL_SwapLE32(cmd.dwTime)) > 5000U) {
 		return;
 	}
 
@@ -916,10 +916,10 @@ bool NetSendCmdReq2(_cmd_id bCmd, uint8_t mast, uint8_t pnum, const TCmdGItem &i
 	cmd.bPnum = pnum;
 	cmd.bMaster = mast;
 
-	int ticks = SDL_GetTicks();
+	uint32_t ticks = SDL_GetTicks();
 	if (cmd.dwTime == 0)
 		cmd.dwTime = SDL_SwapLE32(ticks);
-	else if (ticks - SDL_SwapLE32(cmd.dwTime) > 5000)
+	else if (ticks - static_cast<uint32_t>(SDL_SwapLE32(cmd.dwTime)) > 5000U)
 		return false;
 
 	tmsg_add((byte *)&cmd, sizeof(cmd));
@@ -1038,6 +1038,8 @@ bool IsPItemValid(const TCmdPItem &message, const Player &player)
 		return false;
 
 	auto idx = static_cast<_item_indexes>(SDL_SwapLE16(message.def.wIndx));
+	if (idx < 0 || idx > IDI_LAST)
+		return false;
 
 	if (idx != IDI_EAR) {
 		uint16_t creationFlags = SDL_SwapLE16(message.item.wCI);
@@ -1793,9 +1795,18 @@ size_t OnKnockback(const TCmd *pCmd, size_t pnum)
 	Player &player = Players[pnum];
 
 	if (gbBufferMsgs != 1 && player.isOnActiveLevel() && monsterIdx < MaxMonsters) {
+		bool isActive = false;
+		for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+			if (ActiveMonsters[i] == static_cast<int>(monsterIdx)) {
+				isActive = true;
+				break;
+			}
+		}
 		Monster &monster = Monsters[monsterIdx];
-		M_GetKnockback(monster);
-		M_StartHit(monster, player, 0);
+		if (isActive && monster.levelType < MaxLvlMTypes && monster.type().data != nullptr) {
+			M_GetKnockback(monster);
+			M_StartHit(monster, player, 0);
+		}
 	}
 
 	return sizeof(message);
@@ -2084,7 +2095,9 @@ size_t OnChangePlayerItems(const TCmd *pCmd, size_t pnum)
 		CheckInvSwap(player, bodyLocation);
 	}
 
-	player.ReadySpellFromEquipment(bodyLocation, message.forceSpell);
+	uint8_t forceSpellByte = 0;
+	std::memcpy(&forceSpellByte, &message.forceSpell, sizeof(forceSpellByte));
+	player.ReadySpellFromEquipment(bodyLocation, forceSpellByte != 0);
 
 	return sizeof(message);
 }
