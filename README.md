@@ -87,7 +87,7 @@ Power scales with level:
 
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Modern Audio (via OpenAL + EFX)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Modern Audio
 - Surround sound with support for multichannel speakers and headphones (HRTF)
 - Custom reverb for every dungeon
 
