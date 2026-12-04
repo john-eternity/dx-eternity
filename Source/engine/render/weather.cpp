@@ -1024,6 +1024,7 @@ void OnWeatherNewGame()
 void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 {
 	const uint32_t nowTick = SDL_GetTicks();
+	const TownWeatherKind prevRenderKind = gRenderWeatherKind;
 
 	// LoadGameLevel() runs while ShowProgress() displays the loading cutscreen.
 	// Clear lightning state cleanly WITHOUT calling palette_update() so the live
@@ -1033,6 +1034,9 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 
 	if (gbIsClosedRealm) {
 		SyncClosedRealmWeather(/*snapBlend=*/true);
+		if (gRenderWeatherKind != prevRenderKind) {
+			gWeatherInitialized = false;
+		}
 		gInDungeon = (levelType != DTYPE_TOWN || setlevel);
 		gDungeonEnterTick = 0;
 		gAccumulatedDungeonMs = 0;
@@ -1093,6 +1097,9 @@ void OnWeatherLevelLoad(bool firstflag, dungeon_type levelType)
 				RollSessionWeatherPhase(/*snapBlend=*/true);
 			}
 			gAccumulatedDungeonMs = 0;
+		}
+		if (gRenderWeatherKind != prevRenderKind) {
+			gWeatherInitialized = false;
 		}
 		gHasPrevCamPos = false;
 		gWeatherCamSmoother.reset();
@@ -1200,6 +1207,10 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		for (auto &drop : gRainDrops) {
 			InitRainDrop(drop, viewW, viewH, /*randomY=*/true);
 		}
+		gHasPrevCamPos = false;
+		gWeatherCamSmoother.reset();
+		gSmoothedCamVelX = 0.0F;
+		gSmoothedCamVelY = 0.0F;
 		gWeatherInitialized = true;
 		gLastWeatherTick = nowTick;
 		gLastWeatherPerfCounter = nowPerf;
@@ -1231,6 +1242,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 	gLastWeatherPerfCounter = nowPerf;
 
 	if (PauseMode != 0 || (!gbIsMultiplayer && gmenu_is_active())) {
+		gHasPrevCamPos = false;
 		gWeatherCamSmoother.reset();
 		gSmoothedCamVelX = 0.0F;
 		gSmoothedCamVelY = 0.0F;
@@ -1430,14 +1442,17 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		}
 
 		// Rain uses sub-1.0x horizontal parallax (0.25/0.42/0.60) with collinear velocity-aligned
-		// streaks; Snow uses depth-staggered partial parallax (0.18/0.28/0.40) and asymmetric
-		// North/South vertical tracking with a 45% southward cancellation guard.
+		// streaks; Snow uses world-anchored / overhead foreground parallax (1.00/1.10/1.22, strictly >= 1.0)
+		// with isotropic 1.00x camera tracking on both axes so flakes never follow/drag with the player.
 		const float camTrackX = isSnowMode
 		    ? kSnowCamTrackX
 		    : (isAshMode ? kAirborneAshCamTrackX : kAirborneRainSnowCamTrackX);
 		const float camTrackY = isSnowMode
-		    ? kSnowCamTrackYNorth
+		    ? kSnowCamTrackY
 		    : (isAshMode ? kAirborneAshCamTrackY : kAirborneRainSnowCamTrackY);
+		const float parallaxScale = isSnowMode
+		    ? ComputeWeatherLayerParallaxScale(drop.layer, /*isRainMode=*/false, /*isSnowMode=*/true)
+		    : drop.parallaxScale;
 		StepAirborneWeatherParticle(
 		    drop.x,
 		    drop.y,
@@ -1446,7 +1461,7 @@ void UpdateWeatherState(const Surface &out, Point startTilePosition, Displacemen
 		    dt,
 		    camDeltaX,
 		    camDeltaY,
-		    drop.parallaxScale,
+		    parallaxScale,
 		    camTrackX,
 		    camTrackY,
 		    isAshMode,
