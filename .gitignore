@@ -5,3 +5,7 @@ work_cache
 .deps
 node_modules
 public
+dist/
+package.json
+package-lock.json
+*.tar.gz
