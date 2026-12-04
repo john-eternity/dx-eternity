@@ -523,7 +523,9 @@ bool UnPackNetItem(const Player &player, const ItemNetPack &packedItem, Item &it
 	if (idx < 0 || idx > IDI_LAST)
 		return true;
 	if (idx == IDI_EAR) {
-		RecreateEar(item, SDL_SwapLE16(packedItem.ear.wCI), SDL_SwapLE32(packedItem.ear.dwSeed), packedItem.ear.bCursval, packedItem.ear.heroname);
+		char earName[sizeof(packedItem.ear.heroname) + 1] {};
+		std::memcpy(earName, packedItem.ear.heroname, sizeof(packedItem.ear.heroname));
+		RecreateEar(item, SDL_SwapLE16(packedItem.ear.wCI), SDL_SwapLE32(packedItem.ear.dwSeed), packedItem.ear.bCursval, earName);
 		return true;
 	}
 

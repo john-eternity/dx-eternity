@@ -595,6 +595,8 @@ void SavePreLighting()
 
 void ActivateVision(Point position, int r, int id)
 {
+	if (id < 0 || static_cast<size_t>(id) >= std::size(VisionList))
+		return;
 	auto &vision = VisionList[id];
 	vision.position.tile = position;
 	vision.radius = r;

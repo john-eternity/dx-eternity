@@ -1631,6 +1631,13 @@ void CheckInvSwap(Player &player, const Item &item, int invGridIndex)
 	auto itemSize = GetInventorySize(item);
 
 	const int pitch = 10;
+	const int rows = InventoryGridCells / pitch;
+	if (invGridIndex < 0 || invGridIndex >= InventoryGridCells
+	    || itemSize.width <= 0 || itemSize.height <= 0
+	    || (invGridIndex % pitch) + itemSize.width > pitch
+	    || (invGridIndex / pitch) + itemSize.height > rows) {
+		return;
+	}
 	int invListIndex = [&]() -> int {
 		for (int y = 0; y < itemSize.height; y++) {
 			int rowGridIndex = invGridIndex + pitch * y;
@@ -2046,7 +2053,7 @@ bool CanPut(Point position)
 		if (dMonster[position.x][position.y] != 0) {
 			return false;
 		}
-		if (dMonster[position.x + 1][position.y + 1] != 0) {
+		if (InDungeonBounds(position + Displacement { 1, 1 }) && dMonster[position.x + 1][position.y + 1] != 0) {
 			return false;
 		}
 	}

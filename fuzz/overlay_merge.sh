@@ -92,8 +92,8 @@ cmake -S "${MERGED_DIR}" -B "${BUILD_DIR}" -G Ninja \
   -DCMAKE_C_COMPILER=clang \
   -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DCMAKE_C_FLAGS="-O1 -gline-tables-only -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize=alignment -fno-omit-frame-pointer" \
-  -DCMAKE_CXX_FLAGS="-O1 -gline-tables-only -include libintl.h -include netinet/tcp.h -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize=alignment -fno-omit-frame-pointer" \
+  -DCMAKE_C_FLAGS="-O1 -gline-tables-only -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_CXX_FLAGS="-O1 -gline-tables-only -include libintl.h -include netinet/tcp.h -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer" \
   -DCMAKE_C_FLAGS_RELWITHDEBINFO="-DNDEBUG" \
   -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-DNDEBUG" \
   -DNOSOUND=ON \
