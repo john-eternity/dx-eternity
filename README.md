@@ -27,6 +27,7 @@
 
 **Eternity** is a _Diablo_ expansion that does _Hellfire_ right and goes far beyond it. Instead of cutting the weird stuff out of Hellfire, it brings the good parts into vanilla. Free of bloat, it adds more variety, new visual effects and modern audio output while keeping the pace and tone of the original.
 Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
+
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server)
