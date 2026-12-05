@@ -24,10 +24,10 @@ certificate. You can scan dx-eternity.exe on https://virustotal.com
 before running it.
 
 - **Windows SmartScreen ("Windows protected your PC")**  
-   Click **More info** → **Run anyway**.
+   Click **More info** -> **Run anyway**.
    
 - **Windows 11 Smart App Control**  
-   Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
+   Go to **Windows Security** -> **App & browser control** -> **Smart App Control settings** -> **Off**.  
    > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow
    > toggling it back on).
 - **Missing `dx-eternity.exe` after extracting?**  
