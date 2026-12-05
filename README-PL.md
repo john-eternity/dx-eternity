@@ -8,6 +8,14 @@
 1. Utwórz folder `Eternity` i skopiuj do niego [legalnie zdobyte](https://www.gog.com/pl/game/diablo) pliki `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` oraz `hfvoice.mpq`.
 2. Wypakuj zawartość [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) do tego folderu i uruchom `dx-eternity.exe`.
 
+**IP/adres serwera:** dxeternity.net lub *89.144.32.160*
+
+<p align="center">
+<img src="assets/eternity-ip.png" width="24%" alt="IP">
+</p>
+
+
+
 ### Uruchamianie niepodpisanej bety (`.exe`)
 
 > [!NOTE]
@@ -20,13 +28,6 @@
 2. **Windows 11 Smart App Control**  
    Wejdź w **Zabezpieczenia systemu Windows** → **Kontrola aplikacji i przeglądarki** → **Ustawienia funkcji Kontrola aplikacji systemu Windows (Smart App Control)** → **Wyłączone**.  
 >**Uwaga:** W starszych wersjach Windows 11 wyłączenie tej funkcji jest stałe, chyba że zresetujesz lub przeinstalujesz system (nowsze aktualizacje Windows 11 z 2026 roku pozwalają włączyć ją ponownie).
-
-**IP/adres zamkniętego serwera:** dxeternity.net lub *89.144.32.160*
-
-<p align="center">
-<img src="assets/eternity-ip.png" width="24%" alt="IP">
-</p>
-
 
 ---
 
