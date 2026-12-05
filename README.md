@@ -16,9 +16,9 @@
 
 ### Running the Unsigned Beta (`.exe`)
   <details> <summary><b>NOTE</b></summary>
-_Windows flags this `.exe` because it's **unsigned** not because it detected malware. Removing these warnings requires a paid 
+Windows flags this `.exe` because it's **unsigned** not because it detected malware. Removing these warnings requires a paid 
 certificate (100 $+ per year), which is not practical for a free mod. You can scan `dx-eternity.exe` on [VirusTotal](https://www.virustotal.com/) 
-before running it._
+before running it.
   </details>
 
 1. **Windows SmartScreen ("Windows protected your PC")**  
