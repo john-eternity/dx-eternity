@@ -72,7 +72,7 @@ Lekki, zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, duping
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - Lęgowisko dostępne przez schody w dół na poziomie 12
 - Krypta dostępna przez schody w górę na poziomie 14
-- Kreskówkowe potwory z *Hellfire* zostały zastąpione odpowiednikami z D1, ale zachowały ataki i zaklęcia
+- Kreskówkowe potwory z *Hellfire* zostały zastąpione przemalowanymi odpowiednikami z D1.
 - Czyste tabele loota i afiksów z podstawowego _Diablo_ I
 
 
