@@ -52,6 +52,7 @@
 #include "qol/xpbar.h"
 #include "stores.h"
 #include "towners.h"
+#include "utils/file_util.h"
 #include "utils/format_int.hpp"
 #include "utils/language.h"
 #include "utils/log.hpp"
@@ -647,12 +648,42 @@ std::string TextCmdTrade(const string_view parameter)
 	return feedback;
 }
 
+std::string TextCmdBackup(const string_view /*parameter*/)
+{
+	if (Players.empty() || MyPlayer == nullptr)
+		return "No active character to back up.";
+	if (!MyPlayer->HoldItem.isEmpty())
+		return "Place the item on your cursor before backing up.";
+	if (gbIsClosedRealm && (IsClosedRealmStashTransferInProgress() || IsRealmTradeOpen))
+		return "Finish your active transfer or trade before backing up.";
+
+	std::string backupPath;
+	std::string errMsg;
+	if (!pfile_export_local_backup(*MyPlayer, &backupPath, &errMsg)) {
+		const std::string failMsg = StrCat("Local backup failed: ", errMsg);
+		if (gbIsClosedRealm) {
+			EventPlrMsg(failMsg, UiFlags::ColorRed);
+			return "";
+		}
+		return failMsg;
+	}
+
+	const std::string fileName = StrCat(SanitizeLocalBackupName(MyPlayer->_pName), gbIsHellfire ? ".hsv" : ".sv");
+	const std::string okMsg = StrCat("Local backup saved: EternityRealmBackups", DIRECTORY_SEPARATOR_STR, fileName);
+	if (gbIsClosedRealm) {
+		EventPlrMsg(okMsg, UiFlags::ColorGold);
+		return "";
+	}
+	return okMsg;
+}
+
 std::vector<TextCmdItem> TextCmdList = {
 	{ N_("/help"), N_("Prints help overview or help for a specific command."), N_("[command]"), &TextCmdHelp },
 	{ N_("/arena"), N_("Enter a PvP Arena."), N_("<arena-number>"), &TextCmdArena },
 	{ N_("/arenapot"), N_("Gives Arena Potions."), N_("<number>"), &TextCmdArenaPot },
 	{ N_("/inspect"), N_("Inspects stats and equipment of another player."), N_("<player name>"), &TextCmdInspect },
 	{ N_("/trade"), N_("Opens a Closed Realm Trade with another player in town."), N_("[player name]"), &TextCmdTrade },
+	{ N_("/backup"), N_("Exports a one-way local .sv/.hsv backup of your hero."), "", &TextCmdBackup },
 	{ N_("/seedinfo"), N_("Show seed infos for current level."), "", &TextCmdLevelSeed },
 };
 

@@ -7133,6 +7133,15 @@ void FlushClosedRealmExitSave(const char *reason)
 	if (GetRealmClient().HasInGameDisconnectPending()) {
 		sgbClosedRealmExitSaved = true;
 		SettleClosedRealmHoldItemForExit(*MyPlayer);
+		{
+			std::string backupPath;
+			std::string backupErr;
+			if (pfile_export_local_backup(*MyPlayer, &backupPath, &backupErr)) {
+				RealmTraceLog("[BACKUP] Exported local backup on disconnect exit: %s", backupPath.c_str());
+			} else {
+				RealmTraceLog("[BACKUP] Local backup on disconnect exit failed: %s", backupErr.c_str());
+			}
+		}
 		PlayerPack finalPack {};
 		PackPlayer(finalPack, *MyPlayer);
 		GetRealmClient().StagePostDisconnectExitSave(GetRealmClient().GetActiveCharId(), finalPack);
@@ -7152,6 +7161,15 @@ void FlushClosedRealmExitSave(const char *reason)
 	    MyPlayer->_pGold,
 	    static_cast<unsigned long long>(GetRealmClient().GetActiveGameId()));
 	pfile_write_hero(/*writeGameData=*/false);
+	{
+		std::string backupPath;
+		std::string backupErr;
+		if (pfile_export_local_backup(*MyPlayer, &backupPath, &backupErr)) {
+			RealmTraceLog("[BACKUP] Exported local backup on clean exit: %s", backupPath.c_str());
+		} else {
+			RealmTraceLog("[BACKUP] Local backup on clean exit failed: %s", backupErr.c_str());
+		}
+	}
 	sfile_write_stash();
 	if (Stash.dirty) {
 		GetRealmClient().StagePostDisconnectStashSave();
