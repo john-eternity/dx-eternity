@@ -18,10 +18,6 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 2. Extract the contents of [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) into that folder and run `dx-eternity.exe`.
    
   **Closed realm IP/address:** _dxeternity.net_ or *89.144.32.160*
-<p align="center">
-<img src="assets/eternity-ip.png" width="24%" alt="IP">
-</p>
-
 
 ### Running the Unsigned Beta (`.exe`)
   <details> <summary><b>NOTE</b></summary>
