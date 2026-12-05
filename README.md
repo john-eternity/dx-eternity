@@ -13,11 +13,13 @@
 <img src="assets/eternity-ip.png" width="24%" alt="IP">
 </p>
 
+
 ### Running the Unsigned Beta (`.exe`)
-> [!NOTE]
+  <details> <summary><b>NOTE</b></summary>
   > Windows flags this `.exe` because it's **unsigned** not because it detected malware. Removing these warnings requires a paid 
   > certificate (100$+ per year), which is not practical for a free mod. You can scan `dx-eternity.exe` on [VirusTotal](https://www.virustotal.com/) 
   > before running it.
+  </details>
 
 1. **Windows SmartScreen ("Windows protected your PC")**  
    Click **More info** → **Run anyway**.
@@ -26,7 +28,7 @@
    Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
    > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow
    > toggling it back on).
-
+</details>
 
 ---
 
