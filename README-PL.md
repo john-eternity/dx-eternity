@@ -7,7 +7,6 @@ _Eternity_ to dodatek do **Diablo**, który wrzuca dobre elementy _Hellfire_ do 
 
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX).
 
----
 
 ## Instalacja
 
