@@ -26,7 +26,7 @@ ostrzeżeń wymaga płatnego certyfikatu. Zawsze możesz przeskanować dx-eterni
 >**Uwaga:** W starszych wersjach Windows 11 wyłączenie tej funkcji jest stałe, chyba że zresetujesz lub przeinstalujesz system (nowsze aktualizacje Windows 11 z 2026 roku pozwalają włączyć ją ponownie).
 </details>
 
-#Zawartość moda
+# Zawartość moda
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący)
 Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym szuka cheatów. <details> <summary><b>Więcej</b></summary>
