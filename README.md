@@ -26,7 +26,9 @@
 ---
 
 # What is Eternity?
-**Eternity** is a _Diablo_ expansion that does _Hellfire_ right and much more. Instead of cutting the weird stuff out, it brings the good parts into vanilla. Free of bloat, it adds more variety, new visual effects and modern audio output while keeping the pace and tone of the original.
+**Eternity** is a _Diablo_ expansion that does _Hellfire_ right and much more. Instead of cutting the weird stuff out, it brings the good parts into vanilla. Built without bloat, it adds more variety, new visual effects and modern audio while preserving the original's tone and pace.
+
+
 
 Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 
