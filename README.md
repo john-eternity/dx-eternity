@@ -8,14 +8,18 @@
 1. Create an `Eternity` folder and copy your [legally obtained](https://www.gog.com/pl/game/diablo) `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
 2. Extract the contents of [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) into that folder and run `dx-eternity.exe`.
 
+---
+
 ### Running the Unsigned Beta (`.exe`)
 1. **Windows SmartScreen ("Windows protected your PC"):**  
    Click **More info** → **Run anyway**.
    
 2. **Windows 11 Smart App Control (hard block, no "Run anyway"):**  
    Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
-   > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow toggling it back on).
-   > 
+   > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow
+   > toggling it back on).
+
+
 
 > [!NOTE]
 > Windows flags this `.exe` because it's **unsigned** not because it detected malware. Removing these warnings requires a paid 
