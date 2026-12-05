@@ -110,7 +110,7 @@ Moc skaluje się z poziomem:
 | $\mathbf{\color{#FFF468}\text{Łotrzyca}}$ | **Sokole Oko** *(Rozbrajanie)* | 10s / 22s | +40 do Celności dystansowej, szybszy atak, 20% szansy na cios krytyczny, przeszywające strzały, pasywne rozbrajanie pułapek |
 | $\mathbf{\color{#3FC7EB}\text{Czarownik}}$ | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +2 do wszystkich poziomów zaklęć, szybsze rzucanie zaklęć, obniża niewrażliwości do 75% odporności |
 | $\mathbf{\color{#00FF98}\text{Mnich}}$ | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Szybszy atak, szybkie chodzenie, +15% szansy na unik (bez broni lub z kosturem), 4% wykradania życia przy trafieniu, 3% wykradania many przy trafieniu |
-| **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | +20% obrażeń w zwarciu, szybsze chodzenie, szybsze odzyskiwanie równowagi (hit-recovery), +5% maks. HP za każde zabójstwo w zwarciu |
+| $\mathbf{\color{#C41E3A}\text{Pogromczyni}}$ | **Adrenalina** *(Szał)* | 12s / 20s | +20% obrażeń w zwarciu, szybsze chodzenie, szybsze odzyskiwanie równowagi (hit-recovery), +5% maks. HP za każde zabójstwo w zwarciu |
 
 
 
