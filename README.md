@@ -14,6 +14,7 @@ Windows flags this `.exe` because it is **unsigned** not because it detected mal
 
 1. **Windows SmartScreen ("Windows protected your PC"):**  
    Click **More info** → **Run anyway**.
+   
 2. **Windows 11 Smart App Control (hard block, no "Run anyway"):**  
    Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
    > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow toggling it back on).
