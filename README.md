@@ -87,7 +87,7 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer & Monk
-Slayer is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
+$\mathbf{\color{#C41E3A}\text{Slayer}}$ is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0
 - Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons
 - Gains passive +1 AC per level, +1% all res every 4 levels and a higher hit recovery threshold (`Lvl + (STR + VIT)/8`)
