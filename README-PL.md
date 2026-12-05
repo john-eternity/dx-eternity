@@ -99,7 +99,7 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe (w trakcie prac)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Przerobione umiejętności klasowe
 Moc skaluje się z poziomem:
 | Klasa | Umiejętność | Czas trwania / CD | Efekty |
 | :--- | :--- | :--- | :--- |
