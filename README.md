@@ -32,7 +32,7 @@ before running it.
    > toggling it back on).
 3. **Missing `dx-eternity.exe` after extracting?**  
    > Windows Defender (or another antivirus) may silently quarantine unsigned .exe files on unzip. Open **Windows Security** -> **Virus & threat
-   > protection** -> **Protection history**, find the blocked item, and click **Actions** → **Restore** (or add your `Eternity` folder to exclusions).
+   > protection** -> **Protection history**, find the blocked item and click **Actions** → **Restore** (or add your `Eternity` folder to exclusions).
 </details>
 
 # Features
