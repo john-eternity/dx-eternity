@@ -20,9 +20,8 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 
 <details> <summary><b>Running the Unsigned Beta (`.exe`)</b></summary>
 Windows flags this `.exe` because it's unsigned not because it detected malware. Removing these warnings requires a paid 
-certificate (100$+ per year), which is not practical for a free mod. You can scan dx-eternity.exe on https://www.virustotal.com/
+certificate. You can scan dx-eternity.exe on https://www.virustotal.com/
 before running it.
-  </details>
 
 1. **Windows SmartScreen ("Windows protected your PC")**  
    Click **More info** → **Run anyway**.
