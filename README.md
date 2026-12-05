@@ -100,7 +100,7 @@ Slayer is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a
 </div>
 <br>
 
-The **Monk** is also included, rebalanced for vanilla.
+The $\mathbf{\color{#00FF98}\text{Monk}}$ is also included, rebalanced for vanilla.
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills
