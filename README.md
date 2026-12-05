@@ -20,7 +20,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 
 <details> <summary><b>Windows warnings</b></summary>
 Windows flags this .exe because it's unsigned not because it detected malware. Removing these warnings requires a paid 
-certificate. You can scan dx-eternity.exe on https://www.virustotal.com
+certificate. You can scan dx-eternity.exe on https://virustotal.com
 before running it.
 
 1. **Windows SmartScreen ("Windows protected your PC")**  
