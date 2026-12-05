@@ -65,7 +65,7 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Dungeon Color Palettes
 - New color palettes for dungeons, randomized from a hand-crafted pool.
-- Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
+- Adapted from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
 <p align="center">
 <img src="assets/ss-pal-hell.png" width="18%" alt="Hell">
