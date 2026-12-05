@@ -8,7 +8,7 @@ _Eternity_ to dodatek do **Diablo**, który wrzuca dobre elementy _Hellfire_ do 
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX).
 
 
-## Instalacja
+### Instalacja
 
 1. Utwórz folder `Eternity` i skopiuj do niego [legalnie zdobyte](https://www.gog.com/pl/game/diablo) pliki `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` oraz `hfvoice.mpq`.
 2. Wypakuj zawartość [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) do tego folderu i uruchom `dx-eternity.exe`
@@ -25,7 +25,7 @@ ostrzeżeń wymaga płatnego certyfikatu. Zawsze możesz przeskanować dx-eterni
 >**Uwaga:** W starszych wersjach Windows 11 wyłączenie tej funkcji jest stałe, chyba że zresetujesz lub przeinstalujesz system (nowsze aktualizacje Windows 11 z 2026 roku pozwalają włączyć ją ponownie).
 </details>
 
-# Zawartość 
+## Zawartość 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący)
 Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym szuka cheatów. <details> <summary><b>Więcej</b></summary>
 
