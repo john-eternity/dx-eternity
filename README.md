@@ -38,7 +38,10 @@ before running it.
    > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow
    > toggling it back on).
 </details>
+
 ---
+
+# Features
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server)
 Closed server built to stop save editing, duping and hacked drops. Your machine runs game, while the server stores your characters, rolls all loot, syncs multiplayer and checks for cheats in real time. <details> <summary><b>Details</b></summary>
