@@ -39,8 +39,6 @@ before running it.
    > toggling it back on).
 </details>
 
----
-
 # Features
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server)
