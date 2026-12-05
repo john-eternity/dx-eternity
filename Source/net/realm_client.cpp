@@ -24,6 +24,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -33,6 +34,7 @@
 #include <sodium.h>
 
 #include "DiabloUI/eternity_lobby.hpp"
+#include "config.h"
 #include "effects.h"
 #include "engine/random.hpp"
 #include "inv.h"
@@ -1210,7 +1212,7 @@ bool RealmClient::WorkerRecvHandshakeFrame(
 				return false;
 			}
 			if (hdr.version != realm::ProtocolVersion) {
-				outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
+				outError = realm::FormatClientStatusError(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH, PROJECT_VERSION);
 				outWipeResume = true;
 				return false;
 			}
@@ -1654,10 +1656,8 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 		std::memcpy(&errP, respPayload.data(), sizeof(errP));
 		errP.message[sizeof(errP.message) - 1] = '\0';
 		const auto st = static_cast<realm::RealmStatus>(errP.statusCode);
-		outError = errP.message[0] != '\0' ? errP.message : realm::StatusToString(st);
-		if (st == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
-		    || st == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
-		    || st == realm::RealmStatus::ERR_ATTESTATION_FAILED) {
+		outError = realm::FormatClientStatusError(st, PROJECT_VERSION, errP.message);
+		if (realm::IsClientUpdateOrAttestationError(st)) {
 			outWipeResume = true;
 		}
 		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, outWipeResume);
@@ -1673,7 +1673,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	realm::AuthChallengeResponsePayload chResp {};
 	std::memcpy(&chResp, respPayload.data(), sizeof(chResp));
 	if (chResp.serverProtocolVersion != realm::ProtocolVersion) {
-		outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
+		outError = realm::FormatClientStatusError(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH, PROJECT_VERSION);
 		outWipeResume = true;
 		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/true);
 		return false;
@@ -1706,7 +1706,7 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	        &guardReq)
 	    || IsAllZeroBytes(guardReq.clientNonce, sizeof(guardReq.clientNonce))
 	    || IsAllZeroBytes(guardReq.clientTextSectionHash, sizeof(guardReq.clientTextSectionHash))) {
-		outError = "Official signed DX:Eternity release binary is required for Closed Realm.";
+		outError = realm::FormatClientStatusError(realm::RealmStatus::ERR_ATTESTATION_FAILED, PROJECT_VERSION);
 		outWipeResume = true;
 		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, /*wipeResumeToken=*/true);
 		return false;
@@ -1735,10 +1735,8 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 		std::memcpy(&errP, respPayload.data(), sizeof(errP));
 		errP.message[sizeof(errP.message) - 1] = '\0';
 		const auto st = static_cast<realm::RealmStatus>(errP.statusCode);
-		outError = errP.message[0] != '\0' ? errP.message : realm::StatusToString(st);
-		if (st == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
-		    || st == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
-		    || st == realm::RealmStatus::ERR_ATTESTATION_FAILED) {
+		outError = realm::FormatClientStatusError(st, PROJECT_VERSION, errP.message);
+		if (realm::IsClientUpdateOrAttestationError(st)) {
 			outWipeResume = true;
 		}
 		WorkerCloseAndResetSocket(outError, /*signalDisconnect=*/false, outWipeResume);
@@ -1755,10 +1753,8 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 	std::memcpy(&attResp, respPayload.data(), sizeof(attResp));
 	const auto attStatus = static_cast<realm::RealmStatus>(attResp.statusCode);
 	if (attStatus != realm::RealmStatus::OK) {
-		if (attStatus == realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
-		    || attStatus == realm::RealmStatus::ERR_CLIENT_BUILD_MISMATCH
-		    || attStatus == realm::RealmStatus::ERR_ATTESTATION_FAILED) {
-			outError = realm::StatusToString(attStatus);
+		if (realm::IsClientUpdateOrAttestationError(attStatus)) {
+			outError = realm::FormatClientStatusError(attStatus, PROJECT_VERSION);
 			outWipeResume = true;
 		} else {
 			outError = fmt::format("Attestation rejected: {}", realm::StatusToString(attStatus));
@@ -1845,7 +1841,7 @@ bool RealmClient::WorkerProcessRxFrames(std::string &outError, bool &outWipeResu
 			return false;
 		}
 		if (hdr.version != realm::ProtocolVersion) {
-			outError = realm::StatusToString(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH);
+			outError = realm::FormatClientStatusError(realm::RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH, PROJECT_VERSION);
 			outWipeResume = true;
 			return false;
 		}
@@ -1942,9 +1938,7 @@ bool RealmClient::WorkerDispatchInboundFrame(
 		std::memcpy(&errPayload, payload.data(), sizeof(errPayload));
 		errPayload.message[sizeof(errPayload.message) - 1] = '\0';
 		const auto errStatus = static_cast<realm::RealmStatus>(errPayload.statusCode);
-		const std::string errMsg = errPayload.message[0] != '\0'
-		    ? std::string(errPayload.message)
-		    : std::string(realm::StatusToString(errStatus));
+		const std::string errMsg = realm::FormatClientStatusError(errStatus, PROJECT_VERSION, errPayload.message);
 
 		bool supersededOrBanned = false;
 		if (IsFatalSessionErrorPayload(errPayload, supersededOrBanned)) {
@@ -2785,7 +2779,7 @@ bool RealmClient::EnsureAuthenticatedSession(std::string &outError)
 	res.message[sizeof(res.message) - 1] = '\0';
 	const auto st = static_cast<realm::RealmStatus>(res.statusCode);
 	if (st != realm::RealmStatus::OK) {
-		outError = res.message[0] != '\0' ? res.message : realm::StatusToString(st);
+		outError = realm::FormatClientStatusError(st, PROJECT_VERSION, res.message);
 		CloseAndResetConnection();
 		if (st == realm::RealmStatus::ERR_UNAUTHORIZED
 		    || st == realm::RealmStatus::ERR_AUTH_INVALID_CREDENTIALS
@@ -5128,9 +5122,7 @@ bool RealmClient::RegisterAccount(const std::string &username, const std::string
 	resp.message[sizeof(resp.message) - 1] = '\0';
 	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
 	if (st != realm::RealmStatus::OK) {
-		outError = resp.message[0] != '\0'
-		    ? resp.message
-		    : realm::StatusToString(st);
+		outError = realm::FormatClientStatusError(st, PROJECT_VERSION, resp.message);
 		CloseAndResetConnection();
 		return false;
 	}
@@ -5195,9 +5187,7 @@ bool RealmClient::LoginAccount(const std::string &username, const std::string &p
 	resp.message[sizeof(resp.message) - 1] = '\0';
 	const auto st = static_cast<realm::RealmStatus>(resp.statusCode);
 	if (st != realm::RealmStatus::OK) {
-		outError = resp.message[0] != '\0'
-		    ? resp.message
-		    : realm::StatusToString(st);
+		outError = realm::FormatClientStatusError(st, PROJECT_VERSION, resp.message);
 		CloseAndResetConnection();
 		return false;
 	}
@@ -7133,7 +7123,10 @@ void FlushClosedRealmExitSave(const char *reason)
 	if (GetRealmClient().HasInGameDisconnectPending()) {
 		sgbClosedRealmExitSaved = true;
 		SettleClosedRealmHoldItemForExit(*MyPlayer);
-		{
+		if (GetRealmClient().GetActiveCharId() != 0
+		    && MyPlayer->_pName[0] != '\0'
+		    && MyPlayer->_pLevel >= 1
+		    && MyPlayer->plractive) {
 			std::string backupPath;
 			std::string backupErr;
 			if (pfile_export_local_backup(*MyPlayer, &backupPath, &backupErr)) {
@@ -7161,7 +7154,10 @@ void FlushClosedRealmExitSave(const char *reason)
 	    MyPlayer->_pGold,
 	    static_cast<unsigned long long>(GetRealmClient().GetActiveGameId()));
 	pfile_write_hero(/*writeGameData=*/false);
-	{
+	if (GetRealmClient().GetActiveCharId() != 0
+	    && MyPlayer->_pName[0] != '\0'
+	    && MyPlayer->_pLevel >= 1
+	    && MyPlayer->plractive) {
 		std::string backupPath;
 		std::string backupErr;
 		if (pfile_export_local_backup(*MyPlayer, &backupPath, &backupErr)) {

@@ -9,6 +9,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace devilution {
 namespace realm {
@@ -1373,6 +1375,42 @@ inline const char *StatusToString(RealmStatus status) noexcept
 	default:
 		return "Unknown realm error";
 	}
+}
+
+inline constexpr const char *kOfficialReleasesUrl = "https://github.com/john-eternity/dx-eternity/releases";
+
+inline bool IsClientUpdateOrAttestationError(RealmStatus status) noexcept
+{
+	return status == RealmStatus::ERR_CLIENT_BUILD_MISMATCH
+	    || status == RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH
+	    || status == RealmStatus::ERR_ATTESTATION_FAILED;
+}
+
+inline std::string FormatClientStatusError(
+    RealmStatus status,
+    std::string_view clientVersion,
+    std::string_view serverMessage = {})
+{
+	const std::string_view ver = clientVersion.empty() ? std::string_view("unknown") : clientVersion;
+	if (status == RealmStatus::ERR_CLIENT_BUILD_MISMATCH
+	    || status == RealmStatus::ERR_PROTOCOL_VERSION_MISMATCH) {
+		std::string msg = "Your client (";
+		msg.append(ver.data(), ver.size());
+		msg.append(") is outdated. Please download the latest version from ");
+		msg.append(kOfficialReleasesUrl);
+		return msg;
+	}
+	if (status == RealmStatus::ERR_ATTESTATION_FAILED) {
+		std::string msg = "Client verification failed (";
+		msg.append(ver.data(), ver.size());
+		msg.append("). Your client may be outdated \xE2\x80\x94 please download the latest version from ");
+		msg.append(kOfficialReleasesUrl);
+		return msg;
+	}
+	if (!serverMessage.empty()) {
+		return std::string(serverMessage.data(), serverMessage.size());
+	}
+	return std::string(StatusToString(status));
 }
 
 } // namespace realm

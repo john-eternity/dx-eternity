@@ -650,12 +650,30 @@ std::string TextCmdTrade(const string_view parameter)
 
 std::string TextCmdBackup(const string_view /*parameter*/)
 {
-	if (Players.empty() || MyPlayer == nullptr)
+	if (Players.empty() || MyPlayer == nullptr
+	    || MyPlayer->_pName[0] == '\0'
+	    || MyPlayer->_pLevel < 1
+	    || !MyPlayer->plractive)
 		return "No active character to back up.";
 	if (!MyPlayer->HoldItem.isEmpty())
 		return "Place the item on your cursor before backing up.";
 	if (gbIsClosedRealm && (IsClosedRealmStashTransferInProgress() || IsRealmTradeOpen))
 		return "Finish your active transfer or trade before backing up.";
+
+	static bool hasLastBackupTick = false;
+	static Uint32 lastBackupTick = 0;
+	constexpr Uint32 kBackupCooldownMs = 5000U;
+	const Uint32 nowTick = SDL_GetTicks();
+	if (hasLastBackupTick && static_cast<Uint32>(nowTick - lastBackupTick) < kBackupCooldownMs) {
+		const Uint32 remainingMs = kBackupCooldownMs - static_cast<Uint32>(nowTick - lastBackupTick);
+		const unsigned remainingSec = (remainingMs + 999U) / 1000U;
+		const std::string cooldownMsg = StrCat("Please wait ", remainingSec, "s before backing up again.");
+		if (gbIsClosedRealm) {
+			EventPlrMsg(cooldownMsg, UiFlags::ColorRed);
+			return "";
+		}
+		return cooldownMsg;
+	}
 
 	std::string backupPath;
 	std::string errMsg;
@@ -667,6 +685,9 @@ std::string TextCmdBackup(const string_view /*parameter*/)
 		}
 		return failMsg;
 	}
+
+	hasLastBackupTick = true;
+	lastBackupTick = SDL_GetTicks();
 
 	const std::string fileName = StrCat(SanitizeLocalBackupName(MyPlayer->_pName), gbIsHellfire ? ".hsv" : ".sv");
 	const std::string okMsg = StrCat("Local backup saved: EternityRealmBackups", DIRECTORY_SEPARATOR_STR, fileName);

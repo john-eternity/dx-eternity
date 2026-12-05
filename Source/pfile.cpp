@@ -1176,6 +1176,14 @@ std::string GetLocalBackupPath(string_view heroName)
 
 bool pfile_export_local_backup(Player &player, std::string *outBackupPath, std::string *outError)
 {
+	if (player._pName[0] == '\0' || player._pLevel < 1 || !player.plractive) {
+		if (outError != nullptr)
+			*outError = "Cannot back up an uninitialized or inactive character.";
+		LogVerbose("Local backup skipped: uninitialized or inactive hero (nameEmpty={}, level={}, active={})",
+		    player._pName[0] == '\0', static_cast<int>(player._pLevel), player.plractive);
+		return false;
+	}
+
 	const std::string backupDir = GetLocalBackupDirectory();
 	RecursivelyCreateDir(backupDir.c_str());
 	if (!DirectoryExists(backupDir.c_str())) {

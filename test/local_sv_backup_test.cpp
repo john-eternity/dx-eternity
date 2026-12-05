@@ -73,6 +73,7 @@ protected:
 	{
 		player = {};
 		CreatePlayer(player, heroClass);
+		player.plractive = true;
 		CopyUtf8(player._pName, name, sizeof(player._pName));
 		player._pLevel = level;
 		player._pBaseStr = 45;
@@ -310,6 +311,87 @@ TEST_F(LocalSvBackupTest, HellfireHsvRoundTripAndAtomicOverwrite)
 	EXPECT_EQ(dstPlayer._pExperience, 987654U);
 	EXPECT_EQ(dstPlayer._pMemSpells, srcPlayer._pMemSpells);
 	EXPECT_EQ(dstPlayer._pGold, 2500);
+}
+
+TEST_F(LocalSvBackupTest, RefusesUninitializedOrInactiveHeroWithoutTouchingFiles)
+{
+	gbIsHellfire = false;
+	gbIsMultiplayer = true;
+	gbIsClosedRealm = true;
+
+	// 1. Blank name hero must be refused before creating EternityRealmBackups/
+	{
+		Player blank {};
+		blank.plractive = true;
+		blank._pLevel = 10;
+		blank._pName[0] = '\0';
+		std::string outPath;
+		std::string outErr;
+		EXPECT_FALSE(pfile_export_local_backup(blank, &outPath, &outErr));
+		EXPECT_FALSE(outErr.empty());
+		EXPECT_TRUE(outPath.empty());
+		EXPECT_FALSE(DirectoryExists(GetLocalBackupDirectory().c_str()));
+	}
+
+	// 2. Level-0 hero must be refused before creating EternityRealmBackups/
+	{
+		Player lvlZero {};
+		CreatePlayer(lvlZero, HeroClass::Warrior);
+		lvlZero.plractive = true;
+		CopyUtf8(lvlZero._pName, "ZeroLvl", sizeof(lvlZero._pName));
+		lvlZero._pLevel = 0;
+		std::string outPath;
+		std::string outErr;
+		EXPECT_FALSE(pfile_export_local_backup(lvlZero, &outPath, &outErr));
+		EXPECT_FALSE(outErr.empty());
+		EXPECT_FALSE(DirectoryExists(GetLocalBackupDirectory().c_str()));
+	}
+
+	// 3. Inactive hero must be refused before creating EternityRealmBackups/
+	{
+		Player inactive {};
+		PopulateSampleHero(inactive, "InactiveHero", HeroClass::Rogue, 15);
+		inactive.plractive = false;
+		std::string outPath;
+		std::string outErr;
+		EXPECT_FALSE(pfile_export_local_backup(inactive, &outPath, &outErr));
+		EXPECT_FALSE(outErr.empty());
+		EXPECT_FALSE(DirectoryExists(GetLocalBackupDirectory().c_str()));
+	}
+
+	// 4. Existing valid backup must NOT be overwritten by a subsequent uninitialized/inactive hero
+	Player validHero {};
+	PopulateSampleHero(validHero, "Paladin", HeroClass::Warrior, 25);
+	std::string validPath;
+	std::string errMsg;
+	ASSERT_TRUE(pfile_export_local_backup(validHero, &validPath, &errMsg)) << errMsg;
+	ASSERT_TRUE(FileExists(validPath));
+
+	Player badOverwrite {};
+	CreatePlayer(badOverwrite, HeroClass::Warrior);
+	CopyUtf8(badOverwrite._pName, "Paladin", sizeof(badOverwrite._pName));
+	badOverwrite._pLevel = 0;
+	badOverwrite.plractive = false;
+	std::string badErr;
+	EXPECT_FALSE(pfile_export_local_backup(badOverwrite, nullptr, &badErr));
+	EXPECT_FALSE(badErr.empty());
+	EXPECT_FALSE(FileExists(validPath + ".tmp"));
+
+	// Verify original valid backup is untouched and still level 25
+	int32_t openErr = 0;
+	auto archive = MpqArchive::Open(validPath.c_str(), openErr);
+	ASSERT_TRUE(archive.has_value()) << "MpqArchive::Open failed with error " << openErr;
+	size_t heroLen = 0;
+	auto heroBuf = ReadArchive(*archive, "hero", &heroLen);
+	ASSERT_NE(heroBuf, nullptr);
+	ASSERT_EQ(heroLen, sizeof(PlayerPack));
+	PlayerPack pkplr {};
+	std::memcpy(&pkplr, heroBuf.get(), sizeof(pkplr));
+	gbIsClosedRealm = false;
+	Player unpacked {};
+	UnPackPlayer(pkplr, unpacked);
+	EXPECT_STREQ(unpacked._pName, "Paladin");
+	EXPECT_EQ(unpacked._pLevel, 25);
 }
 
 } // namespace
