@@ -15,9 +15,9 @@
 > ostrzeżeń wymaga płatnego certyfikatu (ponad 100$ rocznie).
 > Zawsze możesz przeskanować dx-eternity.exe na  [VirusTotal](https://www.virustotal.com/) przed uruchomieniem.
 
-1. **Windows SmartScreen („System Windows ochronił ten komputer”):**  
+1. **Windows SmartScreen („System Windows ochronił ten komputer”)**  
    Kliknij **Więcej informacji** → **Uruchom mimo to**.
-2. **Windows 11 Smart App Control (twarda blokada, brak „Uruchom mimo to”):**  
+2. **Windows 11 Smart App Control**  
    Wejdź w **Zabezpieczenia systemu Windows** → **Kontrola aplikacji i przeglądarki** → **Ustawienia funkcji Kontrola aplikacji systemu Windows (Smart App Control)** → **Wyłączone**.  
 >**Uwaga:** W starszych wersjach Windows 11 wyłączenie tej funkcji jest stałe, chyba że zresetujesz lub przeinstalujesz system (nowsze aktualizacje Windows 11 z 2026 roku pozwalają włączyć ją ponownie).
 
