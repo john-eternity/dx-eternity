@@ -25,6 +25,7 @@
 
 ---
 
+### Co to jest Eternity?
 **Eternity** to dodatek do _Diablo_, który robi *Hellfire* jak należy i znacznie wiecej. Zamiast wycinać dziwaczne elementy z Hellfire, przenosi jego dobre części do podstawowego _Diablo_. Bez zbędnych zapychaczy, wprowadza większą różnorodność, nowe efekty wizualne oraz nowoczesny dźwięk, zachowując przy tym tempo i klimat oryginału.
 
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX).
