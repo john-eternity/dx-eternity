@@ -79,7 +79,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
 - **Poziom trudności Udręka:** Odblokowywany po pokonaniu Diablo na trudności Piekło i osiągnięciu 33. poziomu
-- **Przedmioty Wyższej Jakości:** 10% szansy na drop przedmiotu Superior z maksymalnymi statystykami
+- 10% szansy na wylosowanie przedmiotu magicznego jako $\color{#FFFF64}\textbf{Superior}$ (gwarantowane maksymalne statystyki)
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
