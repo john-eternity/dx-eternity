@@ -7,7 +7,9 @@ _Eternity_ to dodatek do **Diablo**, który wrzuca dobre elementy _Hellfire_ do 
 
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX).
 
-### Instalacja
+---
+
+## Instalacja
 
 1. Utwórz folder `Eternity` i skopiuj do niego [legalnie zdobyte](https://www.gog.com/pl/game/diablo) pliki `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` oraz `hfvoice.mpq`.
 2. Wypakuj zawartość [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) do tego folderu i uruchom `dx-eternity.exe`
