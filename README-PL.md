@@ -62,9 +62,11 @@ Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz 
 - Zaadaptowane i zintegrowane z [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) autorstwa **stoffelkopf**
 
 <p align="center">
-<img src="assets/ss-caves1.png" width="24%" alt="Jaskinie">
-<img src="assets/ss-crypt.png" width="24%" alt="Krypta">
-<img src="assets/ss-hell1.png" width="24%" alt="Piekło">
+<img src="assets/ss-pal-hell.png" width="18%" alt="Hell">
+<img src="assets/ss-pal-hive.png" width="18%" alt="Hive">
+<img src="assets/ss-pal-cave.png" width="18%" alt="Cave">
+<img src="assets/ss-pal-cath.png" width="18%" alt="Cathedral">
+<img src="assets/ss-pal-crypt.png" width="18%" alt="Crypt">
 </p>
 
 
