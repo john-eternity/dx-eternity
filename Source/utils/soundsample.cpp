@@ -2852,22 +2852,33 @@ void SoundSample::SetStereoPosition(int logPan)
 		    && al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
 			auto &voice = rt->voices[al_voice_slot_];
 			const ALuint source = voice.sourceId;
-			const ALuint targetId = (logPan == 0) ? al_buffer_->Direct2DId() : al_buffer_->SpatialId();
+			ALint state = AL_STOPPED;
+			alGetSourcei(source, AL_SOURCE_STATE, &state);
+			const bool isLive = (state == AL_PLAYING || state == AL_PAUSED);
+
+			// Keep an already-spatial live voice on its mono spatial path when pan crosses dead-center
+			// (logPan == 0) so we never stop/swap/restart mid-playback (avoiding clicks/pops and tonal jumps).
+			const bool keepLiveSpatial = (logPan == 0)
+			    && isLive
+			    && (al_buffer_->monoId != 0)
+			    && (voice.attachedBuffer == al_buffer_->monoId);
+
+			const bool useDirect2D = (logPan == 0 && !keepLiveSpatial);
+			const ALuint targetId = useDirect2D ? al_buffer_->Direct2DId() : al_buffer_->SpatialId();
 			const bool hasStereoDirect = (al_buffer_->stereoId != 0 && targetId == al_buffer_->stereoId);
-			bool wasPlaying = false;
+
+			bool swappedWhileLive = false;
 			ALint savedSampleOffset = 0;
 			if (voice.attachedBuffer != targetId) {
-				ALint state = AL_STOPPED;
-				alGetSourcei(source, AL_SOURCE_STATE, &state);
-				wasPlaying = (state == AL_PLAYING);
-				if (wasPlaying) {
+				swappedWhileLive = isLive;
+				if (swappedWhileLive) {
 					alGetSourcei(source, AL_SAMPLE_OFFSET, &savedSampleOffset);
 				}
 				alSourceStop(source);
 				alSourcei(source, AL_BUFFER, static_cast<ALint>(targetId));
 				voice.attachedBuffer = targetId;
 			}
-			if (logPan == 0) {
+			if (useDirect2D) {
 				if (rt->hasDirectChannelsRemix) {
 					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, hasStereoDirect ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
 				}
@@ -2884,11 +2895,22 @@ void SoundSample::SetStereoPosition(int logPan)
 				}
 				alSource3f(source, AL_POSITION, panLinear * 2.5F, 0.0F, -1.5F);
 			}
-			if (wasPlaying) {
+			if (swappedWhileLive) {
 				if (savedSampleOffset > 0) {
 					alSourcei(source, AL_SAMPLE_OFFSET, savedSampleOffset);
 				}
-				alSourcePlay(source);
+				if (state == AL_PLAYING) {
+					alSourcePlay(source);
+				} else if (state == AL_PAUSED) {
+					if (rt->hasDeferredUpdates) {
+						alDeferUpdatesSOFT();
+					}
+					alSourcePlay(source);
+					alSourcePause(source);
+					if (rt->hasDeferredUpdates) {
+						alProcessUpdatesSOFT();
+					}
+				}
 			}
 			return;
 		}

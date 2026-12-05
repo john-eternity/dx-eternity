@@ -282,16 +282,25 @@ void TestSetStereoPositionCrossingZeroPreservesPlayback(ALuint poolSource)
 	SoundSample sample;
 	EXPECT_TRUE(sample.SetChunk(ToSharedArray(monoWav), monoWav.size(), /*isMp3=*/false) == 0);
 
+	// Capture both buffer IDs (2D stereoId and 3D monoId) so we can verify both are freed on Release().
+	EXPECT_TRUE(sample.Play(1));
+	ALint stereoBufId = 0;
+	alGetSourcei(poolSource, AL_BUFFER, &stereoBufId);
+	EXPECT_TRUE(stereoBufId != 0 && alIsBuffer(static_cast<ALuint>(stereoBufId)) == AL_TRUE);
+
 	// Start in 3D positional mode (monoId attached)
 	EXPECT_TRUE(sample.PlayWith3D(0, 0, 1200, 4, 0, /*isPositional=*/true, /*applyReverb=*/false, /*isOccluded=*/false));
 	EXPECT_TRUE(sample.IsPlaying());
+	ALint monoBufId = 0;
+	alGetSourcei(poolSource, AL_BUFFER, &monoBufId);
+	EXPECT_TRUE(monoBufId != 0 && monoBufId != stereoBufId && alIsBuffer(static_cast<ALuint>(monoBufId)) == AL_TRUE);
 
 	// Let playback advance slightly
 	std::this_thread::sleep_for(std::chrono::milliseconds(60));
 	ALint offsetBefore = 0;
 	alGetSourcei(poolSource, AL_SAMPLE_OFFSET, &offsetBefore);
 
-	// Cross to logPan == 0 (swaps monoId -> stereoId)
+	// 1. Live spatial voice crossing logPan == 0 MUST stay on monoId (zero stop/swap/restart, zero tonal jump)
 	sample.SetStereoPosition(0);
 	EXPECT_TRUE(sample.IsPlaying());
 	{
@@ -301,20 +310,24 @@ void TestSetStereoPositionCrossingZeroPreservesPlayback(ALuint poolSource)
 		ALint direct = 0;
 		ALint spat = 0;
 		ALint offsetAfter = 0;
+		ALfloat pos[3] = {};
 		alGetSourcei(poolSource, AL_SOURCE_STATE, &state);
 		alGetSourcei(poolSource, AL_BUFFER, &buf);
 		alGetBufferi(static_cast<ALuint>(buf), AL_CHANNELS, &chans);
 		alGetSourcei(poolSource, AL_DIRECT_CHANNELS_SOFT, &direct);
 		alGetSourcei(poolSource, AL_SOURCE_SPATIALIZE_SOFT, &spat);
 		alGetSourcei(poolSource, AL_SAMPLE_OFFSET, &offsetAfter);
+		alGetSourcefv(poolSource, AL_POSITION, pos);
 		EXPECT_TRUE(state == AL_PLAYING);
-		EXPECT_TRUE(chans == 2);
-		EXPECT_TRUE(direct == AL_REMIX_UNMATCHED_SOFT);
-		EXPECT_TRUE(spat == AL_FALSE);
+		EXPECT_TRUE(buf == monoBufId);
+		EXPECT_TRUE(chans == 1);
+		EXPECT_TRUE(direct == AL_FALSE);
+		EXPECT_TRUE(spat == AL_TRUE);
 		EXPECT_TRUE(offsetAfter >= offsetBefore);
+		EXPECT_TRUE(pos[0] == 0.0F && pos[1] == 0.0F && pos[2] == -1.5F);
 	}
 
-	// Cross back to non-zero pan (swaps stereoId -> monoId)
+	// Panning away from 0 again keeps playing smoothly on monoId
 	std::this_thread::sleep_for(std::chrono::milliseconds(40));
 	ALint offsetBefore2 = 0;
 	alGetSourcei(poolSource, AL_SAMPLE_OFFSET, &offsetBefore2);
@@ -324,25 +337,49 @@ void TestSetStereoPositionCrossingZeroPreservesPlayback(ALuint poolSource)
 	{
 		ALint state = AL_STOPPED;
 		ALint buf = 0;
-		ALint chans = 0;
-		ALint direct = 0;
-		ALint spat = 0;
 		ALint offsetAfter2 = 0;
 		alGetSourcei(poolSource, AL_SOURCE_STATE, &state);
 		alGetSourcei(poolSource, AL_BUFFER, &buf);
-		alGetBufferi(static_cast<ALuint>(buf), AL_CHANNELS, &chans);
-		alGetSourcei(poolSource, AL_DIRECT_CHANNELS_SOFT, &direct);
-		alGetSourcei(poolSource, AL_SOURCE_SPATIALIZE_SOFT, &spat);
 		alGetSourcei(poolSource, AL_SAMPLE_OFFSET, &offsetAfter2);
 		EXPECT_TRUE(state == AL_PLAYING);
-		EXPECT_TRUE(chans == 1);
-		EXPECT_TRUE(direct == AL_FALSE);
-		EXPECT_TRUE(spat == AL_TRUE);
+		EXPECT_TRUE(buf == monoBufId);
 		EXPECT_TRUE(offsetAfter2 >= offsetBefore2);
 	}
 
+	// 2. Paused 2D voice swapped to spatial via SetStereoPosition(nonZero) MUST stay AL_PAUSED at same offset
+	EXPECT_TRUE(sample.Play(1));
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	alSourcePause(poolSource);
+	ALint pausedStateBefore = AL_STOPPED;
+	ALint pausedOffsetBefore = 0;
+	alGetSourcei(poolSource, AL_SOURCE_STATE, &pausedStateBefore);
+	alGetSourcei(poolSource, AL_SAMPLE_OFFSET, &pausedOffsetBefore);
+	EXPECT_TRUE(pausedStateBefore == AL_PAUSED);
+
+	sample.SetStereoPosition(1500);
+	{
+		ALint state = AL_STOPPED;
+		ALint buf = 0;
+		ALint direct = 0;
+		ALint spat = 0;
+		ALint pausedOffsetAfter = 0;
+		alGetSourcei(poolSource, AL_SOURCE_STATE, &state);
+		alGetSourcei(poolSource, AL_BUFFER, &buf);
+		alGetSourcei(poolSource, AL_DIRECT_CHANNELS_SOFT, &direct);
+		alGetSourcei(poolSource, AL_SOURCE_SPATIALIZE_SOFT, &spat);
+		alGetSourcei(poolSource, AL_SAMPLE_OFFSET, &pausedOffsetAfter);
+		EXPECT_TRUE(state == AL_PAUSED);
+		EXPECT_TRUE(buf == monoBufId);
+		EXPECT_TRUE(direct == AL_FALSE);
+		EXPECT_TRUE(spat == AL_TRUE);
+		EXPECT_TRUE(pausedOffsetAfter == pausedOffsetBefore);
+	}
+
+	// 3. Freeing the sound MUST release BOTH monoId and companion stereoId
 	sample.Stop();
 	sample.Release();
+	EXPECT_TRUE(alIsBuffer(static_cast<ALuint>(monoBufId)) == AL_FALSE);
+	EXPECT_TRUE(alIsBuffer(static_cast<ALuint>(stereoBufId)) == AL_FALSE);
 }
 
 void TestMonoAndStereoStreamsBypassHrtf(ALuint poolSource)
