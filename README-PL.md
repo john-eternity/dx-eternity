@@ -106,10 +106,10 @@ Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 Moc skaluje się z poziomem:
 | Klasa | Umiejętność | Czas trwania / CD | Efekty |
 | :--- | :--- | :--- | :--- |
-| **Wojownik** | **Bastion** *(Naprawa)* | 10s / 25s | +35% Klasy Pancerza, +20% odporności na wszystko (limit 85%), -25% otrzymywanych obrażeń, niewrażliwość na utratę równowagi (hit-recovery) |
-| **Łotrzyca** | **Sokole Oko** *(Rozbrajanie)* | 10s / 22s | +40 do Celności dystansowej, szybszy atak, 20% szansy na cios krytyczny, przeszywające strzały, pasywne rozbrajanie pułapek |
-| **Czarownik** | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +2 do wszystkich poziomów zaklęć, szybsze rzucanie zaklęć, obniża niewrażliwości do 75% odporności |
-| **Mnich** | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Szybszy atak, szybkie chodzenie, +15% szansy na unik (bez broni lub z kosturem), 4% wykradania życia przy trafieniu, 3% wykradania many przy trafieniu |
+| $\mathbf{\color{#C69B6D}\text{Wojownik}}$ | **Bastion** *(Naprawa)* | 10s / 25s | +35% Klasy Pancerza, +20% odporności na wszystko (limit 85%), -25% otrzymywanych obrażeń, niewrażliwość na utratę równowagi (hit-recovery) |
+| $\mathbf{\color{#FFF468}\text{Łotrzyca}}$ | **Sokole Oko** *(Rozbrajanie)* | 10s / 22s | +40 do Celności dystansowej, szybszy atak, 20% szansy na cios krytyczny, przeszywające strzały, pasywne rozbrajanie pułapek |
+| $\mathbf{\color{#3FC7EB}\text{Czarownik}}$ | **Przypływ Mocy** *(Ładowanie)* | 8s / 25s | +2 do wszystkich poziomów zaklęć, szybsze rzucanie zaklęć, obniża niewrażliwości do 75% odporności |
+| $\mathbf{\color{#00FF98}\text{Mnich}}$ | **Wewnętrzne Skupienie** *(Przeszukiwanie)* | 10s / 22s | Szybszy atak, szybkie chodzenie, +15% szansy na unik (bez broni lub z kosturem), 4% wykradania życia przy trafieniu, 3% wykradania many przy trafieniu |
 | **Pogromczyni** | **Adrenalina** *(Szał)* | 12s / 20s | +20% obrażeń w zwarciu, szybsze chodzenie, szybsze odzyskiwanie równowagi (hit-recovery), +5% maks. HP za każde zabójstwo w zwarciu |
 
 
