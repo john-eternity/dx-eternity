@@ -96,7 +96,7 @@ Pogromczyni to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany m
 <img src="assets/ss-slayer2.png" width="24%" alt="Pogromczyni">
 <img src="assets/ss-slayer3.png" width="24%" alt="Pogromczyni">
 </div>
-
+<br>
 
 Dostępny jest też **Mnich**, zbalansowany pod podstawowe _Diablo_.
 
