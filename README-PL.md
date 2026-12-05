@@ -11,9 +11,8 @@
 ### Uruchamianie niepodpisanej bety (`.exe`)
 
 > [!NOTE]
-> Windows oznacza ten plik .exe jako podejrzany dlatego, że nie ma podpisu cyfrowego, a nie dlatego, że wykrył wirusa. Usunięcie tych 
-> ostrzeżeń wymaga płatnego certyfikatu (ponad 100$ rocznie). Zawsze możesz przeskanować dx-
-> eternity.exe na VirusTotal przed uruchomieniem.
+> Windows oznacza ten plik .exe jako podejrzany ponieważ nie ma podpisu cyfrowego, a nie dlatego, że wykrył wirusa. Usunięcie tych 
+> ostrzeżeń wymaga płatnego certyfikatu (ponad 100$ rocznie). Zawsze możesz przeskanować dx-eternity.exe na VirusTotal przed uruchomieniem.
 
 1. **Windows SmartScreen („System Windows ochronił ten komputer”):**  
    Kliknij **Więcej informacji** → **Uruchom mimo to**.
