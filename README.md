@@ -3,6 +3,15 @@
 </p>
 
 
+
+
+# What is Eternity?
+_Eternity_ is a **Diablo** expansion that brings the good parts of _Hellfire_ into vanilla and adds its own content. It filters out the silly stuff and reworks what's left, keeping the original atmosphere intact.
+
+Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
+
+---
+
 ### Installation
 
 1. Create an `Eternity` folder and copy your [legally obtained](https://www.gog.com/pl/game/diablo) `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
@@ -29,14 +38,6 @@ before running it.
    > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow
    > toggling it back on).
 </details>
-
----
-
-# What is Eternity?
-_Eternity_ is a **Diablo** expansion that brings the good parts of _Hellfire_ into vanilla and adds its own content. It filters out the silly stuff and reworks what's left, keeping the original atmosphere intact.
-
-Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
-
 ---
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server)
