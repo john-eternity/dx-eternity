@@ -9,8 +9,10 @@
 2. Extract the contents of [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) into that folder and run `dx-eternity.exe`.
 
 ### Running the Unsigned Beta (`.exe`)
-
-Windows flags this `.exe` because it is **unsigned** not because it detected malware. Removing these warnings requires a paid code-signing certificate (100%+ per year), which is not practical for a free indie mod. You can scan `dx-eternity.exe` on [VirusTotal](https://www.virustotal.com/) before running it.
+> [!NOTE]
+> Windows flags this `.exe` because it is **unsigned** not because it detected malware. Removing these warnings requires a paid code-signing 
+> certificate (100%+ per year), which is not practical for a free indie mod. You can scan `dx-eternity.exe` on [VirusTotal]
+> (https://www.virustotal.com/) before running it.
 
 1. **Windows SmartScreen ("Windows protected your PC"):**  
    Click **More info** → **Run anyway**.
