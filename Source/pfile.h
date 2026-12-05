@@ -10,6 +10,7 @@
 
 #include "DiabloUI/diabloui.h"
 #include "player.h"
+#include "utils/stdcompat/string_view.hpp"
 
 #ifdef UNPACKED_SAVES
 #include "utils/file_util.h"
@@ -150,5 +151,32 @@ bool IsPlayerSpellOwned(const Player &player, SpellID spellId, SpellType spellTy
 void ValidatePlayerSpellBindings(Player &player, bool fallbackDefaultActive = false);
 bool LoadHeroSpellPrefs(Player &player, uint32_t saveNum = UINT32_MAX);
 void SaveHeroSpellPrefs(const Player &player, uint32_t saveNum = UINT32_MAX);
+
+/**
+ * @brief Sanitize a character name into a safe single-segment filename stem
+ * (no path traversal, no invalid Windows filename characters, no reserved device names).
+ */
+std::string SanitizeLocalBackupName(string_view rawName);
+
+/**
+ * @brief Returns the dedicated local one-way backup directory path:
+ * <PrefPath>/EternityRealmBackups/
+ */
+std::string GetLocalBackupDirectory();
+
+/**
+ * @brief Returns the full path for a character's local .sv / .hsv backup archive.
+ */
+std::string GetLocalBackupPath(string_view heroName);
+
+/**
+ * @brief Strictly ONE-WAY atomic local backup export of a player's current state
+ * to standard DevilutionX .sv (Diablo) or .hsv (Hellfire) MPQ format inside
+ * <PrefPath>/EternityRealmBackups/.
+ *
+ * Uses temp-file + atomic replace so crashes never corrupt an existing backup.
+ * Local backups are strictly one-way and are never loaded or imported onto the Closed Realm.
+ */
+bool pfile_export_local_backup(Player &player, std::string *outBackupPath = nullptr, std::string *outError = nullptr);
 
 } // namespace devilution

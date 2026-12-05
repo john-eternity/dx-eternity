@@ -27,6 +27,7 @@
 #include "utils/endian.hpp"
 #include "utils/file_util.h"
 #include "utils/language.h"
+#include "utils/log.hpp"
 #include "utils/paths.h"
 #include "utils/stdcompat/abs.hpp"
 #include "utils/stdcompat/string_view.hpp"
@@ -38,6 +39,18 @@
 #include "utils/file_util.h"
 #else
 #include "mpq/mpq_reader.hpp"
+#endif
+
+#if defined(_WIN64) || defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX 1
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cstdio>
 #endif
 
 namespace devilution {
@@ -143,14 +156,19 @@ bool ReadHero(SaveReader &archive, PlayerPack *pPack)
 	return ret;
 }
 
-void EncodeHero(SaveWriter &saveWriter, const PlayerPack *pack)
+bool EncodeHeroChecked(SaveWriter &saveWriter, const PlayerPack *pack)
 {
 	size_t packedLen = codec_get_encoded_len(sizeof(*pack));
 	std::unique_ptr<byte[]> packed { new byte[packedLen] };
 
 	memcpy(packed.get(), pack, sizeof(*pack));
 	codec_encode(packed.get(), sizeof(*pack), packedLen, pfile_get_password());
-	saveWriter.WriteFile("hero", packed.get(), packedLen);
+	return saveWriter.WriteFile("hero", packed.get(), packedLen);
+}
+
+void EncodeHero(SaveWriter &saveWriter, const PlayerPack *pack)
+{
+	EncodeHeroChecked(saveWriter, pack);
 }
 
 SaveWriter GetSaveWriter(uint32_t saveNum)
@@ -1039,6 +1057,219 @@ void pfile_update(bool forceSave)
 	}
 	pfile_write_hero();
 	sfile_write_stash();
+}
+
+namespace {
+
+bool IsWindowsReservedDeviceName(string_view name)
+{
+	std::string upper;
+	upper.reserve(name.size());
+	for (char ch : name) {
+		upper.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+	}
+
+	if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL")
+		return true;
+
+	if (upper.size() == 4
+	    && (upper.compare(0, 3, "COM") == 0 || upper.compare(0, 3, "LPT") == 0)
+	    && upper[3] >= '1' && upper[3] <= '9') {
+		return true;
+	}
+
+	return false;
+}
+
+#ifndef UNPACKED_SAVES
+bool AtomicReplaceFile(const char *from, const char *to)
+{
+#if defined(NXDK)
+	return ::MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+#elif defined(_WIN64) || defined(_WIN32)
+	const auto fromUtf16 = ToWideChar(from);
+	const auto toUtf16 = ToWideChar(to);
+	if (fromUtf16 == nullptr || toUtf16 == nullptr) {
+		LogError("UTF-8 -> UTF-16 conversion error code {}", ::GetLastError());
+		return false;
+	}
+	return ::MoveFileExW(fromUtf16.get(), toUtf16.get(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+	return std::rename(from, to) == 0;
+#endif
+}
+#endif
+
+} // namespace
+
+std::string SanitizeLocalBackupName(string_view rawName)
+{
+	constexpr size_t MaxBackupStemLength = 64;
+	std::string sanitized;
+	sanitized.reserve(std::min<size_t>(rawName.size(), MaxBackupStemLength));
+
+	for (char ch : rawName) {
+		const unsigned char uch = static_cast<unsigned char>(ch);
+		if (uch < 0x20 || uch == 0x7F)
+			continue;
+
+		const bool isForbidden = (ch == '/' || ch == '\\' || ch == ':' || ch == '*'
+		    || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' || ch == '.');
+		if (isForbidden) {
+			if (!sanitized.empty() && sanitized.back() != '_')
+				sanitized.push_back('_');
+			continue;
+		}
+		sanitized.push_back(ch);
+	}
+
+	// Trim leading and trailing spaces and underscores (also ensures no trailing dot/space on Windows).
+	size_t start = 0;
+	while (start < sanitized.size() && (sanitized[start] == ' ' || sanitized[start] == '_'))
+		++start;
+	size_t end = sanitized.size();
+	while (end > start && (sanitized[end - 1] == ' ' || sanitized[end - 1] == '_'))
+		--end;
+	sanitized = sanitized.substr(start, end - start);
+
+	if (sanitized.size() > MaxBackupStemLength) {
+		size_t cut = MaxBackupStemLength;
+		while (cut > 0 && (static_cast<unsigned char>(sanitized[cut]) & 0xC0) == 0x80)
+			--cut;
+		sanitized.resize(cut);
+		while (!sanitized.empty() && (sanitized.back() == ' ' || sanitized.back() == '_'))
+			sanitized.pop_back();
+	}
+
+	if (sanitized.empty())
+		return "hero";
+
+	if (IsWindowsReservedDeviceName(sanitized))
+		return StrCat("hero_", sanitized);
+
+	return sanitized;
+}
+
+std::string GetLocalBackupDirectory()
+{
+	std::string dir = paths::PrefPath();
+	if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+		dir.push_back(DirectorySeparator);
+	dir.append("EternityRealmBackups");
+	dir.push_back(DirectorySeparator);
+	return dir;
+}
+
+std::string GetLocalBackupPath(string_view heroName)
+{
+	const std::string sanitizedName = SanitizeLocalBackupName(heroName);
+	return StrCat(
+	    GetLocalBackupDirectory(),
+	    sanitizedName,
+#ifdef UNPACKED_SAVES
+	    gbIsHellfire ? "_hsv" DIRECTORY_SEPARATOR_STR : "_sv" DIRECTORY_SEPARATOR_STR
+#else
+	    gbIsHellfire ? ".hsv" : ".sv"
+#endif
+	);
+}
+
+bool pfile_export_local_backup(Player &player, std::string *outBackupPath, std::string *outError)
+{
+	const std::string backupDir = GetLocalBackupDirectory();
+	RecursivelyCreateDir(backupDir.c_str());
+	if (!DirectoryExists(backupDir.c_str())) {
+		if (outError != nullptr)
+			*outError = StrCat("Failed to create backup directory: ", backupDir);
+		LogError("Local backup failed: unable to create directory {}", backupDir);
+		return false;
+	}
+
+	const std::string finalPath = GetLocalBackupPath(player._pName);
+
+	PlayerPack pkplr {};
+	PackPlayer(pkplr, player);
+	pkplr.pGold = SDL_SwapLE32(CalculateGold(player));
+	// Standard DevilutionX .sv archives in Diablo mode use Diablo-remapped item indices
+	// and bIsHellfire = 0, matching SaveHeroItems() and native DevilutionX expectations.
+	if (!gbIsHellfire && gbIsClosedRealm) {
+		for (int i = 0; i < NUM_INVLOC; i++)
+			PackItem(pkplr.InvBody[i], player.InvBody[i], /*isHellfire=*/false);
+		for (int i = 0; i < pkplr._pNumInv; i++)
+			PackItem(pkplr.InvList[i], player.InvList[i], /*isHellfire=*/false);
+		for (int i = 0; i < MaxBeltItems; i++)
+			PackItem(pkplr.SpdList[i], player.SpdList[i], /*isHellfire=*/false);
+		pkplr.bIsHellfire = 0;
+	}
+
+#ifdef UNPACKED_SAVES
+	RecursivelyCreateDir(finalPath.c_str());
+	if (!DirectoryExists(finalPath.c_str())) {
+		if (outError != nullptr)
+			*outError = StrCat("Failed to create backup directory: ", finalPath);
+		return false;
+	}
+	bool writeOk = false;
+	{
+		SaveWriter saveWriter(std::string(finalPath));
+		writeOk = EncodeHeroChecked(saveWriter, &pkplr);
+		if (writeOk && !gbVanilla) {
+			SaveHotkeys(saveWriter, player);
+			SaveHeroItems(saveWriter, player);
+		}
+	}
+	if (!writeOk) {
+		if (outError != nullptr)
+			*outError = StrCat("Failed to write backup streams into: ", finalPath);
+		return false;
+	}
+#else
+	const std::string tempPath = StrCat(finalPath, ".tmp");
+	if (FileExists(tempPath.c_str()))
+		RemoveFile(tempPath.c_str());
+
+	// Probe writability before constructing MpqWriter (whose constructor calls app_fatal on open error).
+	FILE *probe = OpenFile(tempPath.c_str(), "wb");
+	if (probe == nullptr) {
+		if (outError != nullptr)
+			*outError = StrCat("Failed to open temporary backup file for writing: ", tempPath);
+		LogError("Local backup failed: unable to create temp file {}", tempPath);
+		return false;
+	}
+	std::fclose(probe);
+
+	bool writeOk = false;
+	{
+		SaveWriter saveWriter(tempPath);
+		writeOk = EncodeHeroChecked(saveWriter, &pkplr);
+		if (writeOk && !gbVanilla) {
+			SaveHotkeys(saveWriter, player);
+			SaveHeroItems(saveWriter, player);
+		}
+	}
+
+	std::uintmax_t writtenSize = 0;
+	if (!writeOk || !GetFileSize(tempPath.c_str(), &writtenSize) || writtenSize == 0) {
+		RemoveFile(tempPath.c_str());
+		if (outError != nullptr)
+			*outError = StrCat("Failed to write backup archive: ", tempPath);
+		LogError("Local backup failed: incomplete write for {}", tempPath);
+		return false;
+	}
+
+	if (!AtomicReplaceFile(tempPath.c_str(), finalPath.c_str())) {
+		RemoveFile(tempPath.c_str());
+		if (outError != nullptr)
+			*outError = StrCat("Failed to atomically commit backup file: ", finalPath);
+		LogError("Local backup failed: atomic rename {} -> {} failed", tempPath, finalPath);
+		return false;
+	}
+#endif
+
+	if (outBackupPath != nullptr)
+		*outBackupPath = finalPath;
+	LogVerbose("Local backup exported: {}", finalPath);
+	return true;
 }
 
 } // namespace devilution
