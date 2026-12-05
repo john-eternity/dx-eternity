@@ -313,6 +313,9 @@ struct OpenAlRuntime {
 	bool hasSourceSpatialize = false;
 	bool hasSourceResampler = false;
 	bool hasDeferredUpdates = false;
+	bool hasSourceRadius = false;
+	bool hasQuadFormat = false;
+	ALenum quad16Format = 0;
 	std::uint64_t nextPlayOrder = 0;
 	std::vector<PooledVoice> voices;
 	std::unordered_set<OpenAlBuffer *> liveBuffers;
@@ -401,7 +404,9 @@ void ResetPooledSourceLocked(OpenAlRuntime &runtime, PooledVoice &voice)
 		alSourcef(voice.sourceId, AL_PITCH, 1.0F);
 		alSourcei(voice.sourceId, AL_SOURCE_RELATIVE, AL_TRUE);
 		alSourcef(voice.sourceId, AL_ROLLOFF_FACTOR, 0.0F);
-		alSourcef(voice.sourceId, AL_SOURCE_RADIUS, 0.0F);
+		if (runtime.hasSourceRadius) {
+			alSourcef(voice.sourceId, AL_SOURCE_RADIUS, 0.0F);
+		}
 		alSource3f(voice.sourceId, AL_POSITION, 0.0F, 0.0F, 0.0F);
 		alSource3f(voice.sourceId, AL_VELOCITY, 0.0F, 0.0F, 0.0F);
 		if (runtime.hasDirectChannelsRemix) {
@@ -473,10 +478,136 @@ void OpenAlRuntime::EnsureStreamPumpThreadLocked(const std::shared_ptr<OpenAlRun
 	});
 }
 
+namespace {
+
+constexpr float kQuadRearAttenuation = 0.6683439F; // -3.5 dB (10^(-3.5 / 20))
+constexpr float kQuadRearLowPassHz = 5000.0F;
+constexpr std::uint64_t kQuadBlShiftPercent = 37ULL;
+constexpr std::uint64_t kQuadBrShiftPercent = 61ULL;
+
+float ComputeQuadRearLowPassAlpha(int sampleRate)
+{
+	const float sr = static_cast<float>(std::max(sampleRate, 1));
+	const float dt = 1.0F / sr;
+	constexpr float kTwoPi = 6.28318530717958647692F;
+	const float rc = 1.0F / (kTwoPi * kQuadRearLowPassHz);
+	return clamp(dt / (rc + dt), 0.0F, 1.0F);
+}
+
+std::int16_t ClampPcm16(float value)
+{
+	if (!std::isfinite(value))
+		return 0;
+	const long rounded = std::lround(value);
+	return static_cast<std::int16_t>(clamp<long>(rounded, -32768L, 32767L));
+}
+
+struct StreamDecoderCursor {
+	SDL_RWops *rw = nullptr;
+	bool isMp3 = false;
+	bool open = false;
+	drwav wav {};
+	drmp3 mp3 {};
+	int channels = 2;
+	std::uint64_t totalFrames = 0;
+
+	bool Open(const std::string &filePath, bool mp3Mode, int expectedChannels, std::uint64_t expectedTotalFrames)
+	{
+		Close();
+		rw = OpenAssetAsSdlRwOps(filePath.c_str(), /*threadsafe=*/true);
+		if (rw == nullptr)
+			return false;
+		isMp3 = mp3Mode;
+		if (!isMp3) {
+			if (!drwav_init(&wav, SdlRwDrWavRead, SdlRwDrWavSeek, rw, nullptr)) {
+				Close();
+				return false;
+			}
+			open = true;
+			channels = static_cast<int>(wav.channels);
+			totalFrames = static_cast<std::uint64_t>(wav.totalPCMFrameCount);
+		} else {
+			if (!drmp3_init(&mp3, SdlRwDrMp3Read, SdlRwDrMp3Seek, rw, nullptr)) {
+				Close();
+				return false;
+			}
+			open = true;
+			channels = static_cast<int>(mp3.channels);
+			totalFrames = expectedTotalFrames > 0 ? expectedTotalFrames : static_cast<std::uint64_t>(drmp3_get_pcm_frame_count(&mp3));
+			drmp3_seek_to_pcm_frame(&mp3, 0);
+		}
+		if (channels != expectedChannels || totalFrames <= 1) {
+			Close();
+			return false;
+		}
+		return true;
+	}
+
+	bool SeekToFrame(std::uint64_t frameIndex)
+	{
+		if (!open)
+			return false;
+		if (totalFrames > 0) {
+			frameIndex %= totalFrames;
+		}
+		if (isMp3) {
+			return drmp3_seek_to_pcm_frame(&mp3, static_cast<drmp3_uint64>(frameIndex)) == DRMP3_TRUE;
+		}
+		return drwav_seek_to_pcm_frame(&wav, static_cast<drwav_uint64>(frameIndex)) == DRWAV_TRUE;
+	}
+
+	std::uint64_t ReadLoopingFrames(std::size_t wantFrames, std::vector<std::int16_t> &outPcm)
+	{
+		outPcm.clear();
+		if (!open || channels <= 0 || wantFrames == 0)
+			return 0;
+
+		outPcm.resize(wantFrames * static_cast<std::size_t>(channels));
+		std::uint64_t totalRead = 0;
+		while (totalRead < wantFrames) {
+			const std::uint64_t want = wantFrames - totalRead;
+			std::int16_t *dst = outPcm.data() + static_cast<std::size_t>(totalRead) * static_cast<std::size_t>(channels);
+			std::uint64_t got = 0;
+			if (isMp3) {
+				got = static_cast<std::uint64_t>(drmp3_read_pcm_frames_s16(&mp3, static_cast<drmp3_uint64>(want), dst));
+			} else {
+				got = static_cast<std::uint64_t>(drwav_read_pcm_frames_s16(&wav, static_cast<drwav_uint64>(want), dst));
+			}
+			totalRead += got;
+			if (got < want) {
+				if (!SeekToFrame(0) || (got == 0 && totalRead == 0)) {
+					break;
+				}
+			}
+		}
+		outPcm.resize(static_cast<std::size_t>(totalRead) * static_cast<std::size_t>(channels));
+		return totalRead;
+	}
+
+	void Close()
+	{
+		if (open) {
+			if (isMp3) {
+				drmp3_uninit(&mp3);
+			} else {
+				drwav_uninit(&wav);
+			}
+			open = false;
+		}
+		if (rw != nullptr) {
+			SDL_RWclose(rw);
+			rw = nullptr;
+		}
+	}
+};
+
+} // namespace
+
 struct OpenAlBuffer {
 	std::shared_ptr<OpenAlRuntime> runtime;
 	ALuint monoId = 0;
 	ALuint stereoId = 0;
+	ALuint quadId = 0;
 	std::uint64_t uploadedBytes = 0;
 	int durationMs = 0;
 	int channels = 1;
@@ -501,11 +632,12 @@ struct OpenAlBuffer {
 		std::lock_guard<std::mutex> lock(rt->mutex);
 		rt->liveBuffers.erase(this);
 
-		if ((monoId != 0 || stereoId != 0) && rt->active.load(std::memory_order_acquire) && IsOpenAlActive()) {
-			// Guarantee no pooled source still holds a reference to either buffer before alDeleteBuffers.
+		if ((monoId != 0 || stereoId != 0 || quadId != 0) && rt->active.load(std::memory_order_acquire) && IsOpenAlActive()) {
+			// Guarantee no pooled source still holds a reference to any buffer before alDeleteBuffers.
 			for (auto &voice : rt->voices) {
 				if ((monoId != 0 && voice.attachedBuffer == monoId)
-				    || (stereoId != 0 && voice.attachedBuffer == stereoId)) {
+				    || (stereoId != 0 && voice.attachedBuffer == stereoId)
+				    || (quadId != 0 && voice.attachedBuffer == quadId)) {
 					if (voice.owner != nullptr) {
 						SoundSample *owner = voice.owner;
 						voice.owner = nullptr;
@@ -521,6 +653,8 @@ struct OpenAlBuffer {
 				alDeleteBuffers(1, &monoId);
 			if (stereoId != 0 && stereoId != monoId)
 				alDeleteBuffers(1, &stereoId);
+			if (quadId != 0 && quadId != monoId && quadId != stereoId)
+				alDeleteBuffers(1, &quadId);
 			const ALenum err = alGetError();
 			if (err != AL_NO_ERROR) {
 				LogOpenAlErrorThrottled("alDeleteBuffers", err, "failed to delete OpenAL buffer in ~OpenAlBuffer");
@@ -529,6 +663,7 @@ struct OpenAlBuffer {
 
 		monoId = 0;
 		stereoId = 0;
+		quadId = 0;
 	}
 };
 
@@ -551,6 +686,19 @@ struct OpenAlStream {
 	bool reachedEof = false;
 	std::vector<std::int16_t> decodeScratch;
 
+	// Optional circularly-shifted quad upmix state (used ONLY for Eternity's 8 town weather loops).
+	bool hasQuadCursors = false;
+	bool activeQuadMode = false;
+	std::uint64_t blOffsetFrames = 0;
+	std::uint64_t brOffsetFrames = 0;
+	StreamDecoderCursor blCursor;
+	StreamDecoderCursor brCursor;
+	std::vector<std::int16_t> rearBlScratch;
+	std::vector<std::int16_t> rearBrScratch;
+	std::vector<std::int16_t> quadScratch;
+	float rearLpStateL = 0.0F;
+	float rearLpStateR = 0.0F;
+
 	[[nodiscard]] bool IsValid() const
 	{
 		return runtime != nullptr
@@ -570,6 +718,16 @@ struct OpenAlStream {
 			return drmp3_seek_to_pcm_frame(&mp3, static_cast<drmp3_uint64>(frameIndex)) == DRMP3_TRUE;
 		}
 		return drwav_seek_to_pcm_frame(&wav, static_cast<drwav_uint64>(frameIndex)) == DRWAV_TRUE;
+	}
+
+	void SeekQuadCursorsToFrame(std::uint64_t frameIndex)
+	{
+		if (!hasQuadCursors || totalFrames <= 1)
+			return;
+		blCursor.SeekToFrame((frameIndex + blOffsetFrames) % totalFrames);
+		brCursor.SeekToFrame((frameIndex + brOffsetFrames) % totalFrames);
+		rearLpStateL = 0.0F;
+		rearLpStateR = 0.0F;
 	}
 
 	std::uint64_t ReadChunkFrames(std::size_t maxFrames, std::vector<std::int16_t> &outPcm)
@@ -622,8 +780,60 @@ struct OpenAlStream {
 		return totalRead;
 	}
 
+	std::uint64_t UploadNextChunkToBuffer(ALuint bufId, ALenum quadFormat)
+	{
+		const std::uint64_t framesRead = ReadChunkFrames(kStreamChunkFrames, decodeScratch);
+		if (framesRead == 0)
+			return 0;
+
+		if (activeQuadMode && hasQuadCursors && quadFormat != 0) {
+			const std::size_t frameCount = static_cast<std::size_t>(framesRead);
+			const std::uint64_t blRead = blCursor.ReadLoopingFrames(frameCount, rearBlScratch);
+			const std::uint64_t brRead = brCursor.ReadLoopingFrames(frameCount, rearBrScratch);
+			const float alpha = ComputeQuadRearLowPassAlpha(sampleRate);
+			quadScratch.resize(frameCount * 4U);
+
+			for (std::size_t i = 0; i < frameCount; ++i) {
+				std::int16_t fl = 0;
+				std::int16_t fr = 0;
+				float rawBl = 0.0F;
+				float rawBr = 0.0F;
+				if (channels == 2) {
+					fl = decodeScratch[i * 2U];
+					fr = decodeScratch[i * 2U + 1U];
+					rawBl = (i < blRead) ? static_cast<float>(rearBlScratch[i * 2U]) : static_cast<float>(fl);
+					rawBr = (i < brRead) ? static_cast<float>(rearBrScratch[i * 2U + 1U]) : static_cast<float>(fr);
+				} else {
+					fl = decodeScratch[i];
+					fr = decodeScratch[i];
+					rawBl = (i < blRead) ? static_cast<float>(rearBlScratch[i]) : static_cast<float>(fl);
+					rawBr = (i < brRead) ? static_cast<float>(rearBrScratch[i]) : static_cast<float>(fr);
+				}
+				rearLpStateL += alpha * (rawBl - rearLpStateL);
+				rearLpStateR += alpha * (rawBr - rearLpStateR);
+				quadScratch[i * 4U] = fl;
+				quadScratch[i * 4U + 1U] = fr;
+				quadScratch[i * 4U + 2U] = ClampPcm16(rearLpStateL * kQuadRearAttenuation);
+				quadScratch[i * 4U + 3U] = ClampPcm16(rearLpStateR * kQuadRearAttenuation);
+			}
+
+			const ALsizei quadBytes = static_cast<ALsizei>(quadScratch.size() * sizeof(std::int16_t));
+			alBufferData(bufId, quadFormat, quadScratch.data(), quadBytes, static_cast<ALsizei>(sampleRate));
+			return framesRead;
+		}
+
+		const ALenum alFormat = (channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
+		const ALsizei byteSize = static_cast<ALsizei>(decodeScratch.size() * sizeof(std::int16_t));
+		alBufferData(bufId, alFormat, decodeScratch.data(), byteSize, static_cast<ALsizei>(sampleRate));
+		return framesRead;
+	}
+
 	void CloseDecoder()
 	{
+		blCursor.Close();
+		brCursor.Close();
+		hasQuadCursors = false;
+		activeQuadMode = false;
 		if (decoderOpen) {
 			if (isMp3) {
 				drmp3_uninit(&mp3);
@@ -786,7 +996,7 @@ bool AllocateOpenAlStreamBuffers(std::array<ALuint, kStreamBufferCount> &outIds)
  * @brief Opens a WAV or MP3 asset for incremental queued-buffer OpenAL streaming with zero
  * whole-file decoding on open and no 16 MB file-size ceiling.
  */
-std::shared_ptr<OpenAlStream> OpenFileToOpenAlStream(const std::string &filePath, bool isMp3)
+std::shared_ptr<OpenAlStream> OpenFileToOpenAlStream(const std::string &filePath, bool isMp3, bool enableQuadLoop = false)
 {
 	auto runtime = GetActiveOpenAlRuntime();
 	if (runtime == nullptr || !IsOpenAlActive() || alcGetCurrentContext() == nullptr) {
@@ -837,6 +1047,19 @@ std::shared_ptr<OpenAlStream> OpenFileToOpenAlStream(const std::string &filePath
 		stream->durationMs = 0;
 	}
 
+	if (enableQuadLoop && runtime->hasQuadFormat && stream->totalFrames > 1) {
+		const bool blOk = stream->blCursor.Open(filePath, isMp3, stream->channels, stream->totalFrames);
+		const bool brOk = blOk && stream->brCursor.Open(filePath, isMp3, stream->channels, stream->totalFrames);
+		if (blOk && brOk) {
+			stream->blOffsetFrames = (stream->totalFrames * kQuadBlShiftPercent) / 100ULL;
+			stream->brOffsetFrames = (stream->totalFrames * kQuadBrShiftPercent) / 100ULL;
+			stream->hasQuadCursors = true;
+		} else {
+			stream->blCursor.Close();
+			stream->brCursor.Close();
+		}
+	}
+
 	{
 		std::lock_guard<std::mutex> lock(runtime->mutex);
 		if (!runtime->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
@@ -856,14 +1079,12 @@ std::shared_ptr<OpenAlStream> OpenFileToOpenAlStream(const std::string &filePath
 }
 
 /**
- * @brief Decodes raw WAV or MP3 memory directly via dr_wav / dr_mp3 into a SINGLE native-channel
+ * @brief Decodes raw WAV or MP3 memory directly via dr_wav / dr_mp3 into a native-channel
  * OpenAL 16-bit PCM buffer (AL_FORMAT_MONO16 for mono SFX, AL_FORMAT_STEREO16 for stereo assets).
- *
- * OpenAL Soft's AL_SOURCE_SPATIALIZE_SOFT = AL_FALSE plays mono buffers cleanly uncolored in 2D
- * without requiring a redundant 2x stereo copy, and stereo assets never allocate an unused mono
- * downmix buffer (M3). Readiness checks and alGenBuffers occur BEFORE decoding (M2).
+ * When generateQuadLoop is true (exclusively for Eternity's 8 town weather loops) and AL_EXT_MCFORMATS
+ * is supported, also uploads a circularly time-shifted AL_FORMAT_QUAD16 companion buffer.
  */
-std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *data, std::size_t dwBytes, bool isMp3)
+std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *data, std::size_t dwBytes, bool isMp3, bool generateQuadLoop = false)
 {
 	if (data == nullptr || dwBytes == 0)
 		return nullptr;
@@ -977,6 +1198,27 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 		return nullptr;
 	}
 
+	ALuint quadBufferId = 0;
+	std::uint64_t totalUploadedBytes = pcmBytes;
+	if (generateQuadLoop && runtime->hasQuadFormat && runtime->quad16Format != 0) {
+		const std::size_t frameCount = pcm.size() / static_cast<std::size_t>(channels);
+		std::vector<std::int16_t> quadPcm;
+		SynthesizeCircularQuadLoopPcm16(pcm.data(), frameCount, channels, sampleRate, quadPcm);
+		if (!quadPcm.empty() && AllocateSingleOpenAlBuffer(quadBufferId)) {
+			const std::uint64_t quadBytes = static_cast<std::uint64_t>(quadPcm.size()) * sizeof(std::int16_t);
+			alGetError();
+			alBufferData(quadBufferId, runtime->quad16Format, quadPcm.data(), static_cast<ALsizei>(quadBytes), static_cast<ALsizei>(sampleRate));
+			const ALenum quadErr = alGetError();
+			if (quadErr == AL_NO_ERROR) {
+				totalUploadedBytes += quadBytes;
+			} else {
+				LogOpenAlErrorThrottled("alBufferData(quad)", quadErr, "failed to upload quad weather loop buffer; falling back to stereo");
+				alDeleteBuffers(1, &quadBufferId);
+				quadBufferId = 0;
+			}
+		}
+	}
+
 	auto buffer = std::make_shared<OpenAlBuffer>();
 	if (channels == 1) {
 		buffer->monoId = bufferId;
@@ -987,18 +1229,22 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 		buffer->stereoId = bufferId;
 		gDiag.alStereoBuffersCreated.fetch_add(1, std::memory_order_relaxed);
 	}
-	buffer->uploadedBytes = pcmBytes;
+	buffer->quadId = quadBufferId;
+	buffer->uploadedBytes = totalUploadedBytes;
 	buffer->channels = channels;
 	buffer->sampleRate = sampleRate;
 	buffer->durationMs = static_cast<int>((pcm.size() / static_cast<std::size_t>(channels) * 1000ULL) / static_cast<std::size_t>(sampleRate));
-	gDiag.alBufferBytesUploaded.fetch_add(pcmBytes, std::memory_order_relaxed);
+	gDiag.alBufferBytesUploaded.fetch_add(totalUploadedBytes, std::memory_order_relaxed);
 
 	{
 		std::lock_guard<std::mutex> lock(runtime->mutex);
 		if (!runtime->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
 			alDeleteBuffers(1, &bufferId);
+			if (quadBufferId != 0)
+				alDeleteBuffers(1, &quadBufferId);
 			buffer->monoId = 0;
 			buffer->stereoId = 0;
+			buffer->quadId = 0;
 			return nullptr;
 		}
 		buffer->runtime = runtime;
@@ -1009,6 +1255,62 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 }
 
 } // namespace
+
+void SynthesizeCircularQuadLoopPcm16(
+    const std::int16_t *srcPcm,
+    std::size_t numFrames,
+    int srcChannels,
+    int sampleRate,
+    std::vector<std::int16_t> &outQuadPcm)
+{
+	outQuadPcm.clear();
+	if (srcPcm == nullptr || numFrames == 0 || (srcChannels != 1 && srcChannels != 2))
+		return;
+
+	outQuadPcm.resize(numFrames * 4U);
+
+	const std::size_t blOffset = (numFrames > 1)
+	    ? static_cast<std::size_t>((static_cast<std::uint64_t>(numFrames) * kQuadBlShiftPercent) / 100ULL)
+	    : 0U;
+	const std::size_t brOffset = (numFrames > 1)
+	    ? static_cast<std::size_t>((static_cast<std::uint64_t>(numFrames) * kQuadBrShiftPercent) / 100ULL)
+	    : 0U;
+	const float alpha = ComputeQuadRearLowPassAlpha(sampleRate);
+
+	auto fetchRearL = [&](std::size_t frameIdx) -> float {
+		const std::size_t idx = (frameIdx + blOffset) % numFrames;
+		return static_cast<float>(srcChannels == 2 ? srcPcm[idx * 2U] : srcPcm[idx]);
+	};
+	auto fetchRearR = [&](std::size_t frameIdx) -> float {
+		const std::size_t idx = (frameIdx + brOffset) % numFrames;
+		return static_cast<float>(srcChannels == 2 ? srcPcm[idx * 2U + 1U] : srcPcm[idx]);
+	};
+
+	// Prime the 1-pole rear low-pass filters across the tail wrapping into frame 0 so the
+	// loop boundary is 100% seamless with zero discontinuity.
+	float lpBl = 0.0F;
+	float lpBr = 0.0F;
+	const std::size_t primeFrames = std::min<std::size_t>(numFrames, 64U);
+	const std::size_t primeStart = numFrames - primeFrames;
+	for (std::size_t p = 0; p < primeFrames; ++p) {
+		const std::size_t idx = primeStart + p;
+		lpBl += alpha * (fetchRearL(idx) - lpBl);
+		lpBr += alpha * (fetchRearR(idx) - lpBr);
+	}
+
+	for (std::size_t i = 0; i < numFrames; ++i) {
+		const std::int16_t fl = (srcChannels == 2) ? srcPcm[i * 2U] : srcPcm[i];
+		const std::int16_t fr = (srcChannels == 2) ? srcPcm[i * 2U + 1U] : srcPcm[i];
+
+		lpBl += alpha * (fetchRearL(i) - lpBl);
+		lpBr += alpha * (fetchRearR(i) - lpBr);
+
+		outQuadPcm[i * 4U] = fl;
+		outQuadPcm[i * 4U + 1U] = fr;
+		outQuadPcm[i * 4U + 2U] = ClampPcm16(lpBl * kQuadRearAttenuation);
+		outQuadPcm[i * 4U + 3U] = ClampPcm16(lpBr * kQuadRearAttenuation);
+	}
+}
 
 const char *OpenAlErrorToString(int alError)
 {
@@ -1222,6 +1524,15 @@ bool InitOpenAlVoicePool(std::size_t targetPoolSize)
 	runtime->hasSourceSpatialize = (alIsExtensionPresent("AL_SOFT_source_spatialize") == AL_TRUE);
 	runtime->hasSourceResampler = (alIsExtensionPresent("AL_SOFT_source_resampler") == AL_TRUE);
 	runtime->hasDeferredUpdates = (alIsExtensionPresent("AL_SOFT_deferred_updates") == AL_TRUE);
+	runtime->hasSourceRadius = (alIsExtensionPresent("AL_EXT_SOURCE_RADIUS") == AL_TRUE);
+	if (alIsExtensionPresent("AL_EXT_MCFORMATS") == AL_TRUE) {
+		alGetError();
+		const ALenum quadFmt = alGetEnumValue("AL_FORMAT_QUAD16");
+		if (alGetError() == AL_NO_ERROR && quadFmt != 0 && quadFmt != AL_NONE) {
+			runtime->quad16Format = quadFmt;
+			runtime->hasQuadFormat = true;
+		}
+	}
 
 	ALint bestResampler = -1;
 	if (runtime->hasSourceResampler) {
@@ -1271,7 +1582,9 @@ bool InitOpenAlVoicePool(std::size_t targetPoolSize)
 		alSourcef(source, AL_PITCH, 1.0F);
 		alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
 		alSourcef(source, AL_ROLLOFF_FACTOR, 0.0F);
-		alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
+		if (runtime->hasSourceRadius) {
+			alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
+		}
 		alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
 		alSource3f(source, AL_VELOCITY, 0.0F, 0.0F, 0.0F);
 		if (runtime->hasDirectChannelsRemix) {
@@ -1509,6 +1822,8 @@ void DeinitOpenAlVoicePool()
 				alDeleteBuffers(1, &buf->monoId);
 			if (buf->stereoId != 0 && buf->stereoId != buf->monoId)
 				alDeleteBuffers(1, &buf->stereoId);
+			if (buf->quadId != 0 && buf->quadId != buf->monoId && buf->quadId != buf->stereoId)
+				alDeleteBuffers(1, &buf->quadId);
 			const ALenum err = alGetError();
 			if (err != AL_NO_ERROR) {
 				LogOpenAlErrorThrottled("alDeleteBuffers", err, "error deleting OpenAL buffer during teardown");
@@ -1516,6 +1831,7 @@ void DeinitOpenAlVoicePool()
 		}
 		buf->monoId = 0;
 		buf->stereoId = 0;
+		buf->quadId = 0;
 	}
 	runtime->liveBuffers.clear();
 
@@ -1591,6 +1907,128 @@ void RefreshOpenAlActiveVoicesGain()
 		alProcessUpdatesSOFT();
 }
 
+void RefreshOpenAlWeatherLoopRouting()
+{
+	auto runtime = GetActiveOpenAlRuntime();
+	if (runtime == nullptr || !IsOpenAlActive())
+		return;
+
+	std::lock_guard<std::mutex> lock(runtime->mutex);
+	if (!runtime->active.load(std::memory_order_acquire))
+		return;
+
+	const bool surroundActive = IsOpenAlMultichannelSurroundActive();
+	const bool hrtfActive = IsOpenAlHrtfActive();
+
+	for (auto &voice : runtime->voices) {
+		if (!voice.inUse || voice.sourceId == 0 || voice.owner == nullptr)
+			continue;
+		SoundSample *owner = voice.owner;
+		if (!owner->surround_weather_loop_)
+			continue;
+
+		const ALuint source = voice.sourceId;
+		ALint state = AL_STOPPED;
+		alGetSourcei(source, AL_SOURCE_STATE, &state);
+		if (state != AL_PLAYING && state != AL_PAUSED)
+			continue;
+
+		if (owner->al_buffer_ != nullptr && !voice.isStreaming) {
+			const bool wantQuad = runtime->hasQuadFormat && owner->al_buffer_->quadId != 0 && (surroundActive || hrtfActive);
+			const ALuint targetBuf = wantQuad ? owner->al_buffer_->quadId : owner->al_buffer_->PrimaryId();
+			const bool isStereoDirect = (!wantQuad && owner->al_buffer_->channels == 2);
+
+			if (voice.attachedBuffer != targetBuf) {
+				ALint sampleOffset = 0;
+				alGetSourcei(source, AL_SAMPLE_OFFSET, &sampleOffset);
+				alSourceStop(source);
+				alSourcei(source, AL_BUFFER, static_cast<ALint>(targetBuf));
+				voice.attachedBuffer = targetBuf;
+				if (runtime->hasDirectChannelsRemix) {
+					const ALint directMode = wantQuad
+					    ? (surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE)
+					    : (isStereoDirect ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, directMode);
+				}
+				if (runtime->hasSourceSpatialize) {
+					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+				}
+				if (sampleOffset > 0) {
+					alSourcei(source, AL_SAMPLE_OFFSET, sampleOffset);
+				}
+				if (state == AL_PLAYING) {
+					alSourcePlay(source);
+				} else {
+					if (runtime->hasDeferredUpdates)
+						alDeferUpdatesSOFT();
+					alSourcePlay(source);
+					alSourcePause(source);
+					if (runtime->hasDeferredUpdates)
+						alProcessUpdatesSOFT();
+				}
+			} else if (wantQuad && runtime->hasDirectChannelsRemix) {
+				alSourcei(source, AL_DIRECT_CHANNELS_SOFT, surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+			}
+		} else if (owner->al_stream_ != nullptr && voice.isStreaming) {
+			auto &stream = *owner->al_stream_;
+			const bool wantQuad = runtime->hasQuadFormat && stream.hasQuadCursors && (surroundActive || hrtfActive);
+			if (stream.activeQuadMode != wantQuad) {
+				ALint queuedOffset = 0;
+				alGetSourcei(source, AL_SAMPLE_OFFSET, &queuedOffset);
+				const std::uint64_t resumeFrame = stream.baseFrameOffset + stream.completedFrames + static_cast<std::uint64_t>(std::max<ALint>(0, queuedOffset));
+				alGetError();
+				alSourceStop(source);
+				UnqueueAllSourceBuffers(source);
+				alSourcei(source, AL_BUFFER, 0);
+
+				stream.activeQuadMode = wantQuad;
+				const std::uint64_t targetFrame = (stream.totalFrames > 0) ? (resumeFrame % stream.totalFrames) : 0ULL;
+				stream.SeekDecoderToFrame(targetFrame);
+				if (wantQuad) {
+					stream.SeekQuadCursorsToFrame(targetFrame);
+				}
+				stream.baseFrameOffset = targetFrame;
+				stream.completedFrames = 0;
+				stream.reachedEof = false;
+				stream.bufferFrameCounts.fill(0);
+
+				if (runtime->hasDirectChannelsRemix) {
+					const ALint directMode = wantQuad
+					    ? (surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE)
+					    : ((stream.channels == 2) ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, directMode);
+				}
+				if (runtime->hasSourceSpatialize) {
+					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+				}
+
+				for (std::size_t i = 0; i < kStreamBufferCount; ++i) {
+					if (stream.reachedEof)
+						break;
+					const std::uint64_t framesRead = stream.UploadNextChunkToBuffer(stream.bufferIds[i], runtime->quad16Format);
+					if (framesRead == 0)
+						break;
+					alSourceQueueBuffers(source, 1, &stream.bufferIds[i]);
+					stream.bufferFrameCounts[i] = framesRead;
+				}
+				if (state == AL_PLAYING) {
+					alSourcePlay(source);
+				} else {
+					if (runtime->hasDeferredUpdates)
+						alDeferUpdatesSOFT();
+					alSourcePlay(source);
+					alSourcePause(source);
+					if (runtime->hasDeferredUpdates)
+						alProcessUpdatesSOFT();
+				}
+				alGetError();
+			} else if (wantQuad && runtime->hasDirectChannelsRemix) {
+				alSourcei(source, AL_DIRECT_CHANNELS_SOFT, surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+			}
+		}
+	}
+}
+
 void PumpOpenAlStreams()
 {
 	auto runtime = GetActiveOpenAlRuntime();
@@ -1657,6 +2095,7 @@ SoundSample::SoundSample(SoundSample &&other) noexcept
 	al_stream_ = std::move(other.al_stream_);
 	al_runtime_ = std::move(other.al_runtime_);
 	voice_priority_ = other.voice_priority_;
+	surround_weather_loop_ = std::exchange(other.surround_weather_loop_, false);
 	pending_seek_ms_ = std::exchange(other.pending_seek_ms_, std::nullopt);
 	saved_gain_ = other.saved_gain_;
 	fade_scale_ = other.fade_scale_;
@@ -1718,6 +2157,7 @@ SoundSample &SoundSample::operator=(SoundSample &&other) noexcept
 	al_stream_ = std::move(other.al_stream_);
 	al_runtime_ = std::move(other.al_runtime_);
 	voice_priority_ = other.voice_priority_;
+	surround_weather_loop_ = std::exchange(other.surround_weather_loop_, false);
 	pending_seek_ms_ = std::exchange(other.pending_seek_ms_, std::nullopt);
 	saved_gain_ = other.saved_gain_;
 	fade_scale_ = other.fade_scale_;
@@ -1833,6 +2273,7 @@ void SoundSample::Release()
 	direct_lowpass_enabled_ = false;
 	direct_lowpass_gain_ = 1.0F;
 	direct_lowpass_gainhf_ = 1.0F;
+	surround_weather_loop_ = false;
 }
 
 bool SoundSample::IsPlaying()
@@ -2007,7 +2448,6 @@ bool SoundSample::RefillOpenAlStreamLocked(OpenAlRuntime &runtime)
 
 	auto &voice = runtime.voices[al_voice_slot_];
 	const ALuint source = voice.sourceId;
-	const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
 
 	alGetError();
 	ALint processed = 0;
@@ -2037,10 +2477,8 @@ bool SoundSample::RefillOpenAlStreamLocked(OpenAlRuntime &runtime)
 		}
 
 		if (!al_stream_->reachedEof) {
-			const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
+			const std::uint64_t framesRead = al_stream_->UploadNextChunkToBuffer(bufId, runtime.quad16Format);
 			if (framesRead > 0) {
-				const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
-				alBufferData(bufId, alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
 				alSourceQueueBuffers(source, 1, &bufId);
 				const ALenum qErr = alGetError();
 				if (qErr != AL_NO_ERROR) {
@@ -2121,13 +2559,26 @@ bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priori
 	voice.attachedBuffer = 0;
 	voice.isStreaming = true;
 
-	// Streaming tracks play uncolored 2D direct stereo (no HRTF / no 3D panning).
+	const bool surroundActive = IsOpenAlMultichannelSurroundActive();
+	const bool hrtfActive = IsOpenAlHrtfActive();
+	const bool useWeatherQuad = surround_weather_loop_
+	    && rt->hasQuadFormat
+	    && al_stream_->hasQuadCursors
+	    && (surroundActive || hrtfActive);
+	al_stream_->activeQuadMode = useWeatherQuad;
+
 	alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
 	if (rt->hasDirectChannelsRemix) {
-		alSourcei(source, AL_DIRECT_CHANNELS_SOFT, (al_stream_->channels == 2) ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+		const ALint directMode = useWeatherQuad
+		    ? (surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE)
+		    : ((al_stream_->channels == 2) ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+		alSourcei(source, AL_DIRECT_CHANNELS_SOFT, directMode);
 	}
 	if (rt->hasSourceSpatialize) {
 		alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+	}
+	if (rt->hasSourceRadius) {
+		alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
 	}
 	alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
 	alSourcef(source, AL_PITCH, 1.0F);
@@ -2163,22 +2614,22 @@ bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priori
 		pending_seek_ms_ = std::nullopt;
 	}
 	al_stream_->SeekDecoderToFrame(startFrame);
+	if (useWeatherQuad) {
+		al_stream_->SeekQuadCursorsToFrame(startFrame);
+	}
 	al_stream_->baseFrameOffset = startFrame;
 	al_stream_->completedFrames = 0;
 	al_stream_->remainingIterations = (numIterations <= 0) ? 0 : numIterations;
 	al_stream_->reachedEof = false;
 	al_stream_->bufferFrameCounts.fill(0);
 
-	const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
 	std::size_t queuedCount = 0;
 	for (std::size_t i = 0; i < kStreamBufferCount; ++i) {
 		if (al_stream_->reachedEof)
 			break;
-		const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
+		const std::uint64_t framesRead = al_stream_->UploadNextChunkToBuffer(al_stream_->bufferIds[i], rt->quad16Format);
 		if (framesRead == 0)
 			break;
-		const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
-		alBufferData(al_stream_->bufferIds[i], alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
 		alSourceQueueBuffers(source, 1, &al_stream_->bufferIds[i]);
 		al_stream_->bufferFrameCounts[i] = framesRead;
 		queuedCount++;
@@ -2204,7 +2655,7 @@ bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priori
 	return true;
 }
 
-bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float posZ, float tileDist, bool applyReverb, bool isOccluded, int numIterations, OpenAlVoicePriority priority, bool trackSpatial, int worldX, int worldY, int userVolume)
+bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float posZ, float tileDist, bool applyReverb, bool isOccluded, int numIterations, OpenAlVoicePriority priority, bool trackSpatial, int worldX, int worldY, int userVolume, float sourceRadius)
 {
 	if (al_buffer_ == nullptr)
 		return false;
@@ -2237,7 +2688,14 @@ bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float po
 
 	auto &voice = rt->voices[chosenSlot];
 	const ALuint source = voice.sourceId;
-	const ALuint targetBufferId = al_buffer_->PrimaryId();
+	const bool surroundActive = IsOpenAlMultichannelSurroundActive();
+	const bool hrtfActive = IsOpenAlHrtfActive();
+	const bool useWeatherQuad = !use3DSpatial
+	    && surround_weather_loop_
+	    && rt->hasQuadFormat
+	    && al_buffer_->quadId != 0
+	    && (surroundActive || hrtfActive);
+	const ALuint targetBufferId = useWeatherQuad ? al_buffer_->quadId : al_buffer_->PrimaryId();
 	const bool isStereoBuffer = (al_buffer_->channels == 2);
 
 	alGetError();
@@ -2261,8 +2719,26 @@ bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float po
 		if (rt->hasSourceSpatialize) {
 			alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
 		}
-		alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
+		if (rt->hasSourceRadius) {
+			alSourcef(source, AL_SOURCE_RADIUS, std::max(0.0F, sourceRadius));
+		}
 		alSource3f(source, AL_POSITION, posX, posY, posZ);
+	} else if (useWeatherQuad) {
+		// Circularly time-shifted quad upmix (Eternity's 8 town weather loops only):
+		// - 5.1/7.1 speakers: direct channel routing maps FL/FR + BL/BR to physical surround speakers.
+		// - Headphones (HRTF): AL_DIRECT_CHANNELS_SOFT=AL_FALSE lets OpenAL Soft place QuadMap
+		//   virtual speakers at +-45 deg / +-135 deg through HRTF.
+		alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
+		if (rt->hasDirectChannelsRemix) {
+			alSourcei(source, AL_DIRECT_CHANNELS_SOFT, surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+		}
+		if (rt->hasSourceSpatialize) {
+			alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+		}
+		if (rt->hasSourceRadius) {
+			alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
+		}
+		alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
 	} else {
 		// 2D UI, inventory, town speech, and non-positional loops (e.g. LS_LAVABUBBLES) set
 		// AL_SOURCE_SPATIALIZE_SOFT=AL_FALSE so OpenAL Soft routes both mono and stereo buffers
@@ -2273,6 +2749,9 @@ bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float po
 		}
 		if (rt->hasSourceSpatialize) {
 			alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
+		}
+		if (rt->hasSourceRadius) {
+			alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
 		}
 		alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
 	}
@@ -2386,6 +2865,27 @@ bool SoundSample::PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, 
 	UnregisterSpatialTracking();
 	SetStereoPosition(logPan);
 	return PlayAulib(loop ? 0 : 1);
+}
+
+bool SoundSample::PlayOverheadSky(int logSoundVolume, int logUserVolume, float azimuthRadians, float elevationY, float horizontalDist, float sourceRadius)
+{
+	if (al_buffer_ != nullptr && IsOpenAlActive() && (IsOpenAlMultichannelSurroundActive() || IsOpenAlHrtfActive())) {
+		const int combinedLogVol = logSoundVolume + logUserVolume * (ATTENUATION_MIN / VOLUME_MIN);
+		SetVolume(combinedLogVol, ATTENUATION_MIN, 0);
+
+		const float safeAz = std::isfinite(azimuthRadians) ? azimuthRadians : 0.0F;
+		const float safeHDist = (std::isfinite(horizontalDist) && horizontalDist > 0.0F) ? horizontalDist : 2.6F;
+		const float safeElevY = std::isfinite(elevationY) ? elevationY : 2.2F;
+		const float safeRadius = (std::isfinite(sourceRadius) && sourceRadius >= 0.0F) ? sourceRadius : 0.0F;
+
+		const float posX = std::sin(safeAz) * safeHDist;
+		const float posZ = -std::cos(safeAz) * safeHDist;
+		return PlayOpenAl(/*use3DSpatial=*/true, posX, safeElevY, posZ, /*tileDist=*/0.0F,
+		    /*applyReverb=*/false, /*isOccluded=*/false, /*numIterations=*/1, voice_priority_,
+		    /*trackSpatial=*/false, 0, 0, logUserVolume, safeRadius);
+	}
+
+	return PlayWith3D(logSoundVolume, logUserVolume, 0, 0, 0, /*isPositional=*/false, /*applyReverb=*/false, /*isOccluded=*/false, /*loop=*/false);
 }
 
 void SoundSample::ApplyGainLocked(OpenAlRuntime &runtime)
@@ -2664,6 +3164,7 @@ int SoundSample::DuplicateFrom(const SoundSample &other)
 		file_path_ = other.file_path_;
 		isMp3_ = other.isMp3_;
 		voice_priority_ = other.voice_priority_;
+		surround_weather_loop_ = other.surround_weather_loop_;
 		return 0;
 	}
 
@@ -2671,7 +3172,8 @@ int SoundSample::DuplicateFrom(const SoundSample &other)
 	if (other.al_stream_ != nullptr && other.al_stream_->IsValid() && IsOpenAlActive() && IsOpenAlVoicePoolReady()) {
 		Release();
 		voice_priority_ = other.voice_priority_;
-		al_stream_ = OpenFileToOpenAlStream(other.file_path_, other.isMp3_);
+		surround_weather_loop_ = other.surround_weather_loop_;
+		al_stream_ = OpenFileToOpenAlStream(other.file_path_, other.isMp3_, surround_weather_loop_);
 		if (al_stream_ != nullptr) {
 			file_path_ = other.file_path_;
 			isMp3_ = other.isMp3_;
@@ -2693,8 +3195,10 @@ int SoundSample::DuplicateFrom(const SoundSample &other)
 int SoundSample::SetChunkStream(std::string filePath, bool isMp3, bool logErrors)
 {
 	const OpenAlVoicePriority preservedPriority = voice_priority_;
+	const bool preservedWeatherQuad = surround_weather_loop_;
 	Release();
 	voice_priority_ = preservedPriority;
+	surround_weather_loop_ = preservedWeatherQuad;
 
 	if (IsOpenAlActive() && IsOpenAlVoicePoolReady()) {
 		AssetRef ref = FindAsset(filePath.c_str());
@@ -2703,7 +3207,7 @@ int SoundSample::SetChunkStream(std::string filePath, bool isMp3, bool logErrors
 			// Music tracks and large streams (>256 KB, including >16 MB tracks) use incremental
 			// OpenAL queued-buffer streaming (zero whole-file main-thread decode, zero 16 MB cliff).
 			if (voice_priority_ == OpenAlVoicePriority::Music || size > kOpenAlStreamMinFileBytes) {
-				al_stream_ = OpenFileToOpenAlStream(filePath, isMp3);
+				al_stream_ = OpenFileToOpenAlStream(filePath, isMp3, surround_weather_loop_);
 				if (al_stream_ != nullptr) {
 					file_path_ = std::move(filePath);
 					isMp3_ = isMp3;
@@ -2717,7 +3221,7 @@ int SoundSample::SetChunkStream(std::string filePath, bool isMp3, bool logErrors
 				if (assetHandle.ok()) {
 					auto rawData = MakeArraySharedPtr<std::uint8_t>(size);
 					if (assetHandle.read(rawData.get(), size)) {
-						al_buffer_ = DecodeMemoryToOpenAlBuffer(rawData.get(), size, isMp3);
+						al_buffer_ = DecodeMemoryToOpenAlBuffer(rawData.get(), size, isMp3, surround_weather_loop_);
 						if (al_buffer_ != nullptr) {
 							file_path_ = std::move(filePath);
 							isMp3_ = isMp3;
@@ -2736,13 +3240,15 @@ int SoundSample::SetChunkStream(std::string filePath, bool isMp3, bool logErrors
 int SoundSample::SetChunk(ArraySharedPtr<std::uint8_t> fileData, std::size_t dwBytes, bool isMp3)
 {
 	const OpenAlVoicePriority preservedPriority = voice_priority_;
+	const bool preservedWeatherQuad = surround_weather_loop_;
 	Release();
 	voice_priority_ = preservedPriority;
+	surround_weather_loop_ = preservedWeatherQuad;
 	isMp3_ = isMp3;
 
 	// Readiness check BEFORE decoding; single native-channel AL buffer, no permanent AL source (C1/C2/M2/M3).
 	if (IsOpenAlActive() && IsOpenAlVoicePoolReady()) {
-		al_buffer_ = DecodeMemoryToOpenAlBuffer(fileData.get(), dwBytes, isMp3_);
+		al_buffer_ = DecodeMemoryToOpenAlBuffer(fileData.get(), dwBytes, isMp3_, surround_weather_loop_);
 		if (al_buffer_ != nullptr) {
 			return 0;
 		}
@@ -2917,20 +3423,20 @@ bool SoundSample::SeekToMs(std::uint64_t posMs)
 					LogOpenAlErrorThrottled("OpenAlStream::SeekToMs", AL_INVALID_VALUE, "failed seeking stream decoder");
 					return false;
 				}
+				if (al_stream_->activeQuadMode) {
+					al_stream_->SeekQuadCursorsToFrame(targetFrame);
+				}
 				al_stream_->baseFrameOffset = targetFrame;
 				al_stream_->completedFrames = 0;
 				al_stream_->reachedEof = false;
 				al_stream_->bufferFrameCounts.fill(0);
 
-				const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
 				for (std::size_t i = 0; i < kStreamBufferCount; ++i) {
 					if (al_stream_->reachedEof)
 						break;
-					const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
+					const std::uint64_t framesRead = al_stream_->UploadNextChunkToBuffer(al_stream_->bufferIds[i], rt->quad16Format);
 					if (framesRead == 0)
 						break;
-					const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
-					alBufferData(al_stream_->bufferIds[i], alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
 					alSourceQueueBuffers(source, 1, &al_stream_->bufferIds[i]);
 					al_stream_->bufferFrameCounts[i] = framesRead;
 				}
