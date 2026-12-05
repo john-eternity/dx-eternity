@@ -6,14 +6,8 @@
 ### Instalacja
 
 1. Utwórz folder `Eternity` i skopiuj do niego [legalnie zdobyte](https://www.gog.com/pl/game/diablo) pliki `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` oraz `hfvoice.mpq`.
-2. Wypakuj zawartość [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) do tego folderu i uruchom `dx-eternity.exe`.
-
-**IP/adres serwera:** dxeternity.net lub *89.144.32.160*
-
-<p align="center">
-<img src="assets/eternity-ip.png" width="24%" alt="IP">
-</p>
-
+2. Wypakuj zawartość [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) do tego folderu i uruchom `dx-eternity.exe`
+3. **IP/adres serwera:** dxeternity.net lub *89.144.32.160*
 
 <details> <summary><b>Ostrzeżenia Windowsa (uruchamianie niepodpisanej bety)</b></summary>
 Windows oznacza ten plik .exe jako podejrzany ponieważ nie ma podpisu cyfrowego, a nie dlatego, że wykrył wirusa. Usunięcie tych 
