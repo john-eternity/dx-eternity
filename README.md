@@ -23,14 +23,14 @@ Windows flags this .exe because it's unsigned not because it detected malware. R
 certificate. You can scan dx-eternity.exe on https://virustotal.com
 before running it.
 
-1. **Windows SmartScreen ("Windows protected your PC")**  
+- **Windows SmartScreen ("Windows protected your PC")**  
    Click **More info** → **Run anyway**.
    
-2. **Windows 11 Smart App Control**  
+- **Windows 11 Smart App Control**  
    Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
    > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow
    > toggling it back on).
-3. **Missing `dx-eternity.exe` after extracting?**  
+- **Missing `dx-eternity.exe` after extracting?**  
    > Windows Defender (or another antivirus) may silently quarantine unsigned .exe files on unzip. Open **Windows Security** -> **Virus & threat
    > protection** -> **Protection history**, find the blocked item and click **Actions** -> **Restore** (or add your `Eternity` folder to exclusions).
 </details>
