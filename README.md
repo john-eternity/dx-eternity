@@ -95,6 +95,8 @@ Slayer is a cut *Hellfire* Barbarian using recolored Rogue assets, reworked as a
 
 <div align="center">
 <img src="assets/ss-slayer.png" width="24%" alt="Slayer">
+<img src="assets/ss-slayer2.png" width="24%" alt="Slayer">
+<img src="assets/ss-slayer3.png" width="24%" alt="Slayer">
 </div>
   
 The **Monk** is also included, rebalanced for vanilla.
