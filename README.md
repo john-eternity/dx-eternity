@@ -62,9 +62,11 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 - Adapted and integrated from [DevilutionXRandomizer](https://github.com/stoffelkopf/DevilutionXRandomizer) by **stoffelkopf**.
 
 <p align="center">
-<img src="assets/ss-caves1.png" width="24%" alt="Caves">
-<img src="assets/ss-crypt.png" width="24%" alt="Crypt">
-<img src="assets/ss-hell1.png" width="24%" alt="Hell">
+<img src="assets/ss-pal-hell" width="24%" alt="Hell">
+<img src="assets/ss-pal-hive.png" width="24%" alt="Hive">
+<img src="assets/ss-pal-cave.png" width="24%" alt="Cave">
+<img src="assets/ss-pal-cath.png" width="24%" alt="Cathedral">
+
 </p>
 
 
