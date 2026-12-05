@@ -487,6 +487,16 @@ struct OpenAlBuffer {
 		return (channels == 1) ? monoId : stereoId;
 	}
 
+	[[nodiscard]] ALuint SpatialId() const
+	{
+		return (monoId != 0) ? monoId : stereoId;
+	}
+
+	[[nodiscard]] ALuint Direct2DId() const
+	{
+		return (stereoId != 0) ? stereoId : monoId;
+	}
+
 	[[nodiscard]] bool IsValid() const
 	{
 		return runtime != nullptr && runtime->active.load(std::memory_order_acquire) && PrimaryId() != 0;
@@ -550,6 +560,23 @@ struct OpenAlStream {
 	int remainingIterations = 0; // 0 == infinite loop, >0 == finite count
 	bool reachedEof = false;
 	std::vector<std::int16_t> decodeScratch;
+	std::vector<std::int16_t> stereoScratch;
+
+	void UploadChunkToBuffer(ALuint bufId, const std::vector<std::int16_t> &samples)
+	{
+		if (channels == 1) {
+			stereoScratch.resize(samples.size() * 2);
+			for (std::size_t i = 0; i < samples.size(); ++i) {
+				stereoScratch[i * 2] = samples[i];
+				stereoScratch[i * 2 + 1] = samples[i];
+			}
+			const ALsizei byteSize = static_cast<ALsizei>(stereoScratch.size() * sizeof(std::int16_t));
+			alBufferData(bufId, AL_FORMAT_STEREO16, stereoScratch.data(), byteSize, static_cast<ALsizei>(sampleRate));
+		} else {
+			const ALsizei byteSize = static_cast<ALsizei>(samples.size() * sizeof(std::int16_t));
+			alBufferData(bufId, AL_FORMAT_STEREO16, samples.data(), byteSize, static_cast<ALsizei>(sampleRate));
+		}
+	}
 
 	[[nodiscard]] bool IsValid() const
 	{
@@ -856,12 +883,12 @@ std::shared_ptr<OpenAlStream> OpenFileToOpenAlStream(const std::string &filePath
 }
 
 /**
- * @brief Decodes raw WAV or MP3 memory directly via dr_wav / dr_mp3 into a SINGLE native-channel
- * OpenAL 16-bit PCM buffer (AL_FORMAT_MONO16 for mono SFX, AL_FORMAT_STEREO16 for stereo assets).
+ * @brief Decodes raw WAV or MP3 memory directly via dr_wav / dr_mp3 into OpenAL 16-bit PCM buffers.
  *
- * OpenAL Soft's AL_SOURCE_SPATIALIZE_SOFT = AL_FALSE plays mono buffers cleanly uncolored in 2D
- * without requiring a redundant 2x stereo copy, and stereo assets never allocate an unused mono
- * downmix buffer (M3). Readiness checks and alGenBuffers occur BEFORE decoding (M2).
+ * Mono SFX upload AL_FORMAT_MONO16 (for 3D positional spatialization) plus a companion L=R
+ * AL_FORMAT_STEREO16 buffer (for 2D/UI/self direct-channel playback, since OpenAL Soft forces
+ * DirectChannels=Off on FmtMono). Stereo assets upload a single AL_FORMAT_STEREO16 buffer with no
+ * unused mono downmix copy. Readiness checks and alGenBuffers occur BEFORE decoding (M2).
  */
 std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *data, std::size_t dwBytes, bool isMp3)
 {
@@ -977,26 +1004,51 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 		return nullptr;
 	}
 
+	// OpenAL Soft never plays AL_FORMAT_MONO16 direct (alu.cpp forces DirectChannels=Off for FmtMono),
+	// so mono 2D/UI/self sounds would otherwise be convolved with 0-deg frontal HRTF.
+	// Upload a companion L=R stereo buffer for mono assets so 2D playback truly bypasses HRTF.
+	ALuint monoStereoId = 0;
+	std::uint64_t totalUploadedBytes = pcmBytes;
+	if (channels == 1 && AllocateSingleOpenAlBuffer(monoStereoId)) {
+		std::vector<std::int16_t> stereoPcm(pcm.size() * 2);
+		for (std::size_t i = 0; i < pcm.size(); ++i) {
+			stereoPcm[i * 2] = pcm[i];
+			stereoPcm[i * 2 + 1] = pcm[i];
+		}
+		const std::uint64_t stereoBytes = static_cast<std::uint64_t>(stereoPcm.size()) * sizeof(std::int16_t);
+		alGetError();
+		alBufferData(monoStereoId, AL_FORMAT_STEREO16, stereoPcm.data(), static_cast<ALsizei>(stereoBytes), static_cast<ALsizei>(sampleRate));
+		if (alGetError() == AL_NO_ERROR) {
+			totalUploadedBytes += stereoBytes;
+			gDiag.alStereoBuffersCreated.fetch_add(1, std::memory_order_relaxed);
+		} else {
+			alDeleteBuffers(1, &monoStereoId);
+			monoStereoId = 0;
+		}
+	}
+
 	auto buffer = std::make_shared<OpenAlBuffer>();
 	if (channels == 1) {
 		buffer->monoId = bufferId;
-		buffer->stereoId = 0;
+		buffer->stereoId = monoStereoId;
 		gDiag.alMonoBuffersCreated.fetch_add(1, std::memory_order_relaxed);
 	} else {
 		buffer->monoId = 0;
 		buffer->stereoId = bufferId;
 		gDiag.alStereoBuffersCreated.fetch_add(1, std::memory_order_relaxed);
 	}
-	buffer->uploadedBytes = pcmBytes;
+	buffer->uploadedBytes = totalUploadedBytes;
 	buffer->channels = channels;
 	buffer->sampleRate = sampleRate;
 	buffer->durationMs = static_cast<int>((pcm.size() / static_cast<std::size_t>(channels) * 1000ULL) / static_cast<std::size_t>(sampleRate));
-	gDiag.alBufferBytesUploaded.fetch_add(pcmBytes, std::memory_order_relaxed);
+	gDiag.alBufferBytesUploaded.fetch_add(totalUploadedBytes, std::memory_order_relaxed);
 
 	{
 		std::lock_guard<std::mutex> lock(runtime->mutex);
 		if (!runtime->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
 			alDeleteBuffers(1, &bufferId);
+			if (monoStereoId != 0)
+				alDeleteBuffers(1, &monoStereoId);
 			buffer->monoId = 0;
 			buffer->stereoId = 0;
 			return nullptr;
@@ -2007,7 +2059,6 @@ bool SoundSample::RefillOpenAlStreamLocked(OpenAlRuntime &runtime)
 
 	auto &voice = runtime.voices[al_voice_slot_];
 	const ALuint source = voice.sourceId;
-	const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
 
 	alGetError();
 	ALint processed = 0;
@@ -2039,8 +2090,7 @@ bool SoundSample::RefillOpenAlStreamLocked(OpenAlRuntime &runtime)
 		if (!al_stream_->reachedEof) {
 			const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
 			if (framesRead > 0) {
-				const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
-				alBufferData(bufId, alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
+				al_stream_->UploadChunkToBuffer(bufId, al_stream_->decodeScratch);
 				alSourceQueueBuffers(source, 1, &bufId);
 				const ALenum qErr = alGetError();
 				if (qErr != AL_NO_ERROR) {
@@ -2124,7 +2174,7 @@ bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priori
 	// Streaming tracks play uncolored 2D direct stereo (no HRTF / no 3D panning).
 	alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
 	if (rt->hasDirectChannelsRemix) {
-		alSourcei(source, AL_DIRECT_CHANNELS_SOFT, (al_stream_->channels == 2) ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+		alSourcei(source, AL_DIRECT_CHANNELS_SOFT, AL_REMIX_UNMATCHED_SOFT);
 	}
 	if (rt->hasSourceSpatialize) {
 		alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
@@ -2169,7 +2219,6 @@ bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priori
 	al_stream_->reachedEof = false;
 	al_stream_->bufferFrameCounts.fill(0);
 
-	const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
 	std::size_t queuedCount = 0;
 	for (std::size_t i = 0; i < kStreamBufferCount; ++i) {
 		if (al_stream_->reachedEof)
@@ -2177,8 +2226,7 @@ bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priori
 		const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
 		if (framesRead == 0)
 			break;
-		const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
-		alBufferData(al_stream_->bufferIds[i], alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
+		al_stream_->UploadChunkToBuffer(al_stream_->bufferIds[i], al_stream_->decodeScratch);
 		alSourceQueueBuffers(source, 1, &al_stream_->bufferIds[i]);
 		al_stream_->bufferFrameCounts[i] = framesRead;
 		queuedCount++;
@@ -2237,8 +2285,8 @@ bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float po
 
 	auto &voice = rt->voices[chosenSlot];
 	const ALuint source = voice.sourceId;
-	const ALuint targetBufferId = al_buffer_->PrimaryId();
-	const bool isStereoBuffer = (al_buffer_->channels == 2);
+	const ALuint targetBufferId = use3DSpatial ? al_buffer_->SpatialId() : al_buffer_->Direct2DId();
+	const bool hasStereoDirect = (al_buffer_->stereoId != 0 && targetBufferId == al_buffer_->stereoId);
 
 	alGetError();
 	alSourceStop(source);
@@ -2264,12 +2312,12 @@ bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float po
 		alSourcef(source, AL_SOURCE_RADIUS, 0.0F);
 		alSource3f(source, AL_POSITION, posX, posY, posZ);
 	} else {
-		// 2D UI, inventory, town speech, and non-positional loops (e.g. LS_LAVABUBBLES) set
-		// AL_SOURCE_SPATIALIZE_SOFT=AL_FALSE so OpenAL Soft routes both mono and stereo buffers
-		// through CalcNonAttnSourceParams (zero HRTF coloration, zero redundant stereo copy).
+		// 2D UI, inventory, town speech, and non-positional loops (e.g. LS_LAVABUBBLES) bind
+		// the stereo buffer with AL_REMIX_UNMATCHED_SOFT so OpenAL Soft writes straight to
+		// RealOut.Buffer and truly bypasses HRTF convolution.
 		alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
 		if (rt->hasDirectChannelsRemix) {
-			alSourcei(source, AL_DIRECT_CHANNELS_SOFT, isStereoBuffer ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+			alSourcei(source, AL_DIRECT_CHANNELS_SOFT, hasStereoDirect ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
 		}
 		if (rt->hasSourceSpatialize) {
 			alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
@@ -2804,16 +2852,24 @@ void SoundSample::SetStereoPosition(int logPan)
 		    && al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
 			auto &voice = rt->voices[al_voice_slot_];
 			const ALuint source = voice.sourceId;
-			const ALuint primaryId = al_buffer_->PrimaryId();
-			const bool isStereoBuffer = (al_buffer_->channels == 2);
-			if (voice.attachedBuffer != primaryId) {
+			const ALuint targetId = (logPan == 0) ? al_buffer_->Direct2DId() : al_buffer_->SpatialId();
+			const bool hasStereoDirect = (al_buffer_->stereoId != 0 && targetId == al_buffer_->stereoId);
+			bool wasPlaying = false;
+			ALint savedSampleOffset = 0;
+			if (voice.attachedBuffer != targetId) {
+				ALint state = AL_STOPPED;
+				alGetSourcei(source, AL_SOURCE_STATE, &state);
+				wasPlaying = (state == AL_PLAYING);
+				if (wasPlaying) {
+					alGetSourcei(source, AL_SAMPLE_OFFSET, &savedSampleOffset);
+				}
 				alSourceStop(source);
-				alSourcei(source, AL_BUFFER, static_cast<ALint>(primaryId));
-				voice.attachedBuffer = primaryId;
+				alSourcei(source, AL_BUFFER, static_cast<ALint>(targetId));
+				voice.attachedBuffer = targetId;
 			}
 			if (logPan == 0) {
 				if (rt->hasDirectChannelsRemix) {
-					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, isStereoBuffer ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, hasStereoDirect ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
 				}
 				if (rt->hasSourceSpatialize) {
 					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
@@ -2827,6 +2883,12 @@ void SoundSample::SetStereoPosition(int logPan)
 					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
 				}
 				alSource3f(source, AL_POSITION, panLinear * 2.5F, 0.0F, -1.5F);
+			}
+			if (wasPlaying) {
+				if (savedSampleOffset > 0) {
+					alSourcei(source, AL_SAMPLE_OFFSET, savedSampleOffset);
+				}
+				alSourcePlay(source);
 			}
 			return;
 		}
@@ -2922,15 +2984,13 @@ bool SoundSample::SeekToMs(std::uint64_t posMs)
 				al_stream_->reachedEof = false;
 				al_stream_->bufferFrameCounts.fill(0);
 
-				const ALenum alFormat = (al_stream_->channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
 				for (std::size_t i = 0; i < kStreamBufferCount; ++i) {
 					if (al_stream_->reachedEof)
 						break;
 					const std::uint64_t framesRead = al_stream_->ReadChunkFrames(kStreamChunkFrames, al_stream_->decodeScratch);
 					if (framesRead == 0)
 						break;
-					const ALsizei byteSize = static_cast<ALsizei>(al_stream_->decodeScratch.size() * sizeof(std::int16_t));
-					alBufferData(al_stream_->bufferIds[i], alFormat, al_stream_->decodeScratch.data(), byteSize, static_cast<ALsizei>(al_stream_->sampleRate));
+					al_stream_->UploadChunkToBuffer(al_stream_->bufferIds[i], al_stream_->decodeScratch);
 					alSourceQueueBuffers(source, 1, &al_stream_->bufferIds[i]);
 					al_stream_->bufferFrameCounts[i] = framesRead;
 				}
