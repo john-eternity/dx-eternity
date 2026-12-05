@@ -1,0 +1,173 @@
+# Drop this file into john-diablo/dx-eternity as:
+#   .github/workflows/sign-release.yml
+#
+# Required repository secret:
+#   RELEASE_SIGNING_KEY  -- your 32-byte private.key encoded as 64 hex chars OR base64.
+#
+# Whenever you publish or edit a GitHub Release (or trigger manually via Actions),
+# this workflow hashes all uploaded game files, uses the Release description as
+# "What's New" patch notes, signs manifest.json with Ed25519, and attaches
+# manifest.json + manifest.json.sig to the release automatically.
+
+name: Sign Release Manifest
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to sign (leave blank for latest)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install cryptography
+        run: python3 -m pip install --quiet cryptography
+
+      - name: Resolve release tag
+        id: rel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$EVENT_TAG" ]; then
+            TAG="$EVENT_TAG"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Signing release: $TAG"
+
+      - name: Download release assets & notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          mkdir -p staging
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > notes.txt
+          # Download all release assets except previous manifest files (ignore if none yet)
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir staging \
+            --pattern '*' || true
+          rm -f staging/manifest.json staging/manifest.json.sig
+          ls -la staging
+
+      - name: Build and sign manifest.json
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          TAG: ${{ steps.rel.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import base64, hashlib, json, os, sys, urllib.parse
+          from cryptography.hazmat.primitives import serialization as ser
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+          raw_key = os.environ.get("RELEASE_SIGNING_KEY", "").strip()
+          if not raw_key:
+              sys.exit("ERROR: RELEASE_SIGNING_KEY secret is not set")
+
+          # Accept either 64-char hex or base64 encoding of the 32-byte private.key
+          key_bytes = None
+          if len(raw_key) == 64:
+              try:
+                  key_bytes = bytes.fromhex(raw_key)
+              except ValueError:
+                  pass
+          if key_bytes is None:
+              try:
+                  key_bytes = base64.b64decode(raw_key, validate=True)
+              except Exception:
+                  pass
+          if not key_bytes or len(key_bytes) != 32:
+              sys.exit("ERROR: RELEASE_SIGNING_KEY must decode to exactly 32 bytes (hex or base64)")
+
+          key = Ed25519PrivateKey.from_private_bytes(key_bytes)
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/{urllib.parse.quote(tag)}"
+          notes = open("notes.txt", encoding="utf-8").read().replace("\r\n", "\n").strip()
+
+          PROTECTED = {
+              "diabdat.mpq", "hellfire.mpq", "diablo.ini", "launcher.ini",
+              "hfmonk.mpq", "hfmusic.mpq", "hfvoice.mpq", "hfbard.mpq",
+              "hfbarb.mpq", "spawn.mpq", "manifest.json", "manifest.json.sig",
+          }
+          SKIP_EXT = (
+              ".sv", ".hsv", ".ini", ".tmp", ".old",
+              ".zip", ".7z", ".tar.gz", ".tgz", ".gz", ".xz",
+              ".appimage", ".dmg", ".deb", ".rpm", ".msi",
+          )
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          files, launcher = [], None
+          for name in sorted(os.listdir("staging")):
+              full = os.path.join("staging", name)
+              if not os.path.isfile(full):
+                  continue
+              low = name.lower()
+              if low == "launcher.exe":
+                  launcher = {
+                      "size": os.path.getsize(full),
+                      "sha256": sha256_file(full),
+                      "url": f"{base_url}/{urllib.parse.quote(name)}",
+                  }
+                  continue
+              if low in PROTECTED or low.endswith(SKIP_EXT):
+                  print(f"Skipping non-patch/protected asset: {name}")
+                  continue
+              rel_path = name.replace("__", "/")
+              files.append({
+                  "path": rel_path,
+                  "size": os.path.getsize(full),
+                  "sha256": sha256_file(full),
+                  "url": f"{base_url}/{urllib.parse.quote(name)}",
+              })
+
+          if not files and not launcher:
+              sys.exit("ERROR: No patchable assets found in this release (attach dx-eternity.exe, etc. first)")
+
+          files.sort(key=lambda f: f["path"].lower())
+          manifest = {
+              "schema": 1,
+              "version": tag.lstrip("v"),
+              "patchnotes": notes,
+              "files": files,
+          }
+          if launcher:
+              manifest["launcher"] = launcher
+
+          data = json.dumps(manifest, indent=2, ensure_ascii=True).encode("utf-8")
+          sig = key.sign(data)
+          assert len(sig) == 64
+
+          open("manifest.json", "wb").write(data)
+          open("manifest.json.sig", "wb").write(sig)
+
+          pub = key.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)
+          print(f"Signed manifest.json ({len(files)} files, launcher={'yes' if launcher else 'no'})")
+          print(f"Public key hex: {pub.hex()}")
+          EOF
+
+      - name: Upload manifest.json & manifest.json.sig
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          gh release upload "$TAG" manifest.json manifest.json.sig \
+            --repo "$GITHUB_REPOSITORY" --clobber
