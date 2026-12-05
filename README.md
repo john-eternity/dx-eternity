@@ -18,7 +18,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 2. Extract the contents of [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) into that folder and run `dx-eternity.exe`.
 3. **Closed realm IP/address:** _dxeternity.net_ or *89.144.32.160*
 
-<details> <summary><b>Windows warnings</b></summary>
+<details> <summary><b>Windows warnings and missing .exe</b></summary>
 Windows flags this .exe because it's unsigned not because it detected malware. Removing these warnings requires a paid 
 certificate. You can scan dx-eternity.exe on https://virustotal.com
 before running it.
@@ -30,6 +30,9 @@ before running it.
    Go to **Windows Security** → **App & browser control** → **Smart App Control settings** → **Off**.  
    > **Warning:**  On older Windows 11 builds, turning this off is permanent unless you reset/reinstall Windows (newer 2026 Windows 11 updates allow
    > toggling it back on).
+
+**Missing `dx-eternity.exe` after extracting?**  
+> Windows Defender (or another antivirus) may silently quarantine unsigned .exe files on unzip. Open **Windows Security** → **Virus & threat protection** → **Protection history**, find the blocked item, and click **Actions** → **Restore** (or add your `Eternity` folder to exclusions).
 </details>
 
 # Features
