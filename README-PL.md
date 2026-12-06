@@ -82,8 +82,10 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - 10% szansy na wylosowanie przedmiotu magicznego jako $\mathbf{\color{#FFFF64}\text{Superior}}$ (gwarantowane maksymalne statystyki)
 
 
+
+
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
-$\mathbf{\color{#C41E3A}\text{Pogromczyni}}$ to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy i przerobiony na wojowniczkę walczącą bronią dwuręczną:
+$\mathbf{\color{#C41E3A}\text{Pogromczyni}}$ to wycięty z Hellfire Barbarzyńca, przerobiony na wojowniczkę z bronią dwuręczną (na recolorze Łotrzycy):
 - Wysokie limity Siły i Witalności, umiarkowana Zręczność oraz bazowa Magia wynosząca 0
 - Zyskuje `+VIT/2` do Klasy Pancerza oraz `+STR/5` do Celności przy użyciu broni dwuręcznej
 - Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`)
