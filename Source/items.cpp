@@ -1634,14 +1634,10 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 			ItemRndDur(item);
 	} else {
 		if (item._iLoc != ILOC_UNEQUIPABLE) {
-			const bool isLegacyRebasedStaffUnique = (iseed == static_cast<uint32_t>(UITEM_APOSTATESCROOK)
-			        && IsAnyOf(AllItemsList[static_cast<size_t>(idx)].iItemId, UITYPE_WARSTAFF, UITYPE_QUARSTAFF))
-			    || (iseed == static_cast<uint32_t>(UITEM_MINDCRY)
-			        && AllItemsList[static_cast<size_t>(idx)].iItemId == UITYPE_QUARSTAFF);
 			if (iseed > static_cast<uint32_t>(UITEM_WORLDBREAKER)
 			    || UniqueItems[iseed].UIName == nullptr
 			    || UniqueItems[iseed].UIItemId == UITYPE_INVALID
-			    || (!isLegacyRebasedStaffUnique && AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId)) {
+			    || AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId) {
 				item.clear();
 				return;
 			}
