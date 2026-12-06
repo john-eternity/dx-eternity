@@ -998,6 +998,9 @@ TSFX sgSFX[] = {
 /*PS_SWING_VAR3*/ { sfx_MISC,                  "sfx\\misc\\swing03.wav",      nullptr },
 /*LS_TRISTRAMDAY*/   { sfx_MISC,               "sfx\\misc\\tristramday.mp3",    nullptr },
 /*LS_TRISTRAMNIGHT*/ { sfx_MISC,               "sfx\\misc\\tristram-night.mp3", nullptr },
+/*PS_SLAYER_SWING_VAR1*/ { sfx_MISC,           "sfx\\misc\\slayer-swing01.wav", nullptr },
+/*PS_SLAYER_SWING_VAR2*/ { sfx_MISC,           "sfx\\misc\\slayer-swing02.wav", nullptr },
+/*PS_SLAYER_SWING_VAR3*/ { sfx_MISC,           "sfx\\misc\\slayer-swing03.wav", nullptr },
 	// clang-format on
 };
 
@@ -1007,6 +1010,9 @@ bool gBowVariantsProbed = false;
 
 SwingSfxSelector gSwingSfxSelector;
 bool gSwingVariantsProbed = false;
+
+SwingSfxSelector gSlayerSwingSfxSelector;
+bool gSlayerSwingVariantsProbed = false;
 
 void LoadBowVariantFallbackPaths()
 {
@@ -1114,6 +1120,60 @@ TSFX *PickSwingVariantSfx(std::uint32_t nowTickMs)
 		return nullptr;
 	}
 	return &sgSFX[PS_SWING_VAR1 + idx];
+}
+
+void LoadSlayerSwingVariantFallbackPaths()
+{
+	if (!gbSndInited) {
+		return;
+	}
+	for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+		TSFX &sfx = sgSFX[PS_SLAYER_SWING_VAR1 + i];
+		if (sfx.pSnd == nullptr) {
+			sfx.pSnd = sound_file_load(kSlayerSwingSfxPathsBackslash[i]);
+		}
+		if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
+			auto slashSnd = sound_file_load(kSlayerSwingSfxPathsSlash[i]);
+			if (slashSnd != nullptr && slashSnd->DSB.IsLoaded()) {
+				sfx.pSnd = std::move(slashSnd);
+			}
+		}
+	}
+	gSlayerSwingVariantsProbed = true;
+}
+
+void EnsureSlayerSwingVariantsLoaded()
+{
+	if (!gSlayerSwingVariantsProbed) {
+		LoadSlayerSwingVariantFallbackPaths();
+	}
+}
+
+std::array<bool, kSwingSfxVariantCount> CollectLoadedSlayerSwingVariants()
+{
+	std::array<bool, kSwingSfxVariantCount> available {};
+	for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+		const TSFX &sfx = sgSFX[PS_SLAYER_SWING_VAR1 + i];
+		available[i] = (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded());
+	}
+	return available;
+}
+
+TSFX *PickSlayerSwingVariantSfx(std::uint32_t nowTickMs)
+{
+	EnsureSlayerSwingVariantsLoaded();
+	const auto available = CollectLoadedSlayerSwingVariants();
+	std::array<bool, kSwingSfxVariantCount> preferred {};
+	for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+		if (available[i]) {
+			preferred[i] = (nowTickMs - sgSFX[PS_SLAYER_SWING_VAR1 + i].pSnd->start_tc) >= kSwingSfxDebounceMs;
+		}
+	}
+	const int idx = gSlayerSwingSfxSelector.PickNext(available, &preferred);
+	if (idx < 0) {
+		return nullptr;
+	}
+	return &sgSFX[PS_SLAYER_SWING_VAR1 + idx];
 }
 
 void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 0, bool isPositional = false, bool applyReverb = false, bool isOccluded = false, int worldX = 0, int worldY = 0)
@@ -1289,6 +1349,7 @@ void PrivSoundInit(uint8_t bLoadMask)
 	if ((bLoadMask & sfx_MISC) != 0) {
 		LoadBowVariantFallbackPaths();
 		LoadSwingVariantFallbackPaths();
+		LoadSlayerSwingVariantFallbackPaths();
 		for (const _sfx_id clearSfx : { LS_TRISTRAMDAY, LS_TRISTRAMNIGHT }) {
 			TSFX &sfx = sgSFX[clearSfx];
 			if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
@@ -1334,6 +1395,19 @@ void PlaySfxLoc(_sfx_id psfx, Point position, bool randomizeByCategory)
 	}
 
 	PlaySfxPriv(&sgSFX[psfx], true, position);
+}
+
+void PlaySlayerSwingSfxLoc(Point position)
+{
+	// Always advance RndSFX(PS_SWING) first so deterministic LCG progression (GenerateRnd(2))
+	// remains 100% identical to PlaySfxLoc(PS_SWING, position) across all clients.
+	const _sfx_id baseSfx = RndSFX(PS_SWING);
+	if (TSFX *slayerVariant = PickSlayerSwingVariantSfx(SDL_GetTicks())) {
+		PlaySfxPriv(slayerVariant, true, position);
+		return;
+	}
+	// Graceful fallback to standard swing01-03.wav / vanilla swing.wav if slayer variants are absent.
+	PlaySfxPriv(&sgSFX[baseSfx], true, position);
 }
 
 void PlayWeatherSFX(_sfx_id psfx, int lVolume)
@@ -1496,6 +1570,8 @@ void effects_cleanup_sfx()
 	gMonsterBowVolleyThrottle.Reset();
 	gSwingVariantsProbed = false;
 	gSwingSfxSelector.Reset();
+	gSlayerSwingVariantsProbed = false;
+	gSlayerSwingSfxSelector.Reset();
 }
 
 void sound_init()
