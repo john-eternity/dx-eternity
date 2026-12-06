@@ -732,6 +732,8 @@ void CheckStashCut(Point cursorPosition, bool automaticMove)
 
 void WithdrawGold(Player &player, int amount)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
 	if (gbIsClosedRealm)
 		return;
 	AddGoldToInventory(player, amount);
@@ -813,6 +815,8 @@ bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile, bool syncP
 {
 	if (!gbIsClosedRealm || !IsHoldItemFromStash() || player.HoldItem.isEmpty())
 		return false;
+	if (IsClosedRealmItemRpcLocked())
+		return false;
 
 	RealmClient &realm = GetRealmClient();
 	std::string floorErr;
@@ -843,11 +847,7 @@ bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile, bool syncP
 	}
 
 	// Both Step 1 and Step 2 succeeded; record provenance so OnPutItem skips duplicate OP_ITEM_DROP_REQ.
-	gPreCommittedGroundDrops.push_back(PreCommittedGroundDrop {
-	    static_cast<uint32_t>(itemToDrop._iSeed),
-	    itemToDrop.IDidx,
-	    itemToDrop._iCreateInfo,
-	    false });
+	RegisterPreCommittedClosedRealmGroundDrop(itemToDrop, false);
 	NetSendCmdPItem(true, syncPutCmd ? CMD_SYNCPUTITEM : CMD_PUTITEM, itemTile, itemToDrop);
 	player.HoldItem.clear();
 	SetHoldItemFromStash(false);
@@ -861,9 +861,10 @@ bool CommitClosedRealmHeroGroundDrop(Player &player, Point itemTile, bool syncPu
 {
 	if (!gbIsClosedRealm || player.HoldItem.isEmpty())
 		return false;
+	if (IsClosedRealmItemRpcLocked())
+		return false;
 
-	const Item itemToDrop = player.HoldItem;
-	if (itemToDrop._itype == ItemType::Gold && itemToDrop._ivalue <= 0) {
+	if (player.HoldItem._itype == ItemType::Gold && player.HoldItem._ivalue <= 0) {
 		player.HoldItem.clear();
 		SetHoldItemFromStash(false);
 		if (&player == MyPlayer)
@@ -871,42 +872,25 @@ bool CommitClosedRealmHeroGroundDrop(Player &player, Point itemTile, bool syncPu
 		return false;
 	}
 
-	// Authoritative Closed Realm drop: register OP_ITEM_DROP_REQ BEFORE broadcasting
-	// CMD_PUTITEM / CMD_SYNCPUTITEM so peers can never race ahead with OP_ITEM_PICKUP_REQ
-	// and failed/disconnected drops roll back cleanly with ZERO silent local fallback.
-	if (!GetRealmClient().NotifyItemDrop(itemToDrop, itemTile)) {
-		const bool restored = TryRestoreHoldItemToHero(player);
-		if (!restored) {
-			// Keep item/gold safely on cursor if inventory is completely full.
-			player.HoldItem = itemToDrop;
-			if (&player == MyPlayer)
-				NewCursor(player.HoldItem);
-			EventPlrMsg("Drop failed: realm rejected ground drop.", UiFlags::ColorRed);
-		} else {
-			EventPlrMsg("Drop failed: realm rejected ground drop. Returned to inventory.", UiFlags::ColorRed);
-		}
-		PlaySFX(IS_TITLEMOV);
-		return false;
-	}
-
-	gPreCommittedGroundDrops.push_back(PreCommittedGroundDrop {
-	    static_cast<uint32_t>(itemToDrop._iSeed),
-	    itemToDrop.IDidx,
-	    itemToDrop._iCreateInfo,
-	    true });
-	NetSendCmdPItem(true, syncPutCmd ? CMD_SYNCPUTITEM : CMD_PUTITEM, itemTile, itemToDrop);
-	player.HoldItem.clear();
-	SetHoldItemFromStash(false);
-	if (&player == MyPlayer) {
-		NewCursor(CURSOR_HAND);
-	}
-	return true;
+	// Non-blocking authoritative Closed Realm drop: enqueue OP_ITEM_DROP_REQ without
+	// mutating HoldItem, cursor, ground arrays, or broadcasting CMD_PUTITEM / CMD_SYNCPUTITEM
+	// until verified OK confirmation arrives in RealmClient::PumpAsyncRealmReplies().
+	return GetRealmClient().RequestHeroItemDropAsync(player, itemTile, syncPutCmd);
 }
 
-bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHeroDrop)
+void RegisterPreCommittedClosedRealmGroundDrop(const Item &item, bool wasHeroDrop)
+{
+	gPreCommittedGroundDrops.push_back(PreCommittedGroundDrop {
+	    static_cast<uint32_t>(item._iSeed),
+	    item.IDidx,
+	    item._iCreateInfo,
+	    wasHeroDrop });
+}
+
+bool ConsumePreCommittedClosedRealmGroundDropByKey(uint32_t seed, _item_indexes idx, uint16_t createInfo, bool *outWasHeroDrop)
 {
 	for (auto it = gPreCommittedGroundDrops.begin(); it != gPreCommittedGroundDrops.end(); ++it) {
-		if (static_cast<uint32_t>(item._iSeed) == it->seed && item.IDidx == it->idx && item._iCreateInfo == it->createInfo) {
+		if (seed == it->seed && idx == it->idx && createInfo == it->createInfo) {
 			if (outWasHeroDrop != nullptr)
 				*outWasHeroDrop = it->isHeroDrop;
 			gPreCommittedGroundDrops.erase(it);
@@ -916,7 +900,13 @@ bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHero
 	return false;
 }
 
-bool TryRestoreHoldItemToHero(Player &player)
+bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHeroDrop)
+{
+	return ConsumePreCommittedClosedRealmGroundDropByKey(
+	    static_cast<uint32_t>(item._iSeed), item.IDidx, item._iCreateInfo, outWasHeroDrop);
+}
+
+bool TryRestoreHoldItemToHero(Player &player, bool allowAutoEquip)
 {
 	if (player.HoldItem.isEmpty())
 		return true;
@@ -936,9 +926,10 @@ bool TryRestoreHoldItemToHero(Player &player)
 		return true;
 	}
 
+	const bool canAutoEquip = allowAutoEquip && player._pmode != PM_DEATH && player._pHitPoints > 0;
 	if (AutoPlaceItemInInventory(player, player.HoldItem, true)
 	    || AutoPlaceItemInBelt(player, player.HoldItem, true)
-	    || AutoEquip(player, player.HoldItem, true)) {
+	    || (canAutoEquip && AutoEquip(player, player.HoldItem, true))) {
 		player.HoldItem.clear();
 		CalcPlrInv(player, true);
 		if (&player == MyPlayer) {
@@ -1031,6 +1022,8 @@ void InitStash()
 
 void TransferItemToInventory(Player &player, uint16_t itemId)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
 	if (itemId == StashStruct::EmptyCell || itemId >= Stash.stashList.size()) {
 		return;
 	}
@@ -1182,6 +1175,10 @@ void CheckStashButtonRelease(Point mousePosition)
 
 void CheckStashButtonPress(Point mousePosition)
 {
+	if (IsClosedRealmItemRpcLocked()) {
+		StashButtonPressed = -1;
+		return;
+	}
 	if (gbIsClosedRealm) {
 		if (!ShouldShowClosedRealmStashPageArrows()) {
 			StashButtonPressed = -1;
@@ -1310,6 +1307,8 @@ void DrawStash(const Surface &out)
 
 void CheckStashItem(Point mousePosition, bool isShiftHeld, bool isCtrlHeld)
 {
+	if (IsClosedRealmItemRpcLocked())
+		return;
 	if (!MyPlayer->HoldItem.isEmpty()) {
 		CheckStashPaste(mousePosition);
 	} else if (isCtrlHeld) {
@@ -1362,6 +1361,8 @@ uint16_t CheckStashHLight(Point mousePosition)
 
 bool UseStashItem(uint16_t c)
 {
+	if (IsClosedRealmItemRpcLocked())
+		return false;
 	if (MyPlayer->_pInvincible && MyPlayer->_pHitPoints == 0)
 		return true;
 	if (pcurs != CURSOR_HAND)

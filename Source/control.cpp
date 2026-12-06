@@ -521,6 +521,11 @@ std::string TextCmdArena(const string_view parameter)
 		return ret;
 	}
 
+	if (IsClosedRealmItemRpcLocked()) {
+		StrAppend(ret, _("Finish your active item transaction before entering an arena."));
+		return ret;
+	}
+
 	setlvltype = DungeonTypeForArena[arenaLevel - SL_FIRST_ARENA];
 	StartNewLvl(*MyPlayer, WM_DIABSETLVL, arenaLevel);
 	return ret;
@@ -657,8 +662,8 @@ std::string TextCmdBackup(const string_view /*parameter*/)
 		return "No active character to back up.";
 	if (!MyPlayer->HoldItem.isEmpty())
 		return "Place the item on your cursor before backing up.";
-	if (gbIsClosedRealm && (IsClosedRealmStashTransferInProgress() || IsRealmTradeOpen))
-		return "Finish your active transfer or trade before backing up.";
+	if (gbIsClosedRealm && (IsClosedRealmStashTransferInProgress() || IsRealmTradeOpen || IsClosedRealmItemRpcLocked()))
+		return "Finish your active item transaction, transfer, or trade before backing up.";
 
 	static bool hasLastBackupTick = false;
 	static Uint32 lastBackupTick = 0;
@@ -794,6 +799,8 @@ void ControlUpDown(int v)
 
 void RemoveGold(Player &player, int goldIndex)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
 	int gi = goldIndex - INVITEM_INV_FIRST;
 	player.InvList[gi]._ivalue -= dropGoldValue;
 	if (player.InvList[gi]._ivalue > 0) {

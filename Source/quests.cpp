@@ -376,6 +376,9 @@ void CheckQuests()
 			    && quest._qactive != QUEST_NOTAVAIL
 			    && MyPlayer->position.tile == quest.position
 			    && (quest._qidx != Q_BETRAYER || quest._qvar1 >= 3)) {
+				if (IsClosedRealmItemRpcLocked()) {
+					break;
+				}
 				if (quest._qlvltype != DTYPE_NONE) {
 					setlvltype = quest._qlvltype;
 				}

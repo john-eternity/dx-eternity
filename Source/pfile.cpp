@@ -642,6 +642,10 @@ bool pfile_write_hero_sync(bool writeGameData, std::string *outError)
 				*outError = "No active player.";
 			return false;
 		}
+		// Drain any in-flight async item RPC BEFORE packing so we never overwrite the
+		// server with a stale pre-reply PlayerPack or trigger a nested pfile_update().
+		GetRealmClient().WaitForPendingAsyncItemRpc(/*flushDeferredSave=*/false);
+		GetRealmClient().ClearTrailingAsyncHeroSavePending();
 		PlayerPack pkplr {};
 		Player &myPlayer = *MyPlayer;
 		SaveHeroSpellPrefs(myPlayer);
@@ -662,6 +666,31 @@ bool pfile_write_hero_sync(bool writeGameData, std::string *outError)
 	SaveWriter saveWriter = GetSaveWriter(gSaveNumber);
 	pfile_write_hero(saveWriter, writeGameData);
 	return true;
+}
+
+void pfile_save_hero_async()
+{
+	if (!gbIsClosedRealm || Players.empty() || MyPlayer == nullptr)
+		return;
+	if (GetRealmClient().HasInGameDisconnectPending())
+		return;
+	if (GetRealmClient().IsAsyncItemRpcInFlight()) {
+		GetRealmClient().MarkDeferredHeroSave(/*forceSave=*/false);
+		GetRealmClient().MarkTrailingAsyncHeroSavePending();
+		return;
+	}
+	if (!MyPlayer->HoldItem.isEmpty() || IsHoldItemFromStash() || HasCommittedStashSnapshot()) {
+		GetRealmClient().MarkTrailingAsyncHeroSavePending();
+		return;
+	}
+
+	PlayerPack pkplr {};
+	Player &myPlayer = *MyPlayer;
+	myPlayer._pGold = CalculateGold(myPlayer);
+	GetRealmClient().SealLocalPlayerGuardStats();
+	PackPlayer(pkplr, myPlayer);
+	pkplr.pDifficulty = sgGameInitInfo.nDifficulty;
+	GetRealmClient().SaveHeroAsync(GetRealmClient().GetActiveCharId(), pkplr);
 }
 
 void pfile_write_hero(bool writeGameData)
@@ -1025,6 +1054,13 @@ void pfile_update(bool forceSave)
 		return;
 
 	if (gbIsClosedRealm) {
+		if (GetRealmClient().IsAsyncItemRpcInFlight()) {
+			const Uint32 nowTick = SDL_GetTicks();
+			if (forceSave || nowTick - prevTick > 60000) {
+				GetRealmClient().MarkDeferredHeroSave(forceSave);
+			}
+			return;
+		}
 		// BUG-CR-21 Zero-Cursor-Limbo: Never persist Hero or Stash while any item is floating
 		// on HoldItem or a deferred Stash snapshot is active, or during an in-flight transfer.
 		if ((MyPlayer != nullptr && !MyPlayer->HoldItem.isEmpty())
@@ -1034,6 +1070,17 @@ void pfile_update(bool forceSave)
 		    || (!forceSave && IsRealmTradeOpen)
 		    || (!forceSave && GetRealmClient().IsAsyncHeroSaveInFlight())) {
 			return;
+		}
+		bool deferredForce = false;
+		if (GetRealmClient().ConsumeDeferredHeroSave(deferredForce)) {
+			forceSave = forceSave || deferredForce;
+			if (!forceSave) {
+				// Deferred periodic save: run immediately on next tick even if prevTick was recent.
+				prevTick = SDL_GetTicks() - 60001U;
+			}
+		}
+		if (!forceSave && GetRealmClient().ShouldFlushTrailingAsyncHeroSave(SDL_GetTicks(), /*holdItemBlocked=*/false)) {
+			prevTick = SDL_GetTicks() - 60001U;
 		}
 	}
 
@@ -1176,6 +1223,11 @@ std::string GetLocalBackupPath(string_view heroName)
 
 bool pfile_export_local_backup(Player &player, std::string *outBackupPath, std::string *outError)
 {
+	if (IsClosedRealmItemRpcLocked()) {
+		if (outError != nullptr)
+			*outError = "Cannot back up while an item transaction is in progress.";
+		return false;
+	}
 	if (player._pName[0] == '\0' || player._pLevel < 1 || !player.plractive) {
 		if (outError != nullptr)
 			*outError = "Cannot back up an uninitialized or inactive character.";

@@ -25,6 +25,7 @@
 #include "items.h"
 #include "levels/gendung.h"
 #include "monster.h"
+#include "net/realm_async_item_rpc.hpp"
 #include "net/realm_outbound_queue.hpp"
 #include "net/realm_protocol.hpp"
 #include "net/realm_session_inbox.hpp"
@@ -131,6 +132,16 @@ public:
 	bool HandleChestOpen(const Object &chest, bool sendLootMsg, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
 	bool NotifyItemPickup(const Item &item);
 	bool NotifyItemDrop(const Item &item, Point pos);
+	bool RequestItemPickupAsync(int itemIndex, bool autoPlace);
+	bool RequestHeroItemDropAsync(Player &player, Point itemTile, bool syncPutCmd);
+	bool IsAsyncItemRpcInFlight() const;
+	bool IsAsyncItemDropMatching(const Item &item) const;
+	void MarkDeferredHeroSave(bool forceSave);
+	bool ConsumeDeferredHeroSave(bool &outForceSave);
+	bool ShouldFlushTrailingAsyncHeroSave(uint32_t nowMs, bool holdItemBlocked) const;
+	void MarkTrailingAsyncHeroSavePending();
+	void ClearTrailingAsyncHeroSavePending();
+	void WaitForPendingAsyncItemRpc(bool flushDeferredSave = true);
 	bool RequestShopBuy(
 	    const Item &vendorItem,
 	    Item &outPurchasedItem,
@@ -270,7 +281,7 @@ public:
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
-	void PumpAsyncRealmReplies();
+	void PumpAsyncRealmReplies(bool allowDeferredSaveFlush = true);
 	std::optional<uint32_t> GetPingMs() const;
 
 	// Batch 2 (Server P2.1): Immediate In-Game Disconnect Enforcement & One-Shot Post-Disconnect Lobby Exit Save
@@ -294,6 +305,8 @@ private:
 		ChestDrop,
 		HeroSave,
 		PrivateInboxPoll,
+		ItemPickup,
+		ItemDrop,
 	};
 
 	struct SyncConnectResult {
@@ -329,6 +342,14 @@ private:
 		PlayerPack savePack {};
 		bool hasSavePack = false;
 		bool useLegacyPing = false;
+		uint32_t itemTxId = 0;
+		uint32_t itemSeed = 0;
+		uint16_t itemIdx = 0;
+		uint16_t itemCreateInfo = 0;
+		uint64_t itemUid = 0;
+		int16_t groundSlot = -1;
+		bool autoPlace = false;
+		bool syncPutCmd = false;
 		std::chrono::steady_clock::time_point sentAt {};
 	};
 
@@ -484,8 +505,12 @@ private:
 	std::atomic<uint64_t> activeGameIdAtomic_ { 0 };
 	std::atomic<bool> inGameDisconnectPendingAtomic_ { false };
 	std::atomic<bool> asyncHeroSaveInFlight_ { false };
+	std::atomic<bool> asyncItemRpcWorkerInFlight_ { false };
+	std::atomic<bool> asyncItemRpcLockedAtomic_ { false };
 	std::atomic<bool> pingInFlight_ { false };
 	std::atomic<bool> inboxPollInFlight_ { false };
+	AsyncItemRpcStateMachine asyncItemTx_ {};
+	AsyncHeroSaveCoalescer asyncHeroSaveCoalescer_ {};
 	std::atomic<uint32_t> lastPacketSentTick_ { 0 };
 	std::atomic<bool> guardInitialized_ { false };
 	std::atomic<bool> inGameGuardArmed_ { false };
@@ -611,5 +636,11 @@ bool DeductClosedRealmGold(Player &player, int goldCost);
 
 void ResetClosedRealmExitSaveFlag();
 void FlushClosedRealmExitSave(const char *reason);
+bool IsClosedRealmItemRpcLocked();
+bool CanAutoGetClosedRealmItem(Player &player, const Item &item);
+bool DoesClosedRealmPickupNeedHand(const Item &item);
+void ApplyVerifiedClosedRealmItemPickup(Player &player, const Item &item, int groundSlotToCleanup, bool autoPlace, bool playerDead);
+void CleanupClosedRealmGroundItem(int itemIndex);
+void pfile_save_hero_async();
 
 } // namespace devilution

@@ -1412,7 +1412,7 @@ size_t OnPutItem(const TCmd *pCmd, size_t pnum)
 						DeltaPutItem(message, Items[ii].position, player);
 						SetHoldItemFromStash(false);
 						if (wasHeroDrop)
-							pfile_update(true);
+							pfile_save_hero_async();
 					} else if (GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position)) {
 						PutItemRecord(dwSeed, wCI, wIndx);
 						DeltaPutItem(message, Items[ii].position, player);
@@ -1427,6 +1427,8 @@ size_t OnPutItem(const TCmd *pCmd, size_t pnum)
 					if (isSelf)
 						pfile_update(true);
 				}
+			} else if (isSelf && gbIsClosedRealm) {
+				ConsumePreCommittedClosedRealmGroundDropByKey(static_cast<uint32_t>(dwSeed), wIndx, wCI);
 			}
 			return sizeof(message);
 		} else {
@@ -1462,7 +1464,7 @@ size_t OnSyncPutItem(const TCmd *pCmd, size_t pnum)
 						DeltaPutItem(message, Items[ii].position, player);
 						SetHoldItemFromStash(false);
 						if (wasHeroDrop)
-							pfile_update(true);
+							pfile_save_hero_async();
 					} else if (GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position)) {
 						PutItemRecord(dwSeed, wCI, wIndx);
 						DeltaPutItem(message, Items[ii].position, player);
@@ -1477,6 +1479,8 @@ size_t OnSyncPutItem(const TCmd *pCmd, size_t pnum)
 					if (&player == MyPlayer)
 						pfile_update(true);
 				}
+			} else if (&player == MyPlayer && gbIsClosedRealm) {
+				ConsumePreCommittedClosedRealmGroundDropByKey(static_cast<uint32_t>(dwSeed), wIndx, wCI);
 			}
 			return sizeof(message);
 		} else {

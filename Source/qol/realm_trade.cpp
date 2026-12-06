@@ -888,6 +888,10 @@ void HandleConfirmClick()
 
 bool OpenTradeSessionWithCharId(uint64_t targetCharId, const std::string &displayName, std::string &outFeedback)
 {
+	if (IsClosedRealmItemRpcLocked()) {
+		outFeedback = "Finish your active item transaction before trading.";
+		return false;
+	}
 	if (!gbIsClosedRealm) {
 		outFeedback = "Trading is only available on Closed Realm.";
 		return false;
@@ -1446,7 +1450,7 @@ void TickRealmTrade()
 
 bool ToggleInventoryItemInRealmTrade(int invItemSlot)
 {
-	if (!IsRealmTradeOpen || MyPlayer == nullptr)
+	if (!IsRealmTradeOpen || MyPlayer == nullptr || IsClosedRealmItemRpcLocked())
 		return false;
 
 	if (gTrade.selfConfirmed) {
@@ -1571,7 +1575,7 @@ void CommitRealmTradeGoldInputIfActive()
 
 bool CheckRealmTradeClick(Point mousePosition)
 {
-	if (!IsRealmTradeOpen)
+	if (!IsRealmTradeOpen || IsClosedRealmItemRpcLocked())
 		return false;
 
 	const Rectangle panel = GetLeftPanel();

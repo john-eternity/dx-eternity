@@ -368,6 +368,9 @@ int FindTargetSlotUnderItemCursor(Point cursorPosition, Size itemSize)
 
 void CheckInvPaste(Player &player, Point cursorPosition)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
+
 	Size itemSize = GetInventorySize(player.HoldItem);
 
 	int slot = FindTargetSlotUnderItemCursor(cursorPosition, itemSize);
@@ -724,6 +727,9 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 
 void CheckInvCut(Player &player, Point cursorPosition, bool automaticMove, bool dropItem)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
+
 	if (player._pmode > PM_WALK_SIDEWAYS) {
 		return;
 	}
@@ -1127,6 +1133,9 @@ bool CanUseStaff(Item &staff, SpellID spell)
 
 void StartGoldDrop()
 {
+	if (IsClosedRealmItemRpcLocked())
+		return;
+
 	CloseGoldWithdraw();
 
 	initialDropGoldIndex = pcursinvitem;
@@ -1686,6 +1695,8 @@ void CheckInvRemove(Player &player, int invGridIndex)
 
 void TransferItemToStash(Player &player, int location)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
 	if (location == -1) {
 		return;
 	}
@@ -1795,7 +1806,7 @@ void TransferItemToStash(Player &player, int location)
 
 void CheckInvItem(bool isShiftHeld, bool isCtrlHeld)
 {
-	if (IsInspectingPlayer())
+	if (IsInspectingPlayer() || IsClosedRealmItemRpcLocked())
 		return;
 	if (!MyPlayer->HoldItem.isEmpty()) {
 		CheckInvPaste(*MyPlayer, MousePosition);
@@ -1989,6 +2000,131 @@ void AutoGetItem(Player &player, Item *itemPointer, int ii)
 	RespawnItem(item, true);
 	if (!gbIsClosedRealm) {
 		NetSendCmdPItem(true, CMD_SPAWNITEM, item.position, item);
+	}
+}
+
+bool CanAutoGetClosedRealmItem(Player &player, const Item &item)
+{
+	if (item._itype == ItemType::Gold) {
+		return RoomForGold() >= item._ivalue;
+	}
+	Item preview = item;
+	preview.updateRequiredStatsCacheForPlayer(player);
+	return (AutoEquipEnabled(player, preview) && AutoEquip(player, preview, false))
+	    || AutoPlaceItemInBelt(player, preview, false)
+	    || AutoPlaceItemInInventory(player, preview, false);
+}
+
+bool DoesClosedRealmPickupNeedHand(const Item &item)
+{
+	return (item._itype != ItemType::Gold) || (RoomForGold() < item._ivalue);
+}
+
+void ApplyVerifiedClosedRealmItemPickup(Player &player, const Item &item, int groundSlotToCleanup, bool autoPlace, bool playerDead)
+{
+	if (dropGoldFlag) {
+		CloseGoldDrop();
+		dropGoldValue = 0;
+	}
+
+	Item picked = item;
+	picked._iCreateInfo &= ~CF_PREGEN;
+	CheckQuestItem(player, picked);
+	picked.updateRequiredStatsCacheForPlayer(player);
+
+	if (playerDead) {
+		// Player died during RTT after server item_ledger already awarded ownership to MyPlayer.
+		// Never auto-equip onto a dead player's InvBody (already dropped on death); reconcile
+		// into gold / belt / inventory / visible HoldItem so client & server never diverge.
+		bool placed = false;
+		if (picked._itype == ItemType::Gold) {
+			placed = GoldAutoPlace(player, picked);
+		} else {
+			placed = AutoPlaceItemInBelt(player, picked, true)
+			    || AutoPlaceItemInInventory(player, picked, true);
+		}
+		if (!placed) {
+			if (player.HoldItem.isEmpty()) {
+				player.HoldItem = picked;
+				if (&player == MyPlayer) {
+					NewCursor(player.HoldItem);
+				}
+			} else {
+				RealmTraceLog("[PICKUP_ASYNC_DEAD] HoldItem occupied during dead pickup reconcile; retrying storage fallback idx=%d seed=0x%08X",
+				    static_cast<int>(picked.IDidx), static_cast<unsigned>(picked._iSeed));
+				if (picked._itype == ItemType::Gold && RoomForGold() >= picked._ivalue) {
+					AddGoldToInventory(player, picked._ivalue);
+				} else {
+					AutoPlaceItemInInventory(player, picked, true);
+				}
+			}
+		}
+		if (groundSlotToCleanup >= 0 && groundSlotToCleanup < MAXITEMS) {
+			CleanupItems(groundSlotToCleanup);
+			if (pcursitem == groundSlotToCleanup) {
+				pcursitem = -1;
+			}
+		}
+		return;
+	}
+
+	if (autoPlace) {
+		bool done = false;
+		bool autoEquipped = false;
+		if (picked._itype == ItemType::Gold) {
+			done = GoldAutoPlace(player, picked);
+			if (!done) {
+				SetPlrHandGoldCurs(picked);
+			}
+		} else {
+			done = AutoEquipEnabled(player, picked) && AutoEquip(player, picked);
+			if (done) {
+				autoEquipped = true;
+			}
+			if (!done) {
+				done = AutoPlaceItemInBelt(player, picked, true);
+			}
+			if (!done) {
+				done = AutoPlaceItemInInventory(player, picked, true);
+			}
+		}
+		if (!done && player.HoldItem.isEmpty()) {
+			// Fallback safety: server item_ledger already owns it; keep on cursor rather than dropping silently.
+			player.HoldItem = picked;
+			if (&player == MyPlayer) {
+				NewCursor(player.HoldItem);
+			}
+		} else if (done && !autoEquipped && *sgOptions.Audio.itemPickupSound && &player == MyPlayer) {
+			PlaySFX(IS_IGRAB);
+		}
+	} else {
+		if (picked._itype == ItemType::Gold && GoldAutoPlace(player, picked)) {
+			if (&player == MyPlayer) {
+				PlaySFX(IS_GOLD);
+			}
+		} else {
+			player.HoldItem = picked;
+			if (&player == MyPlayer) {
+				NewCursor(player.HoldItem);
+			}
+		}
+	}
+
+	if (groundSlotToCleanup >= 0 && groundSlotToCleanup < MAXITEMS) {
+		CleanupItems(groundSlotToCleanup);
+		if (pcursitem == groundSlotToCleanup) {
+			pcursitem = -1;
+		}
+	}
+}
+
+void CleanupClosedRealmGroundItem(int itemIndex)
+{
+	if (itemIndex >= 0 && itemIndex < MAXITEMS) {
+		CleanupItems(itemIndex);
+		if (pcursitem == itemIndex) {
+			pcursitem = -1;
+		}
 	}
 }
 
@@ -2308,8 +2444,8 @@ bool UseInvItem(int cii)
 		return false;
 
 	// CLI-BLK-01: Never consume inventory/belt items (including autoRefillBelt from InvList)
-	// while a Closed Realm escrow trade is open or a stash transfer is in progress.
-	if (gbIsClosedRealm && (IsRealmTradeOpen || IsClosedRealmStashTransferInProgress()))
+	// while a Closed Realm escrow trade is open, a stash transfer is in progress, or an async item RPC is in flight.
+	if (gbIsClosedRealm && (IsRealmTradeOpen || IsClosedRealmStashTransferInProgress() || IsClosedRealmItemRpcLocked()))
 		return true;
 
 	Player &player = *MyPlayer;
@@ -2604,7 +2740,7 @@ void CloseInventory()
 
 void CloseStash()
 {
-	if (!IsStashOpen)
+	if (!IsStashOpen || IsClosedRealmItemRpcLocked())
 		return;
 
 	Player &myPlayer = *MyPlayer;
@@ -2713,8 +2849,13 @@ void DoTelekinesis()
 {
 	if (ObjectUnderCursor != nullptr && !ObjectUnderCursor->IsDisabled())
 		NetSendCmdLoc(MyPlayerId, true, CMD_OPOBJT, cursPosition);
-	if (pcursitem != -1)
-		NetSendCmdGItem(true, CMD_REQUESTAGITEM, MyPlayerId, pcursitem);
+	if (pcursitem != -1) {
+		if (gbIsClosedRealm) {
+			GetRealmClient().RequestItemPickupAsync(pcursitem, /*autoPlace=*/true);
+		} else {
+			NetSendCmdGItem(true, CMD_REQUESTAGITEM, MyPlayerId, pcursitem);
+		}
+	}
 	if (pcursmonst != -1) {
 		auto &monter = Monsters[pcursmonst];
 		if (!M_Talker(monter) && monter.talkMsg == TEXT_NONE)

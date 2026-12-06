@@ -111,8 +111,10 @@ bool CommitStashSnapshotRemovalForDestination(StashStruct &outCommittedBackup);
 void RollbackStashAfterDestinationFailure(Player &player, const StashStruct &committedBackup);
 bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile, bool syncPutCmd = false);
 bool CommitClosedRealmHeroGroundDrop(Player &player, Point itemTile, bool syncPutCmd = false);
+void RegisterPreCommittedClosedRealmGroundDrop(const Item &item, bool wasHeroDrop);
 bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHeroDrop = nullptr);
-bool TryRestoreHoldItemToHero(Player &player);
+bool ConsumePreCommittedClosedRealmGroundDropByKey(uint32_t seed, _item_indexes idx, uint16_t createInfo, bool *outWasHeroDrop = nullptr);
+bool TryRestoreHoldItemToHero(Player &player, bool allowAutoEquip = true);
 void SettleClosedRealmHoldItemForExit(Player &player);
 
 } // namespace devilution

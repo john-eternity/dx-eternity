@@ -327,7 +327,10 @@ endif()
 
 if(NOT NOSOUND)
   find_package(OpenAL REQUIRED)
-  target_link_libraries(libdevilutionx PUBLIC SDL_audiolib::SDL_audiolib OpenAL::OpenAL winmm ole32 uuid)
+  target_link_libraries(libdevilutionx PUBLIC SDL_audiolib::SDL_audiolib OpenAL::OpenAL)
+  if(WIN32)
+    target_link_libraries(libdevilutionx PUBLIC winmm ole32 uuid)
+  endif()
 endif()
 
 if(MINGW)

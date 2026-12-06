@@ -2779,6 +2779,8 @@ void ClearSText(int s, int e)
 
 void StartStore(TalkID s)
 {
+	if (IsClosedRealmItemRpcLocked())
+		return;
 	if (*sgOptions.Gameplay.showItemGraphicsInStores) {
 		CreateHalfSizeItemSprites();
 	}
@@ -3147,6 +3149,8 @@ void TakePlrsMoney(int cost)
 
 void StoreEnter()
 {
+	if (IsClosedRealmItemRpcLocked())
+		return;
 	if (qtextflag) {
 		qtextflag = false;
 		if (leveltype == DTYPE_TOWN)
