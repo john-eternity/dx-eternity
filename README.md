@@ -13,8 +13,6 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 ---
 
 
-Download and extract the latest Eternity release into that folder, then run dx-eternity.exe.
-
 ### Installation
 
 1. Create an `Eternity` folder and copy your [legally obtained](https://www.gog.com/pl/game/diablo) `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
