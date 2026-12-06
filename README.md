@@ -89,7 +89,7 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
-- Torment unlocked after defeating Diablo on Hell difficulty and reaching level 33.
+- Torment - unlocked after defeating Diablo on Hell difficulty and reaching level 33.
 - 10% chance for magic items to roll $\mathbf{\color{#FFFF64}\text{Superior}}$ (guaranteed max stats)
 
 
