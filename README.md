@@ -45,10 +45,10 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 
 - Tracks gold and items across your inventory, stash and alts in real time to block duping
 - Vendor stock and item repairs are checked and processed by the server
-- Smooth gameplay up to ~200ms ping
-- Trade system
 - Flags impossible damage, unrealistic kill speeds and skipped dungeon levels
 - Continuously tracks walking speed and position to catch teleport and desync hacks
+- Smooth gameplay up to ~200ms ping
+- Trade system
 </details>
 
 
