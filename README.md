@@ -41,7 +41,7 @@ before running it.
 # Features
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server)
-Closed server built to stop save editing, duping and hacked drops. Your machine runs game, while the server rolls all loot, syncs multiplayer, checks for cheats in real time and stores your characters. <details> <summary><b>Details</b></summary>
+Closed server built to stop save editing, duping and hacked drops. Your machine runs game, while the server rolls the loot, syncs multiplayer, checks for cheats in real time and stores the characters. <details> <summary><b>Details</b></summary>
 
 - Characters are stored on the server
 - Tracks gold and items across your inventory, stash and alts in real time to block duping
