@@ -25,6 +25,7 @@
 #include "items.h"
 #include "levels/gendung.h"
 #include "monster.h"
+#include "net/realm_outbound_queue.hpp"
 #include "net/realm_protocol.hpp"
 #include "net/realm_session_inbox.hpp"
 #include "objects.h"
@@ -458,7 +459,7 @@ private:
 	bool workerStopRequested_ = false;
 	uintptr_t wakeRecvSock_ = ~uintptr_t(0);
 	uintptr_t wakeSendSock_ = ~uintptr_t(0);
-	std::deque<OutboundCmd> outboundQueue_;
+	TwoTierOutboundQueue<OutboundCmd> outboundQueue_;
 	std::deque<CompletedAsyncReply> completedAsyncQueue_;
 
 	// Worker-thread-ONLY socket, framing buffers & Protocol v2 crypto state
@@ -526,7 +527,6 @@ private:
 	};
 	std::array<MonsterCombatTrack, MaxMonsters> monsterCombatTrack_ {};
 	uint64_t floorEnteredTimeMs_ = 0;
-	uint32_t keepaliveTickCounter_ = 0;
 	std::array<uint32_t, 3> pingSamplesMs_ {};
 	uint8_t pingSampleCount_ = 0;
 	uint8_t pingSampleWriteIdx_ = 0;

@@ -88,7 +88,6 @@ void realm_relay::ApplyPeersNotify(const realm::GameRelayPeersNotifyPayload &pee
 			Connect(slot);
 			auto connectPkt = pktfty->make_packet<PT_CONNECT>(plr_self, slot, plr_self);
 			send(*connectPkt);
-			SendEchoRequest(slot);
 		} else if ((removedMask & slotBit) != 0) {
 			if (IsConnected(slot)) {
 				auto pkt = pktfty->make_packet<PT_DISCONNECT>(plr_self, PLR_BROADCAST, slot, static_cast<leaveinfo_t>(LEAVE_DROP));
@@ -253,12 +252,6 @@ int realm_relay::join(std::string /*addrstr*/)
 	// discover us immediately even if OP_GAME_RELAY_PEERS_NOTIFY was delayed.
 	auto connectPkt = pktfty->make_packet<PT_CONNECT>(plr_self, PLR_BROADCAST, plr_self);
 	send(*connectPkt);
-
-	for (plr_t s = 0; s < MAX_PLRS; ++s) {
-		if (s != plr_self && (remoteMask & (1U << s)) != 0) {
-			SendEchoRequest(s);
-		}
-	}
 
 	RealmTraceLog("[RELAY] create/join isJoin=1 gameId=%llu selfSlot=%u mask=0x%02x gbIsMultiplayer=%d MyPlayerId=%d",
 	    static_cast<unsigned long long>(client.GetActiveGameId()),

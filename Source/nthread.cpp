@@ -5,6 +5,7 @@
  */
 #include "nthread.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 
@@ -53,7 +54,10 @@ void NthreadHandler()
 			break;
 		}
 		nthread_send_and_recv_turn(0, 0);
-		int delta = gnTickDelay;
+		constexpr int LateTurnRetryDelayMs = 3;
+		int delta = std::min<int>(gnTickDelay, LateTurnRetryDelayMs);
+		if (delta <= 0)
+			delta = LateTurnRetryDelayMs;
 		if (nthread_recv_turns())
 			delta = last_tick - SDL_GetTicks();
 		MemCrit.unlock();
