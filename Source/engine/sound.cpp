@@ -880,6 +880,7 @@ void ApplyOpenAlHrtfOption()
 	}
 	RefreshOpenAlHrtfStatus(gAlDevice);
 	LogOpenAlNegotiatedCaps(gAlDevice);
+	RefreshOpenAlWeatherLoopRouting();
 }
 
 void UpdateSoundEnvironment(dungeon_type dungeonType)
@@ -1060,6 +1061,17 @@ std::unique_ptr<TSnd> sound_file_load(const char *path, bool stream)
 	snd->start_tc = SDL_GetTicks() - 80 - 1;
 #ifndef NOSOUND
 	LoadAudioFile(path, stream, /*errorDialog=*/false, snd->DSB);
+#endif
+	return snd;
+}
+
+std::unique_ptr<TSnd> sound_file_load_weather_loop(const char *path)
+{
+	auto snd = std::make_unique<TSnd>();
+	snd->start_tc = SDL_GetTicks() - 80 - 1;
+#ifndef NOSOUND
+	snd->DSB.SetSurroundWeatherLoop(true);
+	LoadAudioFile(path, /*stream=*/false, /*errorDialog=*/false, snd->DSB);
 #endif
 	return snd;
 }

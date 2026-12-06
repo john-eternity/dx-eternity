@@ -6,6 +6,7 @@
 #include "effects.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1307,16 +1308,50 @@ _sfx_id RndSFX(_sfx_id psfx)
 	return static_cast<_sfx_id>(psfx + GenerateRnd(nRand));
 }
 
-std::unique_ptr<TSnd> LoadSfxWithSlashFallback(const char *path)
+bool IsTownWeatherLoopSfx(_sfx_id psfx)
 {
-	auto snd = sound_file_load(path);
+	switch (psfx) {
+	case LS_RAINLIGHT:
+	case LS_RAINHEAVY:
+	case LS_SNOWLIGHT:
+	case LS_SNOWHEAVY:
+	case LS_ASHSTORMLIGHT:
+	case LS_ASHSTORMHEAVY:
+	case LS_TRISTRAMDAY:
+	case LS_TRISTRAMNIGHT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+float NextThunderSkyAzimuthRadians()
+{
+	static uint32_t state = []() -> uint32_t {
+		const auto ticks = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+		const uint32_t seed = static_cast<uint32_t>(ticks ^ (ticks >> 32U)) ^ 0x9E3779B9U;
+		return (seed != 0U) ? seed : 0x5EED1234U;
+	}();
+	state ^= state << 13U;
+	state ^= state >> 17U;
+	state ^= state << 5U;
+	constexpr float kTwoPi = 6.28318530717958647692F;
+	return (static_cast<float>(state & 0x00FFFFFFU) / static_cast<float>(0x01000000U)) * kTwoPi;
+}
+
+std::unique_ptr<TSnd> LoadSfxWithSlashFallback(const char *path, bool weatherLoop = false)
+{
+	auto loadFn = [weatherLoop](const char *p) {
+		return weatherLoop ? sound_file_load_weather_loop(p) : sound_file_load(p);
+	};
+	auto snd = loadFn(path);
 	if (snd != nullptr && snd->DSB.IsLoaded()) {
 		return snd;
 	}
 	if (path != nullptr && std::strchr(path, '\\') != nullptr) {
 		std::string slashPath(path);
 		std::replace(slashPath.begin(), slashPath.end(), '\\', '/');
-		auto slashSnd = sound_file_load(slashPath.c_str());
+		auto slashSnd = loadFn(slashPath.c_str());
 		if (slashSnd != nullptr && slashSnd->DSB.IsLoaded()) {
 			return slashSnd;
 		}
@@ -1330,7 +1365,9 @@ void PrivSoundInit(uint8_t bLoadMask)
 		return;
 	}
 
-	for (auto &sfx : sgSFX) {
+	constexpr size_t kNumSfx = sizeof(sgSFX) / sizeof(sgSFX[0]);
+	for (size_t i = 0; i < kNumSfx; ++i) {
+		TSFX &sfx = sgSFX[i];
 		if (sfx.bFlags == 0 || sfx.pSnd != nullptr) {
 			continue;
 		}
@@ -1343,7 +1380,10 @@ void PrivSoundInit(uint8_t bLoadMask)
 			continue;
 		}
 
-		sfx.pSnd = sound_file_load(sfx.pszName);
+		const auto sfxId = static_cast<_sfx_id>(i);
+		sfx.pSnd = IsTownWeatherLoopSfx(sfxId)
+		    ? sound_file_load_weather_loop(sfx.pszName)
+		    : sound_file_load(sfx.pszName);
 	}
 
 	if ((bLoadMask & sfx_MISC) != 0) {
@@ -1353,7 +1393,7 @@ void PrivSoundInit(uint8_t bLoadMask)
 		for (const _sfx_id clearSfx : { LS_TRISTRAMDAY, LS_TRISTRAMNIGHT }) {
 			TSFX &sfx = sgSFX[clearSfx];
 			if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
-				sfx.pSnd = LoadSfxWithSlashFallback(sfx.pszName);
+				sfx.pSnd = LoadSfxWithSlashFallback(sfx.pszName, /*weatherLoop=*/true);
 			}
 		}
 	}
@@ -1425,6 +1465,21 @@ void PlayWeatherSFX(_sfx_id psfx, int lVolume)
 		return;
 	}
 
+	if ((psfx == LS_THUNDERA || psfx == LS_THUNDERB)
+	    && (IsOpenAlMultichannelSurroundActive() || IsOpenAlHrtfActive())) {
+		constexpr float kThunderElevationY = 2.2F;
+		constexpr float kThunderHorizontalDist = 2.6F;
+		constexpr float kThunderSourceRadius = 2.4F;
+		sfx.pSnd->DSB.PlayOverheadSky(
+		    lVolume,
+		    *sgOptions.Audio.soundVolume,
+		    NextThunderSkyAzimuthRadians(),
+		    kThunderElevationY,
+		    kThunderHorizontalDist,
+		    kThunderSourceRadius);
+		return;
+	}
+
 	sfx.pSnd->DSB.PlayWith3D(lVolume, *sgOptions.Audio.soundVolume, 0, 0, 0, /*isPositional=*/false, /*applyReverb=*/false, /*isOccluded=*/false, /*loop=*/false);
 }
 
@@ -1436,7 +1491,7 @@ void PlayLoopingSFX(_sfx_id psfx, int lVolume)
 
 	TSFX &sfx = sgSFX[psfx];
 	if (sfx.pSnd == nullptr) {
-		sfx.pSnd = LoadSfxWithSlashFallback(sfx.pszName);
+		sfx.pSnd = LoadSfxWithSlashFallback(sfx.pszName, IsTownWeatherLoopSfx(psfx));
 	}
 	if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
 		return;

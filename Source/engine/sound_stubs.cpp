@@ -16,6 +16,7 @@ void snd_play_snd(TSnd *pSnd, int lVolume, int lPan) { }
 void snd_play_snd_ex(TSnd *pSnd, int lVolume, int lPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, int worldX, int worldY) { }
 void UpdateOpenAlSpatialSources(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY)) { }
 std::unique_ptr<TSnd> sound_file_load(const char *path, bool stream) { return nullptr; }
+std::unique_ptr<TSnd> sound_file_load_weather_loop(const char *path) { return nullptr; }
 TSnd::~TSnd()
 {
 }

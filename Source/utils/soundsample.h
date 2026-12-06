@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <Aulib/Stream.h>
 
@@ -69,7 +70,14 @@ void ComputeOpenAlSpatialPosition(float deltaX, float deltaY, bool hrtfActive, f
 OpenAlReverbSendParams ComputeOpenAlReverbSendParams(float tileDist, bool use3DSpatial, bool isOccluded);
 void RefreshOpenAlActiveVoicesReverb();
 void RefreshOpenAlActiveVoicesGain();
+void RefreshOpenAlWeatherLoopRouting();
 void PumpOpenAlStreams();
+void SynthesizeCircularQuadLoopPcm16(
+    const std::int16_t *srcPcm,
+    std::size_t numFrames,
+    int srcChannels,
+    int sampleRate,
+    std::vector<std::int16_t> &outQuadPcm);
 
 #ifdef DEVILUTIONX_AUDIO_TEST_HOOKS
 struct OpenAlTestFaultConfig {
@@ -107,6 +115,20 @@ public:
 	void SetVoicePriority(OpenAlVoicePriority priority)
 	{
 		voice_priority_ = priority;
+	}
+
+	/**
+	 * @brief Marks one of Eternity's 8 town weather loops for circularly time-shifted
+	 * AL_FORMAT_QUAD16 surround upmix on 5.1/7.1 and HRTF outputs (bypassed on 2.0 stereo).
+	 */
+	void SetSurroundWeatherLoop(bool enabled)
+	{
+		surround_weather_loop_ = enabled;
+	}
+
+	[[nodiscard]] bool IsSurroundWeatherLoop() const
+	{
+		return surround_weather_loop_;
 	}
 
 	[[nodiscard]] const void *GetThrottleKey() const;
@@ -177,6 +199,12 @@ public:
 	bool PlayWith3D(int logSoundVolume, int logUserVolume, int logPan, int deltaX, int deltaY, bool isPositional, bool applyReverb, bool isOccluded, bool loop = false, int worldX = 0, int worldY = 0);
 
 	/**
+	 * @brief Plays a town thunder one-shot at an elevated sky azimuth with wide AL_SOURCE_RADIUS
+	 * when 5.1/7.1 surround or HRTF is active, falling back to normal 2D direct stereo on 2.0 speakers.
+	 */
+	bool PlayOverheadSky(int logSoundVolume, int logUserVolume, float azimuthRadians, float elevationY, float horizontalDist, float sourceRadius);
+
+	/**
 	 * @brief Dynamically updates 3D OpenAL position, distance volume, and wall occlusion as the listener moves.
 	 * @return false when the source is no longer actively playing and should be removed from tracking.
 	 */
@@ -218,10 +246,11 @@ private:
 	friend void DeinitOpenAlVoicePool();
 	friend void RefreshOpenAlActiveVoicesReverb();
 	friend void RefreshOpenAlActiveVoicesGain();
+	friend void RefreshOpenAlWeatherLoopRouting();
 	friend void PumpOpenAlStreams();
 	friend void UpdateOpenAlSpatialSources(float listenerTileX, float listenerTileY, bool allowOcclusion, bool (*isOccludedAt)(int sourceTileX, int sourceTileY));
 
-	bool PlayOpenAl(bool use3DSpatial, float posX, float posY, float posZ, float tileDist, bool applyReverb, bool isOccluded, int numIterations, OpenAlVoicePriority priority, bool trackSpatial, int worldX, int worldY, int userVolume);
+	bool PlayOpenAl(bool use3DSpatial, float posX, float posY, float posZ, float tileDist, bool applyReverb, bool isOccluded, int numIterations, OpenAlVoicePriority priority, bool trackSpatial, int worldX, int worldY, int userVolume, float sourceRadius = 0.0F);
 	bool PlayOpenAlStream(int numIterations, OpenAlVoicePriority priority);
 	bool PlayAulib(int numIterations);
 	bool RefillOpenAlStreamLocked(OpenAlRuntime &runtime);
@@ -241,6 +270,7 @@ private:
 	std::shared_ptr<OpenAlRuntime> al_runtime_;
 	std::size_t al_voice_slot_ = kInvalidVoiceSlot;
 	OpenAlVoicePriority voice_priority_ = OpenAlVoicePriority::OneShotSfx;
+	bool surround_weather_loop_ = false;
 	std::optional<std::uint64_t> pending_seek_ms_;
 	float saved_gain_ = 1.0F;
 	float fade_scale_ = 1.0F;
