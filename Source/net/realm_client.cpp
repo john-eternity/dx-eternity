@@ -825,7 +825,7 @@ void RealmClient::StopNetworkThread() noexcept
 		std::lock_guard<std::mutex> netLock(netMutex_);
 		workerRunning_ = false;
 		workerStopRequested_ = false;
-		outboundQueue_.clear();
+		outboundQueue_.Clear();
 		completedAsyncQueue_.clear();
 		CloseWakeSockets();
 		// Defensive cleanup after worker thread has completely stopped:
@@ -925,10 +925,7 @@ void RealmClient::WorkerCloseAndResetSocket(const std::string &reason, bool sign
 
 	// Fail any queued outbound SendRpc/SendFireAndForget commands that belonged to the dead connection;
 	// preserve any fresh ConnectAndAttest or CloseSocket commands queued after it.
-	std::deque<OutboundCmd> keptCmds;
-	while (!outboundQueue_.empty()) {
-		OutboundCmd cmd = std::move(outboundQueue_.front());
-		outboundQueue_.pop_front();
+	outboundQueue_.FilterAndRetain([&](OutboundCmd &cmd) -> bool {
 		if (cmd.kind == OutboundCmd::Kind::SendRpc) {
 			WorkerPendingRpc pending {};
 			pending.reqOpcode = cmd.opcode;
@@ -937,13 +934,14 @@ void RealmClient::WorkerCloseAndResetSocket(const std::string &reason, bool sign
 			pending.asyncMeta = cmd.asyncMeta;
 			pending.syncResult = std::move(cmd.syncResult);
 			WorkerResolveRpcFailure(pending, emptyHdr, emptyPayload, effReason, /*connectionLost=*/true, wipeResumeToken);
-		} else if (cmd.kind == OutboundCmd::Kind::SendFireAndForget) {
-			// Discard unsent relay frames for dead socket.
-		} else {
-			keptCmds.push_back(std::move(cmd));
+			return false;
 		}
-	}
-	outboundQueue_ = std::move(keptCmds);
+		if (cmd.kind == OutboundCmd::Kind::SendFireAndForget) {
+			// Discard unsent relay frames for dead socket.
+			return false;
+		}
+		return true;
+	});
 
 	asyncHeroSaveInFlight_.store(false, std::memory_order_release);
 	pingInFlight_.store(false, std::memory_order_release);
@@ -2038,7 +2036,7 @@ void RealmClient::NetworkThreadMain()
 		{
 			std::lock_guard<std::mutex> netLock(netMutex_);
 			stopNow = workerStopRequested_;
-			batch.swap(outboundQueue_);
+			outboundQueue_.DrainInto(batch);
 		}
 		if (stopNow) {
 			WorkerCloseAndResetSocket("Realm client shutting down.", /*signalDisconnect=*/false, /*wipeResumeToken=*/false);
@@ -2127,7 +2125,10 @@ void RealmClient::NetworkThreadMain()
 			if (!batch.empty()) {
 				std::lock_guard<std::mutex> netLock(netMutex_);
 				while (!batch.empty()) {
-					outboundQueue_.push_front(std::move(batch.back()));
+					OutboundCmd &tail = batch.back();
+					const bool isHigh = (tail.kind == OutboundCmd::Kind::SendFireAndForget)
+					    && IsHighPriorityOutboundOpcode(tail.opcode);
+					outboundQueue_.RequeueFront(isHigh, std::move(tail));
 					batch.pop_back();
 				}
 			}
@@ -2169,7 +2170,7 @@ void RealmClient::NetworkThreadMain()
 			// Fallback if loopback wake sockets unavailable while disconnected: wait on condition variable.
 			std::unique_lock<std::mutex> netLock(netMutex_);
 			netCv_.wait_for(netLock, std::chrono::milliseconds(5), [&]() {
-				return workerStopRequested_ || !outboundQueue_.empty();
+				return workerStopRequested_ || !outboundQueue_.Empty();
 			});
 			continue;
 		}
@@ -2484,7 +2485,7 @@ void RealmClient::CloseAndResetConnection() noexcept
 			OutboundCmd cmd {};
 			cmd.kind = OutboundCmd::Kind::CloseSocket;
 			cmd.closeBarrier = barrier;
-			outboundQueue_.push_back(std::move(cmd));
+			outboundQueue_.PushNormal(std::move(cmd));
 			WakeWorker();
 		}
 	}
@@ -2687,7 +2688,7 @@ bool RealmClient::OpenAndAttestSocket(std::string &outError)
 		cmd.host = serverHost_;
 		cmd.port = serverPort_;
 		cmd.connectResult = connRes;
-		outboundQueue_.push_back(std::move(cmd));
+		outboundQueue_.PushNormal(std::move(cmd));
 		WakeWorker();
 	}
 
@@ -3178,7 +3179,7 @@ bool RealmClient::SendRelayPacket(uint8_t targetMask, uint8_t packetFlags, const
 		std::lock_guard<std::mutex> netLock(netMutex_);
 		if (!workerRunning_ || workerStopRequested_)
 			return false;
-		outboundQueue_.push_back(std::move(cmd));
+		outboundQueue_.Push(IsHighPriorityOutboundOpcode(cmd.opcode), std::move(cmd));
 		WakeWorker();
 	}
 	return true;
@@ -4221,7 +4222,7 @@ bool RealmClient::EnqueueAsyncRpc(
 			outError = "Realm network thread is not running.";
 			return false;
 		}
-		outboundQueue_.push_back(std::move(cmd));
+		outboundQueue_.PushNormal(std::move(cmd));
 		WakeWorker();
 	}
 	return true;
@@ -4264,7 +4265,7 @@ bool RealmClient::SendAndReceive(
 			outError = "Realm network thread is not running.";
 			return false;
 		}
-		outboundQueue_.push_back(std::move(cmd));
+		outboundQueue_.PushNormal(std::move(cmd));
 		WakeWorker();
 	}
 
@@ -7408,6 +7409,7 @@ std::string ResolveSingleLogFilePath(const char *fileName)
 	return std::string(fileName);
 }
 
+#ifdef _WIN32
 void AppendLogLineToCandidatePaths(const char *fileName, const char *text)
 {
 	const std::string primary = ResolveSingleLogFilePath(fileName);
@@ -7423,6 +7425,7 @@ void AppendLogLineToCandidatePaths(const char *fileName, const char *text)
 		std::fclose(fp);
 	}
 }
+#endif
 
 void WriteRealmTraceLine(const char *text)
 {

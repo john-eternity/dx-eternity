@@ -48,4 +48,8 @@ void SetLoopingSfxDirectLowPass(int /*sfxId*/, bool /*enabled*/, float /*gain*/,
 {
 }
 
+void PlaySlayerSwingSfxLoc(Point /*position*/)
+{
+}
+
 } // namespace devilution
