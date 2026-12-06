@@ -159,6 +159,8 @@ void GamemenuNewGame(bool /*bActivate*/)
 
 void GamemenuRestartTown(bool /*bActivate*/)
 {
+	if (IsClosedRealmItemRpcLocked())
+		return;
 	NetSendCmd(true, CMD_RETOWN);
 }
 

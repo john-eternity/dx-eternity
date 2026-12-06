@@ -732,6 +732,8 @@ void CheckStashCut(Point cursorPosition, bool automaticMove)
 
 void WithdrawGold(Player &player, int amount)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
 	if (gbIsClosedRealm)
 		return;
 	AddGoldToInventory(player, amount);
@@ -862,6 +864,14 @@ bool CommitClosedRealmHeroGroundDrop(Player &player, Point itemTile, bool syncPu
 	if (IsClosedRealmItemRpcLocked())
 		return false;
 
+	if (player.HoldItem._itype == ItemType::Gold && player.HoldItem._ivalue <= 0) {
+		player.HoldItem.clear();
+		SetHoldItemFromStash(false);
+		if (&player == MyPlayer)
+			NewCursor(CURSOR_HAND);
+		return false;
+	}
+
 	// Non-blocking authoritative Closed Realm drop: enqueue OP_ITEM_DROP_REQ without
 	// mutating HoldItem, cursor, ground arrays, or broadcasting CMD_PUTITEM / CMD_SYNCPUTITEM
 	// until verified OK confirmation arrives in RealmClient::PumpAsyncRealmReplies().
@@ -877,10 +887,10 @@ void RegisterPreCommittedClosedRealmGroundDrop(const Item &item, bool wasHeroDro
 	    wasHeroDrop });
 }
 
-bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHeroDrop)
+bool ConsumePreCommittedClosedRealmGroundDropByKey(uint32_t seed, _item_indexes idx, uint16_t createInfo, bool *outWasHeroDrop)
 {
 	for (auto it = gPreCommittedGroundDrops.begin(); it != gPreCommittedGroundDrops.end(); ++it) {
-		if (static_cast<uint32_t>(item._iSeed) == it->seed && item.IDidx == it->idx && item._iCreateInfo == it->createInfo) {
+		if (seed == it->seed && idx == it->idx && createInfo == it->createInfo) {
 			if (outWasHeroDrop != nullptr)
 				*outWasHeroDrop = it->isHeroDrop;
 			gPreCommittedGroundDrops.erase(it);
@@ -890,7 +900,13 @@ bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHero
 	return false;
 }
 
-bool TryRestoreHoldItemToHero(Player &player)
+bool ConsumePreCommittedClosedRealmGroundDrop(const Item &item, bool *outWasHeroDrop)
+{
+	return ConsumePreCommittedClosedRealmGroundDropByKey(
+	    static_cast<uint32_t>(item._iSeed), item.IDidx, item._iCreateInfo, outWasHeroDrop);
+}
+
+bool TryRestoreHoldItemToHero(Player &player, bool allowAutoEquip)
 {
 	if (player.HoldItem.isEmpty())
 		return true;
@@ -910,9 +926,10 @@ bool TryRestoreHoldItemToHero(Player &player)
 		return true;
 	}
 
+	const bool canAutoEquip = allowAutoEquip && player._pmode != PM_DEATH && player._pHitPoints > 0;
 	if (AutoPlaceItemInInventory(player, player.HoldItem, true)
 	    || AutoPlaceItemInBelt(player, player.HoldItem, true)
-	    || AutoEquip(player, player.HoldItem, true)) {
+	    || (canAutoEquip && AutoEquip(player, player.HoldItem, true))) {
 		player.HoldItem.clear();
 		CalcPlrInv(player, true);
 		if (&player == MyPlayer) {
@@ -1005,6 +1022,8 @@ void InitStash()
 
 void TransferItemToInventory(Player &player, uint16_t itemId)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
 	if (itemId == StashStruct::EmptyCell || itemId >= Stash.stashList.size()) {
 		return;
 	}
@@ -1342,6 +1361,8 @@ uint16_t CheckStashHLight(Point mousePosition)
 
 bool UseStashItem(uint16_t c)
 {
+	if (IsClosedRealmItemRpcLocked())
+		return false;
 	if (MyPlayer->_pInvincible && MyPlayer->_pHitPoints == 0)
 		return true;
 	if (pcurs != CURSOR_HAND)

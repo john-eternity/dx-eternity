@@ -2035,7 +2035,7 @@ void ApplyVerifiedClosedRealmItemPickup(Player &player, const Item &item, int gr
 	if (playerDead) {
 		// Player died during RTT after server item_ledger already awarded ownership to MyPlayer.
 		// Never auto-equip onto a dead player's InvBody (already dropped on death); reconcile
-		// into gold / belt / inventory / fallback HoldItem so client & server never diverge.
+		// into gold / belt / inventory / visible HoldItem so client & server never diverge.
 		bool placed = false;
 		if (picked._itype == ItemType::Gold) {
 			placed = GoldAutoPlace(player, picked);
@@ -2043,8 +2043,21 @@ void ApplyVerifiedClosedRealmItemPickup(Player &player, const Item &item, int gr
 			placed = AutoPlaceItemInBelt(player, picked, true)
 			    || AutoPlaceItemInInventory(player, picked, true);
 		}
-		if (!placed && player.HoldItem.isEmpty()) {
-			player.HoldItem = picked;
+		if (!placed) {
+			if (player.HoldItem.isEmpty()) {
+				player.HoldItem = picked;
+				if (&player == MyPlayer) {
+					NewCursor(player.HoldItem);
+				}
+			} else {
+				RealmTraceLog("[PICKUP_ASYNC_DEAD] HoldItem occupied during dead pickup reconcile; retrying storage fallback idx=%d seed=0x%08X",
+				    static_cast<int>(picked.IDidx), static_cast<unsigned>(picked._iSeed));
+				if (picked._itype == ItemType::Gold && RoomForGold() >= picked._ivalue) {
+					AddGoldToInventory(player, picked._ivalue);
+				} else {
+					AutoPlaceItemInInventory(player, picked, true);
+				}
+			}
 		}
 		if (groundSlotToCleanup >= 0 && groundSlotToCleanup < MAXITEMS) {
 			CleanupItems(groundSlotToCleanup);

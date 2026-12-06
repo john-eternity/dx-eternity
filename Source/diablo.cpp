@@ -2701,6 +2701,8 @@ bool TryIconCurs()
 	}
 
 	if (pcurs == CURSOR_TELEKINESIS) {
+		if (IsClosedRealmItemRpcLocked())
+			return true;
 		DoTelekinesis();
 		return true;
 	}
@@ -2708,6 +2710,8 @@ bool TryIconCurs()
 	Player &myPlayer = *MyPlayer;
 
 	if (pcurs == CURSOR_IDENTIFY) {
+		if (IsClosedRealmItemRpcLocked())
+			return true;
 		if (pcursinvitem != -1 && !IsInspectingPlayer())
 			CheckIdentify(myPlayer, pcursinvitem);
 		else if (pcursstashitem != StashStruct::EmptyCell) {
@@ -2719,6 +2723,8 @@ bool TryIconCurs()
 	}
 
 	if (pcurs == CURSOR_REPAIR) {
+		if (IsClosedRealmItemRpcLocked())
+			return true;
 		if (pcursinvitem != -1 && !IsInspectingPlayer())
 			DoRepair(myPlayer, pcursinvitem);
 		else if (pcursstashitem != StashStruct::EmptyCell) {
@@ -2730,6 +2736,8 @@ bool TryIconCurs()
 	}
 
 	if (pcurs == CURSOR_RECHARGE) {
+		if (IsClosedRealmItemRpcLocked())
+			return true;
 		if (pcursinvitem != -1 && !IsInspectingPlayer())
 			DoRecharge(myPlayer, pcursinvitem);
 		else if (pcursstashitem != StashStruct::EmptyCell) {

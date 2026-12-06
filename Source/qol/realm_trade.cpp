@@ -888,6 +888,10 @@ void HandleConfirmClick()
 
 bool OpenTradeSessionWithCharId(uint64_t targetCharId, const std::string &displayName, std::string &outFeedback)
 {
+	if (IsClosedRealmItemRpcLocked()) {
+		outFeedback = "Finish your active item transaction before trading.";
+		return false;
+	}
 	if (!gbIsClosedRealm) {
 		outFeedback = "Trading is only available on Closed Realm.";
 		return false;

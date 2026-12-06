@@ -3152,9 +3152,6 @@ __attribute__((no_sanitize("shift-base")))
 void
 StartNewLvl(Player &player, interface_mode fom, int lvl)
 {
-	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
-		return;
-
 	InitLevelChange(player);
 
 	switch (fom) {
@@ -3200,9 +3197,6 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 
 void RestartTownLvl(Player &player)
 {
-	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
-		return;
-
 	InitLevelChange(player);
 
 	player.setLevel(0);
@@ -3226,9 +3220,6 @@ void RestartTownLvl(Player &player)
 
 void StartWarpLvl(Player &player, size_t pidx)
 {
-	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
-		return;
-
 	if (&player == MyPlayer && gbIsMultiplayer && player.isOnLevel(0) && !Portals[pidx].setlvl && !HasCryptHiveAssets(Portals[pidx].level)) {
 		player.Say(HeroSpeech::ICantGetThereFromHere);
 		EventPlrMsg(_("Hellfire data files are required to enter the Crypt/Hive."), UiFlags::ColorWhitegold);

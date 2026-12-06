@@ -137,7 +137,8 @@ public:
 	bool IsAsyncItemRpcInFlight() const;
 	bool IsAsyncItemDropMatching(const Item &item) const;
 	void MarkDeferredHeroSave(bool forceSave);
-	void WaitForPendingAsyncItemRpc();
+	bool ConsumeDeferredHeroSave(bool &outForceSave);
+	void WaitForPendingAsyncItemRpc(bool flushDeferredSave = true);
 	bool RequestShopBuy(
 	    const Item &vendorItem,
 	    Item &outPurchasedItem,
@@ -277,7 +278,7 @@ public:
 
 	bool SendKeepalivePing();
 	void TickKeepalive();
-	void PumpAsyncRealmReplies();
+	void PumpAsyncRealmReplies(bool allowDeferredSaveFlush = true);
 	std::optional<uint32_t> GetPingMs() const;
 
 	// Batch 2 (Server P2.1): Immediate In-Game Disconnect Enforcement & One-Shot Post-Disconnect Lobby Exit Save
@@ -636,5 +637,6 @@ bool CanAutoGetClosedRealmItem(Player &player, const Item &item);
 bool DoesClosedRealmPickupNeedHand(const Item &item);
 void ApplyVerifiedClosedRealmItemPickup(Player &player, const Item &item, int groundSlotToCleanup, bool autoPlace, bool playerDead);
 void CleanupClosedRealmGroundItem(int itemIndex);
+void pfile_save_hero_async();
 
 } // namespace devilution

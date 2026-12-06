@@ -642,6 +642,9 @@ bool pfile_write_hero_sync(bool writeGameData, std::string *outError)
 				*outError = "No active player.";
 			return false;
 		}
+		// Drain any in-flight async item RPC BEFORE packing so we never overwrite the
+		// server with a stale pre-reply PlayerPack or trigger a nested pfile_update().
+		GetRealmClient().WaitForPendingAsyncItemRpc(/*flushDeferredSave=*/false);
 		PlayerPack pkplr {};
 		Player &myPlayer = *MyPlayer;
 		SaveHeroSpellPrefs(myPlayer);
@@ -662,6 +665,28 @@ bool pfile_write_hero_sync(bool writeGameData, std::string *outError)
 	SaveWriter saveWriter = GetSaveWriter(gSaveNumber);
 	pfile_write_hero(saveWriter, writeGameData);
 	return true;
+}
+
+void pfile_save_hero_async()
+{
+	if (!gbIsClosedRealm || Players.empty() || MyPlayer == nullptr)
+		return;
+	if (GetRealmClient().HasInGameDisconnectPending())
+		return;
+	if (GetRealmClient().IsAsyncItemRpcInFlight()) {
+		GetRealmClient().MarkDeferredHeroSave(/*forceSave=*/false);
+		return;
+	}
+	if (!MyPlayer->HoldItem.isEmpty() || IsHoldItemFromStash() || HasCommittedStashSnapshot())
+		return;
+
+	PlayerPack pkplr {};
+	Player &myPlayer = *MyPlayer;
+	myPlayer._pGold = CalculateGold(myPlayer);
+	GetRealmClient().SealLocalPlayerGuardStats();
+	PackPlayer(pkplr, myPlayer);
+	pkplr.pDifficulty = sgGameInitInfo.nDifficulty;
+	GetRealmClient().SaveHeroAsync(GetRealmClient().GetActiveCharId(), pkplr);
 }
 
 void pfile_write_hero(bool writeGameData)
@@ -1041,6 +1066,14 @@ void pfile_update(bool forceSave)
 		    || (!forceSave && IsRealmTradeOpen)
 		    || (!forceSave && GetRealmClient().IsAsyncHeroSaveInFlight())) {
 			return;
+		}
+		bool deferredForce = false;
+		if (GetRealmClient().ConsumeDeferredHeroSave(deferredForce)) {
+			forceSave = forceSave || deferredForce;
+			if (!forceSave) {
+				// Deferred periodic save: run immediately on next tick even if prevTick was recent.
+				prevTick = SDL_GetTicks() - 60001U;
+			}
 		}
 	}
 

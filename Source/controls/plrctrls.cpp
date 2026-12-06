@@ -2023,6 +2023,10 @@ void UpdateSpellTarget(SpellID spell)
  */
 bool TryDropItem()
 {
+	if (IsClosedRealmItemRpcLocked()) {
+		return false;
+	}
+
 	Player &myPlayer = *MyPlayer;
 
 	if (myPlayer.HoldItem.isEmpty()) {
@@ -2189,7 +2193,8 @@ void PerformSecondaryAction()
 		NewCursor(CURSOR_HAND);
 
 	if (pcursitem != -1) {
-		NetSendCmdLocParam1(true, CMD_GOTOAGETITEM, cursPosition, pcursitem);
+		if (!IsClosedRealmItemRpcLocked())
+			NetSendCmdLocParam1(true, CMD_GOTOAGETITEM, cursPosition, pcursitem);
 	} else if (ObjectUnderCursor != nullptr) {
 		NetSendCmdLoc(MyPlayerId, true, CMD_OPOBJXY, cursPosition);
 		LastMouseButtonAction = MouseActionType::OperateObject;

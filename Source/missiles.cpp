@@ -3642,6 +3642,9 @@ void ProcessTownPortal(Missile &missile)
 
 	for (Player &player : Players) {
 		if (player.plractive && player.isOnActiveLevel() && !player._pLvlChanging && player._pmode == PM_STAND && player.position.tile == missile.position.tile) {
+			if (&player == MyPlayer && IsClosedRealmItemRpcLocked()) {
+				continue;
+			}
 			ClrPlrPath(player);
 			if (&player == MyPlayer) {
 				NetSendCmdParam1(true, CMD_WARP, missile._misource);

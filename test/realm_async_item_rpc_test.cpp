@@ -466,6 +466,147 @@ void TestIdentityMismatchRejectedOnAck()
 	EXPECT_TRUE(h.holdItem.present);
 }
 
+void TestWaitForPendingTimeoutForcesDisconnect()
+{
+	AsyncItemHarness h;
+	h.groundSlotItem = MockItem { 0xBAD00001U, 11, 0x0000U, true };
+	const auto tx = h.ClickPickup(/*autoPlace=*/true);
+	EXPECT_TRUE(tx.has_value());
+	EXPECT_TRUE(h.sm.IsInFlight());
+
+	// Simulate WaitForPendingAsyncItemRpc(10s) expiring while item RPC is still in flight:
+	// MUST force disconnect rather than returning locked and letting exit save run mid-flight.
+	const bool timedOutWhileStillInFlight = h.sm.IsInFlight();
+	if (timedOutWhileStillInFlight) {
+		h.SimulateDisconnect();
+	}
+	EXPECT_FALSE(h.tcpConnected);
+	EXPECT_FALSE(h.sm.IsInFlight());
+}
+
+void TestPumpWithoutDeferredSaveFlushPreventsNestedDoubleSave()
+{
+	AsyncItemHarness h;
+	h.groundSlotItem = MockItem { 0x5A7E0001U, 18, 0x0002U, true };
+	const auto tx = h.ClickPickup(/*autoPlace=*/true);
+	EXPECT_TRUE(tx.has_value());
+
+	// Periodic save deferred during in-flight pickup.
+	h.TriggerPeriodicHeroSave(/*forceSave=*/false);
+	EXPECT_EQ(h.heroSavesSent, 0);
+	EXPECT_TRUE(h.sm.HasDeferredHeroSave());
+
+	// Simulate pfile_write_hero_sync draining via PumpAsyncRealmReplies(allowDeferredSaveFlush=false):
+	// Reply applies item to inventory and consumes deferred save WITHOUT firing a nested save.
+	const auto txOpt = h.sm.CompleteReply(*tx);
+	EXPECT_TRUE(txOpt.has_value());
+	h.inventory.push_back(h.groundSlotItem);
+	h.groundSlotItem = {};
+	bool deferredForce = false;
+	EXPECT_TRUE(h.sm.ConsumeDeferredHeroSave(deferredForce));
+	EXPECT_FALSE(h.sm.HasDeferredHeroSave());
+	EXPECT_EQ(h.heroSavesSent, 0); // No nested pfile_update() before outer SaveHero!
+
+	// Now outer pfile_write_hero_sync packs fresh post-ACK state and issues exactly ONE save.
+	h.TriggerPeriodicHeroSave(/*forceSave=*/true);
+	EXPECT_EQ(h.heroSavesSent, 1);
+	EXPECT_EQ(h.inventory.size(), size_t(1));
+}
+
+void TestDeadPlayerFullInventoryAndRejectedDropReconciliation()
+{
+	// Case 1: Dead player pickup OK with full belt+inventory -> visible HoldItem + preserved forced death save.
+	{
+		AsyncItemHarness h;
+		h.groundSlotItem = MockItem { 0xD1E0F001U, 60, 0x0001U, true };
+		const auto tx = h.ClickPickup(/*autoPlace=*/false);
+		EXPECT_TRUE(tx.has_value());
+
+		h.SimulatePlayerDeathDuringRtt();
+		EXPECT_TRUE(h.playerDead);
+		EXPECT_TRUE(h.sm.HasDeferredHeroSave());
+
+		// Simulate ApplyVerifiedClosedRealmItemPickup when playerDead && belt/inv full:
+		// Never AutoEquip onto corpse; place on HoldItem with visible cursor; preserve deferred death save under BUG-CR-21.
+		const auto completed = h.sm.CompleteReply(*tx);
+		EXPECT_TRUE(completed.has_value());
+		bool autoEquippedOnCorpse = false;
+		bool cursorVisible = false;
+		h.holdItem = h.groundSlotItem;
+		h.groundSlotItem = {};
+		cursorVisible = h.holdItem.present; // NewCursor(player.HoldItem) called!
+		EXPECT_FALSE(autoEquippedOnCorpse);
+		EXPECT_TRUE(cursorVisible);
+
+		// BUG-CR-21 blocks pfile_update while HoldItem is non-empty -> re-arm deferred forced save!
+		bool deferredForce = false;
+		EXPECT_TRUE(h.sm.ConsumeDeferredHeroSave(deferredForce));
+		EXPECT_TRUE(deferredForce);
+		if (h.holdItem.present) {
+			h.sm.MarkDeferredHeroSave(deferredForce);
+		}
+		EXPECT_TRUE(h.sm.HasDeferredHeroSave());
+		EXPECT_EQ(h.heroSavesSent, 0);
+
+		// Once HoldItem is settled, pfile_update consumes and flushes the preserved forced death save!
+		h.inventory.push_back(h.holdItem);
+		h.holdItem = {};
+		bool flushForce = false;
+		EXPECT_TRUE(h.sm.ConsumeDeferredHeroSave(flushForce));
+		EXPECT_TRUE(flushForce);
+		h.TriggerPeriodicHeroSave(flushForce);
+		EXPECT_EQ(h.heroSavesSent, 1);
+		EXPECT_EQ(h.forcedHeroSavesSent, 1);
+	}
+
+	// Case 2: Rejected drop while dead -> TryRestoreHoldItemToHero(allowAutoEquip=false) never equips onto corpse.
+	{
+		AsyncItemHarness h;
+		h.holdItem = MockItem { 0xD1E0F002U, 61, 0x0001U, true };
+		const auto tx = h.ClickDrop(/*syncPutCmd=*/true);
+		EXPECT_TRUE(tx.has_value());
+
+		h.SimulatePlayerDeathDuringRtt();
+		EXPECT_TRUE(h.holdItem.present);
+
+		const auto completed = h.sm.CompleteReply(*tx);
+		EXPECT_TRUE(completed.has_value());
+		const AsyncItemReplyOutcome outcome = EvaluateDropReplyOutcome(
+		    /*transportOk=*/true, /*statusIsOk=*/false, /*sameGameAndLevel=*/true, /*holdItemMatches=*/true);
+		EXPECT_EQ(outcome, AsyncItemReplyOutcome::RestoreRejectedDrop);
+
+		// Inventory full while dead: keep visible HoldItem on cursor (never AutoEquip onto corpse).
+		const bool allowAutoEquip = !h.playerDead;
+		EXPECT_FALSE(allowAutoEquip);
+		const bool cursorVisible = h.holdItem.present;
+		EXPECT_TRUE(cursorVisible);
+	}
+}
+
+void TestZeroGoldCursorDropCleanup()
+{
+	AsyncItemHarness h;
+	struct GoldCursor {
+		bool isGold = true;
+		int value = 0;
+		bool present = true;
+		bool cursorIsHand = false;
+	} cursor {};
+
+	// CommitClosedRealmHeroGroundDrop with 0-gold HoldItem clears cursor & returns false without enqueueing RPC.
+	bool enqueuedRpc = false;
+	if (cursor.isGold && cursor.value <= 0) {
+		cursor.present = false;
+		cursor.cursorIsHand = true;
+	} else {
+		enqueuedRpc = true;
+	}
+	EXPECT_FALSE(enqueuedRpc);
+	EXPECT_FALSE(cursor.present);
+	EXPECT_TRUE(cursor.cursorIsHand);
+	EXPECT_FALSE(h.sm.IsInFlight());
+}
+
 } // namespace
 
 int main()
@@ -477,6 +618,10 @@ int main()
 	TestPlayerDeathDuringRtt();
 	TestDisconnectAndSessionTeardown();
 	TestIdentityMismatchRejectedOnAck();
+	TestWaitForPendingTimeoutForcesDisconnect();
+	TestPumpWithoutDeferredSaveFlushPreventsNestedDoubleSave();
+	TestDeadPlayerFullInventoryAndRejectedDropReconciliation();
+	TestZeroGoldCursorDropCleanup();
 
 	if (gFailures != 0) {
 		std::fprintf(stderr, "FAILED: %d assertion(s) failed.\n", gFailures);

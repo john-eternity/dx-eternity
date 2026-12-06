@@ -3422,6 +3422,10 @@ bool RealmClient::RequestTrade(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (asyncItemTx_.IsInFlight()) {
+		outError = "Item transaction in progress.";
+		return false;
+	}
 	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
@@ -3485,6 +3489,10 @@ bool RealmClient::SetTradeOffer(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (asyncItemTx_.IsInFlight()) {
+		outError = "Item transaction in progress.";
+		return false;
+	}
 	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
@@ -3559,6 +3567,10 @@ bool RealmClient::ConfirmTrade(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (asyncItemTx_.IsInFlight()) {
+		outError = "Item transaction in progress.";
+		return false;
+	}
 	WaitForPendingAsyncHeroSave();
 	if (!EnsureAuthenticatedSession(outError))
 		return false;
@@ -4331,7 +4343,7 @@ bool RealmClient::SendAndReceive(
 	return true;
 }
 
-void RealmClient::PumpAsyncRealmReplies()
+void RealmClient::PumpAsyncRealmReplies(bool allowDeferredSaveFlush)
 {
 	if (!gbIsClosedRealm)
 		return;
@@ -4706,8 +4718,10 @@ void RealmClient::PumpAsyncRealmReplies()
 
 				const Item itemToDrop = MyPlayer->HoldItem;
 				RegisterPreCommittedClosedRealmGroundDrop(itemToDrop, true);
-				// Broadcast co-op peer sync command ONLY after verified OK confirmation.
-				NetSendCmdPItem(true, tx.syncPutCmd ? CMD_SYNCPUTITEM : CMD_PUTITEM, dropTile, itemToDrop);
+				// Broadcast CMD_SYNCPUTITEM ONLY after verified OK confirmation so OnSyncPutItem
+				// unpacks directly from the packet via SyncDropItem() and cannot be clobbered
+				// by an intervening ItemLimbo overwrite.
+				NetSendCmdPItem(true, CMD_SYNCPUTITEM, dropTile, itemToDrop);
 				MyPlayer->HoldItem.clear();
 				SetHoldItemFromStash(false);
 				NewCursor(CURSOR_HAND);
@@ -4720,12 +4734,11 @@ void RealmClient::PumpAsyncRealmReplies()
 					RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_RESP rejected status=%u", static_cast<unsigned>(resp.statusCode));
 				}
 				const Item itemToDrop = MyPlayer->HoldItem;
-				const bool restored = TryRestoreHoldItemToHero(*MyPlayer);
+				const bool playerDead = (MyPlayer->_pmode == PM_DEATH || MyPlayer->_pHitPoints <= 0);
+				const bool restored = TryRestoreHoldItemToHero(*MyPlayer, /*allowAutoEquip=*/!playerDead);
 				if (!restored) {
 					MyPlayer->HoldItem = itemToDrop;
-					if (MyPlayer->_pmode != PM_DEATH) {
-						NewCursor(MyPlayer->HoldItem);
-					}
+					NewCursor(MyPlayer->HoldItem);
 					EventPlrMsg("Drop failed: realm rejected ground drop.", UiFlags::ColorRed);
 				} else {
 					EventPlrMsg("Drop failed: realm rejected ground drop. Returned to inventory.", UiFlags::ColorRed);
@@ -4755,10 +4768,17 @@ void RealmClient::PumpAsyncRealmReplies()
 		}
 	}
 
-	const bool canFlushDeferredSave = shouldFlushDeferredSave
+	bool canFlushDeferredSave = allowDeferredSaveFlush
+	    && shouldFlushDeferredSave
 	    && !inGameDisconnectPending_
 	    && activeGameId_ != 0
 	    && !asyncItemTx_.IsInFlight();
+	if (canFlushDeferredSave && MyPlayer != nullptr && !MyPlayer->HoldItem.isEmpty()) {
+		// BUG-CR-21 blocks pfile_update while HoldItem is non-empty. Preserve the deferred
+		// save flag so death/pickup saves are NOT lost and flush as soon as HoldItem settles.
+		asyncItemTx_.MarkDeferredHeroSave(shouldFlushDeferredForce);
+		canFlushDeferredSave = false;
+	}
 	lock.unlock();
 
 	if (canFlushDeferredSave) {
@@ -5714,7 +5734,6 @@ bool RealmClient::SaveHeroAsync(uint64_t charId, const PlayerPack &pack)
 bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
-	WaitForPendingAsyncItemRpc();
 	WaitForPendingAsyncHeroSave();
 	for (std::size_t i = 0; i < slotCharIds_.size(); ++i) {
 		if (slotCharIds_[i] == charId) {
@@ -5928,6 +5947,8 @@ bool RealmClient::LoadStashFromRealm()
 bool RealmClient::SaveStashToRealm()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (asyncItemTx_.IsInFlight())
+		return false;
 	WaitForPendingAsyncHeroSave();
 	std::string err;
 	if (!EnsureAuthenticatedSession(err))
@@ -6323,6 +6344,13 @@ bool RealmClient::IsServerFloorSynced() const
 bool RealmClient::NotifyFloorTransition(uint8_t targetFloor, Point pos)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (asyncItemTx_.IsInFlight()) {
+		WaitForPendingAsyncItemRpc(/*flushDeferredSave=*/false);
+		if (asyncItemTx_.IsInFlight() || inGameDisconnectPending_) {
+			serverFloorSynced_ = false;
+			return false;
+		}
+	}
 	WaitForPendingAsyncHeroSave();
 	if (!IsConnected() || activeGameId_ == 0 || activeCharId_ == 0) {
 		serverFloorSynced_ = false;
@@ -6904,20 +6932,30 @@ void RealmClient::MarkDeferredHeroSave(bool forceSave)
 	asyncItemTx_.MarkDeferredHeroSave(forceSave);
 }
 
-void RealmClient::WaitForPendingAsyncItemRpc()
+bool RealmClient::ConsumeDeferredHeroSave(bool &outForceSave)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return asyncItemTx_.ConsumeDeferredHeroSave(outForceSave);
+}
+
+void RealmClient::WaitForPendingAsyncItemRpc(bool flushDeferredSave)
 {
 	if (!IsAsyncItemRpcInFlight() && !asyncItemRpcWorkerInFlight_.load(std::memory_order_acquire))
 		return;
 
 	{
 		std::unique_lock<std::mutex> netLock(netMutex_);
-		netCv_.wait_for(netLock, std::chrono::seconds(8), [&]() {
+		netCv_.wait_for(netLock, std::chrono::seconds(10), [&]() {
 			return !asyncItemRpcWorkerInFlight_.load(std::memory_order_acquire)
 			    || !connected_.load(std::memory_order_acquire)
 			    || workerStopRequested_;
 		});
 	}
-	PumpAsyncRealmReplies();
+	PumpAsyncRealmReplies(/*allowDeferredSaveFlush=*/flushDeferredSave);
+
+	if (IsAsyncItemRpcInFlight()) {
+		MarkInGameDisconnected("Timed out waiting for pending item transaction.", hasResumeToken_);
+	}
 }
 
 bool RealmClient::RequestItemPickupAsync(int itemIndex, bool autoPlace)
@@ -7616,8 +7654,9 @@ void FlushClosedRealmExitSave(const char *reason)
 
 	SaveHeroSpellPrefs(*MyPlayer);
 
-	// Never save mid-flight: drain any pending async item pickup/drop RPC first.
-	GetRealmClient().WaitForPendingAsyncItemRpc();
+	// Never save mid-flight: drain any pending async item pickup/drop RPC first
+	// without firing a redundant nested pfile_update() before the full exit save.
+	GetRealmClient().WaitForPendingAsyncItemRpc(/*flushDeferredSave=*/false);
 
 	// If an unexpected in-game disconnect is already pending, settle cursor locally and
 	// skip live in-game saves — InitMulti will perform at most one Lobby OP_HERO_SAVE_REQ

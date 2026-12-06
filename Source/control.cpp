@@ -521,6 +521,11 @@ std::string TextCmdArena(const string_view parameter)
 		return ret;
 	}
 
+	if (IsClosedRealmItemRpcLocked()) {
+		StrAppend(ret, _("Finish your active item transaction before entering an arena."));
+		return ret;
+	}
+
 	setlvltype = DungeonTypeForArena[arenaLevel - SL_FIRST_ARENA];
 	StartNewLvl(*MyPlayer, WM_DIABSETLVL, arenaLevel);
 	return ret;
@@ -794,6 +799,8 @@ void ControlUpDown(int v)
 
 void RemoveGold(Player &player, int goldIndex)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
 	int gi = goldIndex - INVITEM_INV_FIRST;
 	player.InvList[gi]._ivalue -= dropGoldValue;
 	if (player.InvList[gi]._ivalue > 0) {
