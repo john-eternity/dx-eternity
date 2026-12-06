@@ -1446,7 +1446,7 @@ void TickRealmTrade()
 
 bool ToggleInventoryItemInRealmTrade(int invItemSlot)
 {
-	if (!IsRealmTradeOpen || MyPlayer == nullptr)
+	if (!IsRealmTradeOpen || MyPlayer == nullptr || IsClosedRealmItemRpcLocked())
 		return false;
 
 	if (gTrade.selfConfirmed) {
@@ -1571,7 +1571,7 @@ void CommitRealmTradeGoldInputIfActive()
 
 bool CheckRealmTradeClick(Point mousePosition)
 {
-	if (!IsRealmTradeOpen)
+	if (!IsRealmTradeOpen || IsClosedRealmItemRpcLocked())
 		return false;
 
 	const Rectangle panel = GetLeftPanel();

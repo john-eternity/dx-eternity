@@ -1499,8 +1499,12 @@ void CheckNewPath(Player &player, bool pmWillBeCalled)
 				x = abs(player.position.tile.x - item->position.x);
 				y = abs(player.position.tile.y - item->position.y);
 				if (x <= 1 && y <= 1 && pcurs == CURSOR_HAND && !item->_iRequest) {
-					NetSendCmdGItem(true, CMD_REQUESTGITEM, player.getId(), targetId);
-					item->_iRequest = true;
+					if (gbIsClosedRealm) {
+						GetRealmClient().RequestItemPickupAsync(targetId, /*autoPlace=*/false);
+					} else {
+						NetSendCmdGItem(true, CMD_REQUESTGITEM, player.getId(), targetId);
+						item->_iRequest = true;
+					}
 				}
 			}
 			break;
@@ -1509,7 +1513,11 @@ void CheckNewPath(Player &player, bool pmWillBeCalled)
 				x = abs(player.position.tile.x - item->position.x);
 				y = abs(player.position.tile.y - item->position.y);
 				if (x <= 1 && y <= 1 && pcurs == CURSOR_HAND) {
-					NetSendCmdGItem(true, CMD_REQUESTAGITEM, player.getId(), targetId);
+					if (gbIsClosedRealm) {
+						GetRealmClient().RequestItemPickupAsync(targetId, /*autoPlace=*/true);
+					} else {
+						NetSendCmdGItem(true, CMD_REQUESTAGITEM, player.getId(), targetId);
+					}
 				}
 			}
 			break;
@@ -2966,7 +2974,8 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 		if (&player == MyPlayer) {
 			RedrawComponent(PanelDrawComponent::Health);
 
-			if (!player.HoldItem.isEmpty()) {
+			if (!player.HoldItem.isEmpty()
+			    && !(gbIsClosedRealm && GetRealmClient().IsAsyncItemDropMatching(player.HoldItem))) {
 				Item holdCopy = player.HoldItem;
 				if (DeadItem(player, std::move(holdCopy), { 0, 0 })) {
 					player.HoldItem.clear();
@@ -3143,6 +3152,9 @@ __attribute__((no_sanitize("shift-base")))
 void
 StartNewLvl(Player &player, interface_mode fom, int lvl)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
+
 	InitLevelChange(player);
 
 	switch (fom) {
@@ -3188,6 +3200,9 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 
 void RestartTownLvl(Player &player)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
+
 	InitLevelChange(player);
 
 	player.setLevel(0);
@@ -3211,6 +3226,9 @@ void RestartTownLvl(Player &player)
 
 void StartWarpLvl(Player &player, size_t pidx)
 {
+	if (&player == MyPlayer && IsClosedRealmItemRpcLocked())
+		return;
+
 	if (&player == MyPlayer && gbIsMultiplayer && player.isOnLevel(0) && !Portals[pidx].setlvl && !HasCryptHiveAssets(Portals[pidx].level)) {
 		player.Say(HeroSpeech::ICantGetThereFromHere);
 		EventPlrMsg(_("Hellfire data files are required to enter the Crypt/Hive."), UiFlags::ColorWhitegold);

@@ -657,8 +657,8 @@ std::string TextCmdBackup(const string_view /*parameter*/)
 		return "No active character to back up.";
 	if (!MyPlayer->HoldItem.isEmpty())
 		return "Place the item on your cursor before backing up.";
-	if (gbIsClosedRealm && (IsClosedRealmStashTransferInProgress() || IsRealmTradeOpen))
-		return "Finish your active transfer or trade before backing up.";
+	if (gbIsClosedRealm && (IsClosedRealmStashTransferInProgress() || IsRealmTradeOpen || IsClosedRealmItemRpcLocked()))
+		return "Finish your active item transaction, transfer, or trade before backing up.";
 
 	static bool hasLastBackupTick = false;
 	static Uint32 lastBackupTick = 0;

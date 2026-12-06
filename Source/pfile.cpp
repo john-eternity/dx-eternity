@@ -1025,6 +1025,13 @@ void pfile_update(bool forceSave)
 		return;
 
 	if (gbIsClosedRealm) {
+		if (GetRealmClient().IsAsyncItemRpcInFlight()) {
+			const Uint32 nowTick = SDL_GetTicks();
+			if (forceSave || nowTick - prevTick > 60000) {
+				GetRealmClient().MarkDeferredHeroSave(forceSave);
+			}
+			return;
+		}
 		// BUG-CR-21 Zero-Cursor-Limbo: Never persist Hero or Stash while any item is floating
 		// on HoldItem or a deferred Stash snapshot is active, or during an in-flight transfer.
 		if ((MyPlayer != nullptr && !MyPlayer->HoldItem.isEmpty())
@@ -1176,6 +1183,11 @@ std::string GetLocalBackupPath(string_view heroName)
 
 bool pfile_export_local_backup(Player &player, std::string *outBackupPath, std::string *outError)
 {
+	if (IsClosedRealmItemRpcLocked()) {
+		if (outError != nullptr)
+			*outError = "Cannot back up while an item transaction is in progress.";
+		return false;
+	}
 	if (player._pName[0] == '\0' || player._pLevel < 1 || !player.plractive) {
 		if (outError != nullptr)
 			*outError = "Cannot back up an uninitialized or inactive character.";

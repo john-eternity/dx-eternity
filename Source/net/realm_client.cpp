@@ -35,6 +35,7 @@
 
 #include "DiabloUI/eternity_lobby.hpp"
 #include "config.h"
+#include "cursor.h"
 #include "effects.h"
 #include "engine/random.hpp"
 #include "inv.h"
@@ -838,6 +839,7 @@ void RealmClient::StopNetworkThread() noexcept
 		connected_.store(false, std::memory_order_release);
 		authenticated_.store(false, std::memory_order_release);
 		asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+		asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 		pingInFlight_.store(false, std::memory_order_release);
 		inboxPollInFlight_.store(false, std::memory_order_release);
 		netCv_.notify_all();
@@ -884,6 +886,8 @@ void RealmClient::WorkerResolveRpcFailure(
 
 	if (rpc.asyncMeta.kind == AsyncReplyKind::HeroSave) {
 		asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+	} else if (rpc.asyncMeta.kind == AsyncReplyKind::ItemPickup || rpc.asyncMeta.kind == AsyncReplyKind::ItemDrop) {
+		asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 	} else if (rpc.asyncMeta.kind == AsyncReplyKind::Ping) {
 		pingInFlight_.store(false, std::memory_order_release);
 	} else if (rpc.asyncMeta.kind == AsyncReplyKind::PrivateInboxPoll) {
@@ -944,6 +948,7 @@ void RealmClient::WorkerCloseAndResetSocket(const std::string &reason, bool sign
 	});
 
 	asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+	asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 	pingInFlight_.store(false, std::memory_order_release);
 	inboxPollInFlight_.store(false, std::memory_order_release);
 
@@ -1997,6 +2002,8 @@ bool RealmClient::WorkerDispatchInboundFrame(
 			} else {
 				if (matched.asyncMeta.kind == AsyncReplyKind::HeroSave) {
 					asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+				} else if (matched.asyncMeta.kind == AsyncReplyKind::ItemPickup || matched.asyncMeta.kind == AsyncReplyKind::ItemDrop) {
+					asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 				} else if (matched.asyncMeta.kind == AsyncReplyKind::Ping) {
 					pingInFlight_.store(false, std::memory_order_release);
 				} else if (matched.asyncMeta.kind == AsyncReplyKind::PrivateInboxPoll) {
@@ -2335,6 +2342,8 @@ void RealmClient::SyncWorkerDisconnectStateLocked()
 		WipeResumeToken();
 	}
 	if (signaled && activeGameId_ != 0) {
+		asyncItemTx_.OnDisconnect();
+		asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
 		if (!inGameDisconnectPending_) {
 			inGameDisconnectPending_ = true;
 			allowOneShotExitSave_ = allowOneShot && hasResumeToken_;
@@ -2591,6 +2600,9 @@ void RealmClient::Disconnect()
 	lastSaveRejectWarnMs_ = 0;
 	StopNetworkThread();
 	WipeResumeToken();
+	asyncItemTx_.Reset();
+	asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
+	asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 	activeCharId_ = 0;
 	activeGameId_ = 0;
 	activeGameIdAtomic_.store(0, std::memory_order_release);
@@ -3257,13 +3269,18 @@ void RealmClient::ClearActiveGameRelayState()
 			const bool discard = ShouldDiscardAsyncReplyOnGameExit(
 			    r.meta.kind == AsyncReplyKind::MonsterDrop,
 			    r.meta.kind == AsyncReplyKind::ChestDrop,
-			    r.meta.kind == AsyncReplyKind::PrivateInboxPoll);
+			    r.meta.kind == AsyncReplyKind::PrivateInboxPoll)
+			    || r.meta.kind == AsyncReplyKind::ItemPickup
+			    || r.meta.kind == AsyncReplyKind::ItemDrop;
 			if (!discard) {
 				kept.push_back(std::move(r));
 			}
 		}
 		completedAsyncQueue_ = std::move(kept);
 	}
+	asyncItemTx_.Reset();
+	asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
+	asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 	activeGameId_ = 0;
 	activeGameIdAtomic_.store(0, std::memory_order_release);
 	activeGameSeed_ = 0;
@@ -4319,7 +4336,10 @@ void RealmClient::PumpAsyncRealmReplies()
 	if (!gbIsClosedRealm)
 		return;
 
-	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	bool shouldFlushDeferredSave = false;
+	bool shouldFlushDeferredForce = false;
+
+	std::unique_lock<std::recursive_mutex> lock(mutex_);
 	SyncWorkerDisconnectStateLocked();
 
 	std::deque<CompletedAsyncReply> replies;
@@ -4495,9 +4515,254 @@ void RealmClient::PumpAsyncRealmReplies()
 			break;
 		}
 
+		case AsyncReplyKind::ItemPickup: {
+			const auto completedOpt = asyncItemTx_.CompleteReply(reply.meta.itemTxId);
+			asyncItemRpcLockedAtomic_.store(asyncItemTx_.IsInFlight(), std::memory_order_release);
+			if (!completedOpt.has_value()) {
+				break;
+			}
+			const PendingAsyncItemTx &tx = *completedOpt;
+			const bool sameGameAndLevel = !inGameDisconnectPending_
+			    && activeGameId_ != 0
+			    && activeGameId_ == tx.gameId
+			    && currlevel == tx.identity.level;
+
+			int matchedIi = -1;
+			if (sameGameAndLevel) {
+				const int slot = tx.identity.slot;
+				if (slot >= 0 && slot < MAXITEMS
+				    && InDungeonBounds(Items[slot].position)
+				    && dItem[Items[slot].position.x][Items[slot].position.y] != 0
+				    && Items[slot].keyAttributesMatch(tx.identity.iSeed, static_cast<_item_indexes>(tx.identity.wIndx), tx.identity.wCI)) {
+					matchedIi = slot;
+				} else {
+					const int activeIdx = FindGetItem(tx.identity.iSeed, static_cast<_item_indexes>(tx.identity.wIndx), tx.identity.wCI);
+					if (activeIdx >= 0 && activeIdx < ActiveItemCount) {
+						matchedIi = ActiveItems[activeIdx];
+					}
+				}
+			}
+
+			const bool transportOk = reply.ok
+			    && static_cast<realm::RealmOpcode>(reply.hdr.opcode) == realm::RealmOpcode::OP_ITEM_PICKUP_RESP
+			    && reply.payload.size() >= sizeof(realm::ItemPickupResponsePayload);
+			realm::ItemPickupResponsePayload resp {};
+			realm::RealmStatus st = realm::RealmStatus::ERR_MALFORMED_PACKET;
+			if (transportOk) {
+				std::memcpy(&resp, reply.payload.data(), sizeof(resp));
+				st = static_cast<realm::RealmStatus>(resp.statusCode);
+			} else {
+				RealmTraceLog("[PICKUP_ASYNC] OP_ITEM_PICKUP_RESP failed ok=%d rxOp=0x%04X len=%zu err='%s'",
+				    reply.ok ? 1 : 0, static_cast<unsigned>(reply.hdr.opcode),
+				    reply.payload.size(), reply.error.c_str());
+			}
+
+			const bool statusIsOk = transportOk && (st == realm::RealmStatus::OK);
+			const bool statusIsNotOnGround = transportOk && (st == realm::RealmStatus::ERR_ITEM_NOT_ON_GROUND);
+			if (transportOk && (tx.reqItemUid == 0 || !statusIsOk)) {
+				const char *itemName = (tx.identity.wIndx <= IDI_LAST && AllItemsList[static_cast<size_t>(tx.identity.wIndx)].iName != nullptr)
+				    ? AllItemsList[static_cast<size_t>(tx.identity.wIndx)].iName
+				    : "<unknown>";
+				RealmTraceLog("[PICKUP_DIAG] currlevel=%u IDidx=%u iName=\"%s\" iSeed=0x%08X iCreateInfo=0x%04X tileX=%u tileY=%u itemUid=%llu status=%u (%s)",
+				    static_cast<unsigned>(tx.identity.level),
+				    static_cast<unsigned>(tx.identity.wIndx),
+				    itemName,
+				    static_cast<unsigned>(tx.identity.iSeed),
+				    static_cast<unsigned>(tx.identity.wCI),
+				    static_cast<unsigned>(tx.identity.tileX),
+				    static_cast<unsigned>(tx.identity.tileY),
+				    static_cast<unsigned long long>(tx.reqItemUid),
+				    static_cast<unsigned>(resp.statusCode),
+				    realm::StatusToString(st));
+			}
+
+			const bool playerDead = (MyPlayer == nullptr || !MyPlayer->plractive || MyPlayer->_pmode == PM_DEATH || MyPlayer->_pHitPoints <= 0);
+			const AsyncItemReplyOutcome outcome = EvaluatePickupReplyOutcome(
+			    transportOk,
+			    statusIsOk,
+			    statusIsNotOnGround,
+			    sameGameAndLevel,
+			    matchedIi != -1,
+			    playerDead);
+
+			switch (outcome) {
+			case AsyncItemReplyOutcome::ApplyPickupAlive:
+			case AsyncItemReplyOutcome::ApplyPickupDeadReconcile: {
+				const Point groundPos { tx.identity.tileX, tx.identity.tileY };
+				const uint64_t consumedUid = resp.itemUid != 0 ? resp.itemUid : tx.reqItemUid;
+				ConsumeGroundItemUid(tx.identity.iSeed, tx.identity.wIndx, tx.identity.wCI, consumedUid, tx.identity.level, groundPos);
+				if (resp.itemUid != 0) {
+					RecordOwnedItemUid(resp.item, resp.itemUid);
+				}
+
+				if (MyPlayer != nullptr && MyPlayer->plractive) {
+					const bool autoPlace = (tx.kind == AsyncItemTxKind::PickupAutoPlace);
+					const bool isDeadReconcile = (outcome == AsyncItemReplyOutcome::ApplyPickupDeadReconcile);
+					if (matchedIi != -1) {
+						// Fire co-op peer sync command ONLY after verified OK confirmation.
+						NetSendCmdGItem(true, autoPlace ? CMD_AGETITEM : CMD_GETITEM, MyPlayerId, static_cast<uint8_t>(matchedIi));
+						SetItemRecord(tx.identity.iSeed, tx.identity.wCI, tx.identity.wIndx);
+						const Item pickedCopy = Items[matchedIi];
+						ApplyVerifiedClosedRealmItemPickup(*MyPlayer, pickedCopy, matchedIi, autoPlace, isDeadReconcile);
+					} else {
+						// Extreme race: local ground entry vanished during RTT even though server
+						// transferred item_ledger ownership to MyPlayer. Unpack server item so
+						// client and server ownership never diverge.
+						ItemPack pk {};
+						CopyRealmToItemPack(resp.item, pk);
+						Item unpacked {};
+						UnPackItem(pk, *MyPlayer, unpacked, true);
+						ApplyVerifiedClosedRealmItemPickup(*MyPlayer, unpacked, -1, autoPlace, isDeadReconcile);
+					}
+					MyPlayer->_pGold = CalculateGold(*MyPlayer);
+					SealLocalPlayerGuardStats();
+					if (isDeadReconcile) {
+						asyncItemTx_.MarkDeferredHeroSave(/*forceSave=*/true);
+					}
+				}
+				break;
+			}
+			case AsyncItemReplyOutcome::CleanupGhostGroundItem: {
+				if (tx.reqItemUid != 0) {
+					ConsumeGroundItemUid(tx.identity.iSeed, tx.identity.wIndx, tx.identity.wCI, tx.reqItemUid, tx.identity.level, Point { tx.identity.tileX, tx.identity.tileY });
+				}
+				if (matchedIi != -1) {
+					CleanupClosedRealmGroundItem(matchedIi);
+				}
+				break;
+			}
+			case AsyncItemReplyOutcome::RejectNoOp: {
+				if (statusIsNotOnGround && tx.reqItemUid != 0) {
+					ConsumeGroundItemUid(tx.identity.iSeed, tx.identity.wIndx, tx.identity.wCI, tx.reqItemUid, tx.identity.level, Point { tx.identity.tileX, tx.identity.tileY });
+				}
+				break;
+			}
+			default:
+				break;
+			}
+
+			bool deferredForce = false;
+			if (asyncItemTx_.ConsumeDeferredHeroSave(deferredForce)) {
+				shouldFlushDeferredSave = true;
+				if (deferredForce) {
+					shouldFlushDeferredForce = true;
+				}
+			}
+			break;
+		}
+
+		case AsyncReplyKind::ItemDrop: {
+			const auto completedOpt = asyncItemTx_.CompleteReply(reply.meta.itemTxId);
+			asyncItemRpcLockedAtomic_.store(asyncItemTx_.IsInFlight(), std::memory_order_release);
+			if (!completedOpt.has_value()) {
+				break;
+			}
+			const PendingAsyncItemTx &tx = *completedOpt;
+			const bool sameGameAndLevel = !inGameDisconnectPending_
+			    && activeGameId_ != 0
+			    && activeGameId_ == tx.gameId
+			    && currlevel == tx.identity.level;
+			const bool holdItemMatches = (MyPlayer != nullptr
+			    && !MyPlayer->HoldItem.isEmpty()
+			    && MyPlayer->HoldItem.keyAttributesMatch(tx.identity.iSeed, static_cast<_item_indexes>(tx.identity.wIndx), tx.identity.wCI));
+
+			const bool transportOk = reply.ok
+			    && static_cast<realm::RealmOpcode>(reply.hdr.opcode) == realm::RealmOpcode::OP_ITEM_DROP_RESP
+			    && reply.payload.size() >= sizeof(realm::ItemDropResponsePayload);
+			realm::ItemDropResponsePayload resp {};
+			realm::RealmStatus st = realm::RealmStatus::ERR_MALFORMED_PACKET;
+			if (transportOk) {
+				std::memcpy(&resp, reply.payload.data(), sizeof(resp));
+				st = static_cast<realm::RealmStatus>(resp.statusCode);
+			} else {
+				RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_RESP failed ok=%d rxOp=0x%04X len=%zu err='%s'",
+				    reply.ok ? 1 : 0, static_cast<unsigned>(reply.hdr.opcode),
+				    reply.payload.size(), reply.error.c_str());
+			}
+
+			const bool statusIsOk = transportOk && (st == realm::RealmStatus::OK);
+			const AsyncItemReplyOutcome outcome = EvaluateDropReplyOutcome(
+			    transportOk,
+			    statusIsOk,
+			    sameGameAndLevel,
+			    holdItemMatches);
+
+			switch (outcome) {
+			case AsyncItemReplyOutcome::ApplyDrop: {
+				const Point dropTile { tx.identity.tileX, tx.identity.tileY };
+				RecordGroundItemUid(resp.dropped.packed, resp.dropped.itemUid, tx.identity.level, dropTile);
+				const uint16_t reqNormCi = static_cast<uint16_t>(reply.meta.itemCreateInfo & ~static_cast<uint16_t>(CF_PREGEN));
+				const uint16_t respNormCi = static_cast<uint16_t>(resp.dropped.packed.iCreateInfo & ~static_cast<uint16_t>(CF_PREGEN));
+				if (resp.dropped.itemUid != 0
+				    && (reply.meta.itemSeed != resp.dropped.packed.iSeed
+				        || reply.meta.itemIdx != resp.dropped.packed.idx
+				        || reqNormCi != respNormCi)) {
+					realm::PkItemStruct reqIdentity {};
+					reqIdentity.iSeed = reply.meta.itemSeed;
+					reqIdentity.idx = reply.meta.itemIdx;
+					reqIdentity.iCreateInfo = reply.meta.itemCreateInfo;
+					RecordGroundItemUid(reqIdentity, resp.dropped.itemUid, tx.identity.level, dropTile);
+				}
+
+				const Item itemToDrop = MyPlayer->HoldItem;
+				RegisterPreCommittedClosedRealmGroundDrop(itemToDrop, true);
+				// Broadcast co-op peer sync command ONLY after verified OK confirmation.
+				NetSendCmdPItem(true, tx.syncPutCmd ? CMD_SYNCPUTITEM : CMD_PUTITEM, dropTile, itemToDrop);
+				MyPlayer->HoldItem.clear();
+				SetHoldItemFromStash(false);
+				NewCursor(CURSOR_HAND);
+				MyPlayer->_pGold = CalculateGold(*MyPlayer);
+				SealLocalPlayerGuardStats();
+				break;
+			}
+			case AsyncItemReplyOutcome::RestoreRejectedDrop: {
+				if (transportOk) {
+					RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_RESP rejected status=%u", static_cast<unsigned>(resp.statusCode));
+				}
+				const Item itemToDrop = MyPlayer->HoldItem;
+				const bool restored = TryRestoreHoldItemToHero(*MyPlayer);
+				if (!restored) {
+					MyPlayer->HoldItem = itemToDrop;
+					if (MyPlayer->_pmode != PM_DEATH) {
+						NewCursor(MyPlayer->HoldItem);
+					}
+					EventPlrMsg("Drop failed: realm rejected ground drop.", UiFlags::ColorRed);
+				} else {
+					EventPlrMsg("Drop failed: realm rejected ground drop. Returned to inventory.", UiFlags::ColorRed);
+				}
+				PlaySFX(IS_TITLEMOV);
+				break;
+			}
+			default:
+				if (transportOk && !statusIsOk) {
+					RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_RESP rejected status=%u", static_cast<unsigned>(resp.statusCode));
+				}
+				break;
+			}
+
+			bool deferredForce = false;
+			if (asyncItemTx_.ConsumeDeferredHeroSave(deferredForce)) {
+				shouldFlushDeferredSave = true;
+				if (deferredForce) {
+					shouldFlushDeferredForce = true;
+				}
+			}
+			break;
+		}
+
 		default:
 			break;
 		}
+	}
+
+	const bool canFlushDeferredSave = shouldFlushDeferredSave
+	    && !inGameDisconnectPending_
+	    && activeGameId_ != 0
+	    && !asyncItemTx_.IsInFlight();
+	lock.unlock();
+
+	if (canFlushDeferredSave) {
+		pfile_update(shouldFlushDeferredForce);
 	}
 }
 
@@ -4595,6 +4860,9 @@ void RealmClient::MarkInGameDisconnected(const std::string &reason, bool allowOn
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	CloseAndResetConnection();
+	asyncItemTx_.OnDisconnect();
+	asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
+	asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 	{
 		std::lock_guard<std::mutex> netLock(netMutex_);
 		relayIncomingQueue_.clear();
@@ -5415,6 +5683,10 @@ bool RealmClient::SaveHeroAsync(uint64_t charId, const PlayerPack &pack)
 		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
 		return false;
 	}
+	if (asyncItemTx_.IsInFlight()) {
+		asyncItemTx_.MarkDeferredHeroSave(/*forceSave=*/false);
+		return true;
+	}
 	if (asyncHeroSaveInFlight_.load(std::memory_order_acquire))
 		return true;
 
@@ -5442,6 +5714,7 @@ bool RealmClient::SaveHeroAsync(uint64_t charId, const PlayerPack &pack)
 bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	WaitForPendingAsyncItemRpc();
 	WaitForPendingAsyncHeroSave();
 	for (std::size_t i = 0; i < slotCharIds_.size(); ++i) {
 		if (slotCharIds_[i] == charId) {
@@ -6609,6 +6882,219 @@ bool RealmClient::NotifyItemDrop(const Item &item, Point pos)
 	return false;
 }
 
+bool RealmClient::IsAsyncItemRpcInFlight() const
+{
+	return asyncItemRpcLockedAtomic_.load(std::memory_order_acquire);
+}
+
+bool RealmClient::IsAsyncItemDropMatching(const Item &item) const
+{
+	if (!IsAsyncItemRpcInFlight() || item.isEmpty())
+		return false;
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return asyncItemTx_.MatchesInFlightDropItem(
+	    static_cast<uint32_t>(item._iSeed),
+	    static_cast<uint16_t>(item.IDidx),
+	    item._iCreateInfo);
+}
+
+void RealmClient::MarkDeferredHeroSave(bool forceSave)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	asyncItemTx_.MarkDeferredHeroSave(forceSave);
+}
+
+void RealmClient::WaitForPendingAsyncItemRpc()
+{
+	if (!IsAsyncItemRpcInFlight() && !asyncItemRpcWorkerInFlight_.load(std::memory_order_acquire))
+		return;
+
+	{
+		std::unique_lock<std::mutex> netLock(netMutex_);
+		netCv_.wait_for(netLock, std::chrono::seconds(8), [&]() {
+			return !asyncItemRpcWorkerInFlight_.load(std::memory_order_acquire)
+			    || !connected_.load(std::memory_order_acquire)
+			    || workerStopRequested_;
+		});
+	}
+	PumpAsyncRealmReplies();
+}
+
+bool RealmClient::RequestItemPickupAsync(int itemIndex, bool autoPlace)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	SyncWorkerDisconnectStateLocked();
+	if (!gbIsClosedRealm || MyPlayer == nullptr || !MyPlayer->plractive)
+		return false;
+	if (MyPlayer->_pmode == PM_DEATH || MyPlayer->_pHitPoints <= 0)
+		return false;
+	if (activeGameId_ == 0 || activeCharId_ == 0 || inGameDisconnectPending_)
+		return false;
+	if (asyncItemTx_.IsInFlight())
+		return false;
+	if (!IsConnected() || !IsAuthenticated()) {
+		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
+		return false;
+	}
+	if (itemIndex < 0 || itemIndex >= MAXITEMS)
+		return false;
+
+	const Item &item = Items[itemIndex];
+	if (item.isEmpty() || !InDungeonBounds(item.position) || dItem[item.position.x][item.position.y] == 0)
+		return false;
+
+	if (autoPlace) {
+		if (!CanAutoGetClosedRealmItem(*MyPlayer, item)) {
+			MyPlayer->Say(HeroSpeech::ICantCarryAnymore);
+			return false;
+		}
+	} else {
+		if (DoesClosedRealmPickupNeedHand(item) && !MyPlayer->HoldItem.isEmpty()) {
+			return false;
+		}
+	}
+
+	std::string floorErr;
+	if (!EnsureServerFloorSynced(currlevel, &floorErr)) {
+		RealmTraceLog("[PICKUP_ASYNC] OP_ITEM_PICKUP_REQ blocked: floor sync failed currlevel=%u err='%s'",
+		    static_cast<unsigned>(currlevel), floorErr.c_str());
+		return false;
+	}
+
+	const uint32_t seed = static_cast<uint32_t>(item._iSeed);
+	const uint16_t idx = static_cast<uint16_t>(item.IDidx);
+	const uint16_t ci = item._iCreateInfo;
+
+	realm::ItemPickupRequestPayload req {};
+	req.gameId = activeGameId_;
+	req.itemUid = LookupGroundItemUid(seed, idx, ci, currlevel, item.position);
+	req.currlevel = currlevel;
+	req.tileX = ClampRealmTileCoord(item.position.x);
+	req.tileY = ClampRealmTileCoord(item.position.y);
+	req.reserved = 0;
+	req.iSeed = seed;
+	req.idx = idx;
+	req.iCreateInfo = ci;
+
+	AsyncItemIdentity identity {};
+	identity.iSeed = seed;
+	identity.wIndx = idx;
+	identity.wCI = ci;
+	identity.level = currlevel;
+	identity.slot = static_cast<int16_t>(itemIndex);
+	identity.tileX = static_cast<int16_t>(item.position.x);
+	identity.tileY = static_cast<int16_t>(item.position.y);
+
+	const auto txIdOpt = asyncItemTx_.BeginPickup(activeGameId_, identity, req.itemUid, autoPlace);
+	if (!txIdOpt.has_value())
+		return false;
+
+	AsyncRpcMeta meta {};
+	meta.kind = AsyncReplyKind::ItemPickup;
+	meta.gameId = activeGameId_;
+	meta.level = currlevel;
+	meta.fallbackPos = item.position;
+	meta.itemTxId = *txIdOpt;
+	meta.itemSeed = seed;
+	meta.itemIdx = idx;
+	meta.itemCreateInfo = ci;
+	meta.itemUid = req.itemUid;
+	meta.groundSlot = static_cast<int16_t>(itemIndex);
+	meta.autoPlace = autoPlace;
+
+	std::string err;
+	asyncItemRpcLockedAtomic_.store(true, std::memory_order_release);
+	asyncItemRpcWorkerInFlight_.store(true, std::memory_order_release);
+	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_ITEM_PICKUP_REQ, &req, sizeof(req), meta, err)) {
+		asyncItemTx_.AbortEnqueue(*txIdOpt);
+		asyncItemRpcLockedAtomic_.store(asyncItemTx_.IsInFlight(), std::memory_order_release);
+		asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
+		RealmTraceLog("[PICKUP_ASYNC] Enqueue OP_ITEM_PICKUP_REQ failed idx=%u seed=0x%08X err='%s'",
+		    static_cast<unsigned>(idx), static_cast<unsigned>(seed), err.c_str());
+		return false;
+	}
+	return true;
+}
+
+bool RealmClient::RequestHeroItemDropAsync(Player &player, Point itemTile, bool syncPutCmd)
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	SyncWorkerDisconnectStateLocked();
+	if (!gbIsClosedRealm || &player != MyPlayer || !player.plractive)
+		return false;
+	if (player.HoldItem.isEmpty() || IsHoldItemFromStash())
+		return false;
+	if (activeGameId_ == 0 || activeCharId_ == 0 || inGameDisconnectPending_)
+		return false;
+	if (asyncItemTx_.IsInFlight())
+		return false;
+	if (!IsConnected() || !IsAuthenticated()) {
+		MarkInGameDisconnected("Connection to the Realm server was lost.", hasResumeToken_);
+		return false;
+	}
+	if (!InDungeonBounds(itemTile))
+		return false;
+
+	const Item &itemToDrop = player.HoldItem;
+	if (itemToDrop._itype == ItemType::Gold && itemToDrop._ivalue <= 0)
+		return false;
+
+	std::string floorErr;
+	if (!EnsureServerFloorSynced(currlevel, &floorErr)) {
+		RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_REQ blocked: floor sync failed currlevel=%u err='%s'",
+		    static_cast<unsigned>(currlevel), floorErr.c_str());
+		return false;
+	}
+
+	ItemPack pk {};
+	PackItem(pk, itemToDrop, true);
+
+	realm::ItemDropRequestPayload req {};
+	req.gameId = activeGameId_;
+	req.currlevel = currlevel;
+	req.tileX = ClampRealmTileCoord(itemTile.x);
+	req.tileY = ClampRealmTileCoord(itemTile.y);
+	req.reserved = 0;
+	CopyItemPackToRealm(pk, req.item);
+
+	AsyncItemIdentity identity {};
+	identity.iSeed = static_cast<uint32_t>(itemToDrop._iSeed);
+	identity.wIndx = static_cast<uint16_t>(itemToDrop.IDidx);
+	identity.wCI = itemToDrop._iCreateInfo;
+	identity.level = currlevel;
+	identity.slot = -1;
+	identity.tileX = static_cast<int16_t>(itemTile.x);
+	identity.tileY = static_cast<int16_t>(itemTile.y);
+
+	const auto txIdOpt = asyncItemTx_.BeginDrop(activeGameId_, identity, syncPutCmd);
+	if (!txIdOpt.has_value())
+		return false;
+
+	AsyncRpcMeta meta {};
+	meta.kind = AsyncReplyKind::ItemDrop;
+	meta.gameId = activeGameId_;
+	meta.level = currlevel;
+	meta.fallbackPos = itemTile;
+	meta.itemTxId = *txIdOpt;
+	meta.itemSeed = req.item.iSeed;
+	meta.itemIdx = req.item.idx;
+	meta.itemCreateInfo = req.item.iCreateInfo;
+	meta.syncPutCmd = syncPutCmd;
+
+	std::string err;
+	asyncItemRpcLockedAtomic_.store(true, std::memory_order_release);
+	asyncItemRpcWorkerInFlight_.store(true, std::memory_order_release);
+	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_ITEM_DROP_REQ, &req, sizeof(req), meta, err)) {
+		asyncItemTx_.AbortEnqueue(*txIdOpt);
+		asyncItemRpcLockedAtomic_.store(asyncItemTx_.IsInFlight(), std::memory_order_release);
+		asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
+		RealmTraceLog("[DROP_ASYNC] Enqueue OP_ITEM_DROP_REQ failed idx=%u seed=0x%08X err='%s'",
+		    static_cast<unsigned>(req.item.idx), static_cast<unsigned>(req.item.iSeed), err.c_str());
+		return false;
+	}
+	return true;
+}
+
 bool RealmClient::RequestShopBuy(
     const Item &vendorItem,
     Item &outPurchasedItem,
@@ -6631,6 +7117,10 @@ bool RealmClient::RequestShopBuy(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (asyncItemTx_.IsInFlight()) {
+		outError = "Item transaction in progress";
+		return false;
+	}
 	WaitForPendingAsyncHeroSave();
 	if (activeGameId_ == 0) {
 		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
@@ -6817,6 +7307,10 @@ bool RealmClient::RequestItemRepair(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (asyncItemTx_.IsInFlight()) {
+		outError = "Item transaction in progress";
+		return false;
+	}
 	WaitForPendingAsyncHeroSave();
 	if (activeGameId_ == 0) {
 		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
@@ -6973,6 +7467,10 @@ bool RealmClient::RequestShopSell(
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	if (asyncItemTx_.IsInFlight()) {
+		outError = "Item transaction in progress";
+		return false;
+	}
 	WaitForPendingAsyncHeroSave();
 	if (activeGameId_ == 0) {
 		outStatus = static_cast<uint16_t>(realm::RealmStatus::ERR_GAME_NOT_FOUND);
@@ -7118,6 +7616,9 @@ void FlushClosedRealmExitSave(const char *reason)
 
 	SaveHeroSpellPrefs(*MyPlayer);
 
+	// Never save mid-flight: drain any pending async item pickup/drop RPC first.
+	GetRealmClient().WaitForPendingAsyncItemRpc();
+
 	// If an unexpected in-game disconnect is already pending, settle cursor locally and
 	// skip live in-game saves — InitMulti will perform at most one Lobby OP_HERO_SAVE_REQ
 	// within the server's 10-second post-disconnect window.
@@ -7171,6 +7672,11 @@ void FlushClosedRealmExitSave(const char *reason)
 	if (Stash.dirty) {
 		GetRealmClient().StagePostDisconnectStashSave();
 	}
+}
+
+bool IsClosedRealmItemRpcLocked()
+{
+	return gbIsClosedRealm && GetRealmClient().IsAsyncItemRpcInFlight();
 }
 
 bool DeductClosedRealmGold(Player &player, int goldCost)

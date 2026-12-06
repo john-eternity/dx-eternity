@@ -283,14 +283,15 @@ void LeftMouseCmd(bool bShift)
 
 	if (leveltype == DTYPE_TOWN) {
 		if (gbIsClosedRealm && bShift && pcursplr != -1 && static_cast<size_t>(pcursplr) != MyPlayerId) {
-			TryInitiateRealmTradeBySlot(static_cast<uint8_t>(pcursplr));
+			if (!IsClosedRealmItemRpcLocked())
+				TryInitiateRealmTradeBySlot(static_cast<uint8_t>(pcursplr));
 			return;
 		}
 		CloseGoldWithdraw();
 		CloseStash();
-		if (pcursitem != -1 && pcurs == CURSOR_HAND)
+		if (pcursitem != -1 && pcurs == CURSOR_HAND && !IsClosedRealmItemRpcLocked())
 			NetSendCmdLocParam1(true, invflag ? CMD_GOTOGETITEM : CMD_GOTOAGETITEM, cursPosition, pcursitem);
-		if (pcursmonst != -1)
+		if (pcursmonst != -1 && !IsClosedRealmItemRpcLocked())
 			NetSendCmdLocParam1(true, CMD_TALKXY, cursPosition, pcursmonst);
 		if (pcursitem == -1 && pcursmonst == -1 && pcursplr == -1) {
 			LastMouseButtonAction = MouseActionType::Walk;
@@ -302,7 +303,8 @@ void LeftMouseCmd(bool bShift)
 	Player &myPlayer = *MyPlayer;
 	bNear = myPlayer.position.tile.WalkingDistance(cursPosition) < 2;
 	if (pcursitem != -1 && pcurs == CURSOR_HAND && !bShift) {
-		NetSendCmdLocParam1(true, invflag ? CMD_GOTOGETITEM : CMD_GOTOAGETITEM, cursPosition, pcursitem);
+		if (!IsClosedRealmItemRpcLocked())
+			NetSendCmdLocParam1(true, invflag ? CMD_GOTOGETITEM : CMD_GOTOAGETITEM, cursPosition, pcursitem);
 	} else if (ObjectUnderCursor != nullptr && !ObjectUnderCursor->IsDisabled() && (!bShift || (bNear && ObjectUnderCursor->_oBreak == 1))) {
 		LastMouseButtonAction = MouseActionType::OperateObject;
 		NetSendCmdLoc(MyPlayerId, true, pcurs == CURSOR_DISARM ? CMD_DISARMXY : CMD_OPOBJXY, cursPosition);
@@ -429,6 +431,8 @@ void LeftMouseDown(uint16_t modState)
 				CommitRealmTradeGoldInputIfActive();
 				CheckSBook();
 			} else if (!MyPlayer->HoldItem.isEmpty()) {
+				if (IsClosedRealmItemRpcLocked())
+					return;
 				CommitRealmTradeGoldInputIfActive();
 				if (!TryOpenDungeonWithMouse()) {
 					Point currentPosition = MyPlayer->position.tile;

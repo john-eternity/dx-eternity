@@ -16,6 +16,7 @@
 #include "init.h"
 #include "levels/town_shortcuts.hpp"
 #include "multi.h"
+#include "net/realm_client.h"
 #include "plrmsg.h"
 #include "utils/language.h"
 #include "utils/utf8.hpp"
@@ -952,6 +953,9 @@ void CheckTrigForce()
 
 void CheckTriggers()
 {
+	if (IsClosedRealmItemRpcLocked())
+		return;
+
 	Player &myPlayer = *MyPlayer;
 
 	if (myPlayer._pmode != PM_STAND)
