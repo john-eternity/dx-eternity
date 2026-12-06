@@ -3,7 +3,7 @@
 </p>
 
 # Co to jest Eternity?
-_Eternity_ to dodatek do **Diablo** zaprojektowany na dłuższą metę, który przenosi dobre elementy _Hellfire_ do podstawki oraz dokłada zupełnie nowy content. Filtruje helfajerskie absurdy, dopracowuje resztę i nie psuje klimatu oryginału.
+_Eternity_ to dodatek do **Diablo** który przenosi dobre elementy _Hellfire_ do podstawki oraz dokłada zupełnie nowy content. Filtruje helfajerskie absurdy, dopracowuje resztę i nie psuje klimatu oryginału.
 
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX).
 
