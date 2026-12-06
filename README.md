@@ -18,6 +18,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 1. Create an `Eternity` folder and copy your [legally obtained](https://www.gog.com/pl/game/diablo) `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
 2. Download and extract the [latest Eternity release ZIP](https://github.com/john-eternity/dx-eternity/releases/latest) into that folder and run `dx-eternity.exe`.
 3. **Closed realm IP/address:** _dxeternity.net_ or *89.144.32.160*
+4. (optional) Put the [launcher](https://github.com/john-eternity/dx-eternity/releases/download/v0.10b/launcher.exe) in Eternity and use it for easy updates (super lightweight and can auto-start the game.
 
 <details> <summary><b>Windows warnings</b></summary>
 Windows flags this .exe because it's unsigned not because it detected malware. Removing these warnings requires a paid 
