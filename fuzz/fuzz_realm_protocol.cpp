@@ -19,7 +19,9 @@
 #include "items.h"
 #include "levels/gendung.h"
 #include "multi.h"
+#include <deque>
 #include "net/realm_client.h"
+#include "net/realm_outbound_queue.hpp"
 #include "net/realm_protocol.hpp"
 #include "net/realm_session_inbox.hpp"
 #include "options.h"
@@ -263,6 +265,164 @@ void FuzzWireFramesAndGuardBounds(FuzzedDataProvider &fdp)
 	}
 }
 
+void FuzzTwoTierOutboundQueue(FuzzedDataProvider &fdp)
+{
+	struct FuzzItem {
+		uint32_t id = 0;
+		bool isHigh = false;
+		uint8_t tag = 0;
+	};
+
+	const std::size_t maxBurst = fdp.ConsumeIntegralInRange<std::size_t>(0, 16);
+	TwoTierOutboundQueue<FuzzItem> q(maxBurst);
+	const std::size_t effectiveLimit = (maxBurst > 0U) ? maxBurst : 1U;
+	if (q.MaxConsecutiveHigh() != effectiveLimit) {
+		std::abort();
+	}
+
+	std::deque<FuzzItem> refHigh;
+	std::deque<FuzzItem> refNormal;
+	std::size_t consecutiveHighWhileNormalWaiting = 0U;
+	uint32_t nextId = 1U;
+
+	auto checkSizes = [&]() {
+		if (q.HighSize() != refHigh.size()
+		    || q.NormalSize() != refNormal.size()
+		    || q.Size() != refHigh.size() + refNormal.size()
+		    || q.Empty() != (refHigh.empty() && refNormal.empty())) {
+			std::abort();
+		}
+	};
+
+	auto verifyPopped = [&](const FuzzItem &got, bool normalWasWaiting) {
+		if (got.isHigh) {
+			if (refHigh.empty() || refHigh.front().id != got.id || refHigh.front().tag != got.tag) {
+				std::abort();
+			}
+			refHigh.pop_front();
+			if (normalWasWaiting) {
+				++consecutiveHighWhileNormalWaiting;
+				if (consecutiveHighWhileNormalWaiting > effectiveLimit) {
+					std::abort();
+				}
+			} else {
+				consecutiveHighWhileNormalWaiting = 0U;
+			}
+		} else {
+			if (refNormal.empty() || refNormal.front().id != got.id || refNormal.front().tag != got.tag) {
+				std::abort();
+			}
+			refNormal.pop_front();
+			consecutiveHighWhileNormalWaiting = 0U;
+		}
+	};
+
+	const uint8_t steps = fdp.ConsumeIntegralInRange<uint8_t>(1, 96);
+	for (uint8_t s = 0; s < steps && fdp.remaining_bytes() > 0; ++s) {
+		const uint8_t op = fdp.ConsumeIntegralInRange<uint8_t>(0, 7);
+		switch (op) {
+		case 0: { // PushHigh
+			const FuzzItem item { nextId++, true, fdp.ConsumeIntegral<uint8_t>() };
+			q.PushHigh(item);
+			refHigh.push_back(item);
+			break;
+		}
+		case 1: { // PushNormal
+			const FuzzItem item { nextId++, false, fdp.ConsumeIntegral<uint8_t>() };
+			q.PushNormal(item);
+			refNormal.push_back(item);
+			break;
+		}
+		case 2: { // Push via opcode classification
+			const uint16_t rawOp = fdp.ConsumeIntegral<uint16_t>();
+			const bool isHigh = IsHighPriorityOutboundOpcode(static_cast<realm::RealmOpcode>(rawOp));
+			const FuzzItem item { nextId++, isHigh, fdp.ConsumeIntegral<uint8_t>() };
+			q.Push(isHigh, item);
+			if (isHigh) {
+				refHigh.push_back(item);
+			} else {
+				refNormal.push_back(item);
+			}
+			break;
+		}
+		case 3: { // RequeueFront
+			const bool isHigh = fdp.ConsumeBool();
+			const FuzzItem item { nextId++, isHigh, fdp.ConsumeIntegral<uint8_t>() };
+			q.RequeueFront(isHigh, item);
+			if (isHigh) {
+				refHigh.push_front(item);
+			} else {
+				refNormal.push_front(item);
+			}
+			break;
+		}
+		case 4: { // PopNext
+			const bool normalWasWaiting = !refNormal.empty();
+			const bool wasEmpty = refHigh.empty() && refNormal.empty();
+			FuzzItem popped {};
+			const bool ok = q.PopNext(popped);
+			if (ok == wasEmpty) {
+				std::abort();
+			}
+			if (ok) {
+				verifyPopped(popped, normalWasWaiting);
+			}
+			break;
+		}
+		case 5: { // DrainInto
+			std::deque<FuzzItem> drained;
+			q.DrainInto(drained);
+			for (const FuzzItem &got : drained) {
+				const bool normalWasWaiting = !refNormal.empty();
+				verifyPopped(got, normalWasWaiting);
+			}
+			if (!refHigh.empty() || !refNormal.empty() || !q.Empty()) {
+				std::abort();
+			}
+			break;
+		}
+		case 6: { // FilterAndRetain
+			const uint8_t mask = fdp.ConsumeIntegral<uint8_t>();
+			auto pred = [mask](const FuzzItem &item) {
+				return ((item.tag ^ mask) & 1U) == 0U;
+			};
+			q.FilterAndRetain(pred);
+			std::deque<FuzzItem> keptHigh;
+			for (const auto &it : refHigh) {
+				if (pred(it))
+					keptHigh.push_back(it);
+			}
+			refHigh = std::move(keptHigh);
+			std::deque<FuzzItem> keptNormal;
+			for (const auto &it : refNormal) {
+				if (pred(it))
+					keptNormal.push_back(it);
+			}
+			refNormal = std::move(keptNormal);
+			consecutiveHighWhileNormalWaiting = 0U;
+			break;
+		}
+		case 7: { // Clear
+			q.Clear();
+			refHigh.clear();
+			refNormal.clear();
+			consecutiveHighWhileNormalWaiting = 0U;
+			break;
+		}
+		}
+		checkSizes();
+	}
+
+	// Final full drain check.
+	std::deque<FuzzItem> tail;
+	q.DrainInto(tail);
+	for (const FuzzItem &got : tail) {
+		const bool normalWasWaiting = !refNormal.empty();
+		verifyPopped(got, normalWasWaiting);
+	}
+	checkSizes();
+}
+
 } // namespace
 } // namespace devilution
 
@@ -274,7 +434,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		return 0;
 
 	FuzzedDataProvider fdp(data, size);
-	const uint8_t mode = fdp.ConsumeIntegralInRange<uint8_t>(0, 4);
+	const uint8_t mode = fdp.ConsumeIntegralInRange<uint8_t>(0, 5);
 	switch (mode) {
 	case 0:
 		FuzzParseRealmHostPort(fdp);
@@ -290,6 +450,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		break;
 	case 4:
 		FuzzWireFramesAndGuardBounds(fdp);
+		break;
+	case 5:
+		FuzzTwoTierOutboundQueue(fdp);
 		break;
 	}
 	return 0;
