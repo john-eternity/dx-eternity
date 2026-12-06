@@ -1,6 +1,13 @@
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
+#include <mutex>
+#include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "net/realm_async_item_rpc.hpp"
@@ -662,6 +669,540 @@ void TestRapidPostDropAsyncSaveThrottleAndTrailingCoalesce()
 	EXPECT_FALSE(coalescer.HasPending());
 }
 
+void TestRandomizedStateMachineStress()
+{
+	const uint64_t seeds[] = { 0x1337C0DEULL, 0xCAFEBABEULL, 0xDEADBEEFULL, 0x5EED2026ULL };
+	constexpr int kStepsPerSeed = 15000; // 4 * 15,000 = 60,000 total steps
+	uint64_t totalSteps = 0;
+	uint64_t totalAsyncSavesSent = 0;
+
+	for (uint64_t seed : seeds) {
+		std::mt19937_64 rng(seed);
+		AsyncItemRpcStateMachine sm {};
+		AsyncHeroSaveCoalescer coalescer(AsyncHeroSaveCoalescer::kDefaultMinIntervalMs);
+
+		constexpr uint64_t kGameId = 1001;
+		constexpr uint8_t kLevel = 4;
+		bool connected = true;
+		bool playerDead = false;
+		bool saveInFlight = false;
+		uint32_t saveCompleteAtMs = 0;
+		uint32_t nowMs = 10000U;
+		bool hasLastAsyncSaveMs = false;
+		uint32_t lastAsyncSaveMs = 0;
+
+		MockItem groundItem { 0x1000U, 10, 1, true };
+		MockItem holdItem {};
+		std::optional<uint32_t> pendingTxId {};
+		bool pendingIsDrop = false;
+
+		auto trySendAsyncSave = [&](bool isPeriodicTick) {
+			if (!connected)
+				return;
+			if (sm.IsInFlight()) {
+				sm.MarkDeferredHeroSave(/*forceSave=*/false);
+				coalescer.MarkPending();
+				return;
+			}
+			if (holdItem.present) {
+				coalescer.MarkPending();
+				return;
+			}
+			if (saveInFlight) {
+				coalescer.MarkPending();
+				return;
+			}
+			bool deferredForce = false;
+			const bool hadDeferred = sm.ConsumeDeferredHeroSave(deferredForce);
+			if (isPeriodicTick && !hadDeferred && !coalescer.ShouldFlushTrailing(nowMs, saveInFlight, sm.IsInFlight(), holdItem.present)) {
+				return;
+			}
+			if (!coalescer.TryRequestSend(nowMs, saveInFlight, sm.IsInFlight(), holdItem.present)) {
+				return;
+			}
+			// Hard invariants at OP_HERO_SAVE_REQ emission:
+			EXPECT_FALSE(sm.IsInFlight());
+			EXPECT_FALSE(holdItem.present);
+			EXPECT_FALSE(saveInFlight);
+			if (hasLastAsyncSaveMs) {
+				EXPECT_TRUE(static_cast<uint32_t>(nowMs - lastAsyncSaveMs) >= AsyncHeroSaveCoalescer::kDefaultMinIntervalMs);
+			}
+			hasLastAsyncSaveMs = true;
+			lastAsyncSaveMs = nowMs;
+			saveInFlight = true;
+			saveCompleteAtMs = nowMs + 200U;
+			++totalAsyncSavesSent;
+		};
+
+		auto completePendingReply = [&](bool transportOk, bool statusIsOk, bool statusIsNotOnGround, bool allowFlush) {
+			if (!pendingTxId.has_value())
+				return;
+			const uint32_t txId = *pendingTxId;
+			pendingTxId.reset();
+			const auto completedOpt = sm.CompleteReply(txId);
+			if (!completedOpt.has_value())
+				return;
+			const PendingAsyncItemTx &tx = *completedOpt;
+			const bool sameGameAndLevel = connected && tx.gameId == kGameId && tx.identity.level == kLevel;
+
+			if (!pendingIsDrop) {
+				const bool groundPresent = groundItem.Matches(tx.identity);
+				const AsyncItemReplyOutcome outcome = EvaluatePickupReplyOutcome(
+				    transportOk, statusIsOk, statusIsNotOnGround, sameGameAndLevel, groundPresent, playerDead);
+				if (outcome == AsyncItemReplyOutcome::ApplyPickupAlive) {
+					if (groundPresent) {
+						if (tx.kind == AsyncItemTxKind::PickupToCursor && !holdItem.present) {
+							holdItem = groundItem;
+						}
+						groundItem = {};
+					}
+				} else if (outcome == AsyncItemReplyOutcome::ApplyPickupDeadReconcile) {
+					if (groundPresent) {
+						groundItem = {};
+					}
+					sm.MarkDeferredHeroSave(/*forceSave=*/true);
+				} else if (outcome == AsyncItemReplyOutcome::CleanupGhostGroundItem) {
+					if (groundPresent) {
+						groundItem = {};
+					}
+				}
+			} else {
+				const bool holdMatches = holdItem.Matches(tx.identity);
+				const AsyncItemReplyOutcome outcome = EvaluateDropReplyOutcome(
+				    transportOk, statusIsOk, sameGameAndLevel, holdMatches);
+				if (outcome == AsyncItemReplyOutcome::ApplyDrop) {
+					groundItem = holdItem;
+					holdItem = {};
+					if (allowFlush) {
+						trySendAsyncSave(/*isPeriodicTick=*/false);
+					}
+				} else if (outcome == AsyncItemReplyOutcome::RestoreRejectedDrop) {
+					holdItem = {};
+				}
+			}
+
+			bool deferredForce = false;
+			if (sm.ConsumeDeferredHeroSave(deferredForce)) {
+				if (allowFlush && connected && !sm.IsInFlight()) {
+					if (holdItem.present) {
+						sm.MarkDeferredHeroSave(deferredForce);
+					} else {
+						trySendAsyncSave(/*isPeriodicTick=*/false);
+					}
+				}
+			}
+		};
+
+		for (int step = 0; step < kStepsPerSeed; ++step) {
+			++totalSteps;
+			const uint32_t action = static_cast<uint32_t>(rng() % 12U);
+
+			if (saveInFlight && nowMs >= saveCompleteAtMs) {
+				saveInFlight = false;
+			}
+
+			switch (action) {
+			case 0: { // Enqueue pickup
+				if (connected && !playerDead && !sm.IsInFlight()) {
+					if (!groundItem.present) {
+						groundItem = MockItem { static_cast<uint32_t>(step + 1), 15, 2, true };
+					}
+					const bool autoPlace = (rng() & 1U) != 0;
+					if (autoPlace || !holdItem.present) {
+						AsyncItemIdentity id {};
+						id.iSeed = groundItem.seed;
+						id.wIndx = groundItem.indx;
+						id.wCI = groundItem.ci;
+						id.level = kLevel;
+						id.slot = 3;
+						pendingTxId = sm.BeginPickup(kGameId, id, 5000U + static_cast<uint64_t>(step), autoPlace);
+						pendingIsDrop = false;
+					}
+				}
+				break;
+			}
+			case 1: { // Enqueue drop
+				if (connected && !sm.IsInFlight() && holdItem.present) {
+					AsyncItemIdentity id {};
+					id.iSeed = holdItem.seed;
+					id.wIndx = holdItem.indx;
+					id.wCI = holdItem.ci;
+					id.level = kLevel;
+					id.slot = -1;
+					pendingTxId = sm.BeginDrop(kGameId, id, true);
+					pendingIsDrop = true;
+				}
+				break;
+			}
+			case 2: { // OK reply
+				completePendingReply(/*transportOk=*/true, /*statusIsOk=*/true, /*statusIsNotOnGround=*/false, /*allowFlush=*/true);
+				break;
+			}
+			case 3: { // ERR reply (not-on-ground or generic or transport error)
+				const uint32_t errMode = static_cast<uint32_t>(rng() % 3U);
+				completePendingReply(
+				    /*transportOk=*/(errMode != 2U),
+				    /*statusIsOk=*/false,
+				    /*statusIsNotOnGround=*/(errMode == 0U),
+				    /*allowFlush=*/true);
+				break;
+			}
+			case 4: { // Co-op peer removes ground item locally
+				groundItem = {};
+				break;
+			}
+			case 5: { // Player death / respawn toggle
+				if (!playerDead) {
+					playerDead = true;
+					if (holdItem.present && !sm.MatchesInFlightDropItem(holdItem.seed, holdItem.indx, holdItem.ci)) {
+						holdItem = {};
+					}
+					if (sm.IsInFlight()) {
+						sm.MarkDeferredHeroSave(/*forceSave=*/true);
+					}
+				} else if (!sm.IsInFlight()) {
+					playerDead = false;
+				}
+				break;
+			}
+			case 6: { // Set/clear HoldItem (only when unlocked!)
+				if (!sm.IsInFlight()) {
+					if (holdItem.present) {
+						holdItem = {};
+					} else if (!playerDead) {
+						holdItem = MockItem { static_cast<uint32_t>(0xA0000U + step), 25, 3, true };
+					}
+				}
+				break;
+			}
+			case 7: { // Advance clock
+				const uint32_t delta = ((rng() % 5U) == 0U) ? 1600U : static_cast<uint32_t>(50U + (rng() % 350U));
+				nowMs += delta;
+				break;
+			}
+			case 8: { // Periodic save tick
+				trySendAsyncSave(/*isPeriodicTick=*/true);
+				break;
+			}
+			case 9: { // Direct post-drop async save request
+				trySendAsyncSave(/*isPeriodicTick=*/false);
+				break;
+			}
+			case 10: { // Sync / exit save (drain without nested flush, clear trailing, mark sent)
+				if (connected) {
+					if (pendingTxId.has_value()) {
+						completePendingReply(true, true, false, /*allowFlush=*/false);
+					}
+					saveInFlight = false;
+					coalescer.ClearPending();
+					coalescer.MarkSent(nowMs);
+					hasLastAsyncSaveMs = true;
+					lastAsyncSaveMs = nowMs;
+				}
+				break;
+			}
+			case 11: { // Disconnect / reconnect
+				if (connected) {
+					connected = false;
+					saveInFlight = false;
+					pendingTxId.reset();
+					sm.OnDisconnect();
+					coalescer.Reset();
+					hasLastAsyncSaveMs = false;
+				} else {
+					connected = true;
+					playerDead = false;
+				}
+				break;
+			}
+			default:
+				break;
+			}
+
+			// Step invariants: never both disconnected and locked.
+			if (!connected) {
+				EXPECT_FALSE(sm.IsInFlight());
+				EXPECT_FALSE(coalescer.HasPending());
+			}
+		}
+
+		// Drain to idle and verify zero stranded locks, deferred saves, or trailing save flags.
+		connected = true;
+		if (pendingTxId.has_value()) {
+			completePendingReply(true, true, false, /*allowFlush=*/true);
+		}
+		holdItem = {};
+		playerDead = false;
+		nowMs += AsyncHeroSaveCoalescer::kDefaultMinIntervalMs + 500U;
+		saveInFlight = false;
+		trySendAsyncSave(/*isPeriodicTick=*/true);
+		nowMs += AsyncHeroSaveCoalescer::kDefaultMinIntervalMs + 500U;
+		saveInFlight = false;
+		trySendAsyncSave(/*isPeriodicTick=*/true);
+
+		EXPECT_FALSE(sm.IsInFlight());
+		EXPECT_FALSE(sm.HasDeferredHeroSave());
+		EXPECT_FALSE(coalescer.HasPending());
+	}
+
+	std::printf("PASS: randomized state-machine stress (%llu steps across 4 seeds, %llu throttled async saves).\n",
+	    static_cast<unsigned long long>(totalSteps),
+	    static_cast<unsigned long long>(totalAsyncSavesSent));
+}
+
+void TestMultiThreadedTsanStress()
+{
+	// Mirrors RealmClient's exact lock order (mutex_ -> netMutex_), atomics, CV wakeup,
+	// outbound/completed queues, AsyncItemRpcStateMachine, and AsyncHeroSaveCoalescer.
+	struct ConcurrentRealmHarness {
+		enum class Kind : uint8_t { ItemPickup, ItemDrop, HeroSave };
+		struct OutCmd {
+			Kind kind = Kind::HeroSave;
+			uint32_t txId = 0;
+		};
+		struct Reply {
+			Kind kind = Kind::HeroSave;
+			uint32_t txId = 0;
+			bool ok = true;
+		};
+
+		mutable std::recursive_mutex mutex_;
+		mutable std::mutex netMutex_;
+		std::condition_variable netCv_;
+
+		std::deque<OutCmd> outbound_;
+		std::deque<Reply> completed_;
+		AsyncItemRpcStateMachine asyncItemTx_ {};
+		AsyncHeroSaveCoalescer asyncHeroSaveCoalescer_ { 2U }; // fast 2ms cooldown for dense contention
+
+		std::atomic<bool> connected_ { true };
+		std::atomic<bool> workerStop_ { false };
+		std::atomic<bool> asyncItemRpcWorkerInFlight_ { false };
+		std::atomic<bool> asyncItemRpcLockedAtomic_ { false };
+		std::atomic<bool> asyncHeroSaveInFlight_ { false };
+		std::atomic<uint32_t> simulatedClockMs_ { 1000U };
+		std::atomic<uint64_t> repliesProcessed_ { 0 };
+		std::atomic<uint64_t> savesEnqueued_ { 0 };
+
+		bool IsAsyncItemRpcInFlight() const
+		{
+			return asyncItemRpcLockedAtomic_.load(std::memory_order_acquire);
+		}
+
+		bool EnqueueItemRpc(bool isDrop)
+		{
+			std::lock_guard<std::recursive_mutex> lock(mutex_);
+			if (!connected_.load(std::memory_order_acquire) || asyncItemTx_.IsInFlight())
+				return false;
+			AsyncItemIdentity id {};
+			id.iSeed = 0x1234U;
+			id.wIndx = 7;
+			id.wCI = 1;
+			id.level = 2;
+			const auto txOpt = isDrop
+			    ? asyncItemTx_.BeginDrop(1, id, true)
+			    : asyncItemTx_.BeginPickup(1, id, 42, true);
+			if (!txOpt.has_value())
+				return false;
+
+			asyncItemRpcLockedAtomic_.store(true, std::memory_order_release);
+			asyncItemRpcWorkerInFlight_.store(true, std::memory_order_release);
+			{
+				std::lock_guard<std::mutex> netLock(netMutex_);
+				outbound_.push_back(OutCmd { isDrop ? Kind::ItemDrop : Kind::ItemPickup, *txOpt });
+			}
+			netCv_.notify_all();
+			return true;
+		}
+
+		void SaveHeroAsync()
+		{
+			std::lock_guard<std::recursive_mutex> lock(mutex_);
+			if (!connected_.load(std::memory_order_acquire))
+				return;
+			if (asyncItemTx_.IsInFlight()) {
+				asyncItemTx_.MarkDeferredHeroSave(false);
+				asyncHeroSaveCoalescer_.MarkPending();
+				return;
+			}
+			const uint32_t nowMs = simulatedClockMs_.fetch_add(1U, std::memory_order_relaxed);
+			if (!asyncHeroSaveCoalescer_.TryRequestSend(
+			        nowMs,
+			        asyncHeroSaveInFlight_.load(std::memory_order_acquire),
+			        asyncItemTx_.IsInFlight(),
+			        /*holdItemBlocked=*/false)) {
+				return;
+			}
+			asyncHeroSaveInFlight_.store(true, std::memory_order_release);
+			{
+				std::lock_guard<std::mutex> netLock(netMutex_);
+				outbound_.push_back(OutCmd { Kind::HeroSave, 0 });
+			}
+			savesEnqueued_.fetch_add(1U, std::memory_order_relaxed);
+			netCv_.notify_all();
+		}
+
+		void PumpAsyncRealmReplies(bool allowDeferredSaveFlush = true)
+		{
+			bool flushDeferred = false;
+			std::unique_lock<std::recursive_mutex> lock(mutex_);
+			std::deque<Reply> local;
+			{
+				std::lock_guard<std::mutex> netLock(netMutex_);
+				local.swap(completed_);
+			}
+			while (!local.empty()) {
+				Reply r = local.front();
+				local.pop_front();
+				repliesProcessed_.fetch_add(1U, std::memory_order_relaxed);
+				if (r.kind == Kind::ItemPickup || r.kind == Kind::ItemDrop) {
+					const auto completed = asyncItemTx_.CompleteReply(r.txId);
+					asyncItemRpcLockedAtomic_.store(asyncItemTx_.IsInFlight(), std::memory_order_release);
+					if (completed.has_value()) {
+						bool force = false;
+						if (asyncItemTx_.ConsumeDeferredHeroSave(force)) {
+							flushDeferred = true;
+						}
+					}
+				}
+			}
+			const bool canFlush = allowDeferredSaveFlush && flushDeferred
+			    && connected_.load(std::memory_order_acquire) && !asyncItemTx_.IsInFlight();
+			lock.unlock();
+			if (canFlush) {
+				SaveHeroAsync();
+			}
+		}
+
+		void WaitForPendingAsyncItemRpc(bool flushDeferredSave = true)
+		{
+			if (!IsAsyncItemRpcInFlight() && !asyncItemRpcWorkerInFlight_.load(std::memory_order_acquire))
+				return;
+			{
+				std::unique_lock<std::mutex> netLock(netMutex_);
+				netCv_.wait_for(netLock, std::chrono::milliseconds(500), [&]() {
+					return !asyncItemRpcWorkerInFlight_.load(std::memory_order_acquire)
+					    || !connected_.load(std::memory_order_acquire)
+					    || workerStop_.load(std::memory_order_acquire);
+				});
+			}
+			PumpAsyncRealmReplies(flushDeferredSave);
+			if (IsAsyncItemRpcInFlight()) {
+				SimulateDisconnect();
+			}
+		}
+
+		void SimulateDisconnect()
+		{
+			std::lock_guard<std::recursive_mutex> lock(mutex_);
+			connected_.store(false, std::memory_order_release);
+			asyncItemTx_.OnDisconnect();
+			asyncHeroSaveCoalescer_.Reset();
+			asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
+			asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
+			asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+			{
+				std::lock_guard<std::mutex> netLock(netMutex_);
+				outbound_.clear();
+				completed_.clear();
+			}
+			netCv_.notify_all();
+		}
+
+		void Reconnect()
+		{
+			std::lock_guard<std::recursive_mutex> lock(mutex_);
+			connected_.store(true, std::memory_order_release);
+			netCv_.notify_all();
+		}
+
+		void WorkerLoop()
+		{
+			while (!workerStop_.load(std::memory_order_acquire)) {
+				OutCmd cmd {};
+				bool hasCmd = false;
+				{
+					std::unique_lock<std::mutex> netLock(netMutex_);
+					netCv_.wait_for(netLock, std::chrono::milliseconds(2), [&]() {
+						return workerStop_.load(std::memory_order_acquire) || !outbound_.empty();
+					});
+					if (!outbound_.empty()) {
+						cmd = outbound_.front();
+						outbound_.pop_front();
+						hasCmd = true;
+					}
+				}
+				if (!hasCmd)
+					continue;
+
+				{
+					std::lock_guard<std::mutex> netLock(netMutex_);
+					if (cmd.kind == Kind::HeroSave) {
+						asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+					} else {
+						asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
+					}
+					if (connected_.load(std::memory_order_acquire)) {
+						completed_.push_back(Reply { cmd.kind, cmd.txId, true });
+					}
+				}
+				netCv_.notify_all();
+			}
+		}
+	};
+
+	ConcurrentRealmHarness h;
+	std::atomic<bool> stopReader { false };
+
+	std::thread worker([&]() { h.WorkerLoop(); });
+	std::thread uiLockReader([&]() {
+		uint64_t reads = 0;
+		while (!stopReader.load(std::memory_order_acquire)) {
+			(void)h.IsAsyncItemRpcInFlight();
+			++reads;
+			if ((reads & 0xFFU) == 0U) {
+				std::this_thread::yield();
+			}
+		}
+	});
+
+	for (int iter = 0; iter < 4000; ++iter) {
+		if ((iter % 250) == 249) {
+			h.SimulateDisconnect();
+			h.PumpAsyncRealmReplies(true);
+			h.Reconnect();
+			continue;
+		}
+		h.EnqueueItemRpc((iter & 1) != 0);
+		h.SaveHeroAsync();
+		if ((iter % 7) == 0) {
+			h.WaitForPendingAsyncItemRpc(/*flushDeferredSave=*/(iter % 14) == 0);
+		} else {
+			h.PumpAsyncRealmReplies(/*allowDeferredSaveFlush=*/true);
+		}
+		if ((iter % 5) == 0) {
+			h.simulatedClockMs_.fetch_add(3U, std::memory_order_relaxed);
+			h.SaveHeroAsync();
+		}
+	}
+
+	h.WaitForPendingAsyncItemRpc(/*flushDeferredSave=*/false);
+	h.SimulateDisconnect();
+	stopReader.store(true, std::memory_order_release);
+	h.workerStop_.store(true, std::memory_order_release);
+	h.netCv_.notify_all();
+
+	uiLockReader.join();
+	worker.join();
+
+	EXPECT_FALSE(h.IsAsyncItemRpcInFlight());
+	EXPECT_TRUE(h.repliesProcessed_.load(std::memory_order_acquire) > 0);
+	EXPECT_TRUE(h.savesEnqueued_.load(std::memory_order_acquire) > 0);
+	std::printf("PASS: multi-threaded TSan stress (%llu replies processed, %llu saves enqueued, 0 races/deadlocks).\n",
+	    static_cast<unsigned long long>(h.repliesProcessed_.load(std::memory_order_acquire)),
+	    static_cast<unsigned long long>(h.savesEnqueued_.load(std::memory_order_acquire)));
+}
+
 } // namespace
 
 int main()
@@ -678,6 +1219,8 @@ int main()
 	TestDeadPlayerFullInventoryAndRejectedDropReconciliation();
 	TestZeroGoldCursorDropCleanup();
 	TestRapidPostDropAsyncSaveThrottleAndTrailingCoalesce();
+	TestRandomizedStateMachineStress();
+	TestMultiThreadedTsanStress();
 
 	if (gFailures != 0) {
 		std::fprintf(stderr, "FAILED: %d assertion(s) failed.\n", gFailures);
