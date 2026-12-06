@@ -15,7 +15,7 @@ Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 ### Installation
 
 1. Create an `Eternity` folder and copy your [legally obtained](https://www.gog.com/pl/game/diablo) `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
-2. Extract the contents of [dx-eternity-0.10b-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.10b/dx-eternity-v0.10b-win64.zip) into that folder and run `dx-eternity.exe`.
+2. Extract the contents of [latest release of Eternity](https://github.com/john-eternity/dx-eternity/releases/latest) into that folder and run `dx-eternity.exe`.
 3. **Closed realm IP/address:** _dxeternity.net_ or *89.144.32.160*
 
 <details> <summary><b>Windows warnings</b></summary>
