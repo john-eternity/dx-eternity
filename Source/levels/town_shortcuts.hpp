@@ -48,6 +48,19 @@ constexpr bool ShouldOpenTownShortcutByDefault(bool isMultiplayer, _difficulty d
 	return difficulty == DIFF_NIGHTMARE || difficulty == DIFF_HELL;
 }
 
+constexpr bool MeetsStandardTownShortcutLevel(int playerLevel, TownShortcutKind shortcut) noexcept
+{
+	switch (shortcut) {
+	case TownShortcutKind::Catacombs:
+		return playerLevel >= 8;
+	case TownShortcutKind::Caves:
+		return playerLevel >= 13;
+	case TownShortcutKind::Hell:
+		return playerLevel >= 17;
+	}
+	return false;
+}
+
 constexpr bool IsTownShortcutOpen(
     bool isMultiplayer,
     _difficulty difficulty,
@@ -58,12 +71,13 @@ constexpr bool IsTownShortcutOpen(
 {
 	const uint8_t bit = static_cast<uint8_t>(shortcut);
 
-	// B1: Torment ALWAYS starts with all 3 Tristram shortcuts closed in BOTH
-	// Closed Realm / Multiplayer and Single Player, ignoring player level and
-	// persistent town warps from lower difficulties. Only shortcuts reached
-	// during the active Torment game session are open until the game ends.
+	// CLIENT-C21 (Beta): On DIFF_TORMENT (both Closed Realm/MP and Single Player),
+	// open Tristram shortcuts by the standard level thresholds (Catacombs >= 8,
+	// Caves >= 13, Hell >= 17) OR when unlocked during the active Torment session
+	// (preserving carried lower-level unlocks). Lower-difficulty persistentTownWarps
+	// remain ignored on Torment without mutating PlayerPack::pTownWarps.
 	if (difficulty == DIFF_TORMENT)
-		return (tormentSessionWarps & bit) != 0;
+		return MeetsStandardTownShortcutLevel(playerLevel, shortcut) || ((tormentSessionWarps & bit) != 0);
 
 	if (!isMultiplayer) {
 		if (ShouldOpenTownShortcutByDefault(false, difficulty))
@@ -72,15 +86,7 @@ constexpr bool IsTownShortcutOpen(
 	}
 
 	// Multiplayer / Closed Realm Normal, Nightmare, and Hell preserve vanilla level gates.
-	switch (shortcut) {
-	case TownShortcutKind::Catacombs:
-		return playerLevel >= 8;
-	case TownShortcutKind::Caves:
-		return playerLevel >= 13;
-	case TownShortcutKind::Hell:
-		return playerLevel >= 17;
-	}
-	return false;
+	return MeetsStandardTownShortcutLevel(playerLevel, shortcut);
 }
 
 } // namespace devilution

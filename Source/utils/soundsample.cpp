@@ -266,6 +266,25 @@ void UnqueueAllSourceBuffers(ALuint source)
 	}
 }
 
+ALint ClampSampleOffsetForBuffer(ALuint bufferId, ALint sampleOffset)
+{
+	if (bufferId == 0 || sampleOffset <= 0)
+		return 0;
+	ALint sizeBytes = 0;
+	ALint bits = 0;
+	ALint channels = 0;
+	alGetBufferi(bufferId, AL_SIZE, &sizeBytes);
+	alGetBufferi(bufferId, AL_BITS, &bits);
+	alGetBufferi(bufferId, AL_CHANNELS, &channels);
+	const int bytesPerFrame = (bits / 8) * channels;
+	if (sizeBytes <= 0 || bytesPerFrame <= 0)
+		return 0;
+	const ALint totalFrames = sizeBytes / bytesPerFrame;
+	if (totalFrames <= 1)
+		return 0;
+	return std::min<ALint>(sampleOffset, totalFrames - 1);
+}
+
 size_t SdlRwDrWavRead(void *pUserData, void *pBufferOut, size_t bytesToRead)
 {
 	auto *rw = static_cast<SDL_RWops *>(pUserData);
@@ -1083,6 +1102,18 @@ std::shared_ptr<OpenAlStream> OpenFileToOpenAlStream(const std::string &filePath
 			stream->blCursor.Close();
 			stream->brCursor.Close();
 		}
+	}
+
+	// Pre-reserve chunk scratch buffers once on open so PlayOpenAlStream, RefillOpenAlStreamLocked,
+	// SeekToMs, and RefreshOpenAlWeatherLoopRouting perform zero per-chunk heap allocations.
+	stream->decodeScratch.reserve(kStreamChunkFrames * static_cast<std::size_t>(stream->channels));
+	if (stream->channels == 1) {
+		stream->stereoScratch.reserve(kStreamChunkFrames * 2U);
+	}
+	if (stream->hasQuadCursors) {
+		stream->rearBlScratch.reserve(kStreamChunkFrames * static_cast<std::size_t>(stream->channels));
+		stream->rearBrScratch.reserve(kStreamChunkFrames * static_cast<std::size_t>(stream->channels));
+		stream->quadScratch.reserve(kStreamChunkFrames * 4U);
 	}
 
 	{
@@ -2006,8 +2037,11 @@ void RefreshOpenAlWeatherLoopRouting()
 				if (runtime->hasSourceSpatialize) {
 					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
 				}
-				if (sampleOffset > 0) {
-					alSourcei(source, AL_SAMPLE_OFFSET, sampleOffset);
+				const ALint clampedOffset = ClampSampleOffsetForBuffer(targetBuf, sampleOffset);
+				if (clampedOffset > 0) {
+					alGetError();
+					alSourcei(source, AL_SAMPLE_OFFSET, clampedOffset);
+					alGetError();
 				}
 				if (state == AL_PLAYING) {
 					alSourcePlay(source);
@@ -3409,8 +3443,11 @@ void SoundSample::SetStereoPosition(int logPan)
 				alSource3f(source, AL_POSITION, panLinear * 2.5F, 0.0F, -1.5F);
 			}
 			if (swappedWhileLive) {
-				if (savedSampleOffset > 0) {
-					alSourcei(source, AL_SAMPLE_OFFSET, savedSampleOffset);
+				const ALint clampedOffset = ClampSampleOffsetForBuffer(targetId, savedSampleOffset);
+				if (clampedOffset > 0) {
+					alGetError();
+					alSourcei(source, AL_SAMPLE_OFFSET, clampedOffset);
+					alGetError();
 				}
 				if (state == AL_PLAYING) {
 					alSourcePlay(source);
