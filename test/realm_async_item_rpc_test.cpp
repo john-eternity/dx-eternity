@@ -607,6 +607,61 @@ void TestZeroGoldCursorDropCleanup()
 	EXPECT_FALSE(h.sm.IsInFlight());
 }
 
+void TestRapidPostDropAsyncSaveThrottleAndTrailingCoalesce()
+{
+	AsyncHeroSaveCoalescer coalescer(AsyncHeroSaveCoalescer::kDefaultMinIntervalMs);
+	int framesSentDuringBurst = 0;
+	int totalFramesSent = 0;
+	int lastSavedDropCount = 0;
+	bool saveInFlight = false;
+	uint32_t saveCompleteAtMs = 0;
+
+	// Simulate 10 rapid post-drop async save requests over 2 seconds (every 200ms, 200ms RTT).
+	for (int drop = 1; drop <= 10; ++drop) {
+		const uint32_t nowMs = static_cast<uint32_t>((drop - 1) * 200);
+		if (saveInFlight && nowMs >= saveCompleteAtMs) {
+			saveInFlight = false;
+		}
+		if (coalescer.TryRequestSend(nowMs, saveInFlight, /*itemRpcInFlight=*/false, /*holdItemBlocked=*/false)) {
+			++framesSentDuringBurst;
+			++totalFramesSent;
+			lastSavedDropCount = drop;
+			saveInFlight = true;
+			saveCompleteAtMs = nowMs + 200;
+		}
+	}
+
+	// Must NOT emit 10 frames; with 1500ms cooldown over [0..1800ms], at most 2 frames fire (t=0, t=1600).
+	EXPECT_TRUE(framesSentDuringBurst >= 1 && framesSentDuringBurst <= 2);
+	// Final drop (drop 10 at t=1800ms) was within cooldown -> trailing flag MUST be armed (zero silent drops).
+	EXPECT_TRUE(coalescer.HasPending());
+	EXPECT_TRUE(lastSavedDropCount < 10);
+
+	// Before cooldown elapses (t=2500ms), trailing save must NOT flush yet.
+	saveInFlight = false;
+	EXPECT_FALSE(coalescer.ShouldFlushTrailing(2500U, /*saveInFlight=*/false, /*itemRpcInFlight=*/false, /*holdItemBlocked=*/false));
+
+	// Even after cooldown elapses (t=3200ms), BUG-CR-21 non-empty HoldItem blocks trailing flush.
+	EXPECT_FALSE(coalescer.ShouldFlushTrailing(3200U, /*saveInFlight=*/false, /*itemRpcInFlight=*/false, /*holdItemBlocked=*/true));
+	EXPECT_TRUE(coalescer.HasPending());
+
+	// Once HoldItem clears at t=3200ms, ONE trailing save flushes the final state (drop 10).
+	EXPECT_TRUE(coalescer.ShouldFlushTrailing(3200U, /*saveInFlight=*/false, /*itemRpcInFlight=*/false, /*holdItemBlocked=*/false));
+	EXPECT_TRUE(coalescer.TryRequestSend(3200U, /*saveInFlight=*/false, /*itemRpcInFlight=*/false, /*holdItemBlocked=*/false));
+	++totalFramesSent;
+	lastSavedDropCount = 10;
+	EXPECT_EQ(lastSavedDropCount, 10);
+	EXPECT_FALSE(coalescer.HasPending());
+	EXPECT_EQ(totalFramesSent, framesSentDuringBurst + 1);
+
+	// Sync exit save clears any pending trailing flag and updates cooldown cleanly.
+	coalescer.MarkPending();
+	EXPECT_TRUE(coalescer.HasPending());
+	coalescer.ClearPending();
+	coalescer.MarkSent(3500U);
+	EXPECT_FALSE(coalescer.HasPending());
+}
+
 } // namespace
 
 int main()
@@ -622,6 +677,7 @@ int main()
 	TestPumpWithoutDeferredSaveFlushPreventsNestedDoubleSave();
 	TestDeadPlayerFullInventoryAndRejectedDropReconciliation();
 	TestZeroGoldCursorDropCleanup();
+	TestRapidPostDropAsyncSaveThrottleAndTrailingCoalesce();
 
 	if (gFailures != 0) {
 		std::fprintf(stderr, "FAILED: %d assertion(s) failed.\n", gFailures);

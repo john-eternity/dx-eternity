@@ -138,6 +138,9 @@ public:
 	bool IsAsyncItemDropMatching(const Item &item) const;
 	void MarkDeferredHeroSave(bool forceSave);
 	bool ConsumeDeferredHeroSave(bool &outForceSave);
+	bool ShouldFlushTrailingAsyncHeroSave(uint32_t nowMs, bool holdItemBlocked) const;
+	void MarkTrailingAsyncHeroSavePending();
+	void ClearTrailingAsyncHeroSavePending();
 	void WaitForPendingAsyncItemRpc(bool flushDeferredSave = true);
 	bool RequestShopBuy(
 	    const Item &vendorItem,
@@ -507,6 +510,7 @@ private:
 	std::atomic<bool> pingInFlight_ { false };
 	std::atomic<bool> inboxPollInFlight_ { false };
 	AsyncItemRpcStateMachine asyncItemTx_ {};
+	AsyncHeroSaveCoalescer asyncHeroSaveCoalescer_ {};
 	std::atomic<uint32_t> lastPacketSentTick_ { 0 };
 	std::atomic<bool> guardInitialized_ { false };
 	std::atomic<bool> inGameGuardArmed_ { false };

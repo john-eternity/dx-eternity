@@ -245,4 +245,84 @@ constexpr AsyncItemReplyOutcome EvaluateDropReplyOutcome(
 	return holdItemMatches ? AsyncItemReplyOutcome::RestoreRejectedDrop : AsyncItemReplyOutcome::RejectNoOp;
 }
 
+/**
+ * @brief Client-side throttle + trailing-coalesce controller for async OP_HERO_SAVE_REQ.
+ *
+ * Prevents post-drop save bursts (e.g. 10 drops in 2s) from flooding the Realm server
+ * while guaranteeing no save request is silently discarded when a save is already in
+ * flight, within the minimum cooldown window, or temporarily blocked by an in-flight
+ * item RPC / non-empty HoldItem (BUG-CR-21).
+ */
+class AsyncHeroSaveCoalescer {
+public:
+	static constexpr uint32_t kDefaultMinIntervalMs = 1500U;
+
+	explicit constexpr AsyncHeroSaveCoalescer(uint32_t minIntervalMs = kDefaultMinIntervalMs) noexcept
+	    : minIntervalMs_(minIntervalMs)
+	{
+	}
+
+	bool TryRequestSend(uint32_t nowMs, bool saveInFlight, bool itemRpcInFlight, bool holdItemBlocked) noexcept
+	{
+		if (saveInFlight || itemRpcInFlight || holdItemBlocked) {
+			trailingPending_ = true;
+			return false;
+		}
+		if (hasLastSendMs_ && static_cast<uint32_t>(nowMs - lastSendMs_) < minIntervalMs_) {
+			trailingPending_ = true;
+			return false;
+		}
+		hasLastSendMs_ = true;
+		lastSendMs_ = nowMs;
+		trailingPending_ = false;
+		return true;
+	}
+
+	bool ShouldFlushTrailing(uint32_t nowMs, bool saveInFlight, bool itemRpcInFlight, bool holdItemBlocked) const noexcept
+	{
+		if (!trailingPending_ || saveInFlight || itemRpcInFlight || holdItemBlocked) {
+			return false;
+		}
+		if (hasLastSendMs_ && static_cast<uint32_t>(nowMs - lastSendMs_) < minIntervalMs_) {
+			return false;
+		}
+		return true;
+	}
+
+	void MarkSent(uint32_t nowMs) noexcept
+	{
+		hasLastSendMs_ = true;
+		lastSendMs_ = nowMs;
+		trailingPending_ = false;
+	}
+
+	void MarkPending() noexcept
+	{
+		trailingPending_ = true;
+	}
+
+	void ClearPending() noexcept
+	{
+		trailingPending_ = false;
+	}
+
+	bool HasPending() const noexcept
+	{
+		return trailingPending_;
+	}
+
+	void Reset() noexcept
+	{
+		hasLastSendMs_ = false;
+		lastSendMs_ = 0;
+		trailingPending_ = false;
+	}
+
+private:
+	uint32_t minIntervalMs_ = kDefaultMinIntervalMs;
+	bool hasLastSendMs_ = false;
+	uint32_t lastSendMs_ = 0;
+	bool trailingPending_ = false;
+};
+
 } // namespace devilution

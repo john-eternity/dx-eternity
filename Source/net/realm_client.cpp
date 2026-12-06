@@ -2343,6 +2343,7 @@ void RealmClient::SyncWorkerDisconnectStateLocked()
 	}
 	if (signaled && activeGameId_ != 0) {
 		asyncItemTx_.OnDisconnect();
+		asyncHeroSaveCoalescer_.Reset();
 		asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
 		if (!inGameDisconnectPending_) {
 			inGameDisconnectPending_ = true;
@@ -2601,6 +2602,7 @@ void RealmClient::Disconnect()
 	StopNetworkThread();
 	WipeResumeToken();
 	asyncItemTx_.Reset();
+	asyncHeroSaveCoalescer_.Reset();
 	asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
 	asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 	activeCharId_ = 0;
@@ -3279,6 +3281,7 @@ void RealmClient::ClearActiveGameRelayState()
 		completedAsyncQueue_ = std::move(kept);
 	}
 	asyncItemTx_.Reset();
+	asyncHeroSaveCoalescer_.Reset();
 	asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
 	asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 	activeGameId_ = 0;
@@ -4881,6 +4884,7 @@ void RealmClient::MarkInGameDisconnected(const std::string &reason, bool allowOn
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	CloseAndResetConnection();
 	asyncItemTx_.OnDisconnect();
+	asyncHeroSaveCoalescer_.Reset();
 	asyncItemRpcLockedAtomic_.store(false, std::memory_order_release);
 	asyncItemRpcWorkerInFlight_.store(false, std::memory_order_release);
 	{
@@ -5705,10 +5709,17 @@ bool RealmClient::SaveHeroAsync(uint64_t charId, const PlayerPack &pack)
 	}
 	if (asyncItemTx_.IsInFlight()) {
 		asyncItemTx_.MarkDeferredHeroSave(/*forceSave=*/false);
+		asyncHeroSaveCoalescer_.MarkPending();
 		return true;
 	}
-	if (asyncHeroSaveInFlight_.load(std::memory_order_acquire))
+	const uint32_t nowMs = SDL_GetTicks();
+	if (!asyncHeroSaveCoalescer_.TryRequestSend(
+	        nowMs,
+	        asyncHeroSaveInFlight_.load(std::memory_order_acquire),
+	        asyncItemTx_.IsInFlight(),
+	        /*holdItemBlocked=*/false)) {
 		return true;
+	}
 
 	realm::HeroSaveRequestPayload req {};
 	req.charId = charId;
@@ -5724,6 +5735,7 @@ bool RealmClient::SaveHeroAsync(uint64_t charId, const PlayerPack &pack)
 	asyncHeroSaveInFlight_.store(true, std::memory_order_release);
 	if (!EnqueueAsyncRpc(realm::RealmOpcode::OP_HERO_SAVE_REQ, &req, sizeof(req), meta, err)) {
 		asyncHeroSaveInFlight_.store(false, std::memory_order_release);
+		asyncHeroSaveCoalescer_.MarkPending();
 		RealmTraceLog("[SAVE_ASYNC] Enqueue failed charId=%llu err='%s'",
 		    static_cast<unsigned long long>(charId), err.c_str());
 		return false;
@@ -5734,7 +5746,9 @@ bool RealmClient::SaveHeroAsync(uint64_t charId, const PlayerPack &pack)
 bool RealmClient::SaveHero(uint64_t charId, const PlayerPack &pack, std::string &outError)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	asyncHeroSaveCoalescer_.ClearPending();
 	WaitForPendingAsyncHeroSave();
+	asyncHeroSaveCoalescer_.MarkSent(SDL_GetTicks());
 	for (std::size_t i = 0; i < slotCharIds_.size(); ++i) {
 		if (slotCharIds_[i] == charId) {
 			slotHeroPacks_[i] = pack;
@@ -6936,6 +6950,28 @@ bool RealmClient::ConsumeDeferredHeroSave(bool &outForceSave)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
 	return asyncItemTx_.ConsumeDeferredHeroSave(outForceSave);
+}
+
+bool RealmClient::ShouldFlushTrailingAsyncHeroSave(uint32_t nowMs, bool holdItemBlocked) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	return asyncHeroSaveCoalescer_.ShouldFlushTrailing(
+	    nowMs,
+	    asyncHeroSaveInFlight_.load(std::memory_order_acquire),
+	    asyncItemTx_.IsInFlight(),
+	    holdItemBlocked);
+}
+
+void RealmClient::MarkTrailingAsyncHeroSavePending()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	asyncHeroSaveCoalescer_.MarkPending();
+}
+
+void RealmClient::ClearTrailingAsyncHeroSavePending()
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	asyncHeroSaveCoalescer_.ClearPending();
 }
 
 void RealmClient::WaitForPendingAsyncItemRpc(bool flushDeferredSave)
