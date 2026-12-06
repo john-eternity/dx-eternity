@@ -3,40 +3,44 @@
 </p>
 
 # Co to jest Eternity?
-_Eternity_ to dodatek do **Diablo**, który wrzuca dobre elementy _Hellfire_ do podstawki i dokłada własny content. Filtruje absurdy, dopracowuje resztę i nie psuje klimatu oryginału.
+_Eternity_ to dodatek do **Diablo** stworzony z myślą o długoterminowej rozgrywce, który przenosi dobre elementy _Hellfire_ do podstawki obok własnej zawartości. Filtruje absurdy, dopracowuje resztę i nie psuje klimatu oryginału.
 
 Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX).
 
+---
 
 ### Instalacja
 
 1. Utwórz folder `Eternity` i skopiuj do niego [legalnie zdobyte](https://www.gog.com/pl/game/diablo) pliki `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` oraz `hfvoice.mpq`.
-2. Wypakuj zawartość [najnowszej wersji Eternity (ZIP)](https://github.com/john-eternity/dx-eternity/releases/latest) do tego folderu i uruchom `dx-eternity.exe`
-3. **IP/adres serwera:** dxeternity.net lub *89.144.32.160*
-
+2. Pobierz i wypakuj zawartość [najnowszej wersji Eternity (ZIP)](https://github.com/john-eternity/dx-eternity/releases/latest) do tego folderu i uruchom `dx-eternity.exe`.
+3. **IP/adres serwera:** _dxeternity.net_ lub *89.144.32.160*
+4. (opcjonalnie) Używaj launcher.exe do wygodnych aktualizacji i uruchamiania gry.
 <details> <summary><b>Ostrzeżenia Windowsa</b></summary>
 Windows oznacza ten plik .exe jako podejrzany ponieważ nie ma podpisu cyfrowego, a nie dlatego, że wykrył wirusa. Usunięcie tych 
 ostrzeżeń wymaga płatnego certyfikatu. Zawsze możesz przeskanować dx-eternity.exe na https://www.virustotal.com przed uruchomieniem.
 
-1. **Windows SmartScreen („System Windows ochronił ten komputer”)**  
+- **Windows SmartScreen („System Windows ochronił ten komputer”)**  
    Kliknij **Więcej informacji** → **Uruchom mimo to**.
-2. **Windows 11 Smart App Control**  
+   
+- **Windows 11 Smart App Control**  
    Wejdź w **Zabezpieczenia systemu Windows** → **Kontrola aplikacji i przeglądarki** → **Ustawienia funkcji Kontrola aplikacji systemu Windows (Smart App Control)** → **Wyłączone**.  
->**Uwaga:** W starszych wersjach Windows 11 wyłączenie tej funkcji jest stałe, chyba że zresetujesz lub przeinstalujesz system (nowsze aktualizacje Windows 11 z 2026 roku pozwalają włączyć ją ponownie).
+   > **Uwaga:** W starszych wersjach Windows 11 wyłączenie tej funkcji jest stałe, chyba że zresetujesz lub przeinstalujesz system (nowsze aktualizacje Windows 11 z 2026 roku pozwalają włączyć ją ponownie).
+<!-- - **Brakujący plik `dx-eternity.exe` po wypakowaniu?**  
+   > Windows Defender (lub inny antywirus) może po cichu poddać kwarantannie niepodpisane pliki .exe przy rozpakowywaniu. Otwórz **Zabezpieczenia systemu Windows** -> **Ochrona przed wirusami i zagrożeniami** -> **Historia ochrony**, znajdź plik i kliknij **Akcje** -> **Przywróć** (lub dodaj folder `Eternity` do wykluczeń).
+   -->
 </details>
 
-## Zawartość 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący)
-Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoj maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje cały loot, synchronizuje grę i w czasie rzeczywistym szuka cheatów. <details> <summary><b>Więcej</b></summary>
+# Zawartość
 
-- Postacie są przechowywane na serwerze
-- Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym
-- Loot losuje serwer, więc gracze nie mogą fałszować przedmiotów
-- Asortyment vendorów i naprawy przedmiotów są sprawdzane przez serwer
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący)
+Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoja maszyna odpowiada za prowadzenie gry, podczas gdy serwer losuje loot, synchronizuje grę wieloosobową, sprawdza cheaty w czasie rzeczywistym i przechowuje postacie. <details> <summary><b>Więcej</b></summary>
+
+- Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym, blokując dupowanie
+- Asortyment vendorów i naprawy przedmiotów są sprawdzane i przetwarzane przez serwer
+- Wykrywa niemożliwe obrażenia, nierealistyczne czasy zabijania i pomijane poziomy podziemi
+- Nieprzerwanie śledzi prędkość chodzenia i pozycję, aby wyłapywać teleportację i hacki desynchronizacji
 - Płynna rozgrywka do ~200 ms pingu
 - System handlu
-- Wykrywa niemożliwe obrażenia, nierealistyczne czasy zabijania i pomijane poziomy podziemi
-- Śledzi prędkość chodzenia i pozycję, aby wyłapywać teleportację i hacki desynchronizacji
 </details>
 
 
@@ -67,22 +71,22 @@ Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- Lęgowisko dostępne przez schody w dół na poziomie 12
-- Krypta dostępna przez schody w górę na poziomie 14
-- Kreskówkowe potwory z *Hellfire* zostały zastąpione przemalowanymi odpowiednikami z D1.
+- Lęgowisko dostępne przez schody w dół na **poziomie 12 Jaskiń (Caves Level 12)**
+- Krypta dostępna przez schody w górę na **poziomie 14 Piekła (Hell Level 14)**
+- Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
 - Czyste tabele loota i afiksów z podstawowego _Diablo_ I
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
-- Udręka odblokowywana po pokonaniu Diablo na trudności Piekło i osiągnięciu 33. poziomu
-- 10% szansy na wylosowanie przedmiotu magicznego jako $\color{#FFFF64}\textbf{Superior}$ (gwarantowane maksymalne statystyki)
+- Udręka – odblokowywana po pokonaniu Diablo na trudności Piekło i osiągnięciu 33. poziomu
+- 10% szansy na wylosowanie przedmiotu magicznego jako $\mathbf{\color{#FFFF64}\text{Superior}}$ (gwarantowane maksymalne statystyki)
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Pogromczyni (Slayer) i Mnich
 $\mathbf{\color{#C41E3A}\text{Pogromczyni}}$ to wycięty z *Hellfire* Barbarzyńca wykorzystujący przemalowany model Łotrzycy i przerobiony na wojowniczkę walczącą bronią dwuręczną:
-- Wysokie limity Siły i Witalności, umiarkowana Zręczność oraz bazowa Magia wynosząca 0.
+- Wysokie limity Siły i Witalności, umiarkowana Zręczność oraz bazowa Magia wynosząca 0
 - Zyskuje `+VIT/2` do Klasy Pancerza oraz `+STR/5` do Celności przy użyciu broni dwuręcznej
-- Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`).
+- Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`)
 - Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej)
 
 <div align="center">
@@ -109,9 +113,9 @@ Moc skaluje się z poziomem:
 
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowoczesny dźwięk (poprzez OpenAL + EFX)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Nowoczesny dźwięk
 - Dźwięk przestrzenny z obsługą głośników wielokanałowych i słuchawek (HRTF)
-- Indywidualny pogłos (reverb) dla każdego podziemia
+- Dedykowany pogłos (reverb) dla każdego podziemia
 
 
 
@@ -133,6 +137,6 @@ Moc skaluje się z poziomem:
 - Przywraca losowe efekty dźwiękowe chodzenia, oryginalnie zakomentowane w kodzie źródłowym Blizzard North z 1996 roku
 - Przypisania klawiszy zapisują się między grami
 - Opcja „Napraw założone” u Griswolda
-- Wycisza wyskakujące monologi Plugawiciela (Defiler) po wejściu do Lęgowiska
+- Wycisza powtarzający się monolog Plugawiciela (Defiler) po wejściu do Lęgowiska
 - Zabicie Diablo powoduje wypadnięcie pełnego loota z bossa i pozostawia grę otwartą
 - Skróty do podziemi są odblokowane dla jednego gracza na poziomach Koszmar i Piekło
