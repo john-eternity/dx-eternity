@@ -618,6 +618,16 @@ struct OpenAlBuffer {
 		return (channels == 1) ? monoId : stereoId;
 	}
 
+	[[nodiscard]] ALuint SpatialId() const
+	{
+		return (monoId != 0) ? monoId : stereoId;
+	}
+
+	[[nodiscard]] ALuint Direct2DId() const
+	{
+		return (stereoId != 0) ? stereoId : monoId;
+	}
+
 	[[nodiscard]] bool IsValid() const
 	{
 		return runtime != nullptr && runtime->active.load(std::memory_order_acquire) && PrimaryId() != 0;
@@ -685,6 +695,23 @@ struct OpenAlStream {
 	int remainingIterations = 0; // 0 == infinite loop, >0 == finite count
 	bool reachedEof = false;
 	std::vector<std::int16_t> decodeScratch;
+	std::vector<std::int16_t> stereoScratch;
+
+	void UploadChunkToBuffer(ALuint bufId, const std::vector<std::int16_t> &samples)
+	{
+		if (channels == 1) {
+			stereoScratch.resize(samples.size() * 2);
+			for (std::size_t i = 0; i < samples.size(); ++i) {
+				stereoScratch[i * 2] = samples[i];
+				stereoScratch[i * 2 + 1] = samples[i];
+			}
+			const ALsizei byteSize = static_cast<ALsizei>(stereoScratch.size() * sizeof(std::int16_t));
+			alBufferData(bufId, AL_FORMAT_STEREO16, stereoScratch.data(), byteSize, static_cast<ALsizei>(sampleRate));
+		} else {
+			const ALsizei byteSize = static_cast<ALsizei>(samples.size() * sizeof(std::int16_t));
+			alBufferData(bufId, AL_FORMAT_STEREO16, samples.data(), byteSize, static_cast<ALsizei>(sampleRate));
+		}
+	}
 
 	// Optional circularly-shifted quad upmix state (used ONLY for Eternity's 8 town weather loops).
 	bool hasQuadCursors = false;
@@ -822,9 +849,7 @@ struct OpenAlStream {
 			return framesRead;
 		}
 
-		const ALenum alFormat = (channels == 1) ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16;
-		const ALsizei byteSize = static_cast<ALsizei>(decodeScratch.size() * sizeof(std::int16_t));
-		alBufferData(bufId, alFormat, decodeScratch.data(), byteSize, static_cast<ALsizei>(sampleRate));
+		UploadChunkToBuffer(bufId, decodeScratch);
 		return framesRead;
 	}
 
@@ -1079,10 +1104,14 @@ std::shared_ptr<OpenAlStream> OpenFileToOpenAlStream(const std::string &filePath
 }
 
 /**
- * @brief Decodes raw WAV or MP3 memory directly via dr_wav / dr_mp3 into a native-channel
- * OpenAL 16-bit PCM buffer (AL_FORMAT_MONO16 for mono SFX, AL_FORMAT_STEREO16 for stereo assets).
- * When generateQuadLoop is true (exclusively for Eternity's 8 town weather loops) and AL_EXT_MCFORMATS
- * is supported, also uploads a circularly time-shifted AL_FORMAT_QUAD16 companion buffer.
+ * @brief Decodes raw WAV or MP3 memory directly via dr_wav / dr_mp3 into OpenAL 16-bit PCM buffers.
+ *
+ * Mono SFX upload AL_FORMAT_MONO16 (for 3D positional spatialization) plus a companion L=R
+ * AL_FORMAT_STEREO16 buffer (for 2D/UI/self direct-channel playback, since OpenAL Soft forces
+ * DirectChannels=Off on FmtMono). Stereo assets upload a single AL_FORMAT_STEREO16 buffer with no
+ * unused mono downmix copy. When generateQuadLoop is true (exclusively for Eternity's 8 town
+ * weather loops) and AL_EXT_MCFORMATS is supported, also uploads a circularly time-shifted
+ * AL_FORMAT_QUAD16 companion buffer. Readiness checks and alGenBuffers occur BEFORE decoding (M2).
  */
 std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *data, std::size_t dwBytes, bool isMp3, bool generateQuadLoop = false)
 {
@@ -1198,8 +1227,30 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 		return nullptr;
 	}
 
+	// OpenAL Soft never plays AL_FORMAT_MONO16 direct (alu.cpp forces DirectChannels=Off for FmtMono),
+	// so mono 2D/UI/self sounds would otherwise be convolved with 0-deg frontal HRTF.
+	// Upload a companion L=R stereo buffer for mono assets so 2D playback truly bypasses HRTF.
+	ALuint monoStereoId = 0;
 	ALuint quadBufferId = 0;
 	std::uint64_t totalUploadedBytes = pcmBytes;
+	if (channels == 1 && AllocateSingleOpenAlBuffer(monoStereoId)) {
+		std::vector<std::int16_t> stereoPcm(pcm.size() * 2);
+		for (std::size_t i = 0; i < pcm.size(); ++i) {
+			stereoPcm[i * 2] = pcm[i];
+			stereoPcm[i * 2 + 1] = pcm[i];
+		}
+		const std::uint64_t stereoBytes = static_cast<std::uint64_t>(stereoPcm.size()) * sizeof(std::int16_t);
+		alGetError();
+		alBufferData(monoStereoId, AL_FORMAT_STEREO16, stereoPcm.data(), static_cast<ALsizei>(stereoBytes), static_cast<ALsizei>(sampleRate));
+		if (alGetError() == AL_NO_ERROR) {
+			totalUploadedBytes += stereoBytes;
+			gDiag.alStereoBuffersCreated.fetch_add(1, std::memory_order_relaxed);
+		} else {
+			alDeleteBuffers(1, &monoStereoId);
+			monoStereoId = 0;
+		}
+	}
+
 	if (generateQuadLoop && runtime->hasQuadFormat && runtime->quad16Format != 0) {
 		const std::size_t frameCount = pcm.size() / static_cast<std::size_t>(channels);
 		std::vector<std::int16_t> quadPcm;
@@ -1222,7 +1273,7 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 	auto buffer = std::make_shared<OpenAlBuffer>();
 	if (channels == 1) {
 		buffer->monoId = bufferId;
-		buffer->stereoId = 0;
+		buffer->stereoId = monoStereoId;
 		gDiag.alMonoBuffersCreated.fetch_add(1, std::memory_order_relaxed);
 	} else {
 		buffer->monoId = 0;
@@ -1240,6 +1291,8 @@ std::shared_ptr<OpenAlBuffer> DecodeMemoryToOpenAlBuffer(const std::uint8_t *dat
 		std::lock_guard<std::mutex> lock(runtime->mutex);
 		if (!runtime->active.load(std::memory_order_acquire) || !IsOpenAlActive()) {
 			alDeleteBuffers(1, &bufferId);
+			if (monoStereoId != 0)
+				alDeleteBuffers(1, &monoStereoId);
 			if (quadBufferId != 0)
 				alDeleteBuffers(1, &quadBufferId);
 			buffer->monoId = 0;
@@ -1935,8 +1988,8 @@ void RefreshOpenAlWeatherLoopRouting()
 
 		if (owner->al_buffer_ != nullptr && !voice.isStreaming) {
 			const bool wantQuad = runtime->hasQuadFormat && owner->al_buffer_->quadId != 0 && (surroundActive || hrtfActive);
-			const ALuint targetBuf = wantQuad ? owner->al_buffer_->quadId : owner->al_buffer_->PrimaryId();
-			const bool isStereoDirect = (!wantQuad && owner->al_buffer_->channels == 2);
+			const ALuint targetBuf = wantQuad ? owner->al_buffer_->quadId : owner->al_buffer_->Direct2DId();
+			const bool hasStereoDirect = (!wantQuad && owner->al_buffer_->stereoId != 0 && targetBuf == owner->al_buffer_->stereoId);
 
 			if (voice.attachedBuffer != targetBuf) {
 				ALint sampleOffset = 0;
@@ -1947,7 +2000,7 @@ void RefreshOpenAlWeatherLoopRouting()
 				if (runtime->hasDirectChannelsRemix) {
 					const ALint directMode = wantQuad
 					    ? (surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE)
-					    : (isStereoDirect ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+					    : (hasStereoDirect ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
 					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, directMode);
 				}
 				if (runtime->hasSourceSpatialize) {
@@ -1995,7 +2048,7 @@ void RefreshOpenAlWeatherLoopRouting()
 				if (runtime->hasDirectChannelsRemix) {
 					const ALint directMode = wantQuad
 					    ? (surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE)
-					    : ((stream.channels == 2) ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+					    : AL_REMIX_UNMATCHED_SOFT;
 					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, directMode);
 				}
 				if (runtime->hasSourceSpatialize) {
@@ -2571,7 +2624,7 @@ bool SoundSample::PlayOpenAlStream(int numIterations, OpenAlVoicePriority priori
 	if (rt->hasDirectChannelsRemix) {
 		const ALint directMode = useWeatherQuad
 		    ? (surroundActive ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE)
-		    : ((al_stream_->channels == 2) ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+		    : AL_REMIX_UNMATCHED_SOFT;
 		alSourcei(source, AL_DIRECT_CHANNELS_SOFT, directMode);
 	}
 	if (rt->hasSourceSpatialize) {
@@ -2695,8 +2748,10 @@ bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float po
 	    && rt->hasQuadFormat
 	    && al_buffer_->quadId != 0
 	    && (surroundActive || hrtfActive);
-	const ALuint targetBufferId = useWeatherQuad ? al_buffer_->quadId : al_buffer_->PrimaryId();
-	const bool isStereoBuffer = (al_buffer_->channels == 2);
+	const ALuint targetBufferId = use3DSpatial
+	    ? al_buffer_->SpatialId()
+	    : (useWeatherQuad ? al_buffer_->quadId : al_buffer_->Direct2DId());
+	const bool hasStereoDirect = (al_buffer_->stereoId != 0 && targetBufferId == al_buffer_->stereoId);
 
 	alGetError();
 	alSourceStop(source);
@@ -2740,12 +2795,12 @@ bool SoundSample::PlayOpenAl(bool use3DSpatial, float posX, float posY, float po
 		}
 		alSource3f(source, AL_POSITION, 0.0F, 0.0F, 0.0F);
 	} else {
-		// 2D UI, inventory, town speech, and non-positional loops (e.g. LS_LAVABUBBLES) set
-		// AL_SOURCE_SPATIALIZE_SOFT=AL_FALSE so OpenAL Soft routes both mono and stereo buffers
-		// through CalcNonAttnSourceParams (zero HRTF coloration, zero redundant stereo copy).
+		// 2D UI, inventory, town speech, and non-positional loops (e.g. LS_LAVABUBBLES) bind
+		// the stereo buffer with AL_REMIX_UNMATCHED_SOFT so OpenAL Soft writes straight to
+		// RealOut.Buffer and truly bypasses HRTF convolution.
 		alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
 		if (rt->hasDirectChannelsRemix) {
-			alSourcei(source, AL_DIRECT_CHANNELS_SOFT, isStereoBuffer ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+			alSourcei(source, AL_DIRECT_CHANNELS_SOFT, hasStereoDirect ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
 		}
 		if (rt->hasSourceSpatialize) {
 			alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
@@ -3310,16 +3365,35 @@ void SoundSample::SetStereoPosition(int logPan)
 		    && al_voice_slot_ < rt->voices.size() && rt->voices[al_voice_slot_].owner == this) {
 			auto &voice = rt->voices[al_voice_slot_];
 			const ALuint source = voice.sourceId;
-			const ALuint primaryId = al_buffer_->PrimaryId();
-			const bool isStereoBuffer = (al_buffer_->channels == 2);
-			if (voice.attachedBuffer != primaryId) {
+			ALint state = AL_STOPPED;
+			alGetSourcei(source, AL_SOURCE_STATE, &state);
+			const bool isLive = (state == AL_PLAYING || state == AL_PAUSED);
+
+			// Keep an already-spatial live voice on its mono spatial path when pan crosses dead-center
+			// (logPan == 0) so we never stop/swap/restart mid-playback (avoiding clicks/pops and tonal jumps).
+			const bool keepLiveSpatial = (logPan == 0)
+			    && isLive
+			    && (al_buffer_->monoId != 0)
+			    && (voice.attachedBuffer == al_buffer_->monoId);
+
+			const bool useDirect2D = (logPan == 0 && !keepLiveSpatial);
+			const ALuint targetId = useDirect2D ? al_buffer_->Direct2DId() : al_buffer_->SpatialId();
+			const bool hasStereoDirect = (al_buffer_->stereoId != 0 && targetId == al_buffer_->stereoId);
+
+			bool swappedWhileLive = false;
+			ALint savedSampleOffset = 0;
+			if (voice.attachedBuffer != targetId) {
+				swappedWhileLive = isLive;
+				if (swappedWhileLive) {
+					alGetSourcei(source, AL_SAMPLE_OFFSET, &savedSampleOffset);
+				}
 				alSourceStop(source);
-				alSourcei(source, AL_BUFFER, static_cast<ALint>(primaryId));
-				voice.attachedBuffer = primaryId;
+				alSourcei(source, AL_BUFFER, static_cast<ALint>(targetId));
+				voice.attachedBuffer = targetId;
 			}
-			if (logPan == 0) {
+			if (useDirect2D) {
 				if (rt->hasDirectChannelsRemix) {
-					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, isStereoBuffer ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
+					alSourcei(source, AL_DIRECT_CHANNELS_SOFT, hasStereoDirect ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE);
 				}
 				if (rt->hasSourceSpatialize) {
 					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
@@ -3333,6 +3407,23 @@ void SoundSample::SetStereoPosition(int logPan)
 					alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_TRUE);
 				}
 				alSource3f(source, AL_POSITION, panLinear * 2.5F, 0.0F, -1.5F);
+			}
+			if (swappedWhileLive) {
+				if (savedSampleOffset > 0) {
+					alSourcei(source, AL_SAMPLE_OFFSET, savedSampleOffset);
+				}
+				if (state == AL_PLAYING) {
+					alSourcePlay(source);
+				} else if (state == AL_PAUSED) {
+					if (rt->hasDeferredUpdates) {
+						alDeferUpdatesSOFT();
+					}
+					alSourcePlay(source);
+					alSourcePause(source);
+					if (rt->hasDeferredUpdates) {
+						alProcessUpdatesSOFT();
+					}
+				}
 			}
 			return;
 		}

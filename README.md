@@ -6,18 +6,20 @@
 
 
 # What is Eternity?
-_Eternity_ is a **Diablo** expansion that brings the good parts of _Hellfire_ into vanilla and adds its own content. It filters out the silly stuff and reworks what's left, keeping the original atmosphere intact.
+_Eternity_ is a **Diablo** expansion built for long-term replayability, bringing the good parts of _Hellfire_ into vanilla alongside its own original content. It filters out the silly stuff and reworks what's left, keeping the original atmosphere intact.
+
 
 Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 
 ---
 
+
 ### Installation
 
 1. Create an `Eternity` folder and copy your [legally obtained](https://www.gog.com/pl/game/diablo) `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq`, and `hfvoice.mpq` files into it.
-2. Extract the contents of [dx-eternity-0.9z-win64.zip](https://github.com/john-eternity/dx-eternity/releases/download/v0.9z/dx-eternity-0.9z-win64.zip) into that folder and run `dx-eternity.exe`.
+2. Download and extract the [latest Eternity release ZIP](https://github.com/john-eternity/dx-eternity/releases/latest) into that folder and run `dx-eternity.exe`.
 3. **Closed realm IP/address:** _dxeternity.net_ or *89.144.32.160*
-
+4. (optional) Use launcher.exe for easy updates and launching.
 <details> <summary><b>Windows warnings</b></summary>
 Windows flags this .exe because it's unsigned not because it detected malware. Removing these warnings requires a paid 
 certificate. You can scan dx-eternity.exe on https://virustotal.com
@@ -39,16 +41,14 @@ before running it.
 # Features
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Closed Realm (hybrid relay server)
-Closed server built to stop save editing, duping and hacked drops. Your machine runs game, while the server stores your characters, rolls all loot, syncs multiplayer and checks for cheats in real time. <details> <summary><b>Details</b></summary>
+Closed server built to stop save editing, duping and hacked drops. Your machine runs game, while the server rolls the loot, syncs multiplayer, checks for cheats in real time and stores the characters. <details> <summary><b>More</b></summary>
 
-- Characters are stored on the server
 - Tracks gold and items across your inventory, stash and alts in real time to block duping
-- Drops are rolled on the server so players can't spawn or fake items
 - Vendor stock and item repairs are checked and processed by the server
-- Smooth gameplay up to ~200ms ping
-- Trade system
 - Flags impossible damage, unrealistic kill speeds and skipped dungeon levels
 - Continuously tracks walking speed and position to catch teleport and desync hacks
+- Smooth gameplay up to ~200ms ping
+- Trade system
 </details>
 
 
@@ -88,12 +88,12 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
-- Torment unlocked after defeating Diablo on Hell difficulty and reaching level 33.
+- Torment - unlocked after defeating Diablo on Hell difficulty and reaching level 33.
 - 10% chance for magic items to roll $\mathbf{\color{#FFFF64}\text{Superior}}$ (guaranteed max stats)
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer & Monk
-$\mathbf{\color{#C41E3A}\text{Slayer}}$ is a cut *Hellfire* Barbarian using recolored Rogue model, reworked as a two-handed bruiser:
+$\mathbf{\color{#C41E3A}\text{Slayer}}$ is a cut *Hellfire* Barbarian using recolored Rogue model & reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0
 - Gains `+VIT/2` AC, plus `+STR/5` To-Hit with 2H weapons
 - Gains passive +1 AC per level, +1% all res every 4 levels and a higher hit recovery threshold (`Lvl + (STR + VIT)/8`)

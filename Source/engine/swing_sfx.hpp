@@ -28,6 +28,23 @@ constexpr std::array<const char *, kSwingSfxVariantCount> kSwingSfxPathsSlash = 
 	"sfx/misc/swing03.wav",
 };
 
+constexpr std::array<const char *, kSwingSfxVariantCount> kSlayerSwingSfxPathsBackslash = {
+	"sfx\\misc\\slayer-swing01.wav",
+	"sfx\\misc\\slayer-swing02.wav",
+	"sfx\\misc\\slayer-swing03.wav",
+};
+
+constexpr std::array<const char *, kSwingSfxVariantCount> kSlayerSwingSfxPathsSlash = {
+	"sfx/misc/slayer-swing01.wav",
+	"sfx/misc/slayer-swing02.wav",
+	"sfx/misc/slayer-swing03.wav",
+};
+
+constexpr bool ShouldUseSlayerSwingSfx(bool isSlayerClass, bool leftIsSwordOrAxe, bool rightIsSwordOrAxe) noexcept
+{
+	return isSlayerClass && (leftIsSwordOrAxe || rightIsSwordOrAxe);
+}
+
 /** Matches snd_play_snd_ex's 80 ms per-TSnd debounce window so rapid swings prefer ready variants. */
 constexpr std::uint32_t kSwingSfxDebounceMs = 80U;
 

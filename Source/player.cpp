@@ -21,6 +21,7 @@
 #include "engine/points_in_rectangle_range.hpp"
 #include "engine/random.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/swing_sfx.hpp"
 #include "engine/trn.hpp"
 #include "engine/world_tile.hpp"
 #include "gamemenu.h"
@@ -954,7 +955,15 @@ bool PlrHitObj(const Player &player, Object &targetObject)
 bool DoAttack(Player &player)
 {
 	if (player.AnimInfo.currentFrame == player._pAFNum - 2 && player.AnimInfo.tickCounterOfCurrentFrame == 0) {
-		PlaySfxLoc(PS_SWING, player.position.tile);
+		const bool leftIsBlade = !player.InvBody[INVLOC_HAND_LEFT].isEmpty()
+		    && IsAnyOf(player.InvBody[INVLOC_HAND_LEFT]._itype, ItemType::Sword, ItemType::Axe);
+		const bool rightIsBlade = !player.InvBody[INVLOC_HAND_RIGHT].isEmpty()
+		    && IsAnyOf(player.InvBody[INVLOC_HAND_RIGHT]._itype, ItemType::Sword, ItemType::Axe);
+		if (ShouldUseSlayerSwingSfx(player._pClass == HeroClass::Barbarian, leftIsBlade, rightIsBlade)) {
+			PlaySlayerSwingSfxLoc(player.position.tile);
+		} else {
+			PlaySfxLoc(PS_SWING, player.position.tile);
+		}
 	}
 
 	bool didhit = false;
