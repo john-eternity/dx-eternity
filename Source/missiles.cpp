@@ -270,6 +270,8 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 		dam <<= 6;
 	if (resist)
 		dam >>= 2;
+	if (monster.uniqueType == UniqueMonsterType::Andariel && damageType == DamageType::Fire)
+		dam = static_cast<int>((static_cast<int64_t>(dam) * 3) / 2);
 
 	if (missileData.isArrow() && damageType == DamageType::Physical) {
 		int skdam = 0;
@@ -745,7 +747,7 @@ bool GuardianTryFireAt(Missile &missile, Point target)
 	return true;
 }
 
-bool GrowWall(int playerId, Point position, Point target, MissileID type, int spellLevel, int damage)
+bool GrowWall(int sourceId, mienemy_type caster, Point position, Point target, MissileID type, int spellLevel, int damage)
 {
 	int dp = dPiece[position.x][position.y];
 	assert(dp <= MAXTILES && dp >= 0);
@@ -754,7 +756,18 @@ bool GrowWall(int playerId, Point position, Point target, MissileID type, int sp
 		return false;
 	}
 
-	AddMissile(position, position, Players[playerId]._pdir, type, TARGET_BOTH, playerId, damage, spellLevel);
+	Direction dir = Direction::South;
+	mienemy_type wallCaster = TARGET_BOTH;
+	if (caster == TARGET_PLAYERS) {
+		wallCaster = TARGET_PLAYERS;
+		if (sourceId >= 0 && static_cast<size_t>(sourceId) < MaxMonsters) {
+			dir = Monsters[sourceId].direction;
+		}
+	} else if (sourceId >= 0 && sourceId < MAX_PLRS) {
+		dir = Players[sourceId]._pdir;
+	}
+
+	AddMissile(position, position, dir, type, wallCaster, sourceId, damage, spellLevel);
 	return true;
 }
 
@@ -1028,6 +1041,8 @@ bool MonsterTrapHit(int monsterId, int mindam, int maxdam, int dist, MissileID t
 		dam <<= 6;
 	if (resist)
 		dam /= 4;
+	if (monster.uniqueType == UniqueMonsterType::Andariel && damageType == DamageType::Fire)
+		dam = static_cast<int>((static_cast<int64_t>(dam) * 3) / 2);
 	ApplyMonsterDamage(damageType, monster, dam, false);
 #ifdef _DEBUG
 	if (DebugGodMode)
@@ -1964,8 +1979,27 @@ void AddNovaBall(Missile &missile, AddMissileParameter &parameter)
 
 void AddFireWall(Missile &missile, AddMissileParameter &parameter)
 {
+	const bool isPlayerCaster = missile._micaster != TARGET_PLAYERS && missile._misource >= 0 && missile._misource < MAX_PLRS;
+	const bool isAndarielCaster = missile._micaster == TARGET_PLAYERS
+	    && missile._misource >= 0
+	    && static_cast<size_t>(missile._misource) < MaxMonsters
+	    && Monsters[missile._misource].uniqueType == UniqueMonsterType::Andariel;
+
+	if (isAndarielCaster) {
+		missile.isAcidFireWall = true;
+		// Scaled-down 20 Hz tick damage: pressures melee without 1-tick deletes (~2.0-3.25 HP/tick raw, ~0.5-0.8 HP/tick at 75% MagRes).
+		missile._midam = (GenerateRndSum(6, 2) + 14) << 3;
+		if (sgGameInitInfo.nDifficulty == DIFF_TORMENT)
+			missile._midam = (missile._midam * 130) / 100;
+		UpdateMissileVelocity(missile, parameter.dst, 16);
+		// Tightly bounded duration (6s at 20 Hz / 4.8s at 25 Hz) to protect Missiles budget in 4p co-op.
+		missile._mirange = 120;
+		missile.var1 = missile._mirange - missile._miAnimLen;
+		return;
+	}
+
 	missile._midam = GenerateRndSum(10, 2) + 2;
-	missile._midam += missile._misource >= 0 ? Players[missile._misource]._pLevel : currlevel; // BUGFIX: missing parenthesis around ternary (fixed)
+	missile._midam += isPlayerCaster ? Players[missile._misource]._pLevel : currlevel; // BUGFIX: missing parenthesis around ternary (fixed)
 	missile._midam <<= 3;
 	if ((missile._micaster == TARGET_PLAYERS || missile._misource < 0) && sgGameInitInfo.nDifficulty == DIFF_TORMENT)
 		missile._midam = (missile._midam * 130) / 100;
@@ -3277,7 +3311,7 @@ void ProcessFireWall(Missile &missile)
 		missile._miAnimFrame = 13;
 		missile._miAnimAdd = -1;
 	}
-	CheckMissileCol(missile, GetMissileData(missile._mitype).damageType(), missile._midam, missile._midam, true, missile.position.tile, true);
+	CheckMissileCol(missile, missile.isAcidFireWall ? DamageType::Acid : GetMissileData(missile._mitype).damageType(), missile._midam, missile._midam, true, missile.position.tile, true);
 	if (missile._mirange == 0) {
 		missile._miDelFlag = true;
 		AddUnLight(missile._mlid);
@@ -3487,14 +3521,14 @@ void ProcessLightningWallControl(Missile &missile)
 	}
 
 	int id = missile._misource;
-	int lvl = !missile.IsTrap() ? Players[id]._pLevel : 0;
+	int lvl = (missile._micaster != TARGET_PLAYERS && id >= 0 && id < MAX_PLRS) ? Players[id]._pLevel : 0;
 	int dmg = 16 * (GenerateRndSum(10, 2) + lvl + 2);
 
 	{
 		Point position = { missile.var1, missile.var2 };
 		Point target = position + static_cast<Direction>(missile.var3);
 
-		if (!missile.limitReached && GrowWall(id, position, target, MissileID::LightningWall, missile._mispllvl, dmg)) {
+		if (!missile.limitReached && GrowWall(id, missile._micaster, position, target, MissileID::LightningWall, missile._mispllvl, dmg)) {
 			missile.var1 = target.x;
 			missile.var2 = target.y;
 		} else {
@@ -3506,7 +3540,7 @@ void ProcessLightningWallControl(Missile &missile)
 		Point position = { missile.var5, missile.var6 };
 		Point target = position + static_cast<Direction>(missile.var4);
 
-		if (missile.var7 == 0 && GrowWall(id, position, target, MissileID::LightningWall, missile._mispllvl, dmg)) {
+		if (missile.var7 == 0 && GrowWall(id, missile._micaster, position, target, MissileID::LightningWall, missile._mispllvl, dmg)) {
 			missile.var5 = target.x;
 			missile.var6 = target.y;
 		} else {
@@ -4045,7 +4079,7 @@ void ProcessFireWallControl(Missile &missile)
 		Point position = { missile.var1, missile.var2 };
 		Point target = position + static_cast<Direction>(missile.var3);
 
-		if (!missile.limitReached && GrowWall(id, position, target, MissileID::FireWall, missile._mispllvl, 0)) {
+		if (!missile.limitReached && GrowWall(id, missile._micaster, position, target, MissileID::FireWall, missile._mispllvl, 0)) {
 			missile.var1 = target.x;
 			missile.var2 = target.y;
 		} else {
@@ -4057,7 +4091,7 @@ void ProcessFireWallControl(Missile &missile)
 		Point position = { missile.var5, missile.var6 };
 		Point target = position + static_cast<Direction>(missile.var4);
 
-		if (missile.var7 == 0 && GrowWall(id, position, target, MissileID::FireWall, missile._mispllvl, 0)) {
+		if (missile.var7 == 0 && GrowWall(id, missile._micaster, position, target, MissileID::FireWall, missile._mispllvl, 0)) {
 			missile.var5 = target.x;
 			missile.var6 = target.y;
 		} else {

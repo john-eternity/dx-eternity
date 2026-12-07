@@ -32,6 +32,8 @@ const uint8_t *GetSlayerLightTRN(int lightIndex);
 const uint8_t *GetDungeonMonsterVariantTRN(dungeon_type dungeonType, _monster_id monsterId);
 string_view GetDungeonMonsterVariantName(dungeon_type dungeonType, _monster_id monsterId);
 const uint8_t *GetTormentDiabloTRN(_monster_id monsterId, _difficulty difficulty);
+const uint8_t *GetAndarielTRN();
+const uint8_t *GetAndarielGreenFireWallTRN();
 std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player);
 std::optional<SplitClassTRN> GetSplitClassTRN(Player &player, bool isDeath);
 
