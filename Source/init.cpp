@@ -398,7 +398,11 @@ bool HasCryptHiveAssets(int targetLevel)
 
 void init_create_window()
 {
+#ifdef DX_DEV_CHEATS
+	if (!SpawnWindow("Eternity [DEV BUILD]"))
+#else
 	if (!SpawnWindow("Eternity"))
+#endif
 		app_fatal(_("Unable to create main window"));
 	dx_init();
 	gbActive = true;

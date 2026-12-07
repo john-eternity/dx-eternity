@@ -7,7 +7,7 @@
 
 #include <algorithm>
 #include <bitset>
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 #include <random>
 #endif
 #include <climits>
@@ -5101,7 +5101,7 @@ void PutItemRecord(uint32_t nSeed, uint16_t wCI, int nIndex)
 	}
 }
 
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 std::mt19937 BetterRng;
 std::string DebugSpawnItem(std::string itemName)
 {

@@ -63,8 +63,11 @@
 #include "utils/string_or_view.hpp"
 #include "utils/utf8.hpp"
 
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 #include "debug.h"
+#endif
+#ifdef DX_DEV_CHEATS
+#include "net/dev_cheats_guard.hpp"
 #endif
 
 namespace devilution {
@@ -740,14 +743,28 @@ bool CheckTextCommand(const string_view text)
 
 void ResetTalkMsg()
 {
-#ifdef _DEBUG
+#ifdef DX_DEV_CHEATS
+	const realm::DevChatRoute devRoute = realm::ClassifyDevChatCommand(TalkMessage);
+	if (devRoute == realm::DevChatRoute::ForwardToServerDev) {
+		if (gbIsClosedRealm && GetRealmClient().HandleInGameRealmChatCommand(TalkMessage))
+			return;
+	} else if (devRoute == realm::DevChatRoute::TryLocalDebug) {
+		if (CheckDebugTextCommand(TalkMessage))
+			return;
+	}
+#elif defined(_DEBUG)
 	if (CheckDebugTextCommand(TalkMessage))
 		return;
 #endif
 	if (gbIsClosedRealm && GetRealmClient().HandleInGameRealmChatCommand(TalkMessage))
 		return;
+#ifdef DX_DEV_CHEATS
+	if (devRoute != realm::DevChatRoute::ForwardToServerDev && CheckTextCommand(TalkMessage))
+		return;
+#else
 	if (CheckTextCommand(TalkMessage))
 		return;
+#endif
 
 	uint32_t pmask = 0;
 
@@ -882,7 +899,7 @@ void CalculatePanelAreas()
 
 bool IsChatAvailable()
 {
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 	return true;
 #else
 	return gbIsMultiplayer;
@@ -1787,12 +1804,25 @@ void DiabloHotkeyMsg(uint32_t dwMsg)
 
 	for (auto &msg : sgOptions.Chat.szHotKeyMsgs[dwMsg]) {
 
+#ifdef DX_DEV_CHEATS
+		const realm::DevChatRoute devRoute = realm::ClassifyDevChatCommand(msg);
+		if (devRoute == realm::DevChatRoute::ForwardToServerDev) {
+			if (gbIsClosedRealm && GetRealmClient().HandleInGameRealmChatCommand(msg))
+				continue;
+		} else if (devRoute == realm::DevChatRoute::TryLocalDebug) {
+			if (CheckDebugTextCommand(msg))
+				continue;
+		}
+		if (devRoute != realm::DevChatRoute::ForwardToServerDev && CheckTextCommand(msg))
+			continue;
+#else
 #ifdef _DEBUG
 		if (CheckDebugTextCommand(msg))
 			continue;
 #endif
 		if (CheckTextCommand(msg))
 			continue;
+#endif
 		char charMsg[MAX_SEND_STR_LEN];
 		CopyUtf8(charMsg, msg, sizeof(charMsg));
 		NetSendCmdString(0xFFFFFF, charMsg);

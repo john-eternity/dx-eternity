@@ -32,6 +32,9 @@
 #include <SDL.h>
 #include <fmt/format.h>
 #include <sodium.h>
+#ifdef DX_DEV_CHEATS
+#include "net/dev_cheats_guard.hpp"
+#endif
 
 #include "DiabloUI/eternity_lobby.hpp"
 #include "config.h"
@@ -1384,13 +1387,29 @@ bool RealmClient::WorkerConnectAndAttest(const std::string &host, uint16_t port,
 		return false;
 	}
 
+#ifdef DX_DEV_CHEATS
+	if (!realm::IsLoopbackRealmHost(resolvedHost)) {
+		outError = "DEV BUILD is locked to loopback only (127.0.0.1, localhost, or ::1). Refusing connection to '" + resolvedHost + "'.";
+		RealmTraceLog("[NET] DEV BUILD blocked non-loopback host='%s' port=%u", resolvedHost.c_str(), static_cast<unsigned>(resolvedPort));
+		outWipeResume = true;
+		return false;
+	}
+	if (resolvedHost.size() >= 2 && resolvedHost.front() == '[' && resolvedHost.back() == ']') {
+		resolvedHost = resolvedHost.substr(1, resolvedHost.size() - 2);
+	}
+#endif
+
 	if (connectCancelRequested_.load(std::memory_order_acquire)) {
 		outError = "Connection cancelled.";
 		return false;
 	}
 
 	addrinfo hints {};
+#ifdef DX_DEV_CHEATS
+	hints.ai_family = (resolvedHost == "::1") ? AF_UNSPEC : AF_INET;
+#else
 	hints.ai_family = AF_INET;
+#endif
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_protocol = IPPROTO_TCP;
 
@@ -5359,6 +5378,10 @@ bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
 		}
 	} else if (cmd == "/who") {
 		wireCmd = std::string(trimmed);
+#ifdef DX_DEV_CHEATS
+	} else if (cmd == "/dev") {
+		wireCmd = std::string(trimmed);
+#endif
 	} else {
 		return false;
 	}

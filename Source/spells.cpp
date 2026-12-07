@@ -7,7 +7,7 @@
 
 #include "control.h"
 #include "cursor.h"
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 #include "debug.h"
 #endif
 #include "engine/backbuffer_state.hpp"
@@ -147,7 +147,7 @@ void ConsumeSpell(Player &player, SpellID sn)
 		ConsumeStaffCharge(player);
 		break;
 	case SpellType::Spell:
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 		if (DebugGodMode)
 			break;
 #endif
@@ -174,7 +174,7 @@ void EnsureValidReadiedSpell(Player &player)
 
 SpellCheckResult CheckSpell(const Player &player, SpellID sn, SpellType st, bool manaonly)
 {
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 	if (DebugGodMode)
 		return SpellCheckResult::Success;
 #endif

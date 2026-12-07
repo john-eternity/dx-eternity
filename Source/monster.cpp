@@ -47,7 +47,7 @@
 #include "utils/str_cat.hpp"
 #include "utils/utf8.hpp"
 
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 #include "debug.h"
 #endif
 
@@ -554,9 +554,7 @@ void PlaceQuestMonsters()
 
 		if (currlevel == 24) {
 			UberDiabloMonsterIndex = -1;
-			if (sgGameInitInfo.nDifficulty == DIFF_HELL || sgGameInitInfo.nDifficulty == DIFF_TORMENT) {
-				PlaceUniqueMonst(UniqueMonsterType::Andariel, 0, 0);
-			}
+			PlaceUniqueMonst(UniqueMonsterType::Andariel, 0, 0);
 		}
 	} else if (setlvlnum == SL_SKELKING) {
 		PlaceUniqueMonst(UniqueMonsterType::SkeletonKing, 0, 0);
@@ -1194,7 +1192,7 @@ void MonsterAttackPlayer(Monster &monster, Player &player, int hit, int minDam, 
 		return;
 
 	int hper = GenerateRnd(100);
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 	if (DebugGodMode)
 		hper = 1000;
 #endif
@@ -3458,13 +3456,11 @@ void GetLevelMTypes()
 		AddMonsterType(MT_DEFILER, PLACE_UNIQUE);
 	if (currlevel == 24) {
 		AddMonsterType(MT_ARCHLICH, PLACE_SCATTER);
-		if (sgGameInitInfo.nDifficulty == DIFF_HELL || sgGameInitInfo.nDifficulty == DIFF_TORMENT) {
-			AddMonsterType(UniqueMonsterType::Andariel, PLACE_UNIQUE);
-			if (!HeadlessMode) {
-				GetMissileSpriteData(MissileGraphicID::Acid).LoadGFX();
-				GetMissileSpriteData(MissileGraphicID::AcidSplat).LoadGFX();
-				GetMissileSpriteData(MissileGraphicID::AcidPuddle).LoadGFX();
-			}
+		AddMonsterType(UniqueMonsterType::Andariel, PLACE_UNIQUE);
+		if (!HeadlessMode) {
+			GetMissileSpriteData(MissileGraphicID::Acid).LoadGFX();
+			GetMissileSpriteData(MissileGraphicID::AcidSplat).LoadGFX();
+			GetMissileSpriteData(MissileGraphicID::AcidPuddle).LoadGFX();
 		}
 	}
 

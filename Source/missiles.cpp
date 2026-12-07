@@ -12,7 +12,7 @@
 #include "controls/plrctrls.h"
 #include "cursor.h"
 #include "dead.h"
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 #include "debug.h"
 #endif
 #include "engine/backbuffer_state.hpp"
@@ -241,7 +241,7 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 		return true;
 
 	if (hit >= hper) {
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 		if (!DebugGodMode)
 #endif
 			return false;
@@ -1029,7 +1029,7 @@ bool MonsterTrapHit(int monsterId, int mindam, int maxdam, int dist, MissileID t
 	if (monster.tryLiftGargoyle())
 		return true;
 	if (hit >= hper && monster.mode != MonsterMode::Petrified) {
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 		if (!DebugGodMode)
 #endif
 			return false;
@@ -1044,7 +1044,7 @@ bool MonsterTrapHit(int monsterId, int mindam, int maxdam, int dist, MissileID t
 	if (monster.uniqueType == UniqueMonsterType::Andariel && damageType == DamageType::Fire)
 		dam = static_cast<int>((static_cast<int64_t>(dam) * 3) / 2);
 	ApplyMonsterDamage(damageType, monster, dam, false);
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 	if (DebugGodMode)
 		monster.hitPoints = 0;
 #endif
@@ -1079,7 +1079,7 @@ bool PlayerMHit(int pnum, Monster *monster, int dist, int mind, int maxd, Missil
 	}
 
 	int hit = GenerateRnd(100);
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 	if (DebugGodMode)
 		hit = 1000;
 #endif

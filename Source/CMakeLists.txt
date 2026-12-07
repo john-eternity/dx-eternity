@@ -267,7 +267,7 @@ endif()
 file(GENERATE OUTPUT ${CONFIG_PATH} CONTENT
 "#pragma once
 #define PROJECT_NAME \"DevilutionX: Eternity\"
-#define PROJECT_VERSION \"Beta v0.10f\"
+#define PROJECT_VERSION \"Beta v0.10h\"
 #define PROJECT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}
 #define PROJECT_VERSION_MINOR ${PROJECT_VERSION_MINOR}
 #define PROJECT_VERSION_PATCH ${PROJECT_VERSION_PATCH}
@@ -281,6 +281,12 @@ endif()
 option(REALM_CHAOS_TEST "Enable Closed Realm Red-Team / Chaos Security Test Hotkeys (Ctrl+Alt+F5..F10)" OFF)
 if(REALM_CHAOS_TEST)
   target_compile_definitions(libdevilutionx PUBLIC REALM_CHAOS_TEST=1)
+endif()
+
+option(DX_DEV_CHEATS "Enable local loopback-only debug commands in Closed Realm" OFF)
+if(DX_DEV_CHEATS)
+  target_compile_definitions(libdevilutionx PUBLIC DX_DEV_CHEATS=1)
+  message(STATUS "DX_DEV_CHEATS=ON: LOCAL DEV BUILD ONLY (loopback-locked + debug commands enabled)")
 endif()
 
 target_link_libraries(libdevilutionx PUBLIC

@@ -12,7 +12,7 @@
 #include "controls/plrctrls.h"
 #include "cursor.h"
 #include "dead.h"
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 #include "debug.h"
 #endif
 #include "engine/backbuffer_state.hpp"
@@ -657,7 +657,7 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 		return true;
 
 	if (hit >= hper) {
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 		if (!DebugGodMode)
 #endif
 			return false;
@@ -740,7 +740,7 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 			}
 			dam *= 2;
 		}
-#ifdef _DEBUG
+#if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 		if (DebugGodMode) {
 			dam = monster.hitPoints; /* ensure monster is killed with one hit */
 		}

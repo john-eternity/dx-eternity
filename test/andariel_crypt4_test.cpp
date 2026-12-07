@@ -257,13 +257,27 @@ TEST_F(AndarielCrypt4Test, Crypt4ProceduralGenHasNoNaKrulRoomLeverOrBooksAndQues
 	}
 }
 
-TEST_F(AndarielCrypt4Test, Crypt4BossSpawnIsHellAndTormentOnlyWithoutNaKrul)
+TEST_F(AndarielCrypt4Test, Crypt4BossSpawnsOnAllFourDifficultiesWithoutNaKrul)
 {
 	currlevel = 24;
 	leveltype = DTYPE_CRYPT;
 
-	for (_difficulty diff : { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT }) {
-		sgGameInitInfo.nDifficulty = diff;
+	struct ExpectedTuple {
+		_difficulty diff;
+		const char *name;
+		int expectedHp;
+		unsigned int expectedLevel;
+		unsigned int expectedXp;
+	};
+	constexpr std::array<ExpectedTuple, 4> kExpected = { {
+	    { DIFF_NORMAL, "Normal", 1200, 35U, 9288U },
+	    { DIFF_NIGHTMARE, "Nightmare", 3700, 50U, 22576U },
+	    { DIFF_HELL, "Hell", 5000, 65U, 45152U },
+	    { DIFF_TORMENT, "Torment", 6500, 84U, 58696U },
+	} };
+
+	for (const ExpectedTuple &exp : kExpected) {
+		sgGameInitInfo.nDifficulty = exp.diff;
 		InitQuests();
 		CreateL5Dungeon(424242U, ENTRY_MAIN);
 		InitLevelMonsters();
@@ -277,7 +291,8 @@ TEST_F(AndarielCrypt4Test, Crypt4BossSpawnIsHellAndTormentOnlyWithoutNaKrul)
 			if (LevelMonsterTypes[i].type == MT_SOLBRNR && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
 				hasAndarielBaseType = true;
 		}
-		EXPECT_FALSE(hasNaKrulType) << "MT_NAKRUL must not be loaded on Crypt 4";
+		EXPECT_FALSE(hasNaKrulType) << "MT_NAKRUL must not be loaded on Crypt 4 (" << exp.name << ")";
+		EXPECT_TRUE(hasAndarielBaseType) << "Andariel base type must load on Crypt 4 (" << exp.name << ")";
 
 		InitMonsters();
 
@@ -294,20 +309,15 @@ TEST_F(AndarielCrypt4Test, Crypt4BossSpawnIsHellAndTormentOnlyWithoutNaKrul)
 			}
 		}
 
-		EXPECT_EQ(naKrulCount, 0);
-		if (diff == DIFF_HELL || diff == DIFF_TORMENT) {
-			EXPECT_TRUE(hasAndarielBaseType);
-			EXPECT_EQ(andarielCount, 1);
-			ASSERT_NE(foundAndariel, nullptr);
-			EXPECT_TRUE(InDungeonBounds(foundAndariel->position.tile));
-			EXPECT_EQ(foundAndariel->maxHitPoints >> 6, diff == DIFF_TORMENT ? 6500 : 5000);
-			EXPECT_EQ(foundAndariel->level(diff), diff == DIFF_TORMENT ? 84U : 65U);
-			EXPECT_EQ(foundAndariel->resistance, IMMUNE_MAGIC | RESIST_LIGHTNING);
-			EXPECT_NE(foundAndariel->uniqueMonsterTRN, nullptr);
-		} else {
-			EXPECT_FALSE(hasAndarielBaseType);
-			EXPECT_EQ(andarielCount, 0);
-		}
+		EXPECT_EQ(naKrulCount, 0) << "Na-Krul must not spawn on " << exp.name;
+		EXPECT_EQ(andarielCount, 1) << "Andariel must spawn once on " << exp.name;
+		ASSERT_NE(foundAndariel, nullptr);
+		EXPECT_TRUE(InDungeonBounds(foundAndariel->position.tile));
+		EXPECT_EQ(foundAndariel->maxHitPoints >> 6, exp.expectedHp) << "HP mismatch on " << exp.name;
+		EXPECT_EQ(foundAndariel->level(exp.diff), exp.expectedLevel) << "Level mismatch on " << exp.name;
+		EXPECT_EQ(foundAndariel->exp(exp.diff), exp.expectedXp) << "XP mismatch on " << exp.name;
+		EXPECT_EQ(foundAndariel->resistance, IMMUNE_MAGIC | RESIST_LIGHTNING);
+		EXPECT_NE(foundAndariel->uniqueMonsterTRN, nullptr);
 	}
 }
 

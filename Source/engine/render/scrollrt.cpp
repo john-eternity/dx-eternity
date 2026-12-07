@@ -1340,6 +1340,16 @@ void DrawFPS(const Surface &out)
 	DrawString(out, formatted, Point { 8, 68 }, UiFlags::ColorRed);
 }
 
+#ifdef DX_DEV_CHEATS
+void DrawDevBuildTag(const Surface &out)
+{
+	if (!gbActive) {
+		return;
+	}
+	DrawString(out, "[DEV BUILD]", Point { 8, 52 }, UiFlags::ColorRed);
+}
+#endif
+
 /**
  * @brief Display live Closed Realm ping (ms) in the top-right HUD corner (hidden in Single Player)
  */
@@ -1773,6 +1783,9 @@ void DrawAndBlit()
 
 	DrawCursor(out);
 
+#ifdef DX_DEV_CHEATS
+	DrawDevBuildTag(out);
+#endif
 	DrawFPS(out);
 	DrawRealmPing(out);
 
