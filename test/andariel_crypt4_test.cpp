@@ -2,11 +2,13 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "diablo.h"
+#include "effects.h"
 #include "engine/palette.h"
 #include "engine/random.hpp"
 #include "engine/trn.hpp"
@@ -15,15 +17,20 @@
 #include "levels/drlg_l1.h"
 #include "levels/gendung.h"
 #include "lighting.h"
+#include "minitext.h"
 #include "missiles.h"
 #include "monstdat.h"
 #include "monster.h"
+#include "msg.h"
 #include "multi.h"
 #include "net/realm_client.h"
 #include "net/realm_protocol.hpp"
 #include "objects.h"
+#include "options.h"
 #include "player.h"
 #include "quests.h"
+#include "textdat.h"
+#include "towners.h"
 
 namespace devilution {
 namespace {
@@ -158,7 +165,7 @@ protected:
 TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000908U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000909U);
 	EXPECT_EQ(NUM_MTYPES, 138);
 
 	const size_t idx = static_cast<size_t>(UniqueMonsterType::Andariel);
@@ -561,6 +568,168 @@ TEST_F(AndarielCrypt4Test, FireVulnerabilityIsExactSingleMultiplication1Point5x)
 	SetRndSeed(hitSeed);
 	ProcessFireWall(fireMissile);
 	EXPECT_EQ(baseHp - andariel.hitPoints, 150 << 6);
+}
+
+TEST_F(AndarielCrypt4Test, MaidenOfAnguishQuestDataSpeechesAndGossipTable)
+{
+	EXPECT_EQ(MAXQUESTS, 24);
+
+	const QuestData &qd = QuestsData[Q_NAKRUL];
+	EXPECT_EQ(qd._qdlvl, 24);
+	EXPECT_EQ(qd._qdmultlvl, 24);
+	EXPECT_FALSE(qd.isSinglePlayerOnly);
+	EXPECT_EQ(qd._qdmsg, TEXT_ANDARIEL1);
+	EXPECT_STREQ(qd._qlstr, "The Maiden of Anguish");
+
+	// All 10 new _speech_id entries must be > 255 and map 1:1 to their cut SFX IDs.
+	EXPECT_GT(static_cast<int>(TEXT_ANDARIEL1), 255);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL1].sfxnr, TSFX_BMAID21);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL2].sfxnr, TSFX_BMAID22);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL3].sfxnr, TSFX_BMAID23);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL_SMITH].sfxnr, TSFX_SMITH6);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL_DRUNK].sfxnr, TSFX_DRUNK6);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL_HEALER].sfxnr, TSFX_HEALER4);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL_PEGBOY].sfxnr, TSFX_PEGBOY6);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL_STORY].sfxnr, TSFX_STORY6);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL_TAVERN].sfxnr, TSFX_TAVERN4);
+	EXPECT_EQ(Speeches[TEXT_ANDARIEL_WITCH].sfxnr, TSFX_WITCH6);
+
+	// Intro dialogue must direct players into the Crypt and remove raw upstream annotation.
+	const std::string_view introText(Speeches[TEXT_ANDARIEL1].txtstr);
+	EXPECT_NE(introText.find("Crypt"), std::string_view::npos);
+	EXPECT_EQ(introText.find("(= blood stars)"), std::string_view::npos);
+
+	// All 7 gossip NPCs + Gillian must be populated in QuestDialogTable[npc][Q_NAKRUL].
+	EXPECT_EQ(QuestDialogTable[TOWN_SMITH][Q_NAKRUL], TEXT_ANDARIEL_SMITH);
+	EXPECT_EQ(QuestDialogTable[TOWN_HEALER][Q_NAKRUL], TEXT_ANDARIEL_HEALER);
+	EXPECT_EQ(QuestDialogTable[TOWN_TAVERN][Q_NAKRUL], TEXT_ANDARIEL_TAVERN);
+	EXPECT_EQ(QuestDialogTable[TOWN_STORY][Q_NAKRUL], TEXT_ANDARIEL_STORY);
+	EXPECT_EQ(QuestDialogTable[TOWN_DRUNK][Q_NAKRUL], TEXT_ANDARIEL_DRUNK);
+	EXPECT_EQ(QuestDialogTable[TOWN_WITCH][Q_NAKRUL], TEXT_ANDARIEL_WITCH);
+	EXPECT_EQ(QuestDialogTable[TOWN_PEGBOY][Q_NAKRUL], TEXT_ANDARIEL_PEGBOY);
+	EXPECT_EQ(QuestDialogTable[TOWN_BMAID][Q_NAKRUL], TEXT_ANDARIEL2);
+}
+
+TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
+{
+	// 1. Standard flow: Talk -> Active reminder -> Stash reachable -> Kill Andariel -> Turn in -> Done.
+	gbIsMultiplayer = true;
+	gbIsClosedRealm = true;
+	InitQuests();
+	Quest &quest = Quests[Q_NAKRUL];
+	EXPECT_EQ(quest._qactive, QUEST_INIT);
+	EXPECT_EQ(quest._qlevel, 24);
+	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+
+	// Click 1: accept quest.
+	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL1);
+	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+	EXPECT_TRUE(quest._qlog);
+	EXPECT_EQ(quest._qvar1, 1);
+	EXPECT_EQ(quest._qvar2, 0);
+	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+
+	// Click 2: active reminder plays once.
+	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL2);
+	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+	EXPECT_EQ(quest._qvar1, 1);
+	EXPECT_EQ(quest._qvar2, 1);
+
+	// Click 3: returns TEXT_NONE so TalkToBarmaid opens Gillian's Stash/Talk UI.
+	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+
+	// Kill Andariel under Closed Realm (CheckQuestKill, not SpawnLoot).
+	Monster &andariel = SpawnTestAndariel({ 42, 42 }, DIFF_HELL);
+	CheckQuestKill(andariel, false);
+	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+	EXPECT_TRUE(quest._qlog);
+	EXPECT_EQ(quest._qvar1, 2);
+
+	// Turn in to Gillian -> QUEST_DONE + TEXT_ANDARIEL3.
+	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
+	EXPECT_EQ(quest._qactive, QUEST_DONE);
+	EXPECT_TRUE(quest._qlog);
+	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+
+	// Subsequent clicks open normal UI.
+	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+
+	// 2. Zero-softlock flow: Kill Andariel BEFORE ever speaking to Gillian.
+	InitQuests();
+	EXPECT_EQ(quest._qactive, QUEST_INIT);
+	EXPECT_EQ(quest._qvar1, 0);
+
+	CheckQuestKill(andariel, false);
+	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+	EXPECT_TRUE(quest._qlog);
+	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+	EXPECT_EQ(quest._qvar1, 2);
+
+	// Speaking to Gillian immediately completes the quest.
+	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
+	EXPECT_EQ(quest._qactive, QUEST_DONE);
+	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+
+	// Killing Andariel again does not regress QUEST_DONE.
+	CheckQuestKill(andariel, false);
+	EXPECT_EQ(quest._qactive, QUEST_DONE);
+}
+
+TEST_F(AndarielCrypt4Test, DeterministicAndarielCorpseDecals)
+{
+	// Verify all 4 male corpse decals are unclickable in AllObjects.
+	for (_object_id id : { OBJ_TNUDEM1, OBJ_TNUDEM2, OBJ_TNUDEM3, OBJ_TNUDEM4 }) {
+		EXPECT_EQ(AllObjects[id].ofindex, OFILE_TNUDEM);
+		EXPECT_EQ(AllObjects[id].selFlag, 0);
+	}
+
+	const Point andarielPos { 42, 42 };
+	auto runPlacement = [&](int32_t seed) {
+		std::memset(dObject, 0, sizeof(dObject));
+		std::memset(dMonster, 0, sizeof(dMonster));
+		std::memset(dPlayer, 0, sizeof(dPlayer));
+		std::memset(dItem, 0, sizeof(dItem));
+		dMonster[andarielPos.x][andarielPos.y] = 1;
+		SetRndSeed(seed);
+		InitObjects();
+
+		const int beforeCount = ActiveObjectCount;
+		SetRndSeed(seed);
+		SpawnAndarielCorpseDecals(andarielPos);
+
+		std::vector<std::pair<_object_id, Point>> placed;
+		for (int i = beforeCount; i < ActiveObjectCount; ++i) {
+			const Object &obj = Objects[ActiveObjects[i]];
+			EXPECT_EQ(obj._oSelFlag, 0);
+			EXPECT_TRUE(obj._otype == OBJ_TNUDEM1 || obj._otype == OBJ_TNUDEM2 || obj._otype == OBJ_TNUDEM3 || obj._otype == OBJ_TNUDEM4);
+			const int dist = std::max(std::abs(obj.position.x - andarielPos.x), std::abs(obj.position.y - andarielPos.y));
+			EXPECT_GE(dist, 2);
+			EXPECT_LE(dist, 3);
+			placed.emplace_back(obj._otype, obj.position);
+		}
+		return placed;
+	};
+
+	for (int32_t seed : { 7, 1337, 424242 }) {
+		const auto run1 = runPlacement(seed);
+		const auto run2 = runPlacement(seed);
+		EXPECT_GE(run1.size(), 2U);
+		EXPECT_LE(run1.size(), 3U);
+		ASSERT_EQ(run1.size(), run2.size());
+		for (size_t i = 0; i < run1.size(); ++i) {
+			EXPECT_EQ(run1[i].first, run2[i].first);
+			EXPECT_EQ(run1[i].second, run2[i].second);
+			for (size_t j = i + 1; j < run1.size(); ++j) {
+				EXPECT_NE(run1[i].second, run1[j].second);
+			}
+		}
+	}
+}
+
+TEST_F(AndarielCrypt4Test, MissingAudioSafeGetSFXLengthReturnsZero)
+{
+	// In headless/test without MPQs, missing .wav must safely return 0 instead of null-deref.
+	EXPECT_EQ(GetSFXLength(TSFX_BMAID21), 0);
 }
 
 } // namespace

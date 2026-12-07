@@ -555,6 +555,13 @@ void PlaceQuestMonsters()
 		if (currlevel == 24) {
 			UberDiabloMonsterIndex = -1;
 			PlaceUniqueMonst(UniqueMonsterType::Andariel, 0, 0);
+			for (size_t i = ActiveMonsterCount; i > 0; --i) {
+				const Monster &monster = Monsters[i - 1];
+				if (monster.uniqueType == UniqueMonsterType::Andariel) {
+					SpawnAndarielCorpseDecals(monster.position.tile);
+					break;
+				}
+			}
 		}
 	} else if (setlvlnum == SL_SKELKING) {
 		PlaceUniqueMonst(UniqueMonsterType::SkeletonKing, 0, 0);

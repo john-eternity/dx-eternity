@@ -1848,12 +1848,6 @@ void UpdateLeverState(Object &object)
 	if (currlevel == 16 && !AreAllLeversActivated(object._oVar8))
 		return;
 
-	if (currlevel == 24) {
-		SyncNakrulRoom();
-		IsUberLeverActivated = true;
-		return;
-	}
-
 	if (setlevel && setlvlnum == SL_VILEBETRAYER)
 		ObjectAtPosition({ 35, 36 })._oVar5++;
 
@@ -1869,12 +1863,6 @@ void OperateLever(Object &object, bool sendmsg)
 	PlaySfxLoc(IS_LEVER, object.position);
 
 	UpdateLeverState(object);
-
-	if (currlevel == 24) {
-		PlaySfxLoc(IS_CROPEN, { UberRow, UberCol });
-		Quests[Q_NAKRUL]._qactive = QUEST_DONE;
-		NetSendCmdQuest(true, Quests[Q_NAKRUL]);
-	}
 
 	if (sendmsg)
 		NetSendCmdLoc(MyPlayerId, false, CMD_OPERATEOBJ, object.position);
@@ -3508,28 +3496,6 @@ void OperateWeaponRack(Object &weaponRack, bool sendmsg, bool sendLootMsg)
  * @param s the id of the spell tome
  * @return true if the player has activated all three tomes in the correct order, false otherwise
  */
-bool OperateNakrulBook(int s)
-{
-	switch (s) {
-	case 6:
-		NaKrulTomeSequence = 1;
-		break;
-	case 7:
-		if (NaKrulTomeSequence == 1) {
-			NaKrulTomeSequence = 2;
-		} else {
-			NaKrulTomeSequence = 0;
-		}
-		break;
-	case 8:
-		if (NaKrulTomeSequence == 2)
-			return true;
-		NaKrulTomeSequence = 0;
-		break;
-	}
-	return false;
-}
-
 void OperateStoryBook(Object &storyBook)
 {
 	if (storyBook._oSelFlag == 0 || qtextflag) {
@@ -3538,17 +3504,6 @@ void OperateStoryBook(Object &storyBook)
 	storyBook._oAnimFrame = storyBook._oVar4;
 	PlaySfxLoc(IS_ISCROL, storyBook.position);
 	auto msg = static_cast<_speech_id>(storyBook._oVar2);
-	if (storyBook._oVar8 != 0 && currlevel == 24) {
-		if (!IsUberLeverActivated && Quests[Q_NAKRUL]._qactive != QUEST_DONE && OperateNakrulBook(storyBook._oVar8)) {
-			NetSendCmd(false, CMD_NAKRUL);
-			return;
-		}
-	} else if (leveltype == DTYPE_CRYPT) {
-		Quests[Q_NAKRUL]._qactive = QUEST_ACTIVE;
-		Quests[Q_NAKRUL]._qlog = true;
-		Quests[Q_NAKRUL]._qmsg = msg;
-		NetSendCmdQuest(true, Quests[Q_NAKRUL]);
-	}
 	InitQTextMsg(msg);
 	NetSendCmdLoc(MyPlayerId, false, CMD_OPERATEOBJ, storyBook.position);
 }
@@ -3871,6 +3826,9 @@ void InitObjectGFX()
 	if (IsAnyOf(currlevel, 4, 8, 12)) {
 		filesWidths[OFILE_BKSLBRNT] = AllObjects[OBJ_STORYBOOK].animWidth;
 		filesWidths[OFILE_CANDLE2] = AllObjects[OBJ_STORYCANDLE].animWidth;
+	}
+	if (currlevel == 24) {
+		filesWidths[OFILE_TNUDEM] = AllObjects[OBJ_TNUDEM1].animWidth;
 	}
 
 	for (const ObjectData objectData : AllObjects) {
@@ -5083,6 +5041,53 @@ void SyncNakrulRoom()
 	dPiece[UberRow][UberCol - 1] = 300;
 	dPiece[UberRow][UberCol - 2] = 299;
 	dPiece[UberRow][UberCol + 1] = 298;
+}
+
+void SpawnAndarielCorpseDecals(Point andarielPos)
+{
+	constexpr std::array<_object_id, 4> CorpseTypes = {
+		OBJ_TNUDEM1,
+		OBJ_TNUDEM2,
+		OBJ_TNUDEM3,
+		OBJ_TNUDEM4,
+	};
+
+	const int desiredCount = 2 + GenerateRnd(2);
+
+	std::array<Point, 40> candidates {};
+	size_t candidateCount = 0;
+
+	for (int dx = -3; dx <= 3; ++dx) {
+		for (int dy = -3; dy <= 3; ++dy) {
+			const int chebyshevDist = std::max(std::abs(dx), std::abs(dy));
+			if (chebyshevDist < 2 || chebyshevDist > 3) {
+				continue;
+			}
+			const Point pt = andarielPos + Displacement { dx, dy };
+			if (!InDungeonBounds(pt)) {
+				continue;
+			}
+			if (dPiece[pt.x][pt.y] == 0 || TileHasAny(dPiece[pt.x][pt.y], TileProperties::Solid)) {
+				continue;
+			}
+			if (dMonster[pt.x][pt.y] != 0 || dObject[pt.x][pt.y] != 0 || dPlayer[pt.x][pt.y] != 0 || dItem[pt.x][pt.y] != 0) {
+				continue;
+			}
+			candidates[candidateCount++] = pt;
+		}
+	}
+
+	for (int i = 0; i < desiredCount && candidateCount > 0; ++i) {
+		const size_t pickIdx = static_cast<size_t>(GenerateRnd(static_cast<int32_t>(candidateCount)));
+		const Point pt = candidates[pickIdx];
+		candidates[pickIdx] = candidates[--candidateCount];
+
+		const _object_id corpseType = CorpseTypes[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(CorpseTypes.size())))];
+		Object *obj = AddObject(corpseType, pt);
+		if (obj != nullptr) {
+			obj->_oSelFlag = 0;
+		}
+	}
 }
 
 } // namespace devilution

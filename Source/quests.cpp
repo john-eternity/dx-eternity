@@ -67,7 +67,7 @@ QuestData QuestsData[] = {
 	{      17,          -1, DTYPE_NONE,         14,      100,    SL_NONE,         true,               TEXT_GIRL2,    N_("Little Girl")              },
 	{      19,          -1, DTYPE_NONE,         16,      100,    SL_NONE,         true,               TEXT_TRADER,   N_("Wandering Trader")         },
 	{      17,          17, DTYPE_NONE,         15,      100,    SL_NONE,         false,              TEXT_DEFILER1, N_("The Defiler")              },
-	{      21,          21, DTYPE_NONE,         19,      100,    SL_NONE,         false,              TEXT_NAKRUL1,  N_("Na-Krul")                  },
+	{      24,          24, DTYPE_NONE,         19,      100,    SL_NONE,         false,              TEXT_ANDARIEL1, N_("The Maiden of Anguish")    },
 	{      21,          -1, DTYPE_NONE,         18,      100,    SL_NONE,         true,               TEXT_CORNSTN,  N_("Cornerstone of the World") },
 	{       9,           9, DTYPE_NONE,         13,      100,    SL_NONE,         false,              TEXT_JERSEY4,  N_( /* TRANSLATORS: Quest Name Block end*/ "The Jersey's Jersey")      },
 	// clang-format on
@@ -463,6 +463,18 @@ void CheckQuestKill(const Monster &monster, bool sendmsg)
 		Quests[Q_WARLORD]._qactive = QUEST_DONE;
 		NetSendCmdQuest(true, Quests[Q_WARLORD]);
 		myPlayer.Say(HeroSpeech::YourReignOfPainHasEnded, 30);
+	} else if (monster.uniqueType == UniqueMonsterType::Andariel) {
+		auto &quest = Quests[Q_NAKRUL];
+		if (quest._qactive == QUEST_INIT || quest._qactive == QUEST_ACTIVE) {
+			quest._qactive = QUEST_ACTIVE;
+			quest._qlog = true;
+			if (quest._qmsg != TEXT_ANDARIEL1 && quest._qmsg != TEXT_ANDARIEL2 && quest._qmsg != TEXT_ANDARIEL3) {
+				quest._qmsg = TEXT_ANDARIEL1;
+			}
+			quest._qvar1 = 2;
+			if (sendmsg)
+				NetSendCmdQuest(true, quest);
+		}
 	}
 }
 
