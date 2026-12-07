@@ -610,4 +610,21 @@ extern const PLStruct ItemPrefixes[];
 extern const PLStruct ItemSuffixes[];
 extern const UniqueItem UniqueItems[];
 
+constexpr bool IsMeleeStaff(unique_base_item baseId) noexcept
+{
+	return baseId == UITYPE_QUARSTAFF || baseId == UITYPE_WARSTAFF;
+}
+
+constexpr bool IsMeleeStaff(const ItemData &itemData) noexcept
+{
+	return IsMeleeStaff(itemData.iItemId);
+}
+
+inline bool IsMeleeStaff(_item_indexes itemIdx) noexcept
+{
+	if (itemIdx < 0 || itemIdx > IDI_LAST)
+		return false;
+	return IsMeleeStaff(AllItemsList[static_cast<size_t>(itemIdx)].iItemId);
+}
+
 } // namespace devilution

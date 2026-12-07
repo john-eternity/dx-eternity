@@ -1425,7 +1425,9 @@ void GetItemBonus(const Player &player, Item &item, int minlvl, int maxlvl, bool
 		GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Armor, onlygood, outTrace);
 		break;
 	case ItemType::Staff:
-		if (allowspells)
+		if (IsMeleeStaff(item.IDidx))
+			GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Weapon, onlygood, outTrace);
+		else if (allowspells)
 			GetStaffSpell(player, item, maxlvl, onlygood, outTrace);
 		else
 			GetItemPower(player, item, minlvl, maxlvl, AffixItemType::Staff, onlygood, outTrace);
@@ -1632,12 +1634,10 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 			ItemRndDur(item);
 	} else {
 		if (item._iLoc != ILOC_UNEQUIPABLE) {
-			const bool isLegacyWarStaffOmen = (iseed == static_cast<uint32_t>(UITEM_APOSTATESCROOK)
-			    && AllItemsList[static_cast<size_t>(idx)].iItemId == UITYPE_WARSTAFF);
 			if (iseed > static_cast<uint32_t>(UITEM_WORLDBREAKER)
 			    || UniqueItems[iseed].UIName == nullptr
 			    || UniqueItems[iseed].UIItemId == UITYPE_INVALID
-			    || (!isLegacyWarStaffOmen && AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId)) {
+			    || AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId) {
 				item.clear();
 				return;
 			}
@@ -2029,7 +2029,7 @@ bool SmithItemOk(const Player &player, const ItemData &item)
 		return false;
 	if (item.itype == ItemType::Gold)
 		return false;
-	if (item.itype == ItemType::Staff && (!gbIsHellfire || IsValidSpell(item.iSpell)))
+	if (item.itype == ItemType::Staff && !IsMeleeStaff(item) && (!gbIsHellfire || IsValidSpell(item.iSpell)))
 		return false;
 	if (item.itype == ItemType::Ring)
 		return false;
@@ -2075,7 +2075,7 @@ bool PremiumItemOk(const Player &player, const ItemData &item)
 		return false;
 	if (item.itype == ItemType::Gold)
 		return false;
-	if (!gbIsHellfire && item.itype == ItemType::Staff)
+	if (!gbIsHellfire && item.itype == ItemType::Staff && !IsMeleeStaff(item))
 		return false;
 
 	if (gbIsMultiplayer) {
@@ -2171,6 +2171,8 @@ void SpawnOnePremium(Item &premiumItem, int plvl, const Player &player)
 bool WitchItemOk(const Player &player, const ItemData &item)
 {
 	if (IsNoneOf(item.itype, ItemType::Misc, ItemType::Staff))
+		return false;
+	if (IsMeleeStaff(item))
 		return false;
 	if (item.iMiscId == IMISC_MANA)
 		return false;
@@ -2472,6 +2474,10 @@ std::string GetTranslatedItemNameMagical(const Item &item, bool hellfireItem, bo
 		affixItemType = AffixItemType::Armor;
 		break;
 	case ItemType::Staff: {
+		if (IsMeleeStaff(item.IDidx)) {
+			affixItemType = AffixItemType::Weapon;
+			break;
+		}
 		bool allowspells = !hellfireItem || ((item._iCreateInfo & CF_SMITHPREMIUM) == 0);
 
 		if (!allowspells)
@@ -3255,7 +3261,7 @@ void InitializeItem(Item &item, _item_indexes itemData)
 	item._iMiscId = pAllItem.iMiscId;
 	item._iSpell = pAllItem.iSpell;
 
-	if (pAllItem.iMiscId == IMISC_STAFF) {
+	if (pAllItem.iMiscId == IMISC_STAFF && !IsMeleeStaff(pAllItem)) {
 		item._iCharges = gbIsHellfire ? 18 : 40;
 	}
 
