@@ -1840,12 +1840,21 @@ void InvGetItem(Player &player, int ii)
 		return;
 
 	if (gbIsClosedRealm && &player == MyPlayer) {
+		if (IsClosedRealmItemRpcLocked()) {
+			pcursitem = -1;
+			return;
+		}
 		const bool willNeedHand = (item._itype != ItemType::Gold) || (RoomForGold() < item._ivalue);
 		if (willNeedHand && !player.HoldItem.isEmpty()) {
-			const bool dropOk = IsHoldItemFromStash()
-			    ? CommitClosedRealmStashGroundDrop(player, player.position.tile, true)
-			    : CommitClosedRealmHeroGroundDrop(player, player.position.tile, true);
-			if (!dropOk) {
+			if (IsHoldItemFromStash()) {
+				if (!CommitClosedRealmStashGroundDrop(player, player.position.tile, true)) {
+					pcursitem = -1;
+					return;
+				}
+			} else {
+				// Non-blocking async hero ground drop: do not fall through synchronously
+				// and overwrite HoldItem before OP_ITEM_DROP_RESP completes.
+				CommitClosedRealmHeroGroundDrop(player, player.position.tile, true);
 				pcursitem = -1;
 				return;
 			}

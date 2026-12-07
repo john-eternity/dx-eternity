@@ -20,6 +20,7 @@
 #include "levels/gendung.h"
 #include "multi.h"
 #include <deque>
+#include "net/realm_async_item_rpc.hpp"
 #include "net/realm_client.h"
 #include "net/realm_outbound_queue.hpp"
 #include "net/realm_protocol.hpp"
@@ -423,6 +424,199 @@ void FuzzTwoTierOutboundQueue(FuzzedDataProvider &fdp)
 	checkSizes();
 }
 
+void FuzzAsyncItemRpcAndSaveCoalescer(FuzzedDataProvider &fdp)
+{
+	AsyncItemRpcStateMachine sm;
+	const uint32_t minInterval = fdp.ConsumeIntegralInRange<uint32_t>(0U, 5000U);
+	AsyncHeroSaveCoalescer coalescer(minInterval);
+
+	uint32_t nowMs = fdp.ConsumeIntegral<uint32_t>();
+	uint32_t activeTxId = 0U;
+	AsyncItemTxKind activeKind = AsyncItemTxKind::None;
+	bool saveInFlight = false;
+	bool refDeferred = false;
+	bool refDeferredForce = false;
+
+	const uint8_t steps = fdp.ConsumeIntegralInRange<uint8_t>(1, 96);
+	for (uint8_t s = 0; s < steps && fdp.remaining_bytes() > 0; ++s) {
+		nowMs = static_cast<uint32_t>(nowMs + fdp.ConsumeIntegralInRange<uint32_t>(0U, 2500U));
+		const uint8_t op = fdp.ConsumeIntegralInRange<uint8_t>(0, 10);
+		switch (op) {
+		case 0: { // BeginPickup
+			const uint64_t gameId = fdp.ConsumeBool() ? fdp.ConsumeIntegralInRange<uint64_t>(1ULL, 4ULL) : 0ULL;
+			AsyncItemIdentity id {};
+			id.iSeed = fdp.ConsumeIntegral<uint32_t>();
+			id.wIndx = fdp.ConsumeIntegral<uint16_t>();
+			id.wCI = fdp.ConsumeIntegral<uint16_t>();
+			id.level = fdp.ConsumeIntegralInRange<uint8_t>(0, 16);
+			id.slot = fdp.ConsumeIntegralInRange<int16_t>(-1, 127);
+			const bool autoPlace = fdp.ConsumeBool();
+			const auto res = sm.BeginPickup(gameId, id, fdp.ConsumeIntegral<uint64_t>(), autoPlace);
+			const bool shouldSucceed = (activeKind == AsyncItemTxKind::None && gameId != 0ULL);
+			if (res.has_value() != shouldSucceed) {
+				std::abort();
+			}
+			if (res.has_value()) {
+				if (*res == 0U) {
+					std::abort();
+				}
+				activeTxId = *res;
+				activeKind = autoPlace ? AsyncItemTxKind::PickupAutoPlace : AsyncItemTxKind::PickupToCursor;
+			}
+			break;
+		}
+		case 1: { // BeginDrop
+			const uint64_t gameId = fdp.ConsumeBool() ? fdp.ConsumeIntegralInRange<uint64_t>(1ULL, 4ULL) : 0ULL;
+			AsyncItemIdentity id {};
+			id.iSeed = fdp.ConsumeIntegral<uint32_t>();
+			id.wIndx = fdp.ConsumeIntegral<uint16_t>();
+			id.wCI = fdp.ConsumeIntegral<uint16_t>();
+			id.level = fdp.ConsumeIntegralInRange<uint8_t>(0, 16);
+			id.tileX = fdp.ConsumeIntegralInRange<int16_t>(0, 111);
+			id.tileY = fdp.ConsumeIntegralInRange<int16_t>(0, 111);
+			const auto res = sm.BeginDrop(gameId, id, fdp.ConsumeBool());
+			const bool shouldSucceed = (activeKind == AsyncItemTxKind::None && gameId != 0ULL);
+			if (res.has_value() != shouldSucceed) {
+				std::abort();
+			}
+			if (res.has_value()) {
+				if (*res == 0U || !sm.MatchesInFlightDropItem(id.iSeed, id.wIndx, id.wCI)) {
+					std::abort();
+				}
+				activeTxId = *res;
+				activeKind = AsyncItemTxKind::HeroGroundDrop;
+			}
+			break;
+		}
+		case 2: { // AbortEnqueue (matching or stale txId)
+			const uint32_t txId = fdp.ConsumeBool() ? activeTxId : fdp.ConsumeIntegral<uint32_t>();
+			sm.AbortEnqueue(txId);
+			if (activeKind != AsyncItemTxKind::None && txId != 0U && txId == activeTxId) {
+				activeTxId = 0U;
+				activeKind = AsyncItemTxKind::None;
+			}
+			break;
+		}
+		case 3: { // CompleteReply (matching or stale txId)
+			const uint32_t txId = fdp.ConsumeBool() ? activeTxId : fdp.ConsumeIntegral<uint32_t>();
+			const auto completed = sm.CompleteReply(txId);
+			const bool shouldComplete = (activeKind != AsyncItemTxKind::None && txId != 0U && txId == activeTxId);
+			if (completed.has_value() != shouldComplete) {
+				std::abort();
+			}
+			if (completed.has_value()) {
+				if (completed->txId != activeTxId || completed->kind != activeKind) {
+					std::abort();
+				}
+				activeTxId = 0U;
+				activeKind = AsyncItemTxKind::None;
+			}
+			break;
+		}
+		case 4: { // MarkDeferredHeroSave
+			const bool force = fdp.ConsumeBool();
+			sm.MarkDeferredHeroSave(force);
+			refDeferred = true;
+			refDeferredForce = refDeferredForce || force;
+			break;
+		}
+		case 5: { // ConsumeDeferredHeroSave
+			bool outForce = true;
+			const bool got = sm.ConsumeDeferredHeroSave(outForce);
+			if (got != refDeferred || outForce != (refDeferred ? refDeferredForce : false)) {
+				std::abort();
+			}
+			refDeferred = false;
+			refDeferredForce = false;
+			break;
+		}
+		case 6: { // EvaluatePickupReplyOutcome & EvaluateDropReplyOutcome invariants
+			const bool transportOk = fdp.ConsumeBool();
+			const bool statusIsOk = fdp.ConsumeBool();
+			const bool statusIsNotOnGround = fdp.ConsumeBool();
+			const bool sameGameAndLevel = fdp.ConsumeBool();
+			const bool groundItemPresent = fdp.ConsumeBool();
+			const bool playerDead = fdp.ConsumeBool();
+			const bool holdItemMatches = fdp.ConsumeBool();
+			const auto pOut = EvaluatePickupReplyOutcome(
+			    transportOk, statusIsOk, statusIsNotOnGround, sameGameAndLevel, groundItemPresent, playerDead);
+			if (!sameGameAndLevel && pOut != AsyncItemReplyOutcome::IgnoreStale) {
+				std::abort();
+			}
+			if (sameGameAndLevel && (!transportOk || !statusIsOk)
+			    && (pOut == AsyncItemReplyOutcome::ApplyPickupAlive || pOut == AsyncItemReplyOutcome::ApplyPickupDeadReconcile)) {
+				std::abort();
+			}
+			const auto dOut = EvaluateDropReplyOutcome(transportOk, statusIsOk, sameGameAndLevel, holdItemMatches);
+			if (!sameGameAndLevel && dOut != AsyncItemReplyOutcome::IgnoreStale) {
+				std::abort();
+			}
+			if (sameGameAndLevel && (!transportOk || !statusIsOk || !holdItemMatches) && dOut == AsyncItemReplyOutcome::ApplyDrop) {
+				std::abort();
+			}
+			break;
+		}
+		case 7: { // AsyncHeroSaveCoalescer::TryRequestSend
+			const bool holdBlocked = fdp.ConsumeBool();
+			const bool sent = coalescer.TryRequestSend(nowMs, saveInFlight, sm.IsInFlight(), holdBlocked);
+			if (sent) {
+				if (saveInFlight || sm.IsInFlight() || holdBlocked || coalescer.HasPending()) {
+					std::abort();
+				}
+				saveInFlight = true;
+			} else {
+				if (!coalescer.HasPending()) {
+					std::abort();
+				}
+			}
+			break;
+		}
+		case 8: { // AsyncHeroSaveCoalescer::ShouldFlushTrailing + MarkSent
+			const bool holdBlocked = fdp.ConsumeBool();
+			if (coalescer.ShouldFlushTrailing(nowMs, saveInFlight, sm.IsInFlight(), holdBlocked)) {
+				if (saveInFlight || sm.IsInFlight() || holdBlocked) {
+					std::abort();
+				}
+				coalescer.MarkSent(nowMs);
+				saveInFlight = true;
+			}
+			break;
+		}
+		case 9: { // Complete in-flight async save / sync barrier MarkSent
+			if (fdp.ConsumeBool()) {
+				saveInFlight = false;
+			} else {
+				coalescer.ClearPending();
+				coalescer.MarkSent(nowMs);
+				saveInFlight = false;
+			}
+			break;
+		}
+		case 10: { // OnDisconnect / Reset
+			if (fdp.ConsumeBool()) {
+				sm.OnDisconnect();
+			} else {
+				sm.Reset();
+			}
+			coalescer.Reset();
+			activeTxId = 0U;
+			activeKind = AsyncItemTxKind::None;
+			saveInFlight = false;
+			refDeferred = false;
+			refDeferredForce = false;
+			break;
+		}
+		}
+
+		if (sm.IsInFlight() != (activeKind != AsyncItemTxKind::None)
+		    || sm.HasDeferredHeroSave() != refDeferred
+		    || sm.CurrentTx().txId != activeTxId
+		    || sm.CurrentTx().kind != activeKind) {
+			std::abort();
+		}
+	}
+}
+
 } // namespace
 } // namespace devilution
 
@@ -434,7 +628,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		return 0;
 
 	FuzzedDataProvider fdp(data, size);
-	const uint8_t mode = fdp.ConsumeIntegralInRange<uint8_t>(0, 5);
+	const uint8_t mode = fdp.ConsumeIntegralInRange<uint8_t>(0, 6);
 	switch (mode) {
 	case 0:
 		FuzzParseRealmHostPort(fdp);
@@ -453,6 +647,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		break;
 	case 5:
 		FuzzTwoTierOutboundQueue(fdp);
+		break;
+	case 6:
+		FuzzAsyncItemRpcAndSaveCoalescer(fdp);
 		break;
 	}
 	return 0;

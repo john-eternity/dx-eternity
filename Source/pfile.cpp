@@ -679,7 +679,11 @@ void pfile_save_hero_async()
 		GetRealmClient().MarkTrailingAsyncHeroSavePending();
 		return;
 	}
-	if (!MyPlayer->HoldItem.isEmpty() || IsHoldItemFromStash() || HasCommittedStashSnapshot()) {
+	if (!MyPlayer->HoldItem.isEmpty()
+	    || IsHoldItemFromStash()
+	    || HasCommittedStashSnapshot()
+	    || IsClosedRealmStashTransferInProgress()
+	    || IsRealmTradeOpen) {
 		GetRealmClient().MarkTrailingAsyncHeroSavePending();
 		return;
 	}

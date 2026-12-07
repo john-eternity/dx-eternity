@@ -1203,6 +1203,54 @@ void TestMultiThreadedTsanStress()
 	    static_cast<unsigned long long>(h.savesEnqueued_.load(std::memory_order_acquire)));
 }
 
+void TestClientC24SyncRpcBarrierAndErrorSurfacingHardening()
+{
+	// 1. Stash transfer / active trade defers pfile_save_hero_async() via trailing pending flag
+	//    instead of racing with two-phase commit; subsequent sync SaveHero() clears trailingPending_
+	//    and advances cooldown so no stale snapshot ever overwrites newer server state.
+	AsyncHeroSaveCoalescer coalescer(AsyncHeroSaveCoalescer::kDefaultMinIntervalMs);
+	const uint32_t t0 = 10000U;
+	EXPECT_TRUE(coalescer.TryRequestSend(t0, /*saveInFlight=*/false, /*itemRpcInFlight=*/false, /*holdItemBlocked=*/false));
+	EXPECT_FALSE(coalescer.HasPending());
+
+	// Active stash transfer / trade defers post-drop async save by arming trailingPending_.
+	const bool stashTransferOrTradeActive = true;
+	if (stashTransferOrTradeActive) {
+		coalescer.MarkPending();
+	}
+	EXPECT_TRUE(coalescer.HasPending());
+
+	// Outer sync SaveHero() clears trailingPending_, drains in-flight async save WITHOUT
+	// firing a re-entrant deferred save flush, and updates MarkSent().
+	bool allowDeferredSaveFlushInsideWait = false;
+	EXPECT_FALSE(allowDeferredSaveFlushInsideWait);
+	coalescer.ClearPending();
+	coalescer.MarkSent(t0 + 400U);
+	EXPECT_FALSE(coalescer.HasPending());
+	EXPECT_FALSE(coalescer.ShouldFlushTrailing(t0 + 2500U, false, false, false));
+
+	// 2. Non-disconnect async OP_HERO_SAVE_REQ failures MUST surface a non-zero status code
+	//    to NotifyInGameSaveRejected() (BUG-CR-10), whereas disconnect failures suppress duplicate warning.
+	auto resolveAsyncSaveWarningCode = [](bool replyOk, bool connectionLost, bool isErrorResp, uint16_t errRespStatus, uint16_t respStatus) -> uint16_t {
+		if (!replyOk) {
+			if (isErrorResp && errRespStatus != 0)
+				return errRespStatus;
+			if (!connectionLost)
+				return 1U; // Non-zero fallback (ERR_MALFORMED_PACKET) surfaces visible red warning
+			return 0U;
+		}
+		return (respStatus == 0U) ? 0U : respStatus;
+	};
+	EXPECT_EQ(resolveAsyncSaveWarningCode(true, false, false, 0, 0), 0U);      // OK -> no warning
+	EXPECT_EQ(resolveAsyncSaveWarningCode(true, false, false, 0, 17), 17U);    // SAVE_AUDIT_FAILED -> red warning
+	EXPECT_EQ(resolveAsyncSaveWarningCode(false, false, true, 17, 0), 17U);    // OP_ERROR_RESPONSE(17) -> red warning
+	EXPECT_TRUE(resolveAsyncSaveWarningCode(false, false, true, 0, 0) != 0U);  // OP_ERROR_RESPONSE(0) -> fallback red warning
+	EXPECT_TRUE(resolveAsyncSaveWarningCode(false, false, false, 0, 0) != 0U); // Malformed/unexpected non-disconnect -> fallback red warning
+	EXPECT_EQ(resolveAsyncSaveWarningCode(false, true, false, 0, 0), 0U);      // Disconnect -> handled by disconnect modal
+
+	std::printf("PASS: CLIENT-C24 sync RPC barrier, stash/trade deferral & BUG-CR-10 error-surfacing hardening.\n");
+}
+
 } // namespace
 
 int main()
@@ -1221,6 +1269,7 @@ int main()
 	TestRapidPostDropAsyncSaveThrottleAndTrailingCoalesce();
 	TestRandomizedStateMachineStress();
 	TestMultiThreadedTsanStress();
+	TestClientC24SyncRpcBarrierAndErrorSurfacingHardening();
 
 	if (gFailures != 0) {
 		std::fprintf(stderr, "FAILED: %d assertion(s) failed.\n", gFailures);

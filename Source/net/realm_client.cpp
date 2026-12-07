@@ -4474,13 +4474,17 @@ void RealmClient::PumpAsyncRealmReplies(bool allowDeferredSaveFlush)
 				    static_cast<unsigned>(reply.hdr.opcode),
 				    reply.payload.size(),
 				    reply.error.c_str());
+				uint16_t errStatus = 0;
 				if (static_cast<realm::RealmOpcode>(reply.hdr.opcode) == realm::RealmOpcode::OP_ERROR_RESPONSE
 				    && reply.payload.size() >= sizeof(realm::ErrorResponsePayload)) {
 					realm::ErrorResponsePayload errResp {};
 					std::memcpy(&errResp, reply.payload.data(), sizeof(errResp));
-					if (errResp.statusCode != 0) {
-						NotifyInGameSaveRejected(errResp.statusCode);
-					}
+					errStatus = errResp.statusCode;
+				}
+				if (errStatus != 0) {
+					NotifyInGameSaveRejected(errStatus);
+				} else if (!reply.connectionLost) {
+					NotifyInGameSaveRejected(static_cast<uint16_t>(realm::RealmStatus::ERR_MALFORMED_PACKET));
 				}
 				break;
 			}
@@ -5688,7 +5692,7 @@ void RealmClient::WaitForPendingAsyncHeroSave()
 			    || workerStopRequested_;
 		});
 	}
-	PumpAsyncRealmReplies();
+	PumpAsyncRealmReplies(/*allowDeferredSaveFlush=*/false);
 }
 
 bool RealmClient::SaveHeroAsync(uint64_t charId, const PlayerPack &pack)
