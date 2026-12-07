@@ -1987,8 +1987,8 @@ void AddFireWall(Missile &missile, AddMissileParameter &parameter)
 
 	if (isAndarielCaster) {
 		missile.isAcidFireWall = true;
-		// Scaled-down 20 Hz tick damage: pressures melee without 1-tick deletes (~2.0-3.25 HP/tick raw, ~0.5-0.8 HP/tick at 75% MagRes).
-		missile._midam = (GenerateRndSum(6, 2) + 14) << 3;
+		// Scaled-down 20 Hz tick damage: pressures melee without 1-tick deletes (~2.5-4.25 HP/tick raw, ~0.6-1.1 HP/tick at 75% MagRes).
+		missile._midam = (GenerateRndSum(8, 2) + 18) << 3;
 		if (sgGameInitInfo.nDifficulty == DIFF_TORMENT)
 			missile._midam = (missile._midam * 130) / 100;
 		UpdateMissileVelocity(missile, parameter.dst, 16);

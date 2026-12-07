@@ -441,7 +441,7 @@ const UniqueMonsterData UniqueMonstersData[] = {
 { MT_OBLORD,   P_("monster", "Grimspike"),                "general",      19,     534, MonsterAIID::Sneak,               1,          25,          40, IMMUNE_MAGIC | RESIST_FIRE,                     UniqueMonsterPack::Leashed,                0,                 0, TEXT_NONE     },
 // TRANSLATORS: Unique Monster Block end
 { MT_STORML,   P_("monster", "Doomlock"),                 "general",      28,     534, MonsterAIID::Sneak,               1,          35,          55, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING,  UniqueMonsterPack::Leashed,                0,                 0, TEXT_NONE     },
-{ MT_SOLBRNR,  P_("monster", "Andariel"),                 "andariel",      0,    1200, MonsterAIID::Succubus,            3,          35,          55, IMMUNE_MAGIC | RESIST_LIGHTNING,                UniqueMonsterPack::None,                   0,                 0, TEXT_NONE     },
+{ MT_SOLBRNR,  P_("monster", "Andariel"),                 "andariel",      0,    2400, MonsterAIID::Succubus,            3,          44,          69, IMMUNE_MAGIC | RESIST_LIGHTNING,                UniqueMonsterPack::None,                   0,               128, TEXT_NONE     },
 { MT_INVALID,  nullptr,                                   nullptr,         0,       0, MonsterAIID::Invalid,             0,           0,           0, 0,                                              UniqueMonsterPack::None,                   0,                 0, TEXT_NONE     },
 	// clang-format on
 };
