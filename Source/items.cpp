@@ -1525,7 +1525,13 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 			continue;
 		if (!recreate && IsAnyOf(j, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
-		if (UniqueItems[j].UIItemId == AllItemsList[item.IDidx].iItemId
+		const unique_base_item baseItemId = AllItemsList[item.IDidx].iItemId;
+		const bool matchesBase = UniqueItems[j].UIItemId == baseItemId
+		    || (recreate
+		        && j == UITEM_MINDCRY
+		        && baseItemId == UITYPE_QUARSTAFF
+		        && UniqueItems[j].UIItemId == UITYPE_COMPSTAFF);
+		if (matchesBase
 		    && lvl >= UniqueItems[j].UIMinLvl
 		    && (recreate || !UniqueItemFlags[j] || gbIsMultiplayer)) {
 			uok[j] = true;
@@ -1628,21 +1634,35 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 				GetItemBonus(player, item, iblvl / 2, iblvl, onlygood, true, outTrace);
 			} else {
 				GetUniqueItem(player, item, uid);
+				if (recreate && uid == UITEM_MINDCRY
+				    && AllItemsList[static_cast<size_t>(idx)].iItemId == UITYPE_QUARSTAFF) {
+					item._iMinStr = 0;
+					item._iMinDex = 0;
+				}
 			}
 		}
 		if (item._iMagical != ITEM_QUALITY_UNIQUE)
 			ItemRndDur(item);
 	} else {
 		if (item._iLoc != ILOC_UNEQUIPABLE) {
+			const unique_base_item baseItemId = AllItemsList[static_cast<size_t>(idx)].iItemId;
+			const bool isLegacyQuarstaffOmen = recreate
+			    && iseed == static_cast<uint32_t>(UITEM_APOSTATESCROOK)
+			    && baseItemId == UITYPE_QUARSTAFF
+			    && UniqueItems[iseed].UIItemId == UITYPE_COMPSTAFF;
 			if (iseed > static_cast<uint32_t>(UITEM_WORLDBREAKER)
 			    || UniqueItems[iseed].UIName == nullptr
 			    || UniqueItems[iseed].UIItemId == UITYPE_INVALID
-			    || AllItemsList[static_cast<size_t>(idx)].iItemId != UniqueItems[iseed].UIItemId) {
+			    || (baseItemId != UniqueItems[iseed].UIItemId && !isLegacyQuarstaffOmen)) {
 				item.clear();
 				return;
 			}
 
 			GetUniqueItem(player, item, (_unique_items)iseed); // uid is stored in iseed for uniques
+			if (isLegacyQuarstaffOmen) {
+				item._iMinStr = 0;
+				item._iMinDex = 0;
+			}
 		}
 	}
 	SetupItem(item);

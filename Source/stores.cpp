@@ -796,18 +796,7 @@ void StartSmithSell()
 
 bool SmithRepairOk(int i)
 {
-	const Player &myPlayer = *MyPlayer;
-
-	if (myPlayer.InvList[i].isEmpty())
-		return false;
-	if (myPlayer.InvList[i]._itype == ItemType::Misc)
-		return false;
-	if (myPlayer.InvList[i]._itype == ItemType::Gold)
-		return false;
-	if (myPlayer.InvList[i]._iDurability == DUR_INDESTRUCTIBLE || myPlayer.InvList[i]._iDurability >= myPlayer.InvList[i]._iMaxDur)
-		return false;
-
-	return true;
+	return IsSmithRepairableItem(MyPlayer->InvList[i]);
 }
 
 void StartSmithRepair()
@@ -1064,17 +1053,7 @@ void StartWitchSell()
 
 bool WitchRechargeOk(int i)
 {
-	const auto &item = MyPlayer->InvList[i];
-
-	if (item._itype == ItemType::Staff && item._iCharges != item._iMaxCharges) {
-		return true;
-	}
-
-	if ((item._iMiscId == IMISC_UNIQUE || item._iMiscId == IMISC_STAFF) && item._iCharges < item._iMaxCharges) {
-		return true;
-	}
-
-	return false;
+	return IsWitchRechargeableItem(MyPlayer->InvList[i]);
 }
 
 void AddStoreHoldRecharge(Item itm, int8_t i)
@@ -1100,7 +1079,7 @@ void StartWitchRecharge()
 	const Player &myPlayer = *MyPlayer;
 	const auto &leftHand = myPlayer.InvBody[INVLOC_HAND_LEFT];
 
-	if ((leftHand._itype == ItemType::Staff || leftHand._iMiscId == IMISC_UNIQUE) && leftHand._iCharges != leftHand._iMaxCharges) {
+	if (IsWitchRechargeableItem(leftHand)) {
 		rechargeok = true;
 		AddStoreHoldRecharge(leftHand, -1);
 	}
@@ -2594,6 +2573,40 @@ void DrawSelector(const Surface &out, const Rectangle &rect, string_view text, U
 }
 
 } // namespace
+
+bool IsSmithRepairableItem(const Item &item)
+{
+	if (item.isEmpty())
+		return false;
+	if (item._itype == ItemType::Misc)
+		return false;
+	if (item._itype == ItemType::Gold)
+		return false;
+	if (item._iDurability == DUR_INDESTRUCTIBLE || item._iDurability >= item._iMaxDur)
+		return false;
+
+	return true;
+}
+
+bool IsWitchRechargeableItem(const Item &item)
+{
+	if (item.isEmpty())
+		return false;
+	if (IsMeleeStaff(item.IDidx))
+		return false;
+	if (item._iMaxCharges <= 0 || !IsValidSpell(item._iSpell))
+		return false;
+
+	if (item._itype == ItemType::Staff && item._iCharges != item._iMaxCharges) {
+		return true;
+	}
+
+	if ((item._iMiscId == IMISC_UNIQUE || item._iMiscId == IMISC_STAFF) && item._iCharges < item._iMaxCharges) {
+		return true;
+	}
+
+	return false;
+}
 
 void AddStoreHoldRepair(Item *itm, int8_t i)
 {

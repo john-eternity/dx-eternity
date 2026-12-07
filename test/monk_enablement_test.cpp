@@ -16,6 +16,7 @@
 #include "pack.h"
 #include "pfile.h"
 #include "player.h"
+#include "stores.h"
 #include "utils/file_util.h"
 #include "utils/paths.h"
 #include "utils/utf8.hpp"
@@ -222,6 +223,167 @@ TEST_F(MonkEnablementTest, GetPlayerSpriteClassFallsBackToWarriorWithoutHfmonkMp
 	EXPECT_EQ(GetPlayerSpriteClass(HeroClass::Rogue), HeroClass::Rogue);
 	EXPECT_EQ(GetPlayerSpriteClass(HeroClass::Sorcerer), HeroClass::Sorcerer);
 	EXPECT_EQ(GetPlayerSpriteClass(HeroClass::Barbarian), HeroClass::Rogue);
+}
+
+TEST_F(MonkEnablementTest, MeleeStavesRepairableAtGriswoldAndNotRechargeableAtAdria)
+{
+	auto findBaseIndex = [](unique_base_item baseId) -> _item_indexes {
+		for (size_t i = 0; i <= static_cast<size_t>(IDI_LAST); ++i) {
+			if (AllItemsList[i].iItemId == baseId) {
+				return static_cast<_item_indexes>(i);
+			}
+		}
+		return IDI_NONE;
+	};
+
+	const _item_indexes quarterIdx = findBaseIndex(UITYPE_QUARSTAFF);
+	const _item_indexes warIdx = findBaseIndex(UITYPE_WARSTAFF);
+	const _item_indexes shortIdx = findBaseIndex(UITYPE_SHORTSTAFF);
+	const _item_indexes longIdx = findBaseIndex(UITYPE_LONGSTAFF);
+	const _item_indexes compIdx = findBaseIndex(UITYPE_COMPSTAFF);
+	ASSERT_NE(quarterIdx, IDI_NONE);
+	ASSERT_NE(warIdx, IDI_NONE);
+	ASSERT_NE(shortIdx, IDI_NONE);
+	ASSERT_NE(longIdx, IDI_NONE);
+	ASSERT_NE(compIdx, IDI_NONE);
+
+	EXPECT_TRUE(IsMeleeStaff(quarterIdx));
+	EXPECT_TRUE(IsMeleeStaff(warIdx));
+	EXPECT_FALSE(IsMeleeStaff(shortIdx));
+	EXPECT_FALSE(IsMeleeStaff(longIdx));
+	EXPECT_FALSE(IsMeleeStaff(compIdx));
+
+	// Quarter Staff & War Staff: CAN be repaired at Griswold, CANNOT be recharged at Adria
+	// (even if legacy/forced charges were present).
+	for (const _item_indexes idx : { quarterIdx, warIdx }) {
+		Item meleeStaff {};
+		InitializeItem(meleeStaff, idx);
+		ASSERT_GT(meleeStaff._iMaxDur, 1);
+		meleeStaff._iDurability = meleeStaff._iMaxDur - 5;
+		EXPECT_TRUE(IsSmithRepairableItem(meleeStaff));
+
+		// Even with artificially missing charges + valid spell, Adria MUST reject melee staves.
+		meleeStaff._iSpell = SpellID::Fireball;
+		meleeStaff._iMaxCharges = 20;
+		meleeStaff._iCharges = 5;
+		EXPECT_FALSE(IsWitchRechargeableItem(meleeStaff));
+
+		// With 0 charges / SpellID::Null (normal melee staff), Adria MUST reject without div-by-zero.
+		meleeStaff._iSpell = SpellID::Null;
+		meleeStaff._iMaxCharges = 0;
+		meleeStaff._iCharges = 0;
+		EXPECT_FALSE(IsWitchRechargeableItem(meleeStaff));
+	}
+
+	// Caster staves (Short, Long, Composite): REMAIN rechargeable at Adria and repairable at Griswold.
+	for (const _item_indexes idx : { shortIdx, longIdx, compIdx }) {
+		Item casterStaff {};
+		InitializeItem(casterStaff, idx);
+		casterStaff._iDurability = casterStaff._iMaxDur - 3;
+		casterStaff._iSpell = SpellID::Fireball;
+		casterStaff._iMaxCharges = 40;
+		casterStaff._iCharges = 12;
+		EXPECT_TRUE(IsSmithRepairableItem(casterStaff));
+		EXPECT_TRUE(IsWitchRechargeableItem(casterStaff));
+
+		// Full charges -> not rechargeable.
+		casterStaff._iCharges = casterStaff._iMaxCharges;
+		EXPECT_FALSE(IsWitchRechargeableItem(casterStaff));
+	}
+}
+
+TEST_F(MonkEnablementTest, LegacyOmenAndMindcryOnQuarterStaffRecreateCleanlyWithoutStatLoss)
+{
+	_item_indexes quarterIdx = IDI_NONE;
+	for (size_t i = 0; i <= static_cast<size_t>(IDI_LAST); ++i) {
+		if (AllItemsList[i].iItemId == UITYPE_QUARSTAFF) {
+			quarterIdx = static_cast<_item_indexes>(i);
+			break;
+		}
+	}
+	ASSERT_NE(quarterIdx, IDI_NONE);
+
+	// Use a level-30 Sorcerer with low STR/DEX (base 15 STR / 15 DEX) to verify
+	// legacy Quarter Staff Omen & Mindcry remain usable without new 40 STR / 25 DEX lockout.
+	Player sorc {};
+	CreatePlayer(sorc, HeroClass::Sorcerer);
+	sorc._pLevel = 30;
+	sorc._pStrength = 15;
+	sorc._pDexterity = 15;
+	sorc._pMagic = 100;
+
+	// 1) Legacy Omen packed on UITYPE_QUARSTAFF (iSeed = UITEM_APOSTATESCROOK, CF_UNIQUE)
+	ItemPack legacyOmenPk {};
+	legacyOmenPk.iSeed = static_cast<uint32_t>(UITEM_APOSTATESCROOK);
+	legacyOmenPk.iCreateInfo = static_cast<uint16_t>(20U | CF_UNIQUE | CF_UPER15);
+	legacyOmenPk.bId = 1;
+	legacyOmenPk.bDur = 55;
+	legacyOmenPk.bMDur = 55;
+	legacyOmenPk.bCh = 0;
+	legacyOmenPk.bMCh = 0;
+	legacyOmenPk.wValue = 35000;
+
+	for (const bool closedRealm : { false, true }) {
+		gbIsClosedRealm = closedRealm;
+		const bool isHellfirePack = closedRealm;
+		legacyOmenPk.idx = static_cast<uint16_t>(isHellfirePack ? quarterIdx : RemapItemIdxToDiablo(quarterIdx));
+		Item omen {};
+		UnPackItem(legacyOmenPk, sorc, omen, isHellfirePack);
+		ASSERT_FALSE(omen.isEmpty()) << "closedRealm=" << closedRealm;
+		EXPECT_EQ(omen._iMagical, ITEM_QUALITY_UNIQUE);
+		EXPECT_EQ(omen._iUid, UITEM_APOSTATESCROOK);
+		EXPECT_STREQ(omen._iIName, "Omen");
+		EXPECT_EQ(omen.IDidx, quarterIdx);
+		EXPECT_EQ(omen._iSplLvlAdd, 2);
+		EXPECT_EQ(omen._iPLMag, 40);
+		EXPECT_EQ(omen._iPLMana, 80 << 6);
+		EXPECT_EQ(omen._iMinStr, 0);
+		EXPECT_EQ(omen._iMinDex, 0);
+		EXPECT_TRUE(sorc.CanUseItem(omen));
+	}
+
+	// 2) Legacy Mindcry packed on UITYPE_QUARSTAFF (find a deterministic seed that rolls unique at lvl 24, uper 15)
+	uint32_t mindcrySeed = 0;
+	for (uint32_t seed = 1; seed < 5000; ++seed) {
+		Item probe {};
+		RecreateItem(sorc, probe, quarterIdx, static_cast<uint16_t>(24U | CF_UNIQUE | CF_UPER15), seed, 41500, false);
+		if (!probe.isEmpty() && probe._iMagical == ITEM_QUALITY_UNIQUE && probe._iUid == UITEM_MINDCRY) {
+			mindcrySeed = seed;
+			break;
+		}
+	}
+	ASSERT_NE(mindcrySeed, 0U) << "Expected at least one seed to recreate legacy Mindcry on UITYPE_QUARSTAFF";
+
+	ItemPack legacyMindcryPk {};
+	legacyMindcryPk.iSeed = mindcrySeed;
+	legacyMindcryPk.iCreateInfo = static_cast<uint16_t>(24U | CF_UNIQUE | CF_UPER15);
+	legacyMindcryPk.bId = 1;
+	legacyMindcryPk.bDur = 55;
+	legacyMindcryPk.bMDur = 55;
+	legacyMindcryPk.bCh = 40;
+	legacyMindcryPk.bMCh = 69;
+	legacyMindcryPk.wValue = 41500;
+
+	for (const bool closedRealm : { false, true }) {
+		gbIsClosedRealm = closedRealm;
+		const bool isHellfirePack = closedRealm;
+		legacyMindcryPk.idx = static_cast<uint16_t>(isHellfirePack ? quarterIdx : RemapItemIdxToDiablo(quarterIdx));
+		Item mindcry {};
+		UnPackItem(legacyMindcryPk, sorc, mindcry, isHellfirePack);
+		ASSERT_FALSE(mindcry.isEmpty()) << "closedRealm=" << closedRealm;
+		EXPECT_EQ(mindcry._iMagical, ITEM_QUALITY_UNIQUE);
+		EXPECT_EQ(mindcry._iUid, UITEM_MINDCRY);
+		EXPECT_STREQ(mindcry._iIName, "Mindcry");
+		EXPECT_EQ(mindcry.IDidx, quarterIdx);
+		EXPECT_EQ(mindcry._iPLMag, 15);
+		EXPECT_EQ(mindcry._iSplLvlAdd, 1);
+		EXPECT_EQ(mindcry._iSpell, SpellID::Guardian);
+		EXPECT_EQ(mindcry._iMaxCharges, 69);
+		EXPECT_EQ(mindcry._iCharges, 40);
+		EXPECT_EQ(mindcry._iMinStr, 0);
+		EXPECT_EQ(mindcry._iMinDex, 0);
+		EXPECT_TRUE(sorc.CanUseItem(mindcry));
+	}
 }
 
 } // namespace

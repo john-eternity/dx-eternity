@@ -80,6 +80,8 @@ extern int boylevel;
 extern Item boyitem;
 
 void AddStoreHoldRepair(Item *itm, int8_t i);
+DVL_API_FOR_TEST bool IsSmithRepairableItem(const Item &item);
+DVL_API_FOR_TEST bool IsWitchRechargeableItem(const Item &item);
 
 /** Clears premium items sold by Griswold and Wirt. */
 void InitStores();
