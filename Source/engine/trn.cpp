@@ -11,6 +11,7 @@
 #endif
 #include "engine/load_file.hpp"
 #include "engine/palette.h"
+#include "init.h"
 #include "lighting.h"
 #include "utils/language.h"
 
@@ -769,7 +770,7 @@ std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player)
 		path = "plrgfx\\sorcerer.trn";
 		break;
 	case HeroClass::Monk:
-		path = "plrgfx\\monk.trn";
+		path = hfmonk_mpq ? "plrgfx\\monk.trn" : "plrgfx\\warrior.trn";
 		break;
 	case HeroClass::Bard:
 		path = "plrgfx\\bard.trn";

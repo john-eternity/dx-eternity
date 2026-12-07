@@ -764,16 +764,45 @@ struct Player {
 		return hper;
 	}
 
+	[[nodiscard]] bool IsShieldEquipped() const
+	{
+		return (!InvBody[INVLOC_HAND_LEFT].isEmpty() && InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Shield && InvBody[INVLOC_HAND_LEFT]._iStatFlag)
+		    || (!InvBody[INVLOC_HAND_RIGHT].isEmpty() && InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Shield && InvBody[INVLOC_HAND_RIGHT]._iStatFlag);
+	}
+
 	/**
 	 * @brief Return block chance
 	 * @param useLevel - indicate if player's level should be added to block chance (the only case where it isn't is blocking a trap)
 	 */
 	int GetBlockChance(bool useLevel = true) const
 	{
-		int blkper = _pDexterity + _pBaseToBlk;
+		int blkper = (_pClass == HeroClass::Monk && !IsShieldEquipped())
+		    ? (_pDexterity / 2)
+		    : (_pDexterity + _pBaseToBlk);
 		if (useLevel)
 			blkper += _pLevel * 2;
 		return blkper;
+	}
+
+	/**
+	 * @brief Return maximum block chance cap (55% for Monk without a shield, 100% otherwise)
+	 */
+	[[nodiscard]] int GetBlockChanceCap() const
+	{
+		return (_pClass == HeroClass::Monk && !IsShieldEquipped()) ? 55 : 100;
+	}
+
+	/**
+	 * @brief Return final clamped block chance against an attack
+	 * @param attackerLevel - level of the attacking monster or player (ignored when useLevel is false)
+	 * @param useLevel - indicate if level differential applies (false for traps)
+	 */
+	[[nodiscard]] int GetEffectiveBlockChance(int attackerLevel, bool useLevel = true) const
+	{
+		int blk = GetBlockChance(useLevel);
+		if (useLevel)
+			blk -= attackerLevel * 2;
+		return std::clamp(blk, 0, GetBlockChanceCap());
 	}
 
 	/**
@@ -1062,5 +1091,6 @@ void InitDungMsgs(Player &player);
 void PlayDungMsgs();
 bool HasUniqueItem(const Item &item, _unique_items uid);
 bool HasUniqueEquipped(const Player &player, _unique_items uid);
+HeroClass GetPlayerSpriteClass(HeroClass cls);
 
 } // namespace devilution

@@ -2593,7 +2593,7 @@ bool IsItemAvailable(int i)
 		return false;
 	}
 
-	return IsAnyOf(i, IDI_SORCERER_DIABLO, IDI_BARBARIAN)
+	return IsAnyOf(i, IDI_SORCERER_DIABLO, IDI_BARBARIAN, IDI_SHORTSTAFF)
 	    || (
 	           i != IDI_MAPOFDOOM                   // Cathedral Map
 	           && i != IDI_LGTFORGE                 // Bovine Plate

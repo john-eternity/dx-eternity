@@ -403,8 +403,7 @@ bool Plr2PlrMHit(const Player &player, int p, int mindam, int maxdam, int dist, 
 		blkper = GenerateRnd(100);
 	}
 
-	int blk = target.GetBlockChance() - (player._pLevel * 2);
-	blk = clamp(blk, 0, 100);
+	int blk = target.GetEffectiveBlockChance(player._pLevel);
 
 	int dam;
 	if (mtype == MissileID::BoneSpirit) {
@@ -1103,10 +1102,9 @@ bool PlayerMHit(int pnum, Monster *monster, int dist, int mind, int maxd, Missil
 	if (mtype == MissileID::AcidPuddle)
 		blk = 100;
 
-	int blkper = player.GetBlockChance(false);
-	if (monster != nullptr)
-		blkper -= (monster->level(sgGameInitInfo.nDifficulty) - player._pLevel) * 2;
-	blkper = clamp(blkper, 0, 100);
+	int blkper = (monster != nullptr)
+	    ? player.GetEffectiveBlockChance(monster->level(sgGameInitInfo.nDifficulty), true)
+	    : player.GetEffectiveBlockChance(0, false);
 
 	int8_t resper;
 	switch (damageType) {

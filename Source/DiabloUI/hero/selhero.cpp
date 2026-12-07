@@ -17,6 +17,7 @@
 #include "control.h"
 #include "controls/input.h"
 #include "controls/plrctrls.h"
+#include "init.h"
 #include "menu.h"
 #include "multi.h"
 #include "net/realm_client.h"
@@ -171,10 +172,14 @@ void SelheroListSelect(int value)
 			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Bard"), static_cast<int>(HeroClass::Bard)));
 		}
 		if (!gbIsSpawn) {
-			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(
-			    _("Monk (Not in Beta)"),
-			    static_cast<int>(HeroClass::Monk),
-			    UiFlags::ColorUiGoldDark | UiFlags::ElementDisabled));
+			if (hfmonk_mpq) {
+				vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_("Monk"), static_cast<int>(HeroClass::Monk)));
+			} else {
+				vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(
+				    _("Monk (Requires hfmonk.mpq)"),
+				    static_cast<int>(HeroClass::Monk),
+				    UiFlags::ColorUiGoldDark | UiFlags::ElementDisabled));
+			}
 		}
 		if (vecSelHeroDlgItems.size() > 4)
 			itemH = 26;
@@ -239,7 +244,7 @@ void SelheroClassSelectorFocus(int value)
 		return;
 
 	const auto heroClass = static_cast<HeroClass>(vecSelHeroDlgItems[value]->m_value);
-	if (heroClass == HeroClass::Monk || (gbIsClosedRealm && heroClass == HeroClass::Bard))
+	if ((heroClass == HeroClass::Monk && !hfmonk_mpq) || (gbIsClosedRealm && heroClass == HeroClass::Bard))
 		return;
 
 	_uidefaultstats defaults;
@@ -286,7 +291,7 @@ void SelheroClassSelectorSelect(int value)
 		return;
 
 	auto hClass = static_cast<HeroClass>(vecSelHeroDlgItems[value]->m_value);
-	if (hClass == HeroClass::Monk || (gbIsClosedRealm && hClass == HeroClass::Bard))
+	if ((hClass == HeroClass::Monk && !hfmonk_mpq) || (gbIsClosedRealm && hClass == HeroClass::Bard))
 		return;
 	if (gbIsSpawn && (hClass == HeroClass::Rogue || hClass == HeroClass::Sorcerer || (hClass == HeroClass::Bard && !gbBard))) {
 		RemoveSelHeroBackground();

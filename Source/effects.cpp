@@ -1636,7 +1636,7 @@ void sound_init()
 		mask |= sfx_WARRIOR;
 		if (!gbIsSpawn)
 			mask |= (sfx_ROGUE | sfx_SORCERER);
-		if (gbIsHellfire)
+		if (!gbIsSpawn && hfmonk_mpq)
 			mask |= sfx_MONK;
 	} else {
 		switch (MyPlayer->_pClass) {
@@ -1652,7 +1652,7 @@ void sound_init()
 			mask |= sfx_SORCERER;
 			break;
 		case HeroClass::Monk:
-			mask |= sfx_MONK;
+			mask |= hfmonk_mpq ? sfx_MONK : sfx_WARRIOR;
 			break;
 		default:
 			app_fatal("effects:1");
