@@ -777,7 +777,7 @@ struct Player {
 	int GetBlockChance(bool useLevel = true) const
 	{
 		int blkper = (_pClass == HeroClass::Monk && !IsShieldEquipped())
-		    ? (_pDexterity / 2)
+		    ? (20 + (_pDexterity / 3))
 		    : (_pDexterity + _pBaseToBlk);
 		if (useLevel)
 			blkper += _pLevel * 2;
