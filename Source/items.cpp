@@ -3193,7 +3193,7 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 		}
 		animArmorId = PlayerArmorGraphic::Medium;
 	} else if (player._pClass == HeroClass::Monk) {
-		player._pIAC += player._pLevel * 2;
+		player._pIAC += player._pLevel * 5;
 	}
 
 	const uint8_t gfxNum = static_cast<uint8_t>(animWeaponId) | static_cast<uint8_t>(animArmorId);

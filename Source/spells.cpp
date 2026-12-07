@@ -61,7 +61,7 @@ bool IsValidSpell(SpellID spl)
 {
 	return spl > SpellID::Null
 	    && spl <= SpellID::LAST
-	    && (spl <= SpellID::LastDiablo || gbIsHellfire);
+	    && (spl <= SpellID::LastDiablo || spl == SpellID::Search || gbIsHellfire);
 }
 
 bool IsValidSpellFrom(int spellFrom)
