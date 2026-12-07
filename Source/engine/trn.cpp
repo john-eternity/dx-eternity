@@ -757,7 +757,7 @@ std::optional<SplitClassTRN> GetSplitClassTRN(Player &player, bool isDeath)
 std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player)
 {
 	std::array<uint8_t, 256> trn;
-	const char *path;
+	const char *path = nullptr;
 
 	switch (player._pClass) {
 	case HeroClass::Warrior:
@@ -787,7 +787,7 @@ std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player)
 		path = debugTRN.c_str();
 	}
 #endif
-	if (LoadOptionalFileInMem(path, &trn[0], 256)) {
+	if (path != nullptr && LoadOptionalFileInMem(path, &trn[0], 256)) {
 		return trn;
 	}
 	return std::nullopt;
