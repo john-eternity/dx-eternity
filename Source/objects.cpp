@@ -841,68 +841,6 @@ void AddCryptStoryBook(int s)
 	AddObject(OBJ_L5CANDLE, *position + Displacement { 2, 1 });
 }
 
-void AddNakrulLever()
-{
-	while (true) {
-		int xp = GenerateRnd(80) + 16;
-		int yp = GenerateRnd(80) + 16;
-		if (RndLocOk(xp - 1, yp - 1)
-		    && RndLocOk(xp, yp - 1)
-		    && RndLocOk(xp + 1, yp - 1)
-		    && RndLocOk(xp - 1, yp)
-		    && RndLocOk(xp, yp)
-		    && RndLocOk(xp + 1, yp)
-		    && RndLocOk(xp - 1, yp + 1)
-		    && RndLocOk(xp, yp + 1)
-		    && RndLocOk(xp + 1, yp + 1)) {
-			break;
-		}
-	}
-	AddObject(OBJ_L5LEVER, { UberRow + 3, UberCol - 1 });
-}
-
-void AddNakrulBook(int a1, Point position)
-{
-	AddCryptBook(OBJ_L5BOOKS, a1, position);
-}
-
-void AddNakrulGate()
-{
-	AddNakrulLever();
-	switch (GenerateRnd(6)) {
-	case 0:
-		AddNakrulBook(6, { UberRow + 3, UberCol });
-		AddNakrulBook(7, { UberRow + 2, UberCol - 3 });
-		AddNakrulBook(8, { UberRow + 2, UberCol + 2 });
-		break;
-	case 1:
-		AddNakrulBook(6, { UberRow + 3, UberCol });
-		AddNakrulBook(8, { UberRow + 2, UberCol - 3 });
-		AddNakrulBook(7, { UberRow + 2, UberCol + 2 });
-		break;
-	case 2:
-		AddNakrulBook(7, { UberRow + 3, UberCol });
-		AddNakrulBook(6, { UberRow + 2, UberCol - 3 });
-		AddNakrulBook(8, { UberRow + 2, UberCol + 2 });
-		break;
-	case 3:
-		AddNakrulBook(7, { UberRow + 3, UberCol });
-		AddNakrulBook(8, { UberRow + 2, UberCol - 3 });
-		AddNakrulBook(6, { UberRow + 2, UberCol + 2 });
-		break;
-	case 4:
-		AddNakrulBook(8, { UberRow + 3, UberCol });
-		AddNakrulBook(7, { UberRow + 2, UberCol - 3 });
-		AddNakrulBook(6, { UberRow + 2, UberCol + 2 });
-		break;
-	case 5:
-		AddNakrulBook(8, { UberRow + 3, UberCol });
-		AddNakrulBook(6, { UberRow + 2, UberCol - 3 });
-		AddNakrulBook(7, { UberRow + 2, UberCol + 2 });
-		break;
-	}
-}
-
 void AddStoryBooks()
 {
 	std::optional<Point> position = GetRandomObjectPosition({ 3, 2 });
@@ -4050,9 +3988,6 @@ void InitObjects()
 		} else if (currlevel == 23) {
 			AddCryptStoryBook(4);
 			AddCryptStoryBook(5);
-		}
-		if (currlevel == 24) {
-			AddNakrulGate();
 		}
 		if (leveltype == DTYPE_CATHEDRAL) {
 			if (Quests[Q_BUTCHER].IsAvailable())

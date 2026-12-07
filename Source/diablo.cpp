@@ -3245,9 +3245,6 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 		if (CornerStone.isAvailable()) {
 			CornerstoneLoad(CornerStone.position);
 		}
-		if (Quests[Q_NAKRUL]._qactive == QUEST_DONE && currlevel == 24) {
-			SyncNakrulRoom();
-		}
 	}
 
 #ifndef USE_SDL1

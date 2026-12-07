@@ -67,6 +67,7 @@ enum class UniqueMonsterType : uint8_t {
 	HorkDemon,
 	Defiler,
 	NaKrul,
+	Andariel = 100,
 	None = static_cast<uint8_t>(-1),
 };
 
@@ -270,6 +271,9 @@ struct Monster { // note: missing field _mAFNum
 	LeaderRelation leaderRelation;
 	uint8_t packSize;
 	int8_t lightId;
+	/** Transient deterministic tick cooldowns for Andariel boss AI (not serialized). */
+	uint16_t acidNovaCooldown = 0;
+	uint16_t acidWallCooldown = 0;
 
 	static constexpr uint8_t NoLeader = -1;
 

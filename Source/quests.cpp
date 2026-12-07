@@ -592,12 +592,6 @@ void ResyncMPQuests()
 		defilerQuest._qactive = QUEST_ACTIVE;
 		NetSendCmdQuest(true, defilerQuest);
 	}
-
-	auto &nakrulQuest = Quests[Q_NAKRUL];
-	if (nakrulQuest._qactive == QUEST_INIT && currlevel == nakrulQuest._qlevel - 1) {
-		nakrulQuest._qactive = QUEST_ACTIVE;
-		NetSendCmdQuest(true, nakrulQuest);
-	}
 }
 
 void ResyncQuests()

@@ -1010,9 +1010,7 @@ void FillChambers()
 	}
 
 	if (leveltype == DTYPE_CRYPT) {
-		if (currlevel == 24) {
-			SetCryptRoom();
-		} else if (CornerStone.isAvailable()) {
+		if (CornerStone.isAvailable()) {
 			SetCornerRoom();
 		}
 	} else if (pSetPiece != nullptr) {

@@ -837,4 +837,44 @@ const uint8_t *GetTormentDiabloTRN(_monster_id monsterId, _difficulty difficulty
 	return Table.data();
 }
 
+const uint8_t *GetAndarielTRN()
+{
+	// In-memory 256-byte palette swap for Andariel (MT_SOLBRNR base):
+	// venomous acid-green carapace/wings, pallid ash-flesh, and visceral crimson accents.
+	static constexpr MonsterRampSpec kAndarielRampSpec = {
+		Ramp16(PAL16_YELLOW, 2), // PAL8_BLUE   -> dark acid-olive shadow
+		Ramp8(PAL8_RED, 0),      // PAL8_RED    -> blood-crimson markings
+		Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW -> toxic bile-green highlight
+		Ramp16(PAL16_YELLOW, 2), // PAL8_ORANGE -> venomous olive-green
+		Ramp16(PAL16_GRAY, 0),   // PAL16_BEIGE -> pallid ash-flesh
+		Ramp16(PAL16_YELLOW, 2), // PAL16_BLUE  -> venomous acid-green wings/carapace
+		Ramp16(PAL16_YELLOW, 1), // PAL16_YELLOW -> luminous venom-green glow
+		Ramp16(PAL16_RED, 1),    // PAL16_ORANGE -> deep crimson accents
+		Ramp16(PAL16_RED, 0),    // PAL16_RED   -> visceral blood-red
+		Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY  -> dark obsidian-iron claws/armor
+	};
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kAndarielRampSpec);
+	return Table.data();
+}
+
+const uint8_t *GetAndarielGreenFireWallTRN()
+{
+	// In-memory 256-byte green palette remap for Andariel's Acid Firewall flames:
+	// remaps warm flame ramps into corrosive bile/olive acid-green ramps.
+	static constexpr MonsterRampSpec kAndarielGreenFireWallRampSpec = {
+		Ramp16(PAL16_YELLOW, 6), // PAL8_BLUE   -> dark toxic shadow
+		Ramp16(PAL16_YELLOW, 5), // PAL8_RED    -> deep venomous olive flame
+		Ramp8(PAL8_YELLOW, 0),   // PAL8_YELLOW -> luminous acid-bile core
+		Ramp16(PAL16_YELLOW, 4), // PAL8_ORANGE -> bright corrosive green
+		Ramp16(PAL16_YELLOW, 4), // PAL16_BEIGE -> sickly acid-green glow
+		Ramp16(PAL16_YELLOW, 6), // PAL16_BLUE  -> dark acid shadow
+		Ramp16(PAL16_YELLOW, 2), // PAL16_YELLOW -> luminous bile flame core
+		Ramp16(PAL16_YELLOW, 3), // PAL16_ORANGE -> corrosive acid flame
+		Ramp16(PAL16_YELLOW, 5), // PAL16_RED   -> venomous olive flame body
+		Ramp16(PAL16_YELLOW, 4), // PAL16_GRAY  -> toxic green smoke/glow
+	};
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kAndarielGreenFireWallRampSpec);
+	return Table.data();
+}
+
 } // namespace devilution

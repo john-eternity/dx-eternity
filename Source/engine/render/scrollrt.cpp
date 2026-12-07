@@ -186,7 +186,7 @@ Bitset2d<MAXDUNX, MAXDUNY> dRendered;
 
 int lastFpsUpdateInMs;
 
-const char *const PlayerModeNames[] = {
+[[maybe_unused]] const char *const PlayerModeNames[] = {
 	"standing",
 	"walking (1)",
 	"walking (2)",
@@ -304,7 +304,9 @@ void DrawMissilePrivate(const Surface &out, const Missile &missile, Point target
 
 	const Point missileRenderPosition { targetBufferPosition + missile.position.offsetForRendering - Displacement { missile._miAnimWidth2, 0 } };
 	const ClxSprite sprite = (*missile._miAnimData)[missile._miAnimFrame - 1];
-	if (missile._miUniqTrans != 0)
+	if (missile.isAcidFireWall)
+		ClxDrawTRN(out, missileRenderPosition, sprite, GetAndarielGreenFireWallTRN());
+	else if (missile._miUniqTrans != 0)
 		ClxDrawTRN(out, missileRenderPosition, sprite, Monsters[missile._misource].uniqueMonsterTRN.get());
 	else if (missile._miLightFlag)
 		ClxDrawLight(out, missileRenderPosition, sprite);

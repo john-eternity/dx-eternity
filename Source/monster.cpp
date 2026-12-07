@@ -161,6 +161,8 @@ void InitMonster(Monster &monster, Direction rd, size_t typeIndex, Point positio
 	monster.pathCount = 0;
 	monster.isInvalid = false;
 	monster.uniqueType = UniqueMonsterType::None;
+	monster.acidNovaCooldown = 0;
+	monster.acidWallCooldown = 0;
 	monster.activeForTicks = 0;
 	monster.lightId = NO_LIGHT;
 	monster.rndItemSeed = AdvanceRndSeed();
@@ -463,6 +465,8 @@ void ClrAllMonsters()
 		monster.animInfo = {};
 		monster.flags = 0;
 		monster.isInvalid = false;
+		monster.acidNovaCooldown = 0;
+		monster.acidWallCooldown = 0;
 		monster.enemy = GenerateRnd(gbActivePlayers);
 		monster.enemyPosition = Players[monster.enemy].position.future;
 	}
@@ -550,18 +554,9 @@ void PlaceQuestMonsters()
 
 		if (currlevel == 24) {
 			UberDiabloMonsterIndex = -1;
-			const size_t typeIndex = GetMonsterTypeIndex(MT_NAKRUL);
-			if (typeIndex < LevelMonsterTypeCount) {
-				for (size_t i = 0; i < ActiveMonsterCount; i++) {
-					Monster &monster = Monsters[i];
-					if (monster.isUnique() || monster.levelType == typeIndex) {
-						UberDiabloMonsterIndex = static_cast<int>(i);
-						break;
-					}
-				}
+			if (sgGameInitInfo.nDifficulty == DIFF_HELL || sgGameInitInfo.nDifficulty == DIFF_TORMENT) {
+				PlaceUniqueMonst(UniqueMonsterType::Andariel, 0, 0);
 			}
-			if (UberDiabloMonsterIndex == -1)
-				PlaceUniqueMonst(UniqueMonsterType::NaKrul, 0, 0);
 		}
 	} else if (setlvlnum == SL_SKELKING) {
 		PlaceUniqueMonst(UniqueMonsterType::SkeletonKing, 0, 0);
@@ -1918,8 +1913,164 @@ MissileID GetMissileType(MonsterAIID ai)
 	}
 }
 
+void SpawnAndarielAcidNova(Monster &monster)
+{
+	const int boltCount = 5 + GenerateRnd(4); // Deterministic 5..8 fanned Acid projectiles
+	int vx = monster.enemyPosition.x - monster.position.tile.x;
+	int vy = monster.enemyPosition.y - monster.position.tile.y;
+	const int maxAbs = std::max(abs(vx), abs(vy));
+	if (maxAbs == 0) {
+		const Displacement d = Displacement(monster.direction) * 8;
+		vx = d.deltaX;
+		vy = d.deltaY;
+	} else {
+		vx = (vx * 8) / maxAbs;
+		vy = (vy * 8) / maxAbs;
+	}
+
+	const int px = -vy;
+	const int py = vx;
+	const int den = boltCount + 1;
+	const int monsterId = static_cast<int>(monster.getId());
+
+	for (int i = 0; i < boltCount; i++) {
+		const int offsetIdx = 2 * i - (boltCount - 1);
+		Point dst {
+			clamp(monster.position.tile.x + vx + (px * offsetIdx) / den, 1, MAXDUNX - 2),
+			clamp(monster.position.tile.y + vy + (py * offsetIdx) / den, 1, MAXDUNY - 2),
+		};
+		if (dst == monster.position.tile) {
+			dst = monster.position.tile + monster.direction;
+		}
+		AddMissile(
+		    monster.position.tile,
+		    dst,
+		    GetDirection(monster.position.tile, dst),
+		    MissileID::Acid,
+		    TARGET_PLAYERS,
+		    monsterId,
+		    0,
+		    0);
+	}
+}
+
+void SpawnAndarielAcidFireWall(Monster &monster, Direction md)
+{
+	constexpr int HalfWallLength = 2; // Cap total wall length to 5 tiles (center + 2 left + 2 right)
+	const int monsterId = static_cast<int>(monster.getId());
+	Point center = monster.enemyPosition;
+	if (!InDungeonBounds(center) || TileHasAny(dPiece[center.x][center.y], TileProperties::BlockMissile)) {
+		center = monster.position.tile + md;
+	}
+	if (!InDungeonBounds(center) || TileHasAny(dPiece[center.x][center.y], TileProperties::BlockMissile)) {
+		return;
+	}
+
+	const auto spawnTile = [&](Point pos) -> bool {
+		if (!InDungeonBounds(pos) || TileHasAny(dPiece[pos.x][pos.y], TileProperties::BlockMissile)) {
+			return false;
+		}
+		Missile *wall = AddMissile(pos, pos, md, MissileID::FireWall, TARGET_PLAYERS, monsterId, 0, 0);
+		if (wall != nullptr) {
+			wall->isAcidFireWall = true;
+		}
+		return true;
+	};
+
+	spawnTile(center);
+
+	const Direction leftDir = Left(Left(md));
+	Point leftPos = center;
+	for (int step = 0; step < HalfWallLength; step++) {
+		leftPos += leftDir;
+		if (!spawnTile(leftPos)) {
+			break;
+		}
+	}
+
+	const Direction rightDir = Right(Right(md));
+	Point rightPos = center;
+	for (int step = 0; step < HalfWallLength; step++) {
+		rightPos += rightDir;
+		if (!spawnTile(rightPos)) {
+			break;
+		}
+	}
+}
+
+void AiAndariel(Monster &monster)
+{
+	if (monster.acidNovaCooldown > 0)
+		monster.acidNovaCooldown--;
+	if (monster.acidWallCooldown > 0)
+		monster.acidWallCooldown--;
+
+	if (monster.mode != MonsterMode::Stand) {
+		return;
+	}
+
+	if (monster.activeForTicks == UINT8_MAX || (monster.flags & MFLAG_TARGETS_MONSTER) != 0) {
+		Direction md = GetMonsterDirection(monster);
+		if (monster.activeForTicks < UINT8_MAX)
+			MonstCheckDoors(monster);
+		monster.direction = md;
+
+		const unsigned dist = monster.distanceToEnemy();
+		const bool hasLine = LineClearMissile(monster.position.tile, monster.enemyPosition);
+
+		// Melee pressure: scaled-down green Acid Firewall on deterministic cooldown when target is close.
+		if (dist <= 3 && monster.acidWallCooldown == 0 && hasLine) {
+			SpawnAndarielAcidFireWall(monster, md);
+			StartRangedAttack(monster, MissileID::Null, 0);
+			monster.acidWallCooldown = static_cast<uint16_t>(140 + GenerateRnd(60));
+			return;
+		}
+
+		// Melee + Ranged burst: fanned 5-8 Acid Split Nova on deterministic cooldown.
+		if (monster.acidNovaCooldown == 0 && hasLine) {
+			SpawnAndarielAcidNova(monster);
+			StartRangedAttack(monster, MissileID::Null, 0);
+			monster.acidNovaCooldown = static_cast<uint16_t>(80 + GenerateRnd(40));
+			return;
+		}
+
+		// Direct melee strike when adjacent.
+		if (dist <= 1) {
+			StartAttack(monster);
+			return;
+		}
+
+		// Aggressive advance + ranged Acid spit pressure (never flees/kites via Opposite(md)).
+		if (hasLine && GenerateRnd(100) < 45) {
+			StartRangedAttack(monster, MissileID::Acid, 0);
+			return;
+		}
+
+		if (RandomWalk(monster, md)) {
+			return;
+		}
+		if (hasLine) {
+			StartRangedAttack(monster, MissileID::Acid, 0);
+			return;
+		}
+		monster.checkStandAnimationIsLoaded(md);
+		return;
+	}
+
+	if (monster.activeForTicks != 0) {
+		Direction md = GetDirection(monster.position.tile, monster.position.last);
+		MonstCheckDoors(monster);
+		RandomWalk(monster, md);
+	}
+}
+
 void AiRanged(Monster &monster)
 {
+	if (monster.uniqueType == UniqueMonsterType::Andariel) {
+		AiAndariel(monster);
+		return;
+	}
+
 	if (monster.mode != MonsterMode::Stand) {
 		return;
 	}
@@ -3157,6 +3308,12 @@ bool UpdateModeStance(Monster &monster)
 
 void InitTRNForUniqueMonster(Monster &monster)
 {
+	if (monster.uniqueType == UniqueMonsterType::Andariel) {
+		auto trn = std::make_unique<uint8_t[]>(256);
+		std::copy_n(GetAndarielTRN(), 256, trn.get());
+		monster.uniqueMonsterTRN = std::move(trn);
+		return;
+	}
 	char filestr[64];
 	*BufCopy(filestr, R"(monsters\monsters\)", UniqueMonstersData[static_cast<size_t>(monster.uniqueType)].mTrnName, ".trn") = '\0';
 	monster.uniqueMonsterTRN = LoadFileInMem<uint8_t>(filestr);
@@ -3165,6 +3322,8 @@ void InitTRNForUniqueMonster(Monster &monster)
 void PrepareUniqueMonst(Monster &monster, UniqueMonsterType monsterType, size_t minionType, int bosspacksize, const UniqueMonsterData &uniqueMonsterData)
 {
 	monster.uniqueType = monsterType;
+	monster.acidNovaCooldown = 0;
+	monster.acidWallCooldown = 0;
 	monster.maxHitPoints = uniqueMonsterData.mmaxhp << 6;
 
 	if (!gbIsMultiplayer)
@@ -3299,7 +3458,14 @@ void GetLevelMTypes()
 		AddMonsterType(MT_DEFILER, PLACE_UNIQUE);
 	if (currlevel == 24) {
 		AddMonsterType(MT_ARCHLICH, PLACE_SCATTER);
-		AddMonsterType(MT_NAKRUL, PLACE_SPECIAL);
+		if (sgGameInitInfo.nDifficulty == DIFF_HELL || sgGameInitInfo.nDifficulty == DIFF_TORMENT) {
+			AddMonsterType(UniqueMonsterType::Andariel, PLACE_UNIQUE);
+			if (!HeadlessMode) {
+				GetMissileSpriteData(MissileGraphicID::Acid).LoadGFX();
+				GetMissileSpriteData(MissileGraphicID::AcidSplat).LoadGFX();
+				GetMissileSpriteData(MissileGraphicID::AcidPuddle).LoadGFX();
+			}
+		}
 	}
 
 	if (!setlevel) {
