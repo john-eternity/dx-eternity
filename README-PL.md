@@ -74,6 +74,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - Lęgowisko dostępne przez schody w dół na **poziomie 12 Jaskiń (Caves Level 12)**
 - Krypta dostępna przez schody w górę na **poziomie 14 Piekła (Hell Level 14)**
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
+<!-- - Andariel (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty -->
 - Czyste tabele loota i afiksów z podstawowego _Diablo_ I
 
 
