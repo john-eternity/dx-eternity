@@ -1,10 +1,13 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
+#include "DiabloUI/diabloui.h"
 #include "init.h"
 #include "inv.h"
 #include "items.h"
@@ -82,24 +85,29 @@ TEST_F(MonkEnablementTest, MonkUnarmedAndStaffBlockDecoupledAndCappedAt55)
 {
 	Player monk {};
 	CreatePlayer(monk, HeroClass::Monk);
-	monk._pBaseToBlk = 25;
-	monk._pDexterity = 50;
-	monk._pLevel = 20;
 
-	// Starter staff equipped (no shield): decoupled from _pBaseToBlk (25)
+	// Level-1 Monk (base Dex 25) with starter staff: 20 + (25 / 3) = 28% vs dlvl 1
+	ASSERT_EQ(monk._pLevel, 1);
+	ASSERT_EQ(monk._pDexterity, 25);
 	ASSERT_FALSE(monk.InvBody[INVLOC_HAND_LEFT].isEmpty());
 	EXPECT_EQ(monk.InvBody[INVLOC_HAND_LEFT].IDidx, IDI_SHORTSTAFF);
 	EXPECT_FALSE(monk.IsShieldEquipped());
 	EXPECT_EQ(monk.GetBlockChanceCap(), 55);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(1, true), 28);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(99, false), 28);
 
-	// useLevel == true: clamp((50 / 2) + (20 * 2) - (20 * 2), 0, 55) == 25
-	EXPECT_EQ(monk.GetEffectiveBlockChance(20, true), 25);
-	// Higher level than attacker: clamp(25 + 40 - 20, 0, 55) == 45
-	EXPECT_EQ(monk.GetEffectiveBlockChance(10, true), 45);
-	// Lower level than attacker (floor at 0): clamp(25 + 40 - 100, 0, 55) == 0
+	monk._pBaseToBlk = 25;
+	monk._pDexterity = 60;
+	monk._pLevel = 20;
+
+	// useLevel == true: clamp(20 + (60 / 3) + (20 * 2) - (20 * 2), 0, 55) == 40
+	EXPECT_EQ(monk.GetEffectiveBlockChance(20, true), 40);
+	// Higher level than attacker: clamp(40 + 40 - 30, 0, 55) == 50
+	EXPECT_EQ(monk.GetEffectiveBlockChance(15, true), 50);
+	// Lower level than attacker (floor at 0): clamp(40 + 40 - 100, 0, 55) == 0
 	EXPECT_EQ(monk.GetEffectiveBlockChance(50, true), 0);
-	// useLevel == false (trap): clamp(50 / 2, 0, 55) == 25
-	EXPECT_EQ(monk.GetEffectiveBlockChance(99, false), 25);
+	// useLevel == false (trap): clamp(20 + 60 / 3, 0, 55) == 40
+	EXPECT_EQ(monk.GetEffectiveBlockChance(99, false), 40);
 
 	// High dex + level advantage hits hard 55% cap
 	monk._pDexterity = 150;
@@ -111,11 +119,13 @@ TEST_F(MonkEnablementTest, MonkUnarmedAndStaffBlockDecoupledAndCappedAt55)
 	monk.InvBody[INVLOC_HAND_LEFT].clear();
 	monk.InvBody[INVLOC_HAND_RIGHT].clear();
 	EXPECT_FALSE(monk.IsShieldEquipped());
-	monk._pDexterity = 60;
+	monk._pDexterity = 45;
 	monk._pLevel = 25;
-	EXPECT_EQ(monk.GetEffectiveBlockChance(25, true), 30);
-	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 30);
-	monk._pDexterity = 140;
+	// 20 + (45 / 3) = 35
+	EXPECT_EQ(monk.GetEffectiveBlockChance(25, true), 35);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 35);
+	monk._pDexterity = 120;
+	// 20 + (120 / 3) = 60 -> clamped to 55
 	EXPECT_EQ(monk.GetEffectiveBlockChance(25, true), 55);
 	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 55);
 }
@@ -143,11 +153,11 @@ TEST_F(MonkEnablementTest, ShieldBlockScalingUntouchedForMonkAndOtherClasses)
 	monk._pDexterity = 100;
 	EXPECT_EQ(monk.GetEffectiveBlockChance(30, true), 100);
 
-	// Shield with unmet stat requirements does NOT count as equipped
+	// Shield with unmet stat requirements does NOT count as equipped: 20 + (100 / 3) = 53
 	monk.InvBody[INVLOC_HAND_RIGHT]._iStatFlag = false;
 	EXPECT_FALSE(monk.IsShieldEquipped());
-	EXPECT_EQ(monk.GetEffectiveBlockChance(30, true), 50);
-	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 50);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(30, true), 53);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 53);
 
 	// Warrior without shield or with shield keeps classic scaling + 100% cap
 	Player warrior {};
@@ -384,6 +394,145 @@ TEST_F(MonkEnablementTest, LegacyOmenAndMindcryOnQuarterStaffRecreateCleanlyWith
 		EXPECT_EQ(mindcry._iMinDex, 0);
 		EXPECT_TRUE(sorc.CanUseItem(mindcry));
 	}
+}
+
+TEST_F(MonkEnablementTest, MonkDamageModFloorAndNonStaffHalving)
+{
+	Player monk {};
+	CreatePlayer(monk, HeroClass::Monk);
+	monk._pBaseStr = 25;
+	monk._pBaseDex = 25;
+
+	// Lv 1 with starter Short Staff: rawMod = 1 * 50 / 150 = 0 -> floor +2
+	monk._pLevel = 1;
+	CalcPlrItemVals(monk, false);
+	EXPECT_EQ(monk._pDamageMod, 2);
+
+	// Lv 2 with starter Short Staff: rawMod = 2 * 50 / 150 = 0 -> floor +2
+	monk._pLevel = 2;
+	CalcPlrItemVals(monk, false);
+	EXPECT_EQ(monk._pDamageMod, 2);
+
+	// Lv 1 unarmed: rawMod = 0 -> floor +2
+	monk.InvBody[INVLOC_HAND_LEFT].clear();
+	monk.InvBody[INVLOC_HAND_RIGHT].clear();
+	monk._pLevel = 1;
+	CalcPlrItemVals(monk, false);
+	EXPECT_EQ(monk._pDamageMod, 2);
+
+	// Higher level where rawMod > 2: Lv 15, Str 50, Dex 50 -> rawMod = 15 * 100 / 150 = 10
+	monk._pLevel = 15;
+	monk._pBaseStr = 50;
+	monk._pBaseDex = 50;
+	CalcPlrItemVals(monk, false);
+	EXPECT_EQ(monk._pDamageMod, 10);
+
+	// Staff equipped with rawMod > 2: still 10
+	InitializeItem(monk.InvBody[INVLOC_HAND_LEFT], IDI_SHORTSTAFF);
+	monk.InvBody[INVLOC_HAND_LEFT]._iStatFlag = true;
+	CalcPlrItemVals(monk, false);
+	EXPECT_EQ(monk._pDamageMod, 10);
+
+	// Non-staff weapon equipped: halved (rawMod / 2 = 5), and no +2 floor at Lv 1 (0 / 2 = 0)
+	monk.InvBody[INVLOC_HAND_LEFT].clear();
+	InitializeItem(monk.InvBody[INVLOC_HAND_LEFT], IDI_WARRIOR);
+	monk.InvBody[INVLOC_HAND_LEFT]._itype = ItemType::Sword;
+	monk.InvBody[INVLOC_HAND_LEFT]._iStatFlag = true;
+	CalcPlrItemVals(monk, false);
+	EXPECT_EQ(monk._pDamageMod, 5);
+
+	monk._pLevel = 1;
+	monk._pBaseStr = 25;
+	monk._pBaseDex = 25;
+	CalcPlrItemVals(monk, false);
+	EXPECT_EQ(monk._pDamageMod, 0);
+}
+
+TEST_F(MonkEnablementTest, MonkAndNewHeroPortraitLoadingAndMissingAssetFallback)
+{
+	const std::filesystem::path uiArtDir = tempDir_ / "ui_art";
+	std::error_code ec;
+	std::filesystem::create_directories(uiArtDir, ec);
+	ASSERT_FALSE(ec) << ec.message();
+
+	// Write a minimal valid 180x456 (6 frames x 76px) 8-bit RLE PCX as ui_art/heros.pcx
+	{
+		constexpr uint16_t kWidth = 180;
+		constexpr uint16_t kHeight = 76 * 6;
+		std::vector<uint8_t> pcx(128, 0);
+		pcx[0] = 0x0A; // PCX manufacturer
+		pcx[1] = 5;    // Version 5 (256-color palette)
+		pcx[2] = 1;    // RLE encoding
+		pcx[3] = 8;    // Bits per pixel
+		pcx[8] = static_cast<uint8_t>((kWidth - 1) & 0xFF);
+		pcx[9] = static_cast<uint8_t>(((kWidth - 1) >> 8) & 0xFF);
+		pcx[10] = static_cast<uint8_t>((kHeight - 1) & 0xFF);
+		pcx[11] = static_cast<uint8_t>(((kHeight - 1) >> 8) & 0xFF);
+		pcx[65] = 1; // 1 color plane
+		pcx[66] = static_cast<uint8_t>(kWidth & 0xFF);
+		pcx[67] = static_cast<uint8_t>((kWidth >> 8) & 0xFF);
+
+		// 3 RLE runs of 60 pixels each per row (3 * 60 = 180)
+		for (uint16_t y = 0; y < kHeight; ++y) {
+			for (int run = 0; run < 3; ++run) {
+				pcx.push_back(static_cast<uint8_t>(0xC0 | 60));
+				pcx.push_back(1);
+			}
+		}
+		pcx.push_back(0x0C); // 256-color palette marker
+		for (int i = 0; i < 256; ++i) {
+			pcx.push_back(static_cast<uint8_t>(i));
+			pcx.push_back(static_cast<uint8_t>(i));
+			pcx.push_back(static_cast<uint8_t>(i));
+		}
+
+		std::ofstream out(uiArtDir / "heros.pcx", std::ios::binary);
+		ASSERT_TRUE(out.is_open());
+		out.write(reinterpret_cast<const char *>(pcx.data()), static_cast<std::streamsize>(pcx.size()));
+		ASSERT_TRUE(out.good());
+	}
+
+	constexpr size_t kMonkIdx = static_cast<size_t>(HeroClass::Monk);
+	constexpr size_t kNewHeroIdx = enum_size<HeroClass>::value;
+
+	// 1) Missing monk.png / heroes.png: falls back safely to ArtHero without overrides
+	UnloadUiGFX();
+	UiLoadHeroPortraits();
+	EXPECT_FALSE(UiHasHeroPortraitOverride(kMonkIdx));
+	EXPECT_FALSE(UiHasHeroPortraitOverride(kNewHeroIdx));
+	EXPECT_EQ(UiGetHeroDialogSprite(kMonkIdx).width(), 180);
+	EXPECT_EQ(UiGetHeroDialogSprite(kMonkIdx).height(), 76);
+	EXPECT_EQ(UiGetHeroDialogSprite(kNewHeroIdx).width(), 180);
+	EXPECT_EQ(UiGetHeroDialogSprite(kNewHeroIdx).height(), 76);
+	EXPECT_EQ(UiGetHeroDialogSprite(static_cast<size_t>(HeroClass::Warrior)).width(), 180);
+	EXPECT_EQ(UiGetHeroDialogSprite(static_cast<size_t>(HeroClass::Barbarian)).width(), 180);
+
+	// 2) Present monk.png and heroes.png: loaded as custom PNG overrides
+	static constexpr uint8_t kTinyPng[] = {
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+		0x44, 0xAE, 0x42, 0x60, 0x82
+	};
+	for (const char *name : { "monk.png", "heroes.png" }) {
+		std::ofstream out(uiArtDir / name, std::ios::binary);
+		ASSERT_TRUE(out.is_open());
+		out.write(reinterpret_cast<const char *>(kTinyPng), sizeof(kTinyPng));
+		ASSERT_TRUE(out.good());
+	}
+
+	UnloadUiGFX();
+	UiLoadHeroPortraits();
+	EXPECT_TRUE(UiHasHeroPortraitOverride(kMonkIdx));
+	EXPECT_TRUE(UiHasHeroPortraitOverride(kNewHeroIdx));
+	EXPECT_FALSE(UiHasHeroPortraitOverride(static_cast<size_t>(HeroClass::Warrior)));
+	EXPECT_EQ(UiGetHeroDialogSprite(kMonkIdx).width(), 180);
+	EXPECT_EQ(UiGetHeroDialogSprite(kMonkIdx).height(), 76);
+	EXPECT_EQ(UiGetHeroDialogSprite(kNewHeroIdx).width(), 180);
+	EXPECT_EQ(UiGetHeroDialogSprite(kNewHeroIdx).height(), 76);
+
+	UnloadUiGFX();
 }
 
 } // namespace

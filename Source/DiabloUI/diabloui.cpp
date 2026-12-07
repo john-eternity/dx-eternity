@@ -930,6 +930,14 @@ void LoadHeros()
 				ArtHeroOverrides[i] = LoadPcx("ui_art\\hero5", /*transparentColor=*/std::nullopt, /*outPalette=*/nullptr, /*logError=*/false);
 			if (ArtHeroOverrides[i])
 				continue;
+		} else if (i == static_cast<size_t>(HeroClass::Monk)) {
+			ArtHeroOverrides[i] = LoadCustomPortraitPNG("ui_art\\monk.png", heroPal);
+			if (ArtHeroOverrides[i])
+				continue;
+		} else if (i == enum_size<HeroClass>::value) {
+			ArtHeroOverrides[i] = LoadCustomPortraitPNG("ui_art\\heroes.png", heroPal);
+			if (ArtHeroOverrides[i])
+				continue;
 		}
 		char pngPath[24];
 		*BufCopy(pngPath, "ui_art\\hero", i, ".png") = '\0';
@@ -985,6 +993,16 @@ ClxSprite UiGetHeroDialogSprite(size_t heroClassIndex)
 	return ArtHeroOverrides[heroClassIndex]
 	    ? (*ArtHeroOverrides[heroClassIndex])[0]
 	    : (*ArtHero)[ArtHeroPortraitOrder[heroClassIndex]];
+}
+
+void UiLoadHeroPortraits()
+{
+	LoadHeros();
+}
+
+bool UiHasHeroPortraitOverride(size_t heroClassIndex)
+{
+	return heroClassIndex < ArtHeroOverrides.size() && static_cast<bool>(ArtHeroOverrides[heroClassIndex]);
 }
 
 void UnloadUiGFX()

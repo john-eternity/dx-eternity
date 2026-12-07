@@ -123,6 +123,8 @@ void UiRenderItem(const UiItemBase &item);
 void UiRenderItems(const std::vector<UiItemBase *> &items);
 void UiRenderItems(const std::vector<std::unique_ptr<UiItemBase>> &items);
 ClxSprite UiGetHeroDialogSprite(size_t heroClassIndex);
+void UiLoadHeroPortraits();
+bool UiHasHeroPortraitOverride(size_t heroClassIndex);
 
 bool IsSettingsMenuActive() noexcept;
 
