@@ -19,6 +19,7 @@
 #include "pack.h"
 #include "pfile.h"
 #include "player.h"
+#include "spells.h"
 #include "stores.h"
 #include "utils/file_util.h"
 #include "utils/paths.h"
@@ -92,7 +93,7 @@ TEST_F(MonkEnablementTest, MonkUnarmedAndStaffBlockDecoupledAndCappedAt55)
 	ASSERT_FALSE(monk.InvBody[INVLOC_HAND_LEFT].isEmpty());
 	EXPECT_EQ(monk.InvBody[INVLOC_HAND_LEFT].IDidx, IDI_SHORTSTAFF);
 	EXPECT_FALSE(monk.IsShieldEquipped());
-	EXPECT_EQ(monk.GetBlockChanceCap(), 55);
+	EXPECT_EQ(monk.GetBlockChanceCap(), 75);
 	EXPECT_EQ(monk.GetEffectiveBlockChance(1, true), 28);
 	EXPECT_EQ(monk.GetEffectiveBlockChance(99, false), 28);
 
@@ -100,22 +101,31 @@ TEST_F(MonkEnablementTest, MonkUnarmedAndStaffBlockDecoupledAndCappedAt55)
 	monk._pDexterity = 60;
 	monk._pLevel = 20;
 
-	// useLevel == true: clamp(20 + (60 / 3) + (20 * 2) - (20 * 2), 0, 55) == 40
+	// useLevel == true: clamp(20 + (60 / 3) + (20 * 2) - (20 * 2), 0, 75) == 40
 	EXPECT_EQ(monk.GetEffectiveBlockChance(20, true), 40);
-	// Higher level than attacker: clamp(40 + 40 - 30, 0, 55) == 50
+	// Higher level than attacker: clamp(40 + 40 - 30, 0, 75) == 50
 	EXPECT_EQ(monk.GetEffectiveBlockChance(15, true), 50);
-	// Lower level than attacker (floor at 0): clamp(40 + 40 - 100, 0, 55) == 0
+	// Lower level than attacker (floor at 0): clamp(40 + 40 - 100, 0, 75) == 0
 	EXPECT_EQ(monk.GetEffectiveBlockChance(50, true), 0);
-	// useLevel == false (trap): clamp(20 + 60 / 3, 0, 55) == 40
+	// useLevel == false (trap): clamp(20 + 60 / 3, 0, 75) == 40
 	EXPECT_EQ(monk.GetEffectiveBlockChance(99, false), 40);
 
-	// High dex + level advantage hits hard 55% cap
-	monk._pDexterity = 150;
-	monk._pLevel = 50;
-	EXPECT_EQ(monk.GetEffectiveBlockChance(30, true), 55);
-	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 55);
+	// 147 DEX vs equal level: 20 + (147 / 3) = 69%
+	monk._pDexterity = 147;
+	monk._pLevel = 35;
+	EXPECT_EQ(monk.GetEffectiveBlockChance(35, true), 69);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 69);
 
-	// Unarmed (remove staff) uses identical unshielded formula and 55% cap
+	// 165+ DEX hits hard 75% cap (20 + 165 / 3 = 75, 20 + 180 / 3 = 80 -> 75)
+	monk._pDexterity = 165;
+	monk._pLevel = 50;
+	EXPECT_EQ(monk.GetEffectiveBlockChance(50, true), 75);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 75);
+	monk._pDexterity = 180;
+	EXPECT_EQ(monk.GetEffectiveBlockChance(30, true), 75);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 75);
+
+	// Unarmed (remove staff) uses identical unshielded formula and 75% cap
 	monk.InvBody[INVLOC_HAND_LEFT].clear();
 	monk.InvBody[INVLOC_HAND_RIGHT].clear();
 	EXPECT_FALSE(monk.IsShieldEquipped());
@@ -124,10 +134,10 @@ TEST_F(MonkEnablementTest, MonkUnarmedAndStaffBlockDecoupledAndCappedAt55)
 	// 20 + (45 / 3) = 35
 	EXPECT_EQ(monk.GetEffectiveBlockChance(25, true), 35);
 	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 35);
-	monk._pDexterity = 120;
-	// 20 + (120 / 3) = 60 -> clamped to 55
-	EXPECT_EQ(monk.GetEffectiveBlockChance(25, true), 55);
-	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 55);
+	monk._pDexterity = 180;
+	// 20 + (180 / 3) = 80 -> clamped to 75
+	EXPECT_EQ(monk.GetEffectiveBlockChance(25, true), 75);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(0, false), 75);
 }
 
 TEST_F(MonkEnablementTest, ShieldBlockScalingUntouchedForMonkAndOtherClasses)
@@ -533,6 +543,56 @@ TEST_F(MonkEnablementTest, MonkAndNewHeroPortraitLoadingAndMissingAssetFallback)
 	EXPECT_EQ(UiGetHeroDialogSprite(kNewHeroIdx).height(), 76);
 
 	UnloadUiGFX();
+}
+
+TEST_F(MonkEnablementTest, MonkInnerFocusSkillValidInDiabloModeWhileScrollBookStaffStayBlocked)
+{
+	gbIsHellfire = false;
+	gbIsSpawn = false;
+
+	EXPECT_TRUE(IsValidSpell(SpellID::Search));
+	EXPECT_EQ(GetSpellBookLevel(SpellID::Search), -1);
+	EXPECT_EQ(GetSpellStaffLevel(SpellID::Search), -1);
+	EXPECT_FALSE(IsItemAvailable(92)); // Scroll of Search remains unavailable in Diablo mode
+
+	Player monk {};
+	CreatePlayer(monk, HeroClass::Monk);
+	EXPECT_NE(monk._pAblSpells & GetSpellBitmask(SpellID::Search), 0ULL);
+	EXPECT_EQ(monk._pRSpell, SpellID::Search);
+	EXPECT_EQ(monk._pRSplType, SpellType::Skill);
+}
+
+TEST_F(MonkEnablementTest, MonkHpScalingAndLightArmorAc)
+{
+	Player monk {};
+	CreatePlayer(monk, HeroClass::Monk);
+
+	// Lv 1 Monk: adjLife (23) + 20 Vit * 2 + 1 * 3 = 66 HP
+	EXPECT_EQ(monk._pLevel, 1);
+	EXPECT_EQ(monk._pBaseVit, 20);
+	EXPECT_EQ(monk._pMaxHPBase >> 6, 66);
+
+	// Level up to Lv 35 (+34 levels * 3 HP = +102 HP) and raise base Vit to cap (20 -> 80: +60 * 2 = +120 HP)
+	// Base HP: 66 + 102 + 120 = 288 HP
+	for (int i = 1; i < 35; ++i) {
+		monk._pLevel++;
+		monk._pMaxHPBase += 3 << 6;
+		monk._pHPBase += 3 << 6;
+	}
+	ModifyPlrVit(monk, 60);
+	EXPECT_EQ(monk._pLevel, 35);
+	EXPECT_EQ(monk._pBaseVit, 80);
+	EXPECT_EQ(monk._pMaxHPBase >> 6, 288);
+
+	// Light/No-Armor AC: +5 * level = +175 at Lv 35, and +20 item Vit -> 100 total Vit -> 328 Max HP
+	monk.InvBody[INVLOC_CHEST].clear();
+	InitializeItem(monk.InvBody[INVLOC_RING_LEFT], IDI_TRING);
+	monk.InvBody[INVLOC_RING_LEFT]._iPLVit = 20;
+	monk.InvBody[INVLOC_RING_LEFT]._iStatFlag = true;
+	CalcPlrItemVals(monk, false);
+	EXPECT_EQ(monk._pVitality, 100);
+	EXPECT_EQ(monk._pMaxHP >> 6, 328);
+	EXPECT_EQ(monk._pIAC, 175);
 }
 
 } // namespace

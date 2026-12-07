@@ -785,11 +785,11 @@ struct Player {
 	}
 
 	/**
-	 * @brief Return maximum block chance cap (55% for Monk without a shield, 100% otherwise)
+	 * @brief Return maximum block chance cap (75% for Monk without a shield, 100% otherwise)
 	 */
 	[[nodiscard]] int GetBlockChanceCap() const
 	{
-		return (_pClass == HeroClass::Monk && !IsShieldEquipped()) ? 55 : 100;
+		return (_pClass == HeroClass::Monk && !IsShieldEquipped()) ? 75 : 100;
 	}
 
 	/**
