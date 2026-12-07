@@ -1188,9 +1188,10 @@ void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 
 			lVolume = VOLUME_MAX;
 		if (pSFX->pSnd == nullptr)
 			pSFX->pSnd = sound_file_load(pSFX->pszName, AllowStreaming);
-		if (pSFX->pSnd->DSB.IsLoaded())
+		if (pSFX->pSnd != nullptr && pSFX->pSnd->DSB.IsLoaded()) {
 			pSFX->pSnd->DSB.PlayWith3D(lVolume, sound_get_or_set_sound_volume(1), lPan, deltaX, deltaY, isPositional, applyReverb, isOccluded, /*loop=*/false, worldX, worldY);
-		sgpStreamSFX = pSFX;
+			sgpStreamSFX = pSFX;
+		}
 	}
 }
 
@@ -1206,7 +1207,7 @@ bool IsAudioLineOccluded(Point listenerTile, Point sourceTile)
 
 void StreamUpdate()
 {
-	if (sgpStreamSFX != nullptr && !sgpStreamSFX->pSnd->isPlaying()) {
+	if (sgpStreamSFX != nullptr && (sgpStreamSFX->pSnd == nullptr || !sgpStreamSFX->pSnd->isPlaying())) {
 		stream_stop();
 	}
 }
@@ -1698,6 +1699,8 @@ int GetSFXLength(int nSFX)
 	if (sgSFX[nSFX].pSnd == nullptr)
 		sgSFX[nSFX].pSnd = sound_file_load(sgSFX[nSFX].pszName,
 		    /*stream=*/AllowStreaming && (sgSFX[nSFX].bFlags & sfx_STREAM) != 0);
+	if (sgSFX[nSFX].pSnd == nullptr || !sgSFX[nSFX].pSnd->DSB.IsLoaded())
+		return 0;
 	return sgSFX[nSFX].pSnd->DSB.GetLength();
 }
 

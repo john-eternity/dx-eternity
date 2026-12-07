@@ -456,8 +456,9 @@ void LoadRndLvlPal(dungeon_type l)
 	// Preserve exact vanilla GenerateRnd(4) call count for dungeon levels
 	// so dungeon generation seeds and multiplayer sync remain 100% identical.
 	int rv = GenerateRnd(4) + 1;
+	const bool allowRandomPalette = *sgOptions.Graphics.randomizePalette && currlevel != 24;
 
-	if (*sgOptions.Graphics.randomizePalette) {
+	if (allowRandomPalette) {
 		const uint32_t hash = GetLevelPaletteHash(l);
 		char szRndFileName[64];
 
@@ -569,7 +570,7 @@ void LoadRndLvlPal(dungeon_type l)
 
 	if (l == DTYPE_CRYPT) {
 		LoadPalette("nlevels\\l5data\\l5base.pal");
-		if (*sgOptions.Graphics.randomizePalette)
+		if (allowRandomPalette)
 			ApplyLevelPaletteVariation(l, GetLevelPaletteHash(l));
 		return;
 	}
@@ -584,7 +585,7 @@ void LoadRndLvlPal(dungeon_type l)
 		*fmt::format_to(szFileName, R"(levels\l{0}data\l{0}_{1}.pal)", static_cast<int>(l), rv) = '\0';
 	}
 	LoadPalette(szFileName);
-	if (*sgOptions.Graphics.randomizePalette)
+	if (allowRandomPalette)
 		ApplyLevelPaletteVariation(l, GetLevelPaletteHash(l));
 }
 

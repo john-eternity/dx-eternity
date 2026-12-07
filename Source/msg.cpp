@@ -2639,15 +2639,6 @@ size_t OnSetReflect(const TCmd *pCmd, Player &player)
 
 size_t OnNakrul(const TCmd *pCmd)
 {
-	if (gbBufferMsgs != 1) {
-		if (currlevel == 24) {
-			PlaySfxLoc(IS_CROPEN, { UberRow, UberCol });
-			SyncNakrulRoom();
-		}
-		IsUberRoomOpened = true;
-		Quests[Q_NAKRUL]._qactive = QUEST_DONE;
-		WeakenNaKrul();
-	}
 	return sizeof(*pCmd);
 }
 
