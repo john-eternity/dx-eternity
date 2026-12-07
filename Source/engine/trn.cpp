@@ -11,6 +11,7 @@
 #endif
 #include "engine/load_file.hpp"
 #include "engine/palette.h"
+#include "init.h"
 #include "lighting.h"
 #include "utils/language.h"
 
@@ -756,7 +757,7 @@ std::optional<SplitClassTRN> GetSplitClassTRN(Player &player, bool isDeath)
 std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player)
 {
 	std::array<uint8_t, 256> trn;
-	const char *path;
+	const char *path = nullptr;
 
 	switch (player._pClass) {
 	case HeroClass::Warrior:
@@ -769,7 +770,7 @@ std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player)
 		path = "plrgfx\\sorcerer.trn";
 		break;
 	case HeroClass::Monk:
-		path = "plrgfx\\monk.trn";
+		path = hfmonk_mpq ? "plrgfx\\monk.trn" : "plrgfx\\warrior.trn";
 		break;
 	case HeroClass::Bard:
 		path = "plrgfx\\bard.trn";
@@ -786,7 +787,7 @@ std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player)
 		path = debugTRN.c_str();
 	}
 #endif
-	if (LoadOptionalFileInMem(path, &trn[0], 256)) {
+	if (path != nullptr && LoadOptionalFileInMem(path, &trn[0], 256)) {
 		return trn;
 	}
 	return std::nullopt;

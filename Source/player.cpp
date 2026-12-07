@@ -890,8 +890,7 @@ bool PlrHitPlr(Player &attacker, Player &target)
 		blk = GenerateRnd(100);
 	}
 
-	int blkper = target.GetBlockChance() - (attacker._pLevel * 2);
-	blkper = clamp(blkper, 0, 100);
+	int blkper = target.GetEffectiveBlockChance(attacker._pLevel);
 
 	if (hit >= hper) {
 		return false;
@@ -1697,15 +1696,6 @@ void CheckCheatStats(Player &player)
 	}
 }
 
-HeroClass GetPlayerSpriteClass(HeroClass cls)
-{
-	if (cls == HeroClass::Bard && !gbBard)
-		return HeroClass::Rogue;
-	if (cls == HeroClass::Barbarian)
-		return HeroClass::Rogue;
-	return cls;
-}
-
 PlayerWeaponGraphic GetPlayerWeaponGraphic(player_graphic graphic, PlayerWeaponGraphic weaponGraphic)
 {
 	if (leveltype == DTYPE_TOWN && IsAnyOf(graphic, player_graphic::Lightning, player_graphic::Fire, player_graphic::Magic)) {
@@ -1754,6 +1744,17 @@ uint16_t GetPlayerSpriteWidth(HeroClass cls, player_graphic graphic, PlayerWeapo
 }
 
 } // namespace
+
+HeroClass GetPlayerSpriteClass(HeroClass cls)
+{
+	if (cls == HeroClass::Monk && !hfmonk_mpq)
+		return HeroClass::Warrior;
+	if (cls == HeroClass::Bard && !gbBard)
+		return HeroClass::Rogue;
+	if (cls == HeroClass::Barbarian)
+		return HeroClass::Rogue;
+	return cls;
+}
 
 void Player::CalcScrolls()
 {

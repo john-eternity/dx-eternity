@@ -1217,8 +1217,7 @@ void MonsterAttackPlayer(Monster &monster, Player &player, int hit, int minDam, 
 	if ((player._pmode == PM_STAND || player._pmode == PM_ATTACK) && player._pBlockFlag) {
 		blkper = GenerateRnd(100);
 	}
-	int blk = player.GetBlockChance() - (monster.level(sgGameInitInfo.nDifficulty) * 2);
-	blk = clamp(blk, 0, 100);
+	int blk = player.GetEffectiveBlockChance(monster.level(sgGameInitInfo.nDifficulty));
 	if (hper >= hit)
 		return;
 	if (player.IsInnerFocusActive() && player.IsUnarmedOrStaff() && GenerateRnd(100) < player.GetInnerFocusDodgePct())
