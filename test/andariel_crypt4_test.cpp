@@ -176,15 +176,15 @@ TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 	EXPECT_STREQ(andariel.mName, "Andariel");
 	EXPECT_STREQ(andariel.mTrnName, "andariel");
 	EXPECT_EQ(andariel.mlevel, 0);
-	EXPECT_EQ(andariel.mmaxhp, 1200);
+	EXPECT_EQ(andariel.mmaxhp, 2400);
 	EXPECT_EQ(andariel.mAi, MonsterAIID::Succubus);
 	EXPECT_EQ(andariel.mint, 3);
-	EXPECT_EQ(andariel.mMinDamage, 35);
-	EXPECT_EQ(andariel.mMaxDamage, 55);
+	EXPECT_EQ(andariel.mMinDamage, 44);
+	EXPECT_EQ(andariel.mMaxDamage, 69);
 	EXPECT_EQ(andariel.mMagicRes, IMMUNE_MAGIC | RESIST_LIGHTNING);
 	EXPECT_EQ(andariel.monsterPack, UniqueMonsterPack::None);
 	EXPECT_EQ(andariel.customToHit, 0);
-	EXPECT_EQ(andariel.customArmorClass, 0);
+	EXPECT_EQ(andariel.customArmorClass, 128);
 	EXPECT_EQ(andariel.mtalkmsg, TEXT_NONE);
 
 	// Sentinel must immediately follow Andariel.
@@ -277,10 +277,10 @@ TEST_F(AndarielCrypt4Test, Crypt4BossSpawnsOnAllFourDifficultiesWithoutNaKrul)
 		unsigned int expectedXp;
 	};
 	constexpr std::array<ExpectedTuple, 4> kExpected = { {
-	    { DIFF_NORMAL, "Normal", 1200, 35U, 9288U },
-	    { DIFF_NIGHTMARE, "Nightmare", 3700, 50U, 22576U },
-	    { DIFF_HELL, "Hell", 5000, 65U, 45152U },
-	    { DIFF_TORMENT, "Torment", 6500, 84U, 58696U },
+	    { DIFF_NORMAL, "Normal", 2400, 35U, 9288U },
+	    { DIFF_NIGHTMARE, "Nightmare", 7300, 50U, 22576U },
+	    { DIFF_HELL, "Hell", 9800, 65U, 45152U },
+	    { DIFF_TORMENT, "Torment", 12740, 84U, 58696U },
 	} };
 
 	for (const ExpectedTuple &exp : kExpected) {
@@ -470,8 +470,8 @@ TEST_F(AndarielCrypt4Test, HighMonsterIdAcidFireWallIsOOBSafeAndUsesAcidDamage)
 	EXPECT_TRUE(wall->isAcidFireWall);
 	EXPECT_EQ(wall->_micaster, TARGET_PLAYERS);
 	EXPECT_EQ(wall->_mirange, 120);
-	EXPECT_GE(wall->_midam, 16 << 3);
-	EXPECT_LE(wall->_midam, 26 << 3);
+	EXPECT_GE(wall->_midam, 20 << 3);
+	EXPECT_LE(wall->_midam, 34 << 3);
 
 	// Also verify FireWallControl -> GrowWall with TARGET_PLAYERS and HighMonsterId does not OOB-index Players[].
 	Missile *ctrl = AddMissile({ 42, 40 }, { 40, 40 }, Direction::West, MissileID::FireWallControl, TARGET_PLAYERS, HighMonsterId, 0, 0);
@@ -730,6 +730,18 @@ TEST_F(AndarielCrypt4Test, MissingAudioSafeGetSFXLengthReturnsZero)
 {
 	// In headless/test without MPQs, missing .wav must safely return 0 instead of null-deref.
 	EXPECT_EQ(GetSFXLength(TSFX_BMAID21), 0);
+}
+
+TEST_F(AndarielCrypt4Test, FastestHitRecoverySkips5FramesForAndariel)
+{
+	Monster &andariel = SpawnTestAndariel({ 42, 40 }, DIFF_HELL);
+	// Trigger hit recovery via M_StartHit() with damage above stagger threshold (hitPoints >> 4).
+	const int staggerDamage = (andariel.hitPoints >> 4) + (64 << 6);
+	M_StartHit(andariel, staggerDamage, false);
+	EXPECT_EQ(andariel.mode, MonsterMode::HitRecovery);
+	// MT_SOLBRNR GotHit has 7 frames; numSkippedFrames = 5 starts at frame 5 (2 frames / 100ms @ 20Hz).
+	EXPECT_EQ(andariel.animInfo.numberOfFrames, 7);
+	EXPECT_EQ(andariel.animInfo.currentFrame, 5);
 }
 
 } // namespace

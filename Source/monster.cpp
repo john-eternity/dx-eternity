@@ -619,6 +619,8 @@ void StartMonsterGotHit(Monster &monster)
 	if (monster.type().type != MT_GOLEM) {
 		auto animationFlags = gGameLogicStep < GameLogicStep::ProcessMonsters ? AnimationDistributionFlags::ProcessAnimationPending : AnimationDistributionFlags::None;
 		int8_t numSkippedFrames = (gbIsHellfire && monster.type().type == MT_DIABLO) ? 4 : 0;
+		if (monster.uniqueType == UniqueMonsterType::Andariel)
+			numSkippedFrames = 5; // 2-frame (100ms @ 20Hz) fastest hit recovery on 7-frame GotHit anim
 		NewMonsterAnim(monster, MonsterGraphic::GotHit, monster.direction, animationFlags, numSkippedFrames);
 		monster.mode = MonsterMode::HitRecovery;
 	}
