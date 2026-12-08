@@ -71,8 +71,8 @@ Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Gniazdo_ i _Krypta_ + Andariel
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- Gniazdo dostępne przez schody w dół na **poziomie 12 Jaskiń (Caves Level 12)**
-- Krypta dostępna przez schody w górę na **poziomie 14 Piekła (Hell Level 14)**
+- Gniazdo dostępne przez schody w dół na **poziomie 12**
+- Krypta dostępna przez schody w górę na **poziomie 14**
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
 - Andariel (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty
 
