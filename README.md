@@ -83,7 +83,7 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 - The Hive is accessible via stairway down on **Caves Level 12**
 - The Crypt is accessible via stairway up on **Hell Level 14**
 - Cartoonish *Hellfire* monsters have been replaced with D1 variants
-<!--- Andariel (a toxic succubus) replaces Na-Krul as the Crypt boss-->
+- Andariel (a toxic succubus) replaces Na-Krul as the Crypt boss
 - Pure vanilla Diablo I drop and affix tables
 
 
