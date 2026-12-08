@@ -612,67 +612,76 @@ TEST_F(AndarielCrypt4Test, MaidenOfAnguishQuestDataSpeechesAndGossipTable)
 
 TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 {
-	// 1. Standard flow: Talk -> Active reminder -> Stash reachable -> Kill Andariel -> Turn in -> Done.
-	gbIsMultiplayer = true;
-	gbIsClosedRealm = true;
-	InitQuests();
-	Quest &quest = Quests[Q_NAKRUL];
-	EXPECT_EQ(quest._qactive, QUEST_INIT);
-	EXPECT_EQ(quest._qlevel, 24);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+	// Match real DX:Eternity runtime where gbIsHellfire is unconditionally false.
+	gbIsHellfire = false;
 
-	// Click 1: accept quest.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL1);
-	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
-	EXPECT_TRUE(quest._qlog);
-	EXPECT_EQ(quest._qvar1, 1);
-	EXPECT_EQ(quest._qvar2, 0);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+	auto runFullStateMachine = [&](bool isMultiplayer, bool isClosedRealm) {
+		gbIsMultiplayer = isMultiplayer;
+		gbIsClosedRealm = isClosedRealm;
+		InitQuests();
+		Quest &quest = Quests[Q_NAKRUL];
+		EXPECT_EQ(quest._qactive, QUEST_INIT);
+		EXPECT_EQ(quest._qlevel, 24);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
 
-	// Click 2: active reminder plays once.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL2);
-	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
-	EXPECT_EQ(quest._qvar1, 1);
-	EXPECT_EQ(quest._qvar2, 1);
+		// Click 1: accept quest.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL1);
+		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+		EXPECT_TRUE(quest._qlog);
+		EXPECT_EQ(quest._qvar1, 1);
+		EXPECT_EQ(quest._qvar2, 0);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
 
-	// Click 3: returns TEXT_NONE so TalkToBarmaid opens Gillian's Stash/Talk UI.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+		// Click 2: active reminder plays once.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL2);
+		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+		EXPECT_EQ(quest._qvar1, 1);
+		EXPECT_EQ(quest._qvar2, 1);
 
-	// Kill Andariel under Closed Realm (CheckQuestKill, not SpawnLoot).
-	Monster &andariel = SpawnTestAndariel({ 42, 42 }, DIFF_HELL);
-	CheckQuestKill(andariel, false);
-	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
-	EXPECT_TRUE(quest._qlog);
-	EXPECT_EQ(quest._qvar1, 2);
+		// Click 3: returns TEXT_NONE so TalkToBarmaid opens Gillian's Stash/Talk UI.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
 
-	// Turn in to Gillian -> QUEST_DONE + TEXT_ANDARIEL3.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
-	EXPECT_EQ(quest._qactive, QUEST_DONE);
-	EXPECT_TRUE(quest._qlog);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+		// Kill Andariel (CheckQuestKill, not SpawnLoot).
+		Monster &andariel = SpawnTestAndariel({ 42, 42 }, DIFF_HELL);
+		CheckQuestKill(andariel, false);
+		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+		EXPECT_TRUE(quest._qlog);
+		EXPECT_EQ(quest._qvar1, 2);
 
-	// Subsequent clicks open normal UI.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+		// Turn in to Gillian -> QUEST_DONE + TEXT_ANDARIEL3.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
+		EXPECT_EQ(quest._qactive, QUEST_DONE);
+		EXPECT_TRUE(quest._qlog);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
 
-	// 2. Zero-softlock flow: Kill Andariel BEFORE ever speaking to Gillian.
-	InitQuests();
-	EXPECT_EQ(quest._qactive, QUEST_INIT);
-	EXPECT_EQ(quest._qvar1, 0);
+		// Subsequent clicks open normal UI.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
 
-	CheckQuestKill(andariel, false);
-	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
-	EXPECT_TRUE(quest._qlog);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
-	EXPECT_EQ(quest._qvar1, 2);
+		// Zero-softlock flow: Kill Andariel BEFORE ever speaking to Gillian.
+		InitQuests();
+		EXPECT_EQ(quest._qactive, QUEST_INIT);
+		EXPECT_EQ(quest._qvar1, 0);
 
-	// Speaking to Gillian immediately completes the quest.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
-	EXPECT_EQ(quest._qactive, QUEST_DONE);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+		CheckQuestKill(andariel, false);
+		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+		EXPECT_TRUE(quest._qlog);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+		EXPECT_EQ(quest._qvar1, 2);
 
-	// Killing Andariel again does not regress QUEST_DONE.
-	CheckQuestKill(andariel, false);
-	EXPECT_EQ(quest._qactive, QUEST_DONE);
+		// Speaking to Gillian immediately completes the quest.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
+		EXPECT_EQ(quest._qactive, QUEST_DONE);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+
+		// Killing Andariel again does not regress QUEST_DONE.
+		CheckQuestKill(andariel, false);
+		EXPECT_EQ(quest._qactive, QUEST_DONE);
+	};
+
+	// 1. Closed Realm (multiplayer).
+	runFullStateMachine(/*isMultiplayer=*/true, /*isClosedRealm=*/true);
+	// 2. Single Player.
+	runFullStateMachine(/*isMultiplayer=*/false, /*isClosedRealm=*/false);
 }
 
 TEST_F(AndarielCrypt4Test, DeterministicAndarielCorpseDecals)

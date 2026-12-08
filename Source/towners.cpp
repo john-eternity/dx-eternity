@@ -807,7 +807,7 @@ const TownerData TownersData[] = {
 
 _speech_id HandleBarmaidAndarielQuest(Quest &quest)
 {
-	if (!gbIsHellfire || quest._qactive == QUEST_NOTAVAIL) {
+	if (quest._qactive == QUEST_NOTAVAIL) {
 		return TEXT_NONE;
 	}
 
