@@ -8,7 +8,7 @@
 ## Beta v0.10h *(Dec 7, 2026)*
 - **Andariel (Crypt Level 4):** Replaced Na-Krul on Hell and Torment with **Andariel** (`2,400` HP, `128` AC, `44–69` damage, fast hit recovery). Attacks with Acid Nova, Acid Spit, and green Acid Firewalls; takes `1.5×` damage from Fire. Guaranteed **Superior** item drop on Closed Realm.
 - **New Quest — *"The Maiden of Anguish"*:** Given by **Gillian**
-
+- **Monk**:
   - Enabled **Inner Focus** skill.
   - Raised unarmed/staff block cap from `55%` to `75%`.
   - Increased Armor Class scaling to `+5` per level (up from `+2`).
