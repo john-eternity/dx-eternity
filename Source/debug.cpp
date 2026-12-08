@@ -19,11 +19,13 @@
 #include "engine/load_cel.hpp"
 #include "engine/point.hpp"
 #include "error.h"
+#include "init.h"
 #include "inv.h"
 #include "levels/setmaps.h"
 #include "lighting.h"
 #include "monstdat.h"
 #include "monster.h"
+#include "net/dev_cheats_guard.hpp"
 #include "pack.h"
 #include "plrmsg.h"
 #include "quests.h"
@@ -193,7 +195,11 @@ std::string DebugCmdWarpToLevel(const string_view parameter)
 {
 	Player &myPlayer = *MyPlayer;
 	auto level = atoi(parameter.data());
-	if (level < 0 || level > (gbIsHellfire ? 24 : 16))
+	const bool hasCryptHive = (level >= 17 && level <= 24)
+	    ? HasCryptHiveAssets(level)
+	    : (HasCryptHiveAssets(17) || HasCryptHiveAssets(21));
+	const int maxLevel = realm::DevWarpMaxLevel(gbIsHellfire, hasCryptHive);
+	if (level < 0 || level > maxLevel)
 		return StrCat("Level ", level, " is not known. Do you want to write a mod?");
 	if (!setlevel && myPlayer.isOnLevel(level))
 		return StrCat("I did nothing but fulfilled your wish. You are already at level ", level, ".");

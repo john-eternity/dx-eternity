@@ -66,6 +66,13 @@ int main()
 	CHECK(ClassifyDevChatCommand("") == DevChatRoute::NormalChat);
 	CHECK(ClassifyDevChatCommand("   ") == DevChatRoute::NormalChat);
 
-	std::printf("ALL DEV-1 LOOPBACK & CHAT ROUTING TESTS PASSED\n");
+	// 3. Debug warp upper floor cap: Closed Realm sets gbIsHellfire == false while enabling Crypt/Hive via HasCryptHiveAssets().
+	using devilution::realm::DevWarpMaxLevel;
+	CHECK(DevWarpMaxLevel(/*isHellfire=*/false, /*hasCryptHiveAssets=*/true) == 24);
+	CHECK(DevWarpMaxLevel(/*isHellfire=*/false, /*hasCryptHiveAssets=*/false) == 16);
+	CHECK(DevWarpMaxLevel(/*isHellfire=*/true, /*hasCryptHiveAssets=*/false) == 24);
+	CHECK(DevWarpMaxLevel(/*isHellfire=*/true, /*hasCryptHiveAssets=*/true) == 24);
+
+	std::printf("ALL DEV-1 LOOPBACK, CHAT ROUTING & WARP CAP TESTS PASSED\n");
 	return 0;
 }

@@ -80,4 +80,16 @@ inline DevChatRoute ClassifyDevChatCommand(std::string_view rawInput) noexcept
 	return DevChatRoute::TryLocalDebug;
 }
 
+/**
+ * @brief Computes the maximum dungeon floor reachable via debug warp commands
+ *        (`goto` / `changelevel`).
+ *
+ * DX:Eternity Closed Realm runs with `gbIsHellfire == false` while enabling
+ * Hive (17..20) and Crypt (21..24) whenever Crypt/Hive assets are mounted.
+ */
+constexpr int DevWarpMaxLevel(bool isHellfire, bool hasCryptHiveAssets) noexcept
+{
+	return (isHellfire || hasCryptHiveAssets) ? 24 : 16;
+}
+
 } // namespace devilution::realm
