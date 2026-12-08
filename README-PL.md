@@ -33,7 +33,7 @@ ostrzeżeń wymaga płatnego certyfikatu. Zawsze możesz przeskanować dx-eterni
 # Zawartość
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący)
-Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoja maszyna odpowiada za prowadzenie gry, podczas gdy serwer losuje loot, synchronizuje grę wieloosobową, sprawdza cheaty w czasie rzeczywistym i przechowuje postacie. <details> <summary><b>Więcej</b></summary>
+Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoja maszyna odpowiada za prowadzenie gry, podczas gdy serwer przechowuje postacie, losuje loot, synchronizuje grę i sprawdza cheaty w czasie rzeczywistym. <details> <summary><b>Więcej</b></summary>
 
 - Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym, blokując dupowanie
 - Asortyment vendorów i naprawy przedmiotów są sprawdzane i przetwarzane przez serwer
