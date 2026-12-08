@@ -2,15 +2,8 @@
 
 ## Beta v0.10j *(Dec 8, 2026)*
 - **Crypt Level 4:** Fixed monster pool limits so melee and ranged enemies spawn reliably alongside Andariel (capped excess ranged spawns).
-- ***"The Maiden of Anguish"* Quest:** Fixed quest availability and restored quest dialogue/progress when loading Single Player saves.
-- Updated application icon.
 - **Andariel (Crypt Level 4):** Replaced Na-Krul with **Andariel**. Attacks with Acid Nova, Acid Spit, and green Acid Firewalls. Guaranteed **Superior** item drop on Closed Realm.
 - **New Quest - *"The Maiden of Anguish"*:** Restored unused quest, given by **Gillian**.
-- **Monk**:
-  - Enabled **Inner Focus** skill.
-  - Raised unarmed/staff block cap from `55%` to `75%`.
-  - Increased Armor Class scaling to `+5` per level (up from `+2`).
-  - Increased HP scaling to `+3` per Vitality and `+2` per level (existing Closed Realm Monks update automatically on login).
 - **Monk:** Enabled
 - **Melee Staves:** Converted **Quarter Staff** and **War Staff** into two-handed melee weapons with higher physical damage and Strength/Dexterity requirements instead of spell charges (no longer sold or recharged by Adria). Moved **Mindcry** and **Omen** to **Composite Staff**.
 - **Co-op:** Party members can now use Town Portals to floors opened by teammates. Increased in-game idle timeout to `120` seconds.
