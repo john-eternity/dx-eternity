@@ -396,6 +396,16 @@ bool HasCryptHiveAssets(int targetLevel)
 	return hasCutscene && hasTileset;
 }
 
+bool HasHellfireTownAssets()
+{
+	if (!HasCryptHiveAssets(21))
+		return false;
+	return FindAsset("nlevels\\towndata\\town.cel").ok()
+	    && FindAsset("nlevels\\towndata\\town.til").ok()
+	    && FindAsset("nlevels\\towndata\\town.min").ok()
+	    && FindAsset("nlevels\\towndata\\town.sol").ok();
+}
+
 void init_create_window()
 {
 #ifdef DX_DEV_CHEATS

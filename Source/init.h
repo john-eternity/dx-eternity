@@ -82,6 +82,7 @@ inline bool HaveHellfireAssets()
 }
 
 bool HasCryptHiveAssets(int targetLevel);
+bool HasHellfireTownAssets();
 
 inline bool HaveExtraFonts()
 {

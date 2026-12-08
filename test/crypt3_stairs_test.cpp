@@ -1,0 +1,654 @@
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "control.h"
+#include "controls/plrctrls.h"
+#include "cursor.h"
+#include "diablo.h"
+#include "init.h"
+#include "levels/crypt.h"
+#include "levels/drlg_l1.h"
+#include "levels/drlg_l4.h"
+#include "levels/gendung.h"
+#include "levels/town.h"
+#include "levels/town_shortcuts.hpp"
+#include "levels/trigs.h"
+#include "lighting.h"
+#include "missiles.h"
+#include "monster.h"
+#include "mpq/mpq_reader.hpp"
+#include "mpq/mpq_writer.hpp"
+#include "multi.h"
+#include "net/realm_client.h"
+#include "net/realm_protocol.hpp"
+#include "player.h"
+#include "quests.h"
+#include "utils/paths.h"
+
+namespace devilution {
+
+extern Point L4AltStairsPos;
+
+namespace {
+
+constexpr uint16_t kWalkablePiece = 1;
+constexpr uint16_t kSolidPiece = 2;
+
+void WriteDummyFile(MpqWriter &writer, const char *filename, const uint8_t *data, size_t size)
+{
+	const auto *bytes = reinterpret_cast<const byte *>(data);
+	ASSERT_TRUE(writer.WriteFile(filename, bytes, size)) << "Failed writing MPQ entry: " << filename;
+}
+
+void WriteMinimalDun(MpqWriter &writer, const char *filename)
+{
+	// 1x1 .dun: width=1, height=1, tile=0 (empty)
+	const uint8_t dunBytes[6] = { 1, 0, 1, 0, 0, 0 };
+	WriteDummyFile(writer, filename, dunBytes, sizeof(dunBytes));
+}
+
+std::string CreateTempMpqPath(const char *tag)
+{
+	return std::string("/tmp/dx_eternity_crypt3_test_") + tag + ".mpq";
+}
+
+class Crypt3StairsAndRoutingTest : public ::testing::Test {
+protected:
+	void SetUp() override
+	{
+		prevHeadless_ = HeadlessMode;
+		prevIsHellfire_ = gbIsHellfire;
+		prevIsMultiplayer_ = gbIsMultiplayer;
+		prevIsClosedRealm_ = gbIsClosedRealm;
+		prevIsSpawn_ = gbIsSpawn;
+		prevVanilla_ = gbVanilla;
+		prevDifficulty_ = sgGameInitInfo.nDifficulty;
+		prevCurrLevel_ = currlevel;
+		prevLevelType_ = leveltype;
+		prevSetLevel_ = setlevel;
+		prevTWarpFrom_ = TWarpFrom;
+		prevL4AltStairsPos_ = L4AltStairsPos;
+		prevControlMode_ = ControlMode;
+
+		HeadlessMode = true;
+		if (const char *envAssets = std::getenv("DX_FUZZ_ASSETS_DIR"); envAssets != nullptr && envAssets[0] != '\0') {
+			paths::SetAssetsPath(envAssets);
+		}
+#ifdef DX_FUZZ_ASSETS_DIR
+		else {
+			paths::SetAssetsPath(DX_FUZZ_ASSETS_DIR);
+		}
+#endif
+		gbIsHellfire = false;
+		gbIsMultiplayer = false;
+		gbIsClosedRealm = false;
+		gbIsSpawn = false;
+		gbVanilla = false;
+		sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+		setlevel = false;
+		currlevel = 23;
+		leveltype = DTYPE_CRYPT;
+		TWarpFrom = 0;
+		L4AltStairsPos = { -1, -1 };
+		ControlMode = ControlTypes::VirtualGamepad;
+		ResetTormentSessionTownWarps();
+
+		Players.resize(MAX_PLRS);
+		for (auto &plr : Players) {
+			plr = {};
+		}
+		MyPlayerId = 0;
+		MyPlayer = &Players[0];
+		CreatePlayer(*MyPlayer, HeroClass::Warrior);
+		MyPlayer->_pLevel = 20;
+		MyPlayer->pTownWarps = 0;
+		MyPlayer->plrlevel = 23;
+		MyPlayer->position.tile = { 40, 40 };
+		MyPlayer->position.future = { 40, 40 };
+		MyPlayer->position.old = { 40, 40 };
+
+		InitQuests();
+		InitLighting();
+		InitMissiles();
+		InitLevelMonsters();
+		Monsters[MyPlayerId].position.tile = { 1, 0 };
+		std::memset(dPiece, 0, sizeof(dPiece));
+		std::memset(dFlags, 0, sizeof(dFlags));
+		std::memset(dTransVal, 0, sizeof(dTransVal));
+		std::memset(dSpecial, 0, sizeof(dSpecial));
+		std::memset(dungeon, 0, sizeof(dungeon));
+
+		// Configure synthetic Crypt mega-tiles matching L5STAIRSUPHF (56->157),
+		// L5STAIRSDOWN (46->125), and L5STAIRSTOWN (64->183), with walkable floor
+		// and solid dirt/wall border (22 -> kSolidPiece).
+		SOLData.fill(TileProperties::None);
+		SOLData[0] = TileProperties::Solid;
+		SOLData[kSolidPiece] = TileProperties::Solid;
+
+		pMegaTiles = std::make_unique<MegaTile[]>(217);
+		for (int i = 0; i < 217; ++i) {
+			const uint16_t megaId = static_cast<uint16_t>(i + 1);
+			const uint16_t sub = (megaId == 22) ? kSolidPiece : kWalkablePiece;
+			pMegaTiles[i] = { sub, sub, sub, sub };
+		}
+		// Place trigger dPiece IDs in micro1 while keeping micro4 (where ViewPosition lands) walkable.
+		pMegaTiles[56 - 1] = { 157, kWalkablePiece, kWalkablePiece, kWalkablePiece };
+		pMegaTiles[46 - 1] = { 125, kWalkablePiece, kWalkablePiece, kWalkablePiece };
+		pMegaTiles[64 - 1] = { 183, kWalkablePiece, kWalkablePiece, kWalkablePiece };
+	}
+
+	void TearDown() override
+	{
+		InitMissiles();
+		FreeMonsters();
+#ifndef UNPACKED_MPQS
+		hellfire_mpq = std::nullopt;
+		diabdat_mpq = std::nullopt;
+#endif
+		for (const std::string &path : tempFiles_) {
+			std::remove(path.c_str());
+		}
+		tempFiles_.clear();
+
+		pMegaTiles = nullptr;
+		ResetTormentSessionTownWarps();
+		HeadlessMode = prevHeadless_;
+		gbIsHellfire = prevIsHellfire_;
+		gbIsMultiplayer = prevIsMultiplayer_;
+		gbIsClosedRealm = prevIsClosedRealm_;
+		gbIsSpawn = prevIsSpawn_;
+		gbVanilla = prevVanilla_;
+		sgGameInitInfo.nDifficulty = prevDifficulty_;
+		currlevel = prevCurrLevel_;
+		leveltype = prevLevelType_;
+		setlevel = prevSetLevel_;
+		TWarpFrom = prevTWarpFrom_;
+		L4AltStairsPos = prevL4AltStairsPos_;
+		ControlMode = prevControlMode_;
+	}
+
+#ifndef UNPACKED_MPQS
+	void MountSyntheticHellfireMpq(const char *tag, bool includeAllTownAssets, bool includeTownSectors = false)
+	{
+		hellfire_mpq = std::nullopt;
+		const std::string path = CreateTempMpqPath(tag);
+		std::remove(path.c_str());
+		tempFiles_.push_back(path);
+
+		const uint8_t payload[8] = { 'D', 'X', 'E', 'T', 1, 2, 3, 4 };
+		{
+			MpqWriter writer(path);
+			WriteDummyFile(writer, "nlevels\\cutl5.cel", payload, sizeof(payload));
+			WriteDummyFile(writer, "nlevels\\l5data\\l5.cel", payload, sizeof(payload));
+			WriteDummyFile(writer, "nlevels\\towndata\\town.cel", payload, sizeof(payload));
+			WriteDummyFile(writer, "nlevels\\towndata\\town.til", payload, sizeof(payload));
+			WriteDummyFile(writer, "nlevels\\towndata\\town.min", payload, sizeof(payload));
+			if (includeAllTownAssets) {
+				WriteDummyFile(writer, "nlevels\\towndata\\town.sol", payload, sizeof(payload));
+			}
+			if (includeTownSectors) {
+				WriteMinimalDun(writer, "levels\\towndata\\sector1s.dun");
+				WriteMinimalDun(writer, "levels\\towndata\\sector2s.dun");
+				WriteMinimalDun(writer, "levels\\towndata\\sector3s.dun");
+				WriteMinimalDun(writer, "levels\\towndata\\sector4s.dun");
+				WriteMinimalDun(writer, "levels\\towndata\\automap.dun");
+			}
+		}
+
+		int32_t error = 0;
+		hellfire_mpq = MpqArchive::Open(path.c_str(), error);
+		ASSERT_TRUE(hellfire_mpq.has_value()) << "Failed to open synthetic MPQ: " << path << " (err=" << error << ")";
+	}
+#endif
+
+	bool prevHeadless_ = false;
+	bool prevIsHellfire_ = false;
+	bool prevIsMultiplayer_ = false;
+	bool prevIsClosedRealm_ = false;
+	bool prevIsSpawn_ = false;
+	bool prevVanilla_ = false;
+	_difficulty prevDifficulty_ = DIFF_NORMAL;
+	uint8_t prevCurrLevel_ = 0;
+	dungeon_type prevLevelType_ = DTYPE_TOWN;
+	bool prevSetLevel_ = false;
+	int prevTWarpFrom_ = 0;
+	Point prevL4AltStairsPos_ = { -1, -1 };
+	ControlTypes prevControlMode_ = ControlTypes::KeyboardAndMouse;
+	std::vector<std::string> tempFiles_;
+};
+
+TEST_F(Crypt3StairsAndRoutingTest, LockedBuildPin)
+{
+	EXPECT_EQ(realm::ProtocolVersion, 2U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090BU);
+}
+
+TEST_F(Crypt3StairsAndRoutingTest, Crypt3ThreeStairSeedSweep128Seeds)
+{
+	currlevel = 23;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	constexpr uint32_t kNumSeeds = 128;
+	const auto sweepStart = std::chrono::steady_clock::now();
+
+	for (uint32_t i = 0; i < kNumSeeds; ++i) {
+		// Mix sequential low seeds and golden-ratio hashed seeds across the 32-bit space.
+		const uint32_t seed = (i < 32U) ? (i + 1U) : (0x13579BDFU + i * 0x9E3779B9U);
+
+		const auto seedStart = std::chrono::steady_clock::now();
+		CreateL5Dungeon(seed, ENTRY_MAIN);
+		const Point posMain = ViewPosition;
+		uint8_t dungeonMain[DMAXX][DMAXY];
+		std::memcpy(dungeonMain, dungeon, sizeof(dungeonMain));
+
+		CreateL5Dungeon(seed, ENTRY_PREV);
+		const Point posPrev = ViewPosition;
+		ASSERT_EQ(std::memcmp(dungeonMain, dungeon, sizeof(dungeonMain)), 0)
+		    << "Determinism violation on ENTRY_PREV for seed=" << seed;
+
+		CreateL5Dungeon(seed, ENTRY_TWARPDN);
+		const Point posTwarpDn = ViewPosition;
+		ASSERT_EQ(std::memcmp(dungeonMain, dungeon, sizeof(dungeonMain)), 0)
+		    << "Determinism violation on ENTRY_TWARPDN for seed=" << seed;
+
+		const auto seedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+		    std::chrono::steady_clock::now() - seedStart)
+		                        .count();
+		ASSERT_LT(seedMs, 10000) << "GenerateLevel stall suspected for seed=" << seed << " (" << seedMs << " ms)";
+
+		// Verify all three staircase triggers exist on Crypt 3.
+		InitCryptTriggers();
+		int prevCount = 0;
+		int nextCount = 0;
+		int warpUpCount = 0;
+		Point prevTrigPos { -1, -1 };
+		Point nextTrigPos { -1, -1 };
+		Point warpUpTrigPos { -1, -1 };
+
+		for (int t = 0; t < numtrigs; ++t) {
+			if (trigs[t]._tmsg == WM_DIABPREVLVL) {
+				EXPECT_EQ(dPiece[trigs[t].position.x][trigs[t].position.y], 157);
+				prevTrigPos = trigs[t].position;
+				++prevCount;
+			} else if (trigs[t]._tmsg == WM_DIABNEXTLVL) {
+				EXPECT_EQ(dPiece[trigs[t].position.x][trigs[t].position.y], 125);
+				nextTrigPos = trigs[t].position;
+				++nextCount;
+			} else if (trigs[t]._tmsg == WM_DIABTWARPUP) {
+				EXPECT_EQ(dPiece[trigs[t].position.x][trigs[t].position.y], 183);
+				EXPECT_EQ(trigs[t]._tlvl, 14);
+				warpUpTrigPos = trigs[t].position;
+				++warpUpCount;
+			}
+		}
+
+		ASSERT_EQ(prevCount, 1) << "Missing L5STAIRSUPHF (dPiece 157 -> Crypt 2) for seed=" << seed;
+		ASSERT_EQ(nextCount, 1) << "Missing L5STAIRSDOWN (dPiece 125 -> Crypt 4) for seed=" << seed;
+		ASSERT_EQ(warpUpCount, 1) << "Missing L5STAIRSTOWN (dPiece 183 -> Hell 14) for seed=" << seed;
+		ASSERT_EQ(numtrigs, 3) << "Unexpected trigger count on Crypt 3 for seed=" << seed;
+
+		// Verify all three entry ViewPositions are pairwise distinct, in-bounds, and walkable.
+		ASSERT_NE(posMain, posPrev) << "ENTRY_MAIN and ENTRY_PREV collided for seed=" << seed;
+		ASSERT_NE(posMain, posTwarpDn) << "ENTRY_MAIN and ENTRY_TWARPDN collided for seed=" << seed;
+		ASSERT_NE(posPrev, posTwarpDn) << "ENTRY_PREV and ENTRY_TWARPDN collided for seed=" << seed;
+
+		const std::array<Point, 3> spawns = { posMain, posPrev, posTwarpDn };
+		for (const Point &sp : spawns) {
+			ASSERT_GE(sp.x, 16) << "Spawn x out of playable bounds for seed=" << seed;
+			ASSERT_LT(sp.x, 16 + DMAXX * 2) << "Spawn x out of playable bounds for seed=" << seed;
+			ASSERT_GE(sp.y, 16) << "Spawn y out of playable bounds for seed=" << seed;
+			ASSERT_LT(sp.y, 16 + DMAXY * 2) << "Spawn y out of playable bounds for seed=" << seed;
+			const uint16_t piece = dPiece[sp.x][sp.y];
+			ASSERT_NE(piece, 0U) << "Spawn landed on empty dPiece for seed=" << seed;
+			ASSERT_FALSE(TileHasAny(piece, TileProperties::Solid))
+			    << "Spawn landed on solid tile (piece=" << piece << ") for seed=" << seed;
+		}
+
+		// Verify tooltips on the first few seeds for all three Crypt 3 staircases.
+		if (i < 4U) {
+			cursPosition = prevTrigPos;
+			CheckTrigForce();
+			EXPECT_TRUE(trigflag);
+			EXPECT_EQ(InfoString.str(), "Up to Crypt level 2");
+
+			cursPosition = nextTrigPos;
+			CheckTrigForce();
+			EXPECT_TRUE(trigflag);
+			EXPECT_EQ(InfoString.str(), "Down to Crypt level 4");
+
+			cursPosition = warpUpTrigPos;
+			CheckTrigForce();
+			EXPECT_TRUE(trigflag);
+			EXPECT_EQ(InfoString.str(), "Back to Hell");
+		}
+	}
+
+	const auto totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+	    std::chrono::steady_clock::now() - sweepStart)
+	                         .count();
+	ASSERT_LT(totalMs, 120000) << "128-seed sweep took unexpectedly long: " << totalMs << " ms";
+}
+
+TEST_F(Crypt3StairsAndRoutingTest, Crypt1AndHell14TriggerAndTooltipRouting)
+{
+	// 1. Crypt 1 (dlvl 21): dPiece 183 -> WM_DIABTWARPUP (_tlvl = 0, "Up to town").
+	currlevel = 21;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+	std::memset(dPiece, 0, sizeof(dPiece));
+	dPiece[40][40] = 183;
+	dPiece[50][50] = 125;
+
+	InitCryptTriggers();
+	ASSERT_EQ(numtrigs, 2);
+
+	bool foundTownWarp = false;
+	for (int i = 0; i < numtrigs; ++i) {
+		if (trigs[i]._tmsg == WM_DIABTWARPUP) {
+			EXPECT_EQ(trigs[i]._tlvl, 0);
+			EXPECT_EQ(trigs[i].position, Point(40, 40));
+			foundTownWarp = true;
+		}
+	}
+	ASSERT_TRUE(foundTownWarp);
+
+	cursPosition = { 40, 40 };
+	CheckTrigForce();
+	EXPECT_TRUE(trigflag);
+	EXPECT_EQ(InfoString.str(), "Up to town");
+
+	// 2. Hell 14 (dlvl 14): L4AltStairsPos dPiece 82 -> WM_DIABTOWNWARP (_tlvl = 23, "Up to Crypt level 3").
+	currlevel = 14;
+	leveltype = DTYPE_HELL;
+	setlevel = false;
+	std::memset(dPiece, 0, sizeof(dPiece));
+	L4AltStairsPos = { 10, 12 }; // megaToWorld = { 36, 40 }, rect { 36..43, 40..49 }
+	const Point normalUpPos { 20, 20 };
+	const Point cryptStairsPos { 38, 44 };
+	dPiece[normalUpPos.x][normalUpPos.y] = 82;
+	dPiece[cryptStairsPos.x][cryptStairsPos.y] = 82;
+
+	InitL4Triggers();
+	ASSERT_EQ(numtrigs, 2);
+
+	bool foundPrevLvl = false;
+	bool foundCrypt3Warp = false;
+	for (int i = 0; i < numtrigs; ++i) {
+		if (trigs[i].position == normalUpPos) {
+			EXPECT_EQ(trigs[i]._tmsg, WM_DIABPREVLVL);
+			foundPrevLvl = true;
+		} else if (trigs[i].position == cryptStairsPos) {
+			EXPECT_EQ(trigs[i]._tmsg, WM_DIABTOWNWARP);
+			EXPECT_EQ(trigs[i]._tlvl, 23);
+			foundCrypt3Warp = true;
+		}
+	}
+	ASSERT_TRUE(foundPrevLvl);
+	ASSERT_TRUE(foundCrypt3Warp);
+
+	cursPosition = cryptStairsPos;
+	CheckTrigForce();
+	EXPECT_TRUE(trigflag);
+	EXPECT_EQ(InfoString.str(), "Up to Crypt level 3");
+}
+
+#ifndef UNPACKED_MPQS
+TEST_F(Crypt3StairsAndRoutingTest, IsWarpOpenCryptSpVsMpAndAssetFallback)
+{
+	gbIsHellfire = false;
+	gbIsSpawn = false;
+
+	// Case A: hellfire.mpq absent -> closed in both SP and MP.
+	hellfire_mpq = std::nullopt;
+	EXPECT_FALSE(HasHellfireTownAssets());
+
+	gbIsMultiplayer = false;
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	MyPlayer->_pLevel = 30;
+	MyPlayer->pTownWarps = 0xFF;
+	EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+
+	gbIsMultiplayer = true;
+	EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+
+	// Case B: partial town assets (missing town.sol) -> still closed in both SP and MP.
+	MountSyntheticHellfireMpq("partial", /*includeAllTownAssets=*/false);
+	EXPECT_TRUE(HasCryptHiveAssets(21));
+	EXPECT_FALSE(HasHellfireTownAssets());
+	gbIsMultiplayer = false;
+	EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+	gbIsMultiplayer = true;
+	EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+
+	// Case C: full Hellfire town + Crypt assets mounted.
+	MountSyntheticHellfireMpq("full", /*includeAllTownAssets=*/true);
+	EXPECT_TRUE(HasHellfireTownAssets());
+
+	// SP Normal: strictly follows Hell shortcut bit (pTownWarps & 4).
+	gbIsMultiplayer = false;
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+	MyPlayer->_pLevel = 30;
+	MyPlayer->pTownWarps = 0;
+	EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+	MyPlayer->pTownWarps = 0x10; // Legacy DTYPE_CRYPT-2 bit must NOT open it.
+	EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+	MyPlayer->pTownWarps = static_cast<uint8_t>(TownShortcutKind::Hell); // bit 4
+	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+
+	// SP Nightmare & Hell: open by default even at Lv1 with pTownWarps == 0.
+	MyPlayer->_pLevel = 1;
+	MyPlayer->pTownWarps = 0;
+	sgGameInitInfo.nDifficulty = DIFF_NIGHTMARE;
+	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+
+	// SP Torment: Lv >= 17 OR (gTormentSessionTownWarps & 4) != 0.
+	sgGameInitInfo.nDifficulty = DIFF_TORMENT;
+	ResetTormentSessionTownWarps();
+	MyPlayer->_pLevel = 16;
+	MyPlayer->pTownWarps = 0xFF; // Persistent lower-difficulty warps ignored on Torment.
+	EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+	MyPlayer->_pLevel = 17;
+	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+	MyPlayer->_pLevel = 10;
+	EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+	UnlockTormentSessionTownWarpForDungeonType(DTYPE_HELL);
+	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+
+	// MP: ALWAYS open when HasHellfireTownAssets() is true (regardless of hero level / difficulty)
+	// so every MP client stamps TownOpenGrave() identically for dPiece/collision parity.
+	gbIsMultiplayer = true;
+	ResetTormentSessionTownWarps();
+	MyPlayer->pTownWarps = 0;
+	for (const _difficulty diff : { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT }) {
+		sgGameInitInfo.nDifficulty = diff;
+		MyPlayer->_pLevel = 1;
+		EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+		MyPlayer->_pLevel = 16;
+		EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+		MyPlayer->_pLevel = 17;
+		EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+	}
+
+	// Hive remains completely disabled (gbIsHellfire == false).
+	gbIsMultiplayer = false;
+	EXPECT_FALSE(IsWarpOpen(DTYPE_NEST));
+	gbIsMultiplayer = true;
+	EXPECT_FALSE(IsWarpOpen(DTYPE_NEST));
+}
+
+TEST_F(Crypt3StairsAndRoutingTest, SpNormalAndTormentWarpUpFromCryptUnlocksHellBit)
+{
+	MountSyntheticHellfireMpq("warpup", /*includeAllTownAssets=*/true);
+	gbIsHellfire = false;
+	gbIsMultiplayer = false;
+
+	// 1. SP Normal: Crypt 1 -> Town (WM_DIABTWARPUP, lvl=0) sets pTownWarps |= 4 and keeps grave open.
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+	currlevel = 21;
+	leveltype = DTYPE_CRYPT;
+	MyPlayer->plrlevel = 21;
+	MyPlayer->_pLevel = 15;
+	MyPlayer->pTownWarps = 0;
+	ASSERT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+
+	StartNewLvl(*MyPlayer, WM_DIABTWARPUP, 0);
+	EXPECT_EQ(MyPlayer->pTownWarps, static_cast<uint8_t>(TownShortcutKind::Hell));
+	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+
+	// 2. SP Torment: Crypt 1 -> Town unlocks Torment session Hell warp bit (4).
+	sgGameInitInfo.nDifficulty = DIFF_TORMENT;
+	ResetTormentSessionTownWarps();
+	MyPlayer->pTownWarps = 0;
+	MyPlayer->_pLevel = 12;
+	currlevel = 21;
+	leveltype = DTYPE_CRYPT;
+	MyPlayer->plrlevel = 21;
+	ASSERT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+
+	StartNewLvl(*MyPlayer, WM_DIABTWARPUP, 0);
+	EXPECT_NE(GetTormentSessionTownWarps() & static_cast<uint8_t>(TownShortcutKind::Hell), 0U);
+	EXPECT_EQ(MyPlayer->pTownWarps, 0U);
+	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+
+	// 3. Crypt 3 -> Hell 14 (WM_DIABTWARPUP, lvl=14): must NOT mutate pTownWarps or Torment session warps.
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+	ResetTormentSessionTownWarps();
+	MyPlayer->pTownWarps = 0;
+	currlevel = 23;
+	leveltype = DTYPE_CRYPT;
+	MyPlayer->plrlevel = 23;
+
+	StartNewLvl(*MyPlayer, WM_DIABTWARPUP, 14);
+	EXPECT_EQ(MyPlayer->pTownWarps, 0U);
+	EXPECT_EQ(GetTormentSessionTownWarps(), 0U);
+	EXPECT_EQ(MyPlayer->plrlevel, 14);
+}
+
+TEST_F(Crypt3StairsAndRoutingTest, TownCreateLandingAndMpCollisionParityAndFallback)
+{
+	pMegaTiles = std::make_unique<MegaTile[]>(376);
+	for (int i = 0; i < 376; ++i) {
+		pMegaTiles[i] = { 1, 1, 1, 1 };
+	}
+
+	// 1. With Hellfire town assets + MP Lv1 vs Lv30 -> identical TownOpenGrave() stamping and Hive untouched.
+	MountSyntheticHellfireMpq("town_full", /*includeAllTownAssets=*/true, /*includeTownSectors=*/true);
+	gbIsHellfire = false;
+	gbIsMultiplayer = true;
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	TWarpFrom = 21;
+
+	MyPlayer->_pLevel = 1;
+	CreateTown(ENTRY_TWARPUP);
+	EXPECT_EQ(ViewPosition, Point(36, 25));
+	EXPECT_EQ(dPiece[36][21], 0x532);
+	EXPECT_EQ(dPiece[36][24], 0x538);
+	EXPECT_EQ(dPiece[78][60], 426); // Hive untouched!
+	uint16_t dPieceLv1[MAXDUNX][MAXDUNY];
+	std::memcpy(dPieceLv1, dPiece, sizeof(dPieceLv1));
+
+	MyPlayer->_pLevel = 30;
+	CreateTown(ENTRY_TWARPUP);
+	for (int x = 33; x <= 38; ++x) {
+		for (int y = 20; y <= 25; ++y) {
+			EXPECT_EQ(dPieceLv1[x][y], dPiece[x][y])
+			    << "MP town Crypt grave dPiece diverged between Lv1 and Lv30 at (" << x << "," << y << ")";
+		}
+	}
+	EXPECT_EQ(dungeon[14][7], 47);
+	EXPECT_EQ(dungeon[14][8], 47);
+
+	// 2. SP Normal with pTownWarps == 0 -> TownCloseGrave() stamped, Hive untouched.
+	gbIsMultiplayer = false;
+	MyPlayer->pTownWarps = 0;
+	CreateTown(ENTRY_TWARPUP);
+	EXPECT_EQ(ViewPosition, Point(36, 25));
+	EXPECT_EQ(dPiece[36][21], 0x52a);
+	EXPECT_EQ(dPiece[36][24], 0x530);
+	EXPECT_EQ(dPiece[78][60], 426);
+
+	// 3. Vanilla fallback (no hellfire.mpq, only diabdat.mpq with town sectors):
+	// no grave tiles stamped, no Crypt trigger, TownOpenGrave() is a safe no-op.
+	hellfire_mpq = std::nullopt;
+	const std::string diabPath = CreateTempMpqPath("vanilla_diabdat");
+	std::remove(diabPath.c_str());
+	tempFiles_.push_back(diabPath);
+	{
+		MpqWriter writer(diabPath);
+		WriteMinimalDun(writer, "levels\\towndata\\sector1s.dun");
+		WriteMinimalDun(writer, "levels\\towndata\\sector2s.dun");
+		WriteMinimalDun(writer, "levels\\towndata\\sector3s.dun");
+		WriteMinimalDun(writer, "levels\\towndata\\sector4s.dun");
+		WriteMinimalDun(writer, "levels\\towndata\\automap.dun");
+	}
+	int32_t err = 0;
+	diabdat_mpq = MpqArchive::Open(diabPath.c_str(), err);
+	ASSERT_TRUE(diabdat_mpq.has_value());
+
+	gbIsMultiplayer = true;
+	CreateTown(ENTRY_TWARPUP);
+	EXPECT_EQ(dPiece[36][24], 426); // Vanilla tile untouched
+	TownOpenGrave();                // Defense-in-depth no-op without Hellfire assets
+	EXPECT_EQ(dPiece[36][24], 426);
+
+	InitTownTriggers();
+	for (int i = 0; i < numtrigs; ++i) {
+		EXPECT_NE(trigs[i]._tlvl, 21) << "Phantom Crypt trigger created without hellfire.mpq!";
+	}
+}
+
+TEST_F(Crypt3StairsAndRoutingTest, CheckTriggersMpLevelGateForCrypt1VsCrypt3)
+{
+	MountSyntheticHellfireMpq("checktrigs", /*includeAllTownAssets=*/true);
+	gbIsHellfire = false;
+	gbIsMultiplayer = true;
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+
+	// Town -> Crypt 1 (_tlvl == 21): blocked for MP Lv16, allowed for MP Lv17.
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	InitTownTriggers();
+	MyPlayer->plrlevel = 0;
+	MyPlayer->_pmode = PM_STAND;
+	MyPlayer->position.tile = { 36, 24 };
+	MyPlayer->_pLevel = 16;
+	CheckTriggers();
+	EXPECT_EQ(MyPlayer->plrlevel, 0);
+
+	MyPlayer->_pmode = PM_STAND;
+	MyPlayer->_pLevel = 17;
+	CheckTriggers();
+	EXPECT_EQ(MyPlayer->plrlevel, 21);
+
+	// Hell 14 -> Crypt 3 (_tlvl == 23): NOT blocked by the town shortcut Lv17+ check.
+	currlevel = 14;
+	leveltype = DTYPE_HELL;
+	numtrigs = 1;
+	trigs[0].position = { 38, 44 };
+	trigs[0]._tmsg = WM_DIABTOWNWARP;
+	trigs[0]._tlvl = 23;
+	MyPlayer->plrlevel = 14;
+	MyPlayer->_pmode = PM_STAND;
+	MyPlayer->position.tile = { 38, 44 };
+	MyPlayer->_pLevel = 16;
+	CheckTriggers();
+	EXPECT_EQ(MyPlayer->plrlevel, 23);
+}
+#endif
+
+} // namespace
+} // namespace devilution

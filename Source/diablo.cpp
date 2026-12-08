@@ -1444,7 +1444,7 @@ void LoadLvlGFX()
 
 	switch (leveltype) {
 	case DTYPE_TOWN:
-		if (gbIsHellfire) {
+		if (gbIsHellfire || HasHellfireTownAssets()) {
 			pDungeonCels = LoadFileInMem("nlevels\\towndata\\town.cel");
 			pMegaTiles = LoadFileInMem<MegaTile>("nlevels\\towndata\\town.til");
 		} else {
