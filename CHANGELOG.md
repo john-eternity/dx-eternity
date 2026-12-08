@@ -1,6 +1,6 @@
 # DX-Eternity Changelog
 
-## Beta v0.10i *(Dec 8, 2026)*
+## Beta v0.10j *(Dec 8, 2026)*
 - **Crypt Level 4:** Fixed monster pool limits so melee and ranged enemies spawn reliably alongside Andariel (capped excess ranged spawns).
 - ***"The Maiden of Anguish"* Quest:** Fixed quest availability and restored quest dialogue/progress when loading Single Player saves.
 - Updated application icon.
