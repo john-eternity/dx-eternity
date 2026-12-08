@@ -306,6 +306,8 @@ void DrawMissilePrivate(const Surface &out, const Missile &missile, Point target
 	const ClxSprite sprite = (*missile._miAnimData)[missile._miAnimFrame - 1];
 	if (missile.isAcidFireWall)
 		ClxDrawTRN(out, missileRenderPosition, sprite, GetAndarielGreenFireWallTRN());
+	else if (missile.isFireBoneSpirit)
+		ClxDrawTRN(out, missileRenderPosition, sprite, GetDiabloFireBoneSpiritTRN());
 	else if (missile._miUniqTrans != 0)
 		ClxDrawTRN(out, missileRenderPosition, sprite, Monsters[missile._misource].uniqueMonsterTRN.get());
 	else if (missile._miLightFlag)

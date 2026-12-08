@@ -163,6 +163,8 @@ void InitMonster(Monster &monster, Direction rd, size_t typeIndex, Point positio
 	monster.uniqueType = UniqueMonsterType::None;
 	monster.acidNovaCooldown = 0;
 	monster.acidWallCooldown = 0;
+	monster.boneSpiritCooldown = 0;
+	monster.guardianCooldown = 0;
 	monster.activeForTicks = 0;
 	monster.lightId = NO_LIGHT;
 	monster.rndItemSeed = AdvanceRndSeed();
@@ -467,6 +469,8 @@ void ClrAllMonsters()
 		monster.isInvalid = false;
 		monster.acidNovaCooldown = 0;
 		monster.acidWallCooldown = 0;
+		monster.boneSpiritCooldown = 0;
+		monster.guardianCooldown = 0;
 		monster.enemy = GenerateRnd(gbActivePlayers);
 		monster.enemyPosition = Players[monster.enemy].position.future;
 	}
@@ -2169,6 +2173,126 @@ void AiRangedAvoidance(Monster &monster)
 	}
 }
 
+int RollDiabloFireBoneSpiritDamage()
+{
+	switch (sgGameInitInfo.nDifficulty) {
+	case DIFF_NORMAL:
+		return 24 + GenerateRnd(13); // 24..36
+	case DIFF_NIGHTMARE:
+		return 40 + GenerateRnd(19); // 40..58
+	case DIFF_HELL:
+		return 60 + GenerateRnd(25); // 60..84
+	case DIFF_TORMENT:
+		return 80 + GenerateRnd(31); // 80..110
+	default:
+		return 24 + GenerateRnd(13);
+	}
+}
+
+int RollDiabloGuardianFireboltDamage()
+{
+	switch (sgGameInitInfo.nDifficulty) {
+	case DIFF_NORMAL:
+		return 14 + GenerateRnd(9); // 14..22
+	case DIFF_NIGHTMARE:
+		return 24 + GenerateRnd(13); // 24..36
+	case DIFF_HELL:
+		return 36 + GenerateRnd(17); // 36..52
+	case DIFF_TORMENT:
+		return 48 + GenerateRnd(21); // 48..68
+	default:
+		return 14 + GenerateRnd(9);
+	}
+}
+
+void AiDiablo(Monster &monster)
+{
+	if (monster.boneSpiritCooldown > 0)
+		monster.boneSpiritCooldown--;
+	if (monster.guardianCooldown > 0)
+		monster.guardianCooldown--;
+
+	if (monster.mode != MonsterMode::Stand || monster.activeForTicks == 0) {
+		return;
+	}
+
+	if (monster.activeForTicks == UINT8_MAX) {
+		// Distance-based ranged prioritization for Fire Bone Spirit (never class-based).
+		if (monster.boneSpiritCooldown == 0) {
+			const Player *bestTarget = nullptr;
+			int bestDist = -1;
+			for (size_t i = 0; i < Players.size() && i < MAX_PLRS; i++) {
+				const Player &player = Players[i];
+				if (!player.plractive || player.plrlevel != currlevel || (player._pHitPoints >> 6) <= 0 || player._pInvincible) {
+					continue;
+				}
+				const int dist = monster.position.tile.WalkingDistance(player.position.tile);
+				if (dist < 4 || dist > 15) {
+					continue;
+				}
+				if (!LineClearMissile(monster.position.tile, player.position.tile)) {
+					continue;
+				}
+				if (dist > bestDist) {
+					bestDist = dist;
+					bestTarget = &player;
+				}
+			}
+
+			if (bestTarget != nullptr) {
+				const Direction targetDir = GetDirection(monster.position.tile, bestTarget->position.tile);
+				const int fireDam = RollDiabloFireBoneSpiritDamage();
+				Missile *spirit = AddMissile(
+				    monster.position.tile,
+				    bestTarget->position.tile,
+				    targetDir,
+				    MissileID::BoneSpirit,
+				    TARGET_PLAYERS,
+				    static_cast<int>(monster.getId()),
+				    fireDam,
+				    0);
+				if (spirit != nullptr) {
+					StartRangedAttack(monster, MissileID::Null, 0);
+					if (monster.direction != targetDir) {
+						NewMonsterAnim(monster, MonsterGraphic::Attack, targetDir, AnimationDistributionFlags::ProcessAnimationPending);
+					}
+					monster.boneSpiritCooldown = static_cast<uint16_t>(100 + GenerateRnd(40));
+					return;
+				}
+			}
+		}
+
+		// Capped Monster Guardian casting (hard cap <= 2 active monster Guardians).
+		if (monster.guardianCooldown == 0
+		    && CountActiveMonsterGuardians() < 2
+		    && LineClearMissile(monster.position.tile, monster.enemyPosition)) {
+			const Point guardDst {
+				(monster.position.tile.x + monster.enemyPosition.x * 2) / 3,
+				(monster.position.tile.y + monster.enemyPosition.y * 2) / 3,
+			};
+			const Direction guardDir = GetDirection(monster.position.tile, monster.enemyPosition);
+			const int boltDam = RollDiabloGuardianFireboltDamage();
+			Missile *guardian = AddMissile(
+			    monster.position.tile,
+			    guardDst,
+			    guardDir,
+			    MissileID::Guardian,
+			    TARGET_PLAYERS,
+			    static_cast<int>(monster.getId()),
+			    boltDam,
+			    0);
+			if (guardian != nullptr) {
+				StartRangedAttack(monster, MissileID::Null, 0);
+				monster.guardianCooldown = static_cast<uint16_t>(180 + GenerateRnd(60));
+				return;
+			}
+		}
+	}
+
+	// Preserve Diablo's existing melee, movement, and DiabloApocalypse (dam = 40) cadence.
+	AiRangedAvoidance(monster);
+}
+
 void ZombieAi(Monster &monster)
 {
 	if (monster.mode != MonsterMode::Stand) {
@@ -3220,7 +3344,7 @@ void (*AiProc[])(Monster &monster) = {
 	/*MonsterAIID::Snake    */ &SnakeAi,
 	/*MonsterAIID::Counselor  */ &CounselorAi,
 	/*MonsterAIID::Mega     */ &MegaAi,
-	/*MonsterAIID::Diablo   */ &AiRangedAvoidance,
+	/*MonsterAIID::Diablo   */ &AiDiablo,
 	/*MonsterAIID::Lazarus  */ &LazarusAi,
 	/*MonsterAIID::LazarusSuccubus  */ &LazarusMinionAi,
 	/*MonsterAIID::Lachdanan  */ &LachdananAi,
@@ -3331,6 +3455,8 @@ void PrepareUniqueMonst(Monster &monster, UniqueMonsterType monsterType, size_t 
 	monster.uniqueType = monsterType;
 	monster.acidNovaCooldown = 0;
 	monster.acidWallCooldown = 0;
+	monster.boneSpiritCooldown = 0;
+	monster.guardianCooldown = 0;
 	monster.maxHitPoints = uniqueMonsterData.mmaxhp << 6;
 
 	if (!gbIsMultiplayer)
@@ -3678,8 +3804,12 @@ void InitMonsterGFX(CMonster &monsterType)
 		GetMissileSpriteData(MissileGraphicID::BlueFlareExplosion).LoadGFX();
 	if (mtype == MT_BONEDEMN)
 		GetMissileSpriteData(MissileGraphicID::BlueFlareExplosion2).LoadGFX();
-	if (mtype == MT_DIABLO)
+	if (mtype == MT_DIABLO) {
 		GetMissileSpriteData(MissileGraphicID::DiabloApocalypseBoom).LoadGFX();
+		GetMissileSpriteData(MissileGraphicID::BoneSpirit).LoadGFX();
+		GetMissileSpriteData(MissileGraphicID::Guardian).LoadGFX();
+		GetMissileSpriteData(MissileGraphicID::Fireball).LoadGFX();
+	}
 }
 
 void WeakenNaKrul()

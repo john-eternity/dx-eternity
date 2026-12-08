@@ -877,4 +877,24 @@ const uint8_t *GetAndarielGreenFireWallTRN()
 	return Table.data();
 }
 
+const uint8_t *GetDiabloFireBoneSpiritTRN()
+{
+	// In-memory 256-byte fire palette remap for Diablo's Fire Bone Spirit:
+	// remaps Bone Spirit's pale/blue/gray/white spectral ramps into vivid orange-red/ember fire ramps.
+	static constexpr MonsterRampSpec kDiabloFireBoneSpiritRampSpec = {
+		Ramp16(PAL16_RED, 2),    // PAL8_BLUE    -> deep ember-crimson outer wisps
+		Ramp8(PAL8_RED, 0),      // PAL8_RED     -> vivid crimson flame
+		Ramp16(PAL16_ORANGE, 0), // PAL8_YELLOW  -> bright molten amber core
+		Ramp8(PAL8_ORANGE, 0),   // PAL8_ORANGE  -> vivid fiery orange
+		Ramp16(PAL16_ORANGE, 0), // PAL16_BEIGE  -> incandescent orange-gold bone glow
+		Ramp16(PAL16_RED, 1),    // PAL16_BLUE   -> fiery crimson-red spectral aura
+		Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> white-hot golden flame core
+		Ramp16(PAL16_ORANGE, 0), // PAL16_ORANGE -> blazing fire-orange body
+		Ramp16(PAL16_RED, 0),    // PAL16_RED    -> intense inferno red
+		Ramp16(PAL16_ORANGE, 1), // PAL16_GRAY   -> blazing ember-orange skull/highlights
+	};
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kDiabloFireBoneSpiritRampSpec);
+	return Table.data();
+}
+
 } // namespace devilution
