@@ -603,7 +603,6 @@ bool IsQuestEnabled(const Quest &quest)
 		return gbIsHellfire && !gbIsMultiplayer;
 	case Q_GRAVE:
 	case Q_DEFILER:
-	case Q_NAKRUL:
 		return gbIsHellfire;
 	case Q_TRADER:
 		return false;
