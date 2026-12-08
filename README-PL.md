@@ -69,7 +69,7 @@ Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz 
 
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ i _Krypta_ + Andariel
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - Lęgowisko dostępne przez schody w dół na **poziomie 12 Jaskiń (Caves Level 12)**
 - Krypta dostępna przez schody w górę na **poziomie 14 Piekła (Hell Level 14)**
