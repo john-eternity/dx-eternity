@@ -200,6 +200,9 @@ void PackPlayer(PlayerPack &packed, const Player &player)
 	packed.wReflections = SDL_SwapLE16(player.wReflections);
 	packed.pDamAcFlags = SDL_SwapLE32(static_cast<uint32_t>(player.pDamAcFlags));
 	packed.pDiabloKillLevel = SDL_SwapLE32(player.pDiabloKillLevel);
+	if (player.pAndarielQuestDone) {
+		packed.reserved3[0] |= 0x01U;
+	}
 	packed.bIsHellfire = packCanonicalIndices ? 1 : 0;
 }
 
@@ -506,6 +509,7 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 	player._pStatPts = std::min(CalcStatDiff(player), player._pStatPts);
 	player.wReflections = SDL_SwapLE16(packed.wReflections);
 	player.pDiabloKillLevel = SDL_SwapLE32(packed.pDiabloKillLevel);
+	player.pAndarielQuestDone = (packed.reserved3[0] & 0x01U) != 0U;
 	if (gbIsClosedRealm) {
 		if (&player == MyPlayer) {
 			GetRealmClient().SealLocalPlayerGuardStats();

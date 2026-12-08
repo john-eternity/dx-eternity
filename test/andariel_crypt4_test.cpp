@@ -27,6 +27,7 @@
 #include "net/realm_protocol.hpp"
 #include "objects.h"
 #include "options.h"
+#include "pack.h"
 #include "player.h"
 #include "quests.h"
 #include "textdat.h"
@@ -594,9 +595,9 @@ TEST_F(AndarielCrypt4Test, MaidenOfAnguishQuestDataSpeechesAndGossipTable)
 	EXPECT_EQ(Speeches[TEXT_ANDARIEL_TAVERN].sfxnr, TSFX_TAVERN4);
 	EXPECT_EQ(Speeches[TEXT_ANDARIEL_WITCH].sfxnr, TSFX_WITCH6);
 
-	// Intro dialogue must direct players into the Crypt and remove raw upstream annotation.
+	// Intro dialogue must use original bmaid21 text with raw upstream annotation removed.
 	const std::string_view introText(Speeches[TEXT_ANDARIEL1].txtstr);
-	EXPECT_NE(introText.find("Crypt"), std::string_view::npos);
+	EXPECT_NE(introText.find("ash groves, but I've been too afraid to approach it."), std::string_view::npos);
 	EXPECT_EQ(introText.find("(= blood stars)"), std::string_view::npos);
 
 	// All 7 gossip NPCs + Gillian must be populated in QuestDialogTable[npc][Q_NAKRUL].
@@ -618,6 +619,7 @@ TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 	auto runFullStateMachine = [&](bool isMultiplayer, bool isClosedRealm) {
 		gbIsMultiplayer = isMultiplayer;
 		gbIsClosedRealm = isClosedRealm;
+		MyPlayer->pAndarielQuestDone = false;
 		InitQuests();
 		Quest &quest = Quests[Q_NAKRUL];
 		EXPECT_EQ(quest._qactive, QUEST_INIT);
@@ -631,6 +633,7 @@ TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 		EXPECT_EQ(quest._qvar1, 1);
 		EXPECT_EQ(quest._qvar2, 0);
 		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+		EXPECT_FALSE(MyPlayer->pAndarielQuestDone);
 
 		// Click 2: active reminder plays once.
 		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL2);
@@ -648,16 +651,18 @@ TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 		EXPECT_TRUE(quest._qlog);
 		EXPECT_EQ(quest._qvar1, 2);
 
-		// Turn in to Gillian -> QUEST_DONE + TEXT_ANDARIEL3.
+		// Turn in to Gillian -> QUEST_DONE + TEXT_ANDARIEL3 + pAndarielQuestDone.
 		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
 		EXPECT_EQ(quest._qactive, QUEST_DONE);
 		EXPECT_TRUE(quest._qlog);
 		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+		EXPECT_TRUE(MyPlayer->pAndarielQuestDone);
 
 		// Subsequent clicks open normal UI.
 		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
 
-		// Zero-softlock flow: Kill Andariel BEFORE ever speaking to Gillian.
+		// Zero-softlock flow (fresh character): Kill Andariel BEFORE ever speaking to Gillian.
+		MyPlayer->pAndarielQuestDone = false;
 		InitQuests();
 		EXPECT_EQ(quest._qactive, QUEST_INIT);
 		EXPECT_EQ(quest._qvar1, 0);
@@ -672,6 +677,7 @@ TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
 		EXPECT_EQ(quest._qactive, QUEST_DONE);
 		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+		EXPECT_TRUE(MyPlayer->pAndarielQuestDone);
 
 		// Killing Andariel again does not regress QUEST_DONE.
 		CheckQuestKill(andariel, false);
@@ -682,6 +688,68 @@ TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 	runFullStateMachine(/*isMultiplayer=*/true, /*isClosedRealm=*/true);
 	// 2. Single Player.
 	runFullStateMachine(/*isMultiplayer=*/false, /*isClosedRealm=*/false);
+}
+
+TEST_F(AndarielCrypt4Test, AndarielQuestOncePerCharacterInMultiplayerAndPackRoundTrip)
+{
+	gbIsHellfire = false;
+	gbIsMultiplayer = true;
+	gbIsClosedRealm = false;
+
+	// Complete the quest with Gillian and verify MyPlayer->pAndarielQuestDone is set.
+	MyPlayer->pAndarielQuestDone = false;
+	MyPlayer->pDiabloKillLevel = 2;
+	std::strncpy(MyPlayer->_pName, "AndarielSlayer", sizeof(MyPlayer->_pName) - 1);
+	MyPlayer->_pName[sizeof(MyPlayer->_pName) - 1] = '\0';
+
+	InitQuests();
+	Quest &quest = Quests[Q_NAKRUL];
+	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL1);
+	Monster &andariel = SpawnTestAndariel({ 42, 42 }, DIFF_HELL);
+	CheckQuestKill(andariel, false);
+	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
+	EXPECT_TRUE(MyPlayer->pAndarielQuestDone);
+
+	// Round-trip via PackPlayer() -> UnPackPlayer() using reserved3[0] bit 0 without altering other fields.
+	PlayerPack packed {};
+	PackPlayer(packed, *MyPlayer);
+	EXPECT_EQ(packed.reserved3[0] & 0x01U, 0x01U);
+	for (size_t i = 1; i < sizeof(packed.reserved3); ++i) {
+		EXPECT_EQ(packed.reserved3[i], 0U);
+	}
+
+	Player &reloaded = Players[1];
+	reloaded = {};
+	UnPackPlayer(packed, reloaded);
+	EXPECT_TRUE(reloaded.pAndarielQuestDone);
+	EXPECT_EQ(reloaded.pDiabloKillLevel, 2U);
+	EXPECT_EQ(reloaded._pLevel, MyPlayer->_pLevel);
+	EXPECT_EQ(reloaded._pClass, MyPlayer->_pClass);
+	EXPECT_STREQ(reloaded._pName, "AndarielSlayer");
+
+	// Also verify false round-trips cleanly with reserved3[0] bit 0 cleared.
+	reloaded.pAndarielQuestDone = false;
+	PlayerPack packedFresh {};
+	PackPlayer(packedFresh, reloaded);
+	EXPECT_EQ(packedFresh.reserved3[0] & 0x01U, 0U);
+	Player &freshUnpacked = Players[2];
+	freshUnpacked = {};
+	freshUnpacked.pAndarielQuestDone = true;
+	UnPackPlayer(packedFresh, freshUnpacked);
+	EXPECT_FALSE(freshUnpacked.pAndarielQuestDone);
+
+	// Fresh MP game: InitQuests() resets Q_NAKRUL to QUEST_INIT.
+	// Character with pAndarielQuestDone == true gets TEXT_NONE (no re-popup).
+	InitQuests();
+	EXPECT_EQ(Quests[Q_NAKRUL]._qactive, QUEST_INIT);
+	MyPlayer->pAndarielQuestDone = true;
+	EXPECT_EQ(HandleBarmaidAndarielQuest(Quests[Q_NAKRUL]), TEXT_NONE);
+	EXPECT_EQ(Quests[Q_NAKRUL]._qactive, QUEST_INIT);
+
+	// Fresh character with pAndarielQuestDone == false still receives TEXT_ANDARIEL1.
+	MyPlayer->pAndarielQuestDone = false;
+	EXPECT_EQ(HandleBarmaidAndarielQuest(Quests[Q_NAKRUL]), TEXT_ANDARIEL1);
+	EXPECT_EQ(Quests[Q_NAKRUL]._qactive, QUEST_ACTIVE);
 }
 
 TEST_F(AndarielCrypt4Test, DeterministicAndarielCorpseDecals)
