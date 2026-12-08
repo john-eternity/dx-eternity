@@ -84,9 +84,6 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 - The Crypt is accessible via stairway up on **Hell Level 14**
 - Cartoonish *Hellfire* monsters have been replaced with D1 variants
 - Andariel (a toxic succubus) replaces Na-Krul as the Crypt boss
-- Pure vanilla Diablo I drop and affix tables
-
-
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
 - Torment - unlocked after defeating Diablo on Hell difficulty and reaching level 33.
