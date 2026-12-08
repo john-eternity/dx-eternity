@@ -74,7 +74,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - Gniazdo dostępne przez schody w dół na **poziomie 12**
 - Krypta dostępna przez schody w górę na **poziomie 14**
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
-- **Andariel** (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty
+- **Andariel** (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty wraz z przywróconym, niewykorzystanym wcześniej questem
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
