@@ -771,7 +771,7 @@ TEST_F(AndarielCrypt4Test, Crypt4MonsterPoolVarietyAndRangedCapMultiSeed)
 		SetRndSeed(seed);
 		InitLevelMonsters();
 		GetLevelMTypes();
-		std::vector<std::pair<_monster_id, placeflag>> result;
+		std::vector<std::pair<_monster_id, uint8_t>> result;
 		result.reserve(LevelMonsterTypeCount);
 		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
 			result.emplace_back(LevelMonsterTypes[i].type, LevelMonsterTypes[i].placeFlags);
