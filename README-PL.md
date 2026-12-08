@@ -69,12 +69,12 @@ Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz 
 
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Gniazdo_ i _Krypta_ + Andariel
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Gniazdo_ i _Krypta_ oraz Andariel
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - Gniazdo dostępne przez schody w dół na **poziomie 12**
 - Krypta dostępna przez schody w górę na **poziomie 14**
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
-- Andariel (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty
+- **Andariel** (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
@@ -88,7 +88,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 $\mathbf{\color{#C41E3A}\text{Pogromczyni}}$ to wycięty z _Hellfire_ Barbarzyńca, przerobiony na wojowniczkę z bronią dwuręczną (na recolorze Łotrzycy):
 - Wysokie limity Siły i Witalności, umiarkowana Zręczność oraz bazowa Magia wynosząca 0
 - Zyskuje `+VIT/2` do Klasy Pancerza oraz `+STR/5` do Celności przy użyciu broni dwuręcznej
-- Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`)
+- Zyskuje pasywnie +1% do odporności na wszystko co 4 poziomy, wyższy próg odzyskiwania równowagi `(Lvl + (STR + VIT)/8)` oraz bazowo `+Lvl / 4 do AC`
 - Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej)
 
 <div align="center">
