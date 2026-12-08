@@ -3,7 +3,7 @@
 ## Beta v0.10j *(Dec 8, 2026)*
 - **Andariel (Crypt Level 4):** Replaced Na-Krul with **Andariel**. Attacks with Acid Nova, Acid Spit, and green Acid Firewalls. Guaranteed **Superior** item drop on Closed Realm.
 - **New Quest - *"The Maiden of Anguish"*:** Restored unused quest, given by **Gillian**.
-- **Monk:** now available!
+- **Monk:** Now available!
 - **Melee Staves:** Converted **Quarter Staff** and **War Staff** into two-handed melee weapons with higher physical damage and Strength/Dexterity requirements instead of spell charges (no longer sold or recharged by Adria). Moved **Mindcry** and **Omen** to **Composite Staff**.
 - **Co-op:** Party members can now use Town Portals to floors opened by teammates. Increased in-game idle timeout to `120` seconds.
 - **Crypt Level 4:** Fixed monster pool limits so melee and ranged enemies spawn reliably alongside Andariel (capped excess ranged spawns).
