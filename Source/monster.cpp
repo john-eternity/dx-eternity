@@ -3464,7 +3464,6 @@ void GetLevelMTypes()
 	if (currlevel == 20)
 		AddMonsterType(MT_DEFILER, PLACE_UNIQUE);
 	if (currlevel == 24) {
-		AddMonsterType(MT_ARCHLICH, PLACE_SCATTER);
 		AddMonsterType(UniqueMonsterType::Andariel, PLACE_UNIQUE);
 		if (!HeadlessMode) {
 			GetMissileSpriteData(MissileGraphicID::Acid).LoadGFX();
@@ -3512,9 +3511,18 @@ void GetLevelMTypes()
 			typelist[nt++] = (_monster_id)i;
 		}
 
-		while (nt > 0 && LevelMonsterTypeCount < MaxLvlMTypes && monstimgtot < 4000) {
+		const auto isCrypt4RangedType = [](_monster_id type) {
+			return type == MT_HELLBAT || type == MT_BONEDEMN || type == MT_ARCHLICH;
+		};
+		// Crypt 4 pre-registers MT_GOLEM (386) + Andariel/MT_SOLBRNR (980) = 1366;
+		// 6500 ensures even MT_ARCHLICH (2000) + MT_REAPER (2120) still leaves room for >=2 melee types.
+		const int imgCap = (currlevel == 24) ? 6500 : 4000;
+		int crypt4RangedCount = 0;
+
+		while (nt > 0 && LevelMonsterTypeCount < MaxLvlMTypes && monstimgtot < imgCap) {
 			for (int i = 0; i < nt;) {
-				if (MonstersData[typelist[i]].image > 4000 - monstimgtot) {
+				if (MonstersData[typelist[i]].image > imgCap - monstimgtot
+				    || (currlevel == 24 && crypt4RangedCount >= 1 && isCrypt4RangedType(typelist[i]))) {
 					typelist[i] = typelist[--nt];
 					continue;
 				}
@@ -3524,7 +3532,10 @@ void GetLevelMTypes()
 
 			if (nt != 0) {
 				int i = GenerateRnd(nt);
-				AddMonsterType(typelist[i], PLACE_SCATTER);
+				const _monster_id picked = typelist[i];
+				AddMonsterType(picked, PLACE_SCATTER);
+				if (currlevel == 24 && isCrypt4RangedType(picked))
+					crypt4RangedCount++;
 				typelist[i] = typelist[--nt];
 			}
 		}

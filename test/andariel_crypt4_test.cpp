@@ -744,5 +744,66 @@ TEST_F(AndarielCrypt4Test, FastestHitRecoverySkips5FramesForAndariel)
 	EXPECT_EQ(andariel.animInfo.currentFrame, 5);
 }
 
+TEST_F(AndarielCrypt4Test, Crypt4MonsterPoolVarietyAndRangedCapMultiSeed)
+{
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	const auto isRanged = [](_monster_id type) {
+		return type == MT_HELLBAT || type == MT_BONEDEMN || type == MT_ARCHLICH;
+	};
+	const auto isMelee = [](_monster_id type) {
+		return type == MT_FLESTHNG || type == MT_BICLOPS || type == MT_REAPER;
+	};
+
+	const auto collectTypes = [](int32_t seed) {
+		SetRndSeed(seed);
+		InitLevelMonsters();
+		GetLevelMTypes();
+		std::vector<std::pair<_monster_id, placeflag>> result;
+		result.reserve(LevelMonsterTypeCount);
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			result.emplace_back(LevelMonsterTypes[i].type, LevelMonsterTypes[i].placeFlags);
+		}
+		return result;
+	};
+
+	for (int k = 0; k < 64; ++k) {
+		const int32_t seed = 1001 + k * 7919;
+		const auto run1 = collectTypes(seed);
+		const auto run2 = collectTypes(seed);
+		ASSERT_EQ(run1, run2) << "Lockstep determinism violated for seed=" << seed;
+
+		bool hasAndarielUnique = false;
+		int rangedScatterCount = 0;
+		int meleeScatterCount = 0;
+
+		for (const auto &[type, flags] : run1) {
+			if (type == MT_SOLBRNR) {
+				EXPECT_NE(flags & PLACE_UNIQUE, 0) << "seed=" << seed;
+				EXPECT_EQ(flags & PLACE_SCATTER, 0) << "MT_SOLBRNR must never be PLACE_SCATTER, seed=" << seed;
+				hasAndarielUnique = true;
+			}
+			if ((flags & PLACE_SCATTER) != 0) {
+				if (isRanged(type))
+					rangedScatterCount++;
+				if (isMelee(type))
+					meleeScatterCount++;
+			}
+		}
+
+		EXPECT_TRUE(hasAndarielUnique) << "Andariel (MT_SOLBRNR) missing on seed=" << seed;
+		EXPECT_LE(rangedScatterCount, 1) << "Too many ranged scatter types on seed=" << seed;
+		EXPECT_GE(meleeScatterCount, 2) << "Too few melee scatter types on seed=" << seed;
+	}
+
+	// Verify Andariel still spawns cleanly after the pool change.
+	Monster &andariel = SpawnTestAndariel({ 42, 40 }, DIFF_HELL);
+	EXPECT_EQ(andariel.uniqueType, UniqueMonsterType::Andariel);
+	EXPECT_EQ(andariel.type().type, MT_SOLBRNR);
+}
+
 } // namespace
 } // namespace devilution
