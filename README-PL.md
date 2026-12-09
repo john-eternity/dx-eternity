@@ -71,10 +71,10 @@ Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Gniazdo_ i _Krypta_ oraz Andariel
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- Gniazdo dostępne przez schody w dół na **poziomie 12**
-- Krypta dostępna przez schody w górę na **poziomie 14**
-- Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
+- Gniazdo dostępne przez schody na **poziomie 12**
 - **Andariel** (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty wraz z przywróconym, niewykorzystanym wcześniej questem
+- Dwie drogi do Krypty: wejście prosto z Tristram lub skrót Piekło poz. 15 ↔ Krypta poz. 4, dzięki któremu można zrobić Diablo i Andariel za jednym zamachem
+- Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
