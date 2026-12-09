@@ -345,8 +345,9 @@ std::optional<std::string> GetClassSkillSpellBookSummary(const Player &player, S
 		    player.GetArcaneSurgeSpellLevelBonus());
 	case SpellID::Search:
 		return fmt::format(
-		    fmt::runtime(_("+{:d}% dodge, faster atk/walk, {:d}%/{:d}% leech")),
+		    fmt::runtime(_("+{:d}% dodge, {:d}% crit, fastest atk, {:d}%/{:d}% leech")),
 		    player.GetInnerFocusDodgePct(),
+		    player.GetInnerFocusCritPct(),
 		    player.GetInnerFocusLifeLeechPct(),
 		    player.GetInnerFocusManaLeechPct());
 	case SpellID::Rage:
@@ -386,10 +387,11 @@ void AddClassSkillPanelDescription(const Player &player, SpellID spellId)
 		break;
 	case SpellID::Search:
 		AddPanelString(fmt::format(
-		    fmt::runtime(_("+{:d}% unarmed/staff dodge, faster attack & walk")),
+		    fmt::runtime(_("+{:d}% dodge, fastest atk (unarmed/staff), walk")),
 		    player.GetInnerFocusDodgePct()));
 		AddPanelString(fmt::format(
-		    fmt::runtime(_("{:d}% life leech, {:d}% mana leech")),
+		    fmt::runtime(_("{:d}% crit (2x), {:d}% life / {:d}% mana leech")),
+		    player.GetInnerFocusCritPct(),
 		    player.GetInnerFocusLifeLeechPct(),
 		    player.GetInnerFocusManaLeechPct()));
 		break;

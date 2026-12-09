@@ -1523,7 +1523,7 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 	for (int j = 0; UniqueItems[j].UIItemId != UITYPE_INVALID; j++) {
 		if (!IsUniqueAvailable(j))
 			continue;
-		if (!recreate && IsAnyOf(j, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+		if (!recreate && IsAnyOf(j, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
 		const unique_base_item baseItemId = AllItemsList[item.IDidx].iItemId;
 		const bool matchesBase = UniqueItems[j].UIItemId == baseItemId
@@ -1572,7 +1572,7 @@ void GetUniqueItem(const Player &player, Item &item, _unique_items uid)
 	CopyUtf8(item._iIName, UniqueItems[uid].UIName, sizeof(item._iIName));
 	item._iIvalue = UniqueItems[uid].UIValue;
 
-	if (item._iMiscId == IMISC_UNIQUE || IsAnyOf(uid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+	if (item._iMiscId == IMISC_UNIQUE || IsAnyOf(uid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 		item._iSeed = uid;
 
 	item._iUid = uid;
@@ -1626,7 +1626,7 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 	else if (uper == 1)
 		item._iCreateInfo |= CF_UPER1;
 
-	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER)))) {
+	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_SERENITY), static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER)))) {
 		int iblvl = GetItemBLevel(lvl, item._iMiscId, onlygood, uper == 15);
 		if (iblvl != -1) {
 			_unique_items uid = CheckUnique(item, iblvl, uper, recreate);
@@ -2735,7 +2735,7 @@ uint8_t GetOutlineColor(const Item &item, bool checkReq)
 
 bool IsUniqueAvailable(int i)
 {
-	return gbIsHellfire || i <= 89 || IsAnyOf(i, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER);
+	return gbIsHellfire || i <= 89 || IsAnyOf(i, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER);
 }
 
 void ClearUniqueItemFlags()
@@ -3003,7 +3003,9 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	}
 	if (player.IsInnerFocusActive()) {
 		player._pIFlags |= ItemSpecialEffect::FasterWalk;
-		if (!HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
+		if (player.IsUnarmedOrStaff()) {
+			player._pIFlags |= ItemSpecialEffect::FastestAttack;
+		} else if (!HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
 			player._pIFlags |= ItemSpecialEffect::FasterAttack;
 		}
 	}
@@ -3032,9 +3034,9 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	} else if (player._pClass == HeroClass::Barbarian) {
 
 		if (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Axe || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Axe) {
-			player._pDamageMod = player._pLevel * player._pStrength / 75;
+			player._pDamageMod = player._pLevel * player._pStrength / 100;
 		} else if (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Mace || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Mace) {
-			player._pDamageMod = player._pLevel * player._pStrength / 75;
+			player._pDamageMod = player._pLevel * player._pStrength / 100;
 		} else if (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Bow || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Bow) {
 			player._pDamageMod = player._pLevel * player._pStrength / 300;
 		} else {
@@ -3051,7 +3053,7 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 				player._pIAC -= player.InvBody[INVLOC_HAND_RIGHT]._iAC / 2;
 		} else {
 			if (IsNoneOf(player.InvBody[INVLOC_HAND_LEFT]._itype, ItemType::Staff, ItemType::Bow) && IsNoneOf(player.InvBody[INVLOC_HAND_RIGHT]._itype, ItemType::Staff, ItemType::Bow)) {
-				player._pDamageMod += player._pLevel * player._pVitality / 100;
+				player._pDamageMod += player._pLevel * player._pVitality / 200;
 			}
 		}
 		player._pIAC += player._pLevel / 4;
@@ -3069,9 +3071,10 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	player._pIEnAc = enac;
 
 	if (player._pClass == HeroClass::Barbarian) {
-		mr += player._pLevel;
-		fr += player._pLevel;
-		lr += player._pLevel;
+		const int barbRes = player._pLevel / 4;
+		mr += barbRes;
+		fr += barbRes;
+		lr += barbRes;
 	}
 
 	if (HasAnyOf(iflgs, ItemSpecialEffect::ZeroResistance)) {
@@ -3600,7 +3603,7 @@ Item *SpawnUnique(_unique_items uid, Point position, std::optional<int> level /*
 	while (AllItemsList[idx].iItemId != UniqueItems[uid].UIItemId)
 		idx++;
 
-	if (sgGameInitInfo.nDifficulty == DIFF_NORMAL || IsAnyOf(uid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER)) {
+	if (sgGameInitInfo.nDifficulty == DIFF_NORMAL || IsAnyOf(uid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER)) {
 		GetItemAttrs(item, static_cast<_item_indexes>(idx), curlv);
 		item._iCreateInfo = curlv;
 		GetUniqueItem(*MyPlayer, item, uid);
@@ -4367,7 +4370,7 @@ void DrawUniqueInfo(const Surface &out)
 	for (const auto &power : uitem.powers) {
 		if (power.type == IPL_INVALID)
 			break;
-		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
 		const StringOrView powerText = PrintItemPower(power.type, curruitem);
 		const string_view powerSv = powerText.str();
@@ -5506,5 +5509,12 @@ void UpdateHellfireFlag(Item &item, const char *identifiedItemName)
 		item.dwBuff |= CF_HELLFIRE;
 	}
 }
+
+#ifdef BUILD_TESTING
+_unique_items TestCheckUnique(Item &item, int lvl, int uper, bool recreate)
+{
+	return CheckUnique(item, lvl, uper, recreate);
+}
+#endif
 
 } // namespace devilution

@@ -935,6 +935,8 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 				SpawnUnique(UITEM_LOXLEYSBEND, monster.position.tile + Displacement { 1, -1 }, std::nullopt, sendmsg);
 			if (GenerateRnd(50) == 0)
 				SpawnUnique(UITEM_WORLDBREAKER, monster.position.tile + Displacement { -1, -1 }, std::nullopt, sendmsg);
+			if (GenerateRnd(50) == 0)
+				SpawnUnique(UITEM_SERENITY, monster.position.tile + Displacement { 0, 1 }, std::nullopt, sendmsg);
 		}
 	}
 	return true;

@@ -229,7 +229,7 @@ protected:
 TEST_F(Crypt3StairsAndRoutingTest, LockedBuildPin)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090BU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090CU);
 }
 
 TEST_F(Crypt3StairsAndRoutingTest, Crypt3ThreeStairSeedSweep128Seeds)
