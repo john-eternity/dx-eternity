@@ -11,6 +11,8 @@
 #include "effects.h"
 #include "engine/palette.h"
 #include "engine/random.hpp"
+#include "engine/render/scrollrt.h"
+#include "engine/surface.hpp"
 #include "engine/trn.hpp"
 #include "init.h"
 #include "levels/crypt.h"
@@ -790,17 +792,83 @@ TEST_F(AndarielCrypt4Test, DeterministicAndarielCorpseDecals)
 	for (int32_t seed : { 7, 1337, 424242 }) {
 		const auto run1 = runPlacement(seed);
 		const auto run2 = runPlacement(seed);
-		EXPECT_GE(run1.size(), 2U);
-		EXPECT_LE(run1.size(), 3U);
+		EXPECT_EQ(run1.size(), 3U);
 		ASSERT_EQ(run1.size(), run2.size());
+		EXPECT_EQ(GetAndarielPentagramCenter(), andarielPos);
 		for (size_t i = 0; i < run1.size(); ++i) {
 			EXPECT_EQ(run1[i].first, run2[i].first);
 			EXPECT_EQ(run1[i].second, run2[i].second);
 			for (size_t j = i + 1; j < run1.size(); ++j) {
-				EXPECT_NE(run1[i].second, run1[j].second);
+				const int sep = std::max(std::abs(run1[i].second.x - run1[j].second.x), std::abs(run1[i].second.y - run1[j].second.y));
+				EXPECT_GE(sep, 3) << "Corpses should be spread in a triangle along the pentagram edges, not clumped";
 			}
 		}
+
+		// Verify center recovery via corpse centroid after simulated level reload / SP save load.
+		SetAndarielPentagramCenter({ 0, 0 });
+		const Point recovered = GetAndarielPentagramCenter();
+		EXPECT_LE(std::abs(recovered.x - andarielPos.x), 1);
+		EXPECT_LE(std::abs(recovered.y - andarielPos.y), 1);
 	}
+}
+
+TEST_F(AndarielCrypt4Test, AndarielGreenPentagramFloorOverlayRendersSafelyAndRespectsBounds)
+{
+	currlevel = 24;
+	setlevel = false;
+
+	// Populate identity light/blend tables for deterministic pixel verification in headless test.
+	for (size_t l = 0; l < 15; ++l) {
+		for (size_t c = 0; c < 256; ++c) {
+			LightTables[l][c] = static_cast<uint8_t>(c);
+		}
+	}
+	for (size_t a = 0; a < 256; ++a) {
+		for (size_t b = 0; b < 256; ++b) {
+			paletteTransparencyLookup[a][b] = static_cast<uint8_t>(b);
+		}
+	}
+
+	const Point center { 42, 42 };
+	SetAndarielPentagramCenter(center);
+
+	OwnedSurface surface(64, 32);
+	auto countChangedPixels = [&](Point tilePos, Point drawPos, int light) {
+		std::memset(surface.begin(), 10, 64 * 32);
+		DrawAndarielPentagramTile(surface, tilePos, drawPos, light);
+		int changed = 0;
+		for (int y = 0; y < 32; ++y) {
+			for (int x = 0; x < 64; ++x) {
+				const uint8_t px = surface[{ x, y }];
+				if (px != 10) {
+					EXPECT_GE(px, PAL16_YELLOW);
+					EXPECT_LT(px, PAL16_YELLOW + 16);
+					++changed;
+				}
+			}
+		}
+		return changed;
+	};
+
+	// 1. Tile intersecting the pentagram outer ring & star must render acid-green pixels.
+	EXPECT_GT(countChangedPixels({ 42, 39 }, { 0, 32 }, 0), 0);
+	EXPECT_GT(countChangedPixels({ 45, 42 }, { 0, 32 }, 0), 0);
+
+	// 2. Solid wall tile must not receive pentagram pixels.
+	dPiece[42][39] = 2;
+	EXPECT_EQ(countChangedPixels({ 42, 39 }, { 0, 32 }, 0), 0);
+	dPiece[42][39] = 1;
+
+	// 3. Tile outside [-3, +3] bounding box must not be modified.
+	EXPECT_EQ(countChangedPixels({ 48, 42 }, { 0, 32 }, 0), 0);
+
+	// 4. Non-Crypt-4 floor must not be modified.
+	currlevel = 23;
+	EXPECT_EQ(countChangedPixels({ 42, 39 }, { 0, 32 }, 0), 0);
+	currlevel = 24;
+
+	// 5. Partially off-screen clipping must remain OOB-safe (ASan/UBSan).
+	EXPECT_GE(countChangedPixels({ 42, 39 }, { -20, 12 }, 2), 0);
 }
 
 TEST_F(AndarielCrypt4Test, MissingAudioSafeGetSFXLengthReturnsZero)
