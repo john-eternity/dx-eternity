@@ -3360,9 +3360,11 @@ void ProcessFireball(Missile &missile)
 				Direction::West,
 				Direction::North
 			};
+			const int splashMin = (missile._micaster == TARGET_PLAYERS) ? std::max(1, minDam / 2) : minDam;
+			const int splashMax = (missile._micaster == TARGET_PLAYERS) ? std::max(splashMin, maxDam / 2) : maxDam;
 			for (Direction offset : Offsets) {
 				if (!CheckBlock(missile.position.start, missilePosition + offset))
-					CheckMissileCol(missile, damageType, minDam, maxDam, false, missilePosition + offset, true);
+					CheckMissileCol(missile, damageType, splashMin, splashMax, false, missilePosition + offset, true);
 			}
 
 			if (!TransList[dTransVal[missilePosition.x][missilePosition.y]]
