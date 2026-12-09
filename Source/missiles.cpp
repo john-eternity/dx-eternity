@@ -2475,7 +2475,7 @@ void AddStoneCurse(Missile &missile, AddMissileParameter &parameter)
 
 		    auto &monster = Monsters[monsterId];
 
-		    if (IsAnyOf(monster.type().type, MT_GOLEM, MT_DIABLO, MT_NAKRUL)) {
+		    if (IsAnyOf(monster.type().type, MT_GOLEM, MT_DIABLO, MT_NAKRUL) || monster.uniqueType == UniqueMonsterType::Andariel) {
 			    return false;
 		    }
 		    if (IsAnyOf(monster.mode, MonsterMode::FadeIn, MonsterMode::FadeOut, MonsterMode::Charge)) {
@@ -3067,7 +3067,7 @@ bool TriggerWorldbreakerStoneNova(int pnum)
 			    || monster.mode == MonsterMode::Petrified
 			    || IsAnyOf(monster.mode, MonsterMode::FadeIn, MonsterMode::FadeOut, MonsterMode::Charge)
 			    || IsAnyOf(monster.type().type, MT_DIABLO, MT_NAKRUL, MT_DEFILER, MT_SKING, MT_CLEAVER, MT_GOLEM, MT_HORKDMN)
-			    || IsAnyOf(monster.uniqueType, UniqueMonsterType::Lazarus, UniqueMonsterType::WarlordOfBlood, UniqueMonsterType::Lachdan, UniqueMonsterType::HorkDemon)
+			    || IsAnyOf(monster.uniqueType, UniqueMonsterType::Lazarus, UniqueMonsterType::WarlordOfBlood, UniqueMonsterType::Lachdan, UniqueMonsterType::HorkDemon, UniqueMonsterType::Andariel)
 			    || IsAnyOf(monster.ai, MonsterAIID::Lazarus, MonsterAIID::Warlord, MonsterAIID::Lachdanan)) {
 				continue;
 			}
@@ -3424,9 +3424,15 @@ void ProcessFireball(Missile &missile)
 				Direction::West,
 				Direction::North
 			};
+			int splashMin = minDam;
+			int splashMax = maxDam;
+			if (missile._micaster == TARGET_PLAYERS) {
+				splashMin = std::max(1, minDam / 2);
+				splashMax = std::max(splashMin, maxDam / 2);
+			}
 			for (Direction offset : Offsets) {
 				if (!CheckBlock(missile.position.start, missilePosition + offset))
-					CheckMissileCol(missile, damageType, minDam, maxDam, false, missilePosition + offset, true);
+					CheckMissileCol(missile, damageType, splashMin, splashMax, false, missilePosition + offset, true);
 			}
 
 			if (!TransList[dTransVal[missilePosition.x][missilePosition.y]]

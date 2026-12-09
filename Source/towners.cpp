@@ -803,15 +803,32 @@ const TownerData TownersData[] = {
 	// clang-format on
 };
 
+bool HasVisitedHellOrCrypt(const Player &player)
+{
+	for (int lvl = 13; lvl < NUMLEVELS; ++lvl) {
+		if (player._pLvlVisited[lvl]) {
+			return true;
+		}
+	}
+	return false;
+}
+
 } // namespace
 
 _speech_id HandleBarmaidAndarielQuest(Quest &quest)
 {
-	if (!gbIsHellfire || quest._qactive == QUEST_NOTAVAIL) {
+	if (gbIsMultiplayer && MyPlayer != nullptr && MyPlayer->pAndarielQuestDone) {
+		return TEXT_NONE;
+	}
+
+	if (quest._qactive == QUEST_NOTAVAIL) {
 		return TEXT_NONE;
 	}
 
 	if (quest._qactive == QUEST_INIT && quest._qvar1 < 2) {
+		if (MyPlayer == nullptr || !HasVisitedHellOrCrypt(*MyPlayer)) {
+			return TEXT_NONE;
+		}
 		quest._qactive = QUEST_ACTIVE;
 		quest._qlog = true;
 		quest._qvar1 = 1;
@@ -826,6 +843,9 @@ _speech_id HandleBarmaidAndarielQuest(Quest &quest)
 		quest._qactive = QUEST_DONE;
 		quest._qlog = true;
 		quest._qmsg = TEXT_ANDARIEL3;
+		if (MyPlayer != nullptr) {
+			MyPlayer->pAndarielQuestDone = true;
+		}
 		NetSendCmdQuest(true, quest);
 		InitQTextMsg(TEXT_ANDARIEL3);
 		return TEXT_ANDARIEL3;

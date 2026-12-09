@@ -112,6 +112,9 @@ int numobjfiles;
 /** Tracks progress through the tome sequence that spawns Na-Krul (see OperateNakrulBook()) */
 int NaKrulTomeSequence;
 
+/** World tile center of Andariel's Crypt 4 pentagram floor decal (client-side visual). */
+Point AndarielPentagramCenter { 0, 0 };
+
 /** Specifies the X-coordinate delta between barrels. */
 int bxadd[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
 /** Specifies the Y-coordinate delta between barrels. */
@@ -3927,6 +3930,7 @@ void InitObjects()
 {
 	ClrAllObjects();
 	NaKrulTomeSequence = 0;
+	AndarielPentagramCenter = { 0, 0 };
 	if (currlevel == 16) {
 		AddDiabObjs();
 	} else {
@@ -5043,8 +5047,42 @@ void SyncNakrulRoom()
 	dPiece[UberRow][UberCol + 1] = 298;
 }
 
+Point GetAndarielPentagramCenter()
+{
+	if (currlevel != 24 || setlevel) {
+		return { 0, 0 };
+	}
+	if (AndarielPentagramCenter != Point { 0, 0 }) {
+		return AndarielPentagramCenter;
+	}
+
+	// Recover center after SP save reload or level re-entry from the centroid of the Crypt 4 corpse decals.
+	int sumX = 0;
+	int sumY = 0;
+	int count = 0;
+	for (int i = 0; i < ActiveObjectCount; ++i) {
+		const Object &obj = Objects[ActiveObjects[i]];
+		if (IsAnyOf(obj._otype, OBJ_TNUDEM1, OBJ_TNUDEM2, OBJ_TNUDEM3, OBJ_TNUDEM4)) {
+			sumX += obj.position.x;
+			sumY += obj.position.y;
+			++count;
+		}
+	}
+	if (count > 0) {
+		AndarielPentagramCenter = { (sumX + count / 2) / count, (sumY + count / 2) / count };
+	}
+	return AndarielPentagramCenter;
+}
+
+void SetAndarielPentagramCenter(Point pos)
+{
+	AndarielPentagramCenter = pos;
+}
+
 void SpawnAndarielCorpseDecals(Point andarielPos)
 {
+	AndarielPentagramCenter = andarielPos;
+
 	constexpr std::array<_object_id, 4> CorpseTypes = {
 		OBJ_TNUDEM1,
 		OBJ_TNUDEM2,
@@ -5052,9 +5090,27 @@ void SpawnAndarielCorpseDecals(Point andarielPos)
 		OBJ_TNUDEM4,
 	};
 
-	const int desiredCount = 2 + GenerateRnd(2);
+	// 12 evenly spaced points on the pentagram outer ring (radius 2.75 tiles, scaled by 1000)
+	// using integer constants for bit-exact cross-platform lockstep determinism.
+	constexpr std::array<std::pair<int, int>, 12> kRingDirs = { {
+	    { 2750, 0 },
+	    { 2382, 1375 },
+	    { 1375, 2382 },
+	    { 0, 2750 },
+	    { -1375, 2382 },
+	    { -2382, 1375 },
+	    { -2750, 0 },
+	    { -2382, -1375 },
+	    { -1375, -2382 },
+	    { 0, -2750 },
+	    { 1375, -2382 },
+	    { 2382, -1375 },
+	} };
+
+	const int baseSlot = GenerateRnd(static_cast<int32_t>(kRingDirs.size()));
 
 	std::array<Point, 40> candidates {};
+	std::array<bool, 40> used {};
 	size_t candidateCount = 0;
 
 	for (int dx = -3; dx <= 3; ++dx) {
@@ -5077,10 +5133,55 @@ void SpawnAndarielCorpseDecals(Point andarielPos)
 		}
 	}
 
-	for (int i = 0; i < desiredCount && candidateCount > 0; ++i) {
-		const size_t pickIdx = static_cast<size_t>(GenerateRnd(static_cast<int32_t>(candidateCount)));
-		const Point pt = candidates[pickIdx];
-		candidates[pickIdx] = candidates[--candidateCount];
+	std::array<Point, 3> placed {};
+	size_t placedCount = 0;
+
+	for (int vertex = 0; vertex < 3 && candidateCount > 0; ++vertex) {
+		const auto [txMilli, tyMilli] = kRingDirs[static_cast<size_t>((baseSlot + vertex * 4) % 12)];
+
+		size_t bestIdx = candidateCount;
+		int64_t bestScore = std::numeric_limits<int64_t>::max();
+
+		// Prefer pairwise Chebyshev spacing >= 3 so corpses form a spread triangle along the pentagram edges;
+		// fall back to >= 2 only if tight Crypt geometry leaves no >= 3 candidate.
+		for (int minSpacing : { 3, 2 }) {
+			for (size_t i = 0; i < candidateCount; ++i) {
+				if (used[i]) {
+					continue;
+				}
+				const Point pt = candidates[i];
+				bool tooClose = false;
+				for (size_t p = 0; p < placedCount; ++p) {
+					const int sep = std::max(std::abs(pt.x - placed[p].x), std::abs(pt.y - placed[p].y));
+					if (sep < minSpacing) {
+						tooClose = true;
+						break;
+					}
+				}
+				if (tooClose) {
+					continue;
+				}
+
+				const int64_t ex = static_cast<int64_t>(pt.x - andarielPos.x) * 1000 - txMilli;
+				const int64_t ey = static_cast<int64_t>(pt.y - andarielPos.y) * 1000 - tyMilli;
+				const int64_t score = ex * ex + ey * ey;
+				if (score < bestScore) {
+					bestScore = score;
+					bestIdx = i;
+				}
+			}
+			if (bestIdx < candidateCount) {
+				break;
+			}
+		}
+
+		if (bestIdx >= candidateCount) {
+			break;
+		}
+
+		used[bestIdx] = true;
+		const Point pt = candidates[bestIdx];
+		placed[placedCount++] = pt;
 
 		const _object_id corpseType = CorpseTypes[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(CorpseTypes.size())))];
 		Object *obj = AddObject(corpseType, pt);

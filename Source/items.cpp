@@ -1523,7 +1523,7 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 	for (int j = 0; UniqueItems[j].UIItemId != UITYPE_INVALID; j++) {
 		if (!IsUniqueAvailable(j))
 			continue;
-		if (!recreate && IsAnyOf(j, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+		if (!recreate && IsAnyOf(j, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
 		const unique_base_item baseItemId = AllItemsList[item.IDidx].iItemId;
 		const bool matchesBase = UniqueItems[j].UIItemId == baseItemId
@@ -1572,7 +1572,7 @@ void GetUniqueItem(const Player &player, Item &item, _unique_items uid)
 	CopyUtf8(item._iIName, UniqueItems[uid].UIName, sizeof(item._iIName));
 	item._iIvalue = UniqueItems[uid].UIValue;
 
-	if (item._iMiscId == IMISC_UNIQUE || IsAnyOf(uid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+	if (item._iMiscId == IMISC_UNIQUE || IsAnyOf(uid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 		item._iSeed = uid;
 
 	item._iUid = uid;
@@ -1626,7 +1626,7 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 	else if (uper == 1)
 		item._iCreateInfo |= CF_UPER1;
 
-	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER)))) {
+	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_SERENITY), static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER)))) {
 		int iblvl = GetItemBLevel(lvl, item._iMiscId, onlygood, uper == 15);
 		if (iblvl != -1) {
 			_unique_items uid = CheckUnique(item, iblvl, uper, recreate);
@@ -2059,6 +2059,22 @@ bool SmithItemOk(const Player &player, const ItemData &item)
 	return true;
 }
 
+bool SmithItemOkPre08t(const Player &player, const ItemData &item)
+{
+	if (item.itype == ItemType::Misc)
+		return false;
+	if (item.itype == ItemType::Gold)
+		return false;
+	if (item.itype == ItemType::Staff && (!gbIsHellfire || IsValidSpell(item.iSpell)))
+		return false;
+	if (item.itype == ItemType::Ring)
+		return false;
+	if (item.itype == ItemType::Amulet)
+		return false;
+
+	return true;
+}
+
 template <bool (*Ok)(const Player &, const ItemData &), bool ConsiderDropRate = false>
 _item_indexes RndVendorItem(const Player &player, int minlvl, int maxlvl)
 {
@@ -2096,6 +2112,27 @@ bool PremiumItemOk(const Player &player, const ItemData &item)
 	if (item.itype == ItemType::Gold)
 		return false;
 	if (!gbIsHellfire && item.itype == ItemType::Staff && !IsMeleeStaff(item))
+		return false;
+
+	if (gbIsMultiplayer) {
+		if (item.iMiscId == IMISC_OILOF)
+			return false;
+		if (item.itype == ItemType::Ring)
+			return false;
+		if (item.itype == ItemType::Amulet)
+			return false;
+	}
+
+	return true;
+}
+
+bool PremiumItemOkPre08t(const Player &player, const ItemData &item)
+{
+	if (item.itype == ItemType::Misc)
+		return false;
+	if (item.itype == ItemType::Gold)
+		return false;
+	if (!gbIsHellfire && item.itype == ItemType::Staff)
 		return false;
 
 	if (gbIsMultiplayer) {
@@ -2214,6 +2251,30 @@ bool WitchItemOk(const Player &player, const ItemData &item)
 	return true;
 }
 
+bool WitchItemOkPre08t(const Player &player, const ItemData &item)
+{
+	if (IsNoneOf(item.itype, ItemType::Misc, ItemType::Staff))
+		return false;
+	if (item.iMiscId == IMISC_MANA)
+		return false;
+	if (item.iMiscId == IMISC_FULLMANA)
+		return false;
+	if (item.iSpell == SpellID::TownPortal)
+		return false;
+	if (item.iMiscId == IMISC_FULLHEAL)
+		return false;
+	if (item.iMiscId == IMISC_HEAL)
+		return false;
+	if (item.iMiscId > IMISC_OILFIRST && item.iMiscId < IMISC_OILLAST)
+		return false;
+	if (item.iSpell == SpellID::Resurrect && !gbIsMultiplayer)
+		return false;
+	if (item.iSpell == SpellID::HealOther && !gbIsMultiplayer)
+		return false;
+
+	return true;
+}
+
 _item_indexes RndWitchItem(const Player &player, int lvl)
 {
 	return RndVendorItem<WitchItemOk>(player, 0, lvl);
@@ -2258,10 +2319,12 @@ _item_indexes RndHealerItem(const Player &player, int lvl)
 	return RndVendorItem<HealerItemOk>(player, 0, lvl);
 }
 
-void RecreateSmithItem(const Player &player, Item &item, int lvl, int iseed)
+void RecreateSmithItem(const Player &player, Item &item, int lvl, int iseed, bool pre08tVendorPool = false)
 {
 	SetRndSeed(iseed);
-	_item_indexes itype = RndSmithItem(player, lvl);
+	_item_indexes itype = pre08tVendorPool
+	    ? RndVendorItem<SmithItemOkPre08t, true>(player, 0, lvl)
+	    : RndSmithItem(player, lvl);
 	GetItemAttrs(item, itype, lvl);
 
 	item._iSeed = iseed;
@@ -2269,10 +2332,12 @@ void RecreateSmithItem(const Player &player, Item &item, int lvl, int iseed)
 	item._iIdentified = true;
 }
 
-void RecreatePremiumItem(const Player &player, Item &item, int plvl, int iseed)
+void RecreatePremiumItem(const Player &player, Item &item, int plvl, int iseed, bool pre08tVendorPool = false)
 {
 	SetRndSeed(iseed);
-	_item_indexes itype = RndPremiumItem(player, plvl / 4, plvl);
+	_item_indexes itype = pre08tVendorPool
+	    ? RndVendorItem<PremiumItemOkPre08t>(player, plvl / 4, plvl)
+	    : RndPremiumItem(player, plvl / 4, plvl);
 	GetItemAttrs(item, itype, plvl);
 	GetItemBonus(player, item, plvl / 2, plvl, true, !gbIsHellfire);
 
@@ -2281,10 +2346,12 @@ void RecreatePremiumItem(const Player &player, Item &item, int plvl, int iseed)
 	item._iIdentified = true;
 }
 
-void RecreateBoyItem(const Player &player, Item &item, int lvl, int iseed)
+void RecreateBoyItem(const Player &player, Item &item, int lvl, int iseed, bool pre08tVendorPool = false)
 {
 	SetRndSeed(iseed);
-	_item_indexes itype = RndBoyItem(player, lvl);
+	_item_indexes itype = pre08tVendorPool
+	    ? RndVendorItem<PremiumItemOkPre08t>(player, 0, lvl)
+	    : RndBoyItem(player, lvl);
 	GetItemAttrs(item, itype, lvl);
 	GetItemBonus(player, item, lvl, 2 * lvl, true, true);
 
@@ -2293,7 +2360,7 @@ void RecreateBoyItem(const Player &player, Item &item, int lvl, int iseed)
 	item._iIdentified = true;
 }
 
-void RecreateWitchItem(const Player &player, Item &item, _item_indexes idx, int lvl, int iseed)
+void RecreateWitchItem(const Player &player, Item &item, _item_indexes idx, int lvl, int iseed, bool pre08tVendorPool = false)
 {
 	if (IsAnyOf(idx, IDI_MANA, IDI_FULLMANA, IDI_PORTAL)) {
 		GetItemAttrs(item, idx, lvl);
@@ -2303,15 +2370,25 @@ void RecreateWitchItem(const Player &player, Item &item, _item_indexes idx, int 
 		GetItemAttrs(item, idx, lvl);
 	} else {
 		SetRndSeed(iseed);
-		_item_indexes itype = RndWitchItem(player, lvl);
+		_item_indexes itype = pre08tVendorPool
+		    ? RndVendorItem<WitchItemOkPre08t>(player, 0, lvl)
+		    : RndWitchItem(player, lvl);
 		GetItemAttrs(item, itype, lvl);
+		if (pre08tVendorPool && item._itype == ItemType::Staff && IsMeleeStaff(item.IDidx)) {
+			item._iCharges = gbIsHellfire ? 18 : 40;
+			item._iMaxCharges = item._iCharges;
+		}
 		int iblvl = -1;
 		if (GenerateRnd(100) <= 5)
 			iblvl = 2 * lvl;
 		if (iblvl == -1 && item._iMiscId == IMISC_STAFF)
 			iblvl = 2 * lvl;
-		if (iblvl != -1)
-			GetItemBonus(player, item, iblvl / 2, iblvl, true, true);
+		if (iblvl != -1) {
+			if (pre08tVendorPool && item._itype == ItemType::Staff && IsMeleeStaff(item.IDidx))
+				GetStaffSpell(player, item, iblvl, true);
+			else
+				GetItemBonus(player, item, iblvl / 2, iblvl, true, true);
+		}
 	}
 
 	item._iSeed = iseed;
@@ -2334,16 +2411,16 @@ void RecreateHealerItem(const Player &player, Item &item, _item_indexes idx, int
 	item._iIdentified = true;
 }
 
-void RecreateTownItem(const Player &player, Item &item, _item_indexes idx, uint16_t icreateinfo, int iseed)
+void RecreateTownItem(const Player &player, Item &item, _item_indexes idx, uint16_t icreateinfo, int iseed, bool pre08tVendorPool = false)
 {
 	if ((icreateinfo & CF_SMITH) != 0)
-		RecreateSmithItem(player, item, icreateinfo & CF_LEVEL, iseed);
+		RecreateSmithItem(player, item, icreateinfo & CF_LEVEL, iseed, pre08tVendorPool);
 	else if ((icreateinfo & CF_SMITHPREMIUM) != 0)
-		RecreatePremiumItem(player, item, icreateinfo & CF_LEVEL, iseed);
+		RecreatePremiumItem(player, item, icreateinfo & CF_LEVEL, iseed, pre08tVendorPool);
 	else if ((icreateinfo & CF_BOY) != 0)
-		RecreateBoyItem(player, item, icreateinfo & CF_LEVEL, iseed);
+		RecreateBoyItem(player, item, icreateinfo & CF_LEVEL, iseed, pre08tVendorPool);
 	else if ((icreateinfo & CF_WITCH) != 0)
-		RecreateWitchItem(player, item, idx, icreateinfo & CF_LEVEL, iseed);
+		RecreateWitchItem(player, item, idx, icreateinfo & CF_LEVEL, iseed, pre08tVendorPool);
 	else if ((icreateinfo & CF_HEALER) != 0)
 		RecreateHealerItem(player, item, idx, icreateinfo & CF_LEVEL, iseed);
 }
@@ -2735,7 +2812,7 @@ uint8_t GetOutlineColor(const Item &item, bool checkReq)
 
 bool IsUniqueAvailable(int i)
 {
-	return gbIsHellfire || i <= 89 || IsAnyOf(i, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER);
+	return gbIsHellfire || i <= 89 || IsAnyOf(i, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER);
 }
 
 void ClearUniqueItemFlags()
@@ -3003,7 +3080,9 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	}
 	if (player.IsInnerFocusActive()) {
 		player._pIFlags |= ItemSpecialEffect::FasterWalk;
-		if (!HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
+		if (player.IsUnarmedOrStaff()) {
+			player._pIFlags |= ItemSpecialEffect::FastestAttack;
+		} else if (!HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
 			player._pIFlags |= ItemSpecialEffect::FasterAttack;
 		}
 	}
@@ -3032,9 +3111,9 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	} else if (player._pClass == HeroClass::Barbarian) {
 
 		if (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Axe || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Axe) {
-			player._pDamageMod = player._pLevel * player._pStrength / 75;
+			player._pDamageMod = player._pLevel * player._pStrength / 100;
 		} else if (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Mace || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Mace) {
-			player._pDamageMod = player._pLevel * player._pStrength / 75;
+			player._pDamageMod = player._pLevel * player._pStrength / 100;
 		} else if (player.InvBody[INVLOC_HAND_LEFT]._itype == ItemType::Bow || player.InvBody[INVLOC_HAND_RIGHT]._itype == ItemType::Bow) {
 			player._pDamageMod = player._pLevel * player._pStrength / 300;
 		} else {
@@ -3051,7 +3130,7 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 				player._pIAC -= player.InvBody[INVLOC_HAND_RIGHT]._iAC / 2;
 		} else {
 			if (IsNoneOf(player.InvBody[INVLOC_HAND_LEFT]._itype, ItemType::Staff, ItemType::Bow) && IsNoneOf(player.InvBody[INVLOC_HAND_RIGHT]._itype, ItemType::Staff, ItemType::Bow)) {
-				player._pDamageMod += player._pLevel * player._pVitality / 100;
+				player._pDamageMod += player._pLevel * player._pVitality / 200;
 			}
 		}
 		player._pIAC += player._pLevel / 4;
@@ -3069,9 +3148,10 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	player._pIEnAc = enac;
 
 	if (player._pClass == HeroClass::Barbarian) {
-		mr += player._pLevel;
-		fr += player._pLevel;
-		lr += player._pLevel;
+		const int barbRes = player._pLevel / 4;
+		mr += barbRes;
+		fr += barbRes;
+		lr += barbRes;
 	}
 
 	if (HasAnyOf(iflgs, ItemSpecialEffect::ZeroResistance)) {
@@ -3600,7 +3680,7 @@ Item *SpawnUnique(_unique_items uid, Point position, std::optional<int> level /*
 	while (AllItemsList[idx].iItemId != UniqueItems[uid].UIItemId)
 		idx++;
 
-	if (sgGameInitInfo.nDifficulty == DIFF_NORMAL || IsAnyOf(uid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER)) {
+	if (sgGameInitInfo.nDifficulty == DIFF_NORMAL || IsAnyOf(uid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER)) {
 		GetItemAttrs(item, static_cast<_item_indexes>(idx), curlv);
 		item._iCreateInfo = curlv;
 		GetUniqueItem(*MyPlayer, item, uid);
@@ -3751,7 +3831,20 @@ void RecreateItem(const Player &player, Item &item, _item_indexes idx, uint16_t 
 
 	if ((icreateinfo & CF_UNIQUE) == 0) {
 		if ((icreateinfo & CF_TOWN) != 0) {
+			const uint32_t origDwBuff = item.dwBuff;
 			RecreateTownItem(player, item, idx, icreateinfo, iseed);
+			if (item.IDidx != idx
+			    && (icreateinfo & (CF_SMITH | CF_SMITHPREMIUM | CF_BOY | CF_WITCH)) != 0
+			    && (origDwBuff & CF_TORMENT) == 0) {
+				const uint32_t savedSeed = GetLCGEngineState();
+				Item legacyItem {};
+				legacyItem.dwBuff = origDwBuff;
+				RecreateTownItem(player, legacyItem, idx, icreateinfo, iseed, /*pre08tVendorPool=*/true);
+				SetRndSeed(savedSeed);
+				if (legacyItem.IDidx == idx) {
+					item = legacyItem;
+				}
+			}
 			gbIsHellfire = tmpIsHellfire;
 			return;
 		}
@@ -4367,7 +4460,7 @@ void DrawUniqueInfo(const Surface &out)
 	for (const auto &power : uitem.powers) {
 		if (power.type == IPL_INVALID)
 			break;
-		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
 		const StringOrView powerText = PrintItemPower(power.type, curruitem);
 		const string_view powerSv = powerText.str();
@@ -5506,5 +5599,12 @@ void UpdateHellfireFlag(Item &item, const char *identifiedItemName)
 		item.dwBuff |= CF_HELLFIRE;
 	}
 }
+
+#ifdef BUILD_TESTING
+_unique_items TestCheckUnique(Item &item, int lvl, int uper, bool recreate)
+{
+	return CheckUnique(item, lvl, uper, recreate);
+}
+#endif
 
 } // namespace devilution

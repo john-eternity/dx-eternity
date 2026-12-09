@@ -536,6 +536,7 @@ void ReinitializeRenderer()
 		texture.reset();
 
 	FreeRenderer();
+	ApplyMainWindowIcon(ghMainWnd);
 
 	if (*sgOptions.Graphics.upscale) {
 		Uint32 rendererFlags = SDL_RENDERER_ACCELERATED;

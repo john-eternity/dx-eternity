@@ -101,12 +101,13 @@ TEST_F(MonkEnablementTest, MonkUnarmedAndStaffBlockDecoupledAndCappedAt55)
 	monk._pDexterity = 60;
 	monk._pLevel = 20;
 
-	// useLevel == true: clamp(20 + (60 / 3) + (20 * 2) - (20 * 2), 0, 75) == 40
+	// useLevel == true: clamp(20 + (60 / 3) + 20 - 20, 0, 75) == 40
 	EXPECT_EQ(monk.GetEffectiveBlockChance(20, true), 40);
-	// Higher level than attacker: clamp(40 + 40 - 30, 0, 75) == 50
-	EXPECT_EQ(monk.GetEffectiveBlockChance(15, true), 50);
-	// Lower level than attacker (floor at 0): clamp(40 + 40 - 100, 0, 75) == 0
-	EXPECT_EQ(monk.GetEffectiveBlockChance(50, true), 0);
+	// Higher level than attacker: clamp(40 + 20 - 15, 0, 75) == 45
+	EXPECT_EQ(monk.GetEffectiveBlockChance(15, true), 45);
+	// Lower level than attacker: clamp(40 + 20 - 50, 0, 75) == 10; floor at 0 vs lv 70
+	EXPECT_EQ(monk.GetEffectiveBlockChance(50, true), 10);
+	EXPECT_EQ(monk.GetEffectiveBlockChance(70, true), 0);
 	// useLevel == false (trap): clamp(20 + 60 / 3, 0, 75) == 40
 	EXPECT_EQ(monk.GetEffectiveBlockChance(99, false), 40);
 

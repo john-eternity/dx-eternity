@@ -130,6 +130,7 @@ enum _unique_items : int8_t {
 	UITEM_BLEEDER,
 	UITEM_CONSTRICT,
 	UITEM_ENGAGE,
+	UITEM_SERENITY = 109,
 	UITEM_KADISFURY = 110,
 	UITEM_APOSTATESCROOK = 111,
 	UITEM_LOXLEYSBEND = 112,
@@ -600,5 +601,9 @@ extern int MaxGold;
 
 extern int8_t ItemCAnimTbl[];
 extern _sfx_id ItemInvSnds[];
+
+#ifdef BUILD_TESTING
+_unique_items TestCheckUnique(Item &item, int lvl, int uper, bool recreate);
+#endif
 
 } // namespace devilution

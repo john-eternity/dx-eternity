@@ -1,9 +1,14 @@
 #include "levels/crypt.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <vector>
 
 #include "engine/load_file.hpp"
 #include "engine/point.hpp"
+#include "engine/random.hpp"
 #include "items.h"
 #include "levels/drlg_l1.h"
 #include "lighting.h"
@@ -15,6 +20,9 @@ int UberCol;
 bool IsUberRoomOpened;
 bool IsUberLeverActivated;
 int UberDiabloMonsterIndex;
+Point CryptUpStairsMegaPos { -1, -1 };
+Point CryptDownStairsMegaPos { -1, -1 };
+Rectangle AndarielSanctuaryMegaRect {};
 
 /** Miniset: stairs up. */
 const Miniset L5STAIRSUP {
@@ -649,6 +657,17 @@ void CryptSubstitions2(int rndper)
 	PlaceMiniSetRandom(CryptPillar3, rndper);
 	PlaceMiniSetRandom(CryptPillar4, rndper);
 	PlaceMiniSetRandom(CryptPillar5, rndper);
+	if (currlevel == 24 && AndarielSanctuaryMegaRect.size.width > 0 && AndarielSanctuaryMegaRect.size.height > 0) {
+		const int xEnd = std::min(DMAXX, AndarielSanctuaryMegaRect.position.x + AndarielSanctuaryMegaRect.size.width);
+		const int yEnd = std::min(DMAXY, AndarielSanctuaryMegaRect.position.y + AndarielSanctuaryMegaRect.size.height);
+		for (int y = std::max(0, AndarielSanctuaryMegaRect.position.y); y < yEnd; y++) {
+			for (int x = std::max(0, AndarielSanctuaryMegaRect.position.x); x < xEnd; x++) {
+				if (dungeon[x][y] >= PillarHalf && dungeon[x][y] <= 171) {
+					dungeon[x][y] = Floor;
+				}
+			}
+		}
+	}
 	PlaceMiniSetRandom(CryptStar, rndper);
 
 	for (ReplaceTile pair : Substition1Floor) {
@@ -661,6 +680,80 @@ void CryptFloor(int rndper)
 	for (ReplaceTile pair : Substition2Floor) {
 		PlaceMiniSetRandom1x1(pair.search, pair.replace, rndper);
 	}
+}
+
+std::vector<Point> CollectCryptStairCandidates(const Miniset &miniset)
+{
+	std::vector<Point> candidates;
+	const WorldTileCoord sw = miniset.size.width;
+	const WorldTileCoord sh = miniset.size.height;
+	const bool checkCornerStoneSetPiece = CornerStone.isAvailable();
+
+	for (WorldTileCoord y = 0; y < DMAXY - sh; y++) {
+		for (WorldTileCoord x = 0; x < DMAXX - sw; x++) {
+			bool overlapsSetPiece = false;
+			for (WorldTileCoord yy = 0; yy < sh && !overlapsSetPiece; yy++) {
+				for (WorldTileCoord xx = 0; xx < sw; xx++) {
+					const Point tile { x + xx, y + yy };
+					if (SetPieceRoom.contains(tile) || (checkCornerStoneSetPiece && SetPiece.contains(tile))) {
+						overlapsSetPiece = true;
+						break;
+					}
+				}
+			}
+			if (overlapsSetPiece)
+				continue;
+
+			const Point pos { x, y };
+			if (miniset.matches(pos))
+				candidates.push_back(pos);
+		}
+	}
+	return candidates;
+}
+
+int CryptStairChebyshevDist(Point upMega, Point downMega)
+{
+	const Point upWorld = upMega.megaToWorld() + Displacement { 3, 5 };
+	const Point downWorld = downMega.megaToWorld() + Displacement { 3, 7 };
+	return std::max(std::abs(downWorld.x - upWorld.x), std::abs(downWorld.y - upWorld.y));
+}
+
+std::optional<Point> PlaceCryptDownStairs(const Miniset &miniset, Point upMega)
+{
+	const std::vector<Point> all = CollectCryptStairCandidates(miniset);
+	if (all.empty())
+		return std::nullopt;
+
+	static constexpr std::array<int, 3> kThresholds = { 28, 22, 16 };
+	for (int minDist : kThresholds) {
+		std::vector<Point> filtered;
+		for (const Point &cand : all) {
+			if (CryptStairChebyshevDist(upMega, cand) >= minDist)
+				filtered.push_back(cand);
+		}
+		if (!filtered.empty()) {
+			const Point chosen = filtered[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(filtered.size())))];
+			miniset.place(chosen);
+			return chosen;
+		}
+	}
+
+	int bestDist = -1;
+	std::vector<Point> farthest;
+	for (const Point &cand : all) {
+		const int dist = CryptStairChebyshevDist(upMega, cand);
+		if (dist > bestDist) {
+			bestDist = dist;
+			farthest.clear();
+			farthest.push_back(cand);
+		} else if (dist == bestDist) {
+			farthest.push_back(cand);
+		}
+	}
+	const Point chosen = farthest[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(farthest.size())))];
+	miniset.place(chosen);
+	return chosen;
 }
 
 } // namespace
@@ -725,27 +818,36 @@ void FixCryptDirtTiles()
 
 bool PlaceCryptStairs(lvl_entry entry)
 {
-	bool success = true;
-	std::optional<Point> position;
+	CryptUpStairsMegaPos = { -1, -1 };
+	CryptDownStairsMegaPos = { -1, -1 };
 
-	// Place stairs up
-	position = PlaceMiniSet(currlevel != 21 ? L5STAIRSUPHF : L5STAIRSTOWN, DMAXX * DMAXY, true);
-	if (!position) {
-		success = false;
-	} else if (entry == ENTRY_MAIN || entry == ENTRY_TWARPDN) {
-		ViewPosition = position->megaToWorld() + Displacement { 3, 5 };
+	// Place stairs up (full-map scan without Cathedral drlg1Quirk)
+	const Miniset &upSet = (currlevel != 21) ? L5STAIRSUPHF : L5STAIRSTOWN;
+	const std::vector<Point> upCandidates = CollectCryptStairCandidates(upSet);
+	if (upCandidates.empty()) {
+		return false;
 	}
 
-	// Place stairs down
-	if (currlevel != 24) {
-		position = PlaceMiniSet(L5STAIRSDOWN, DMAXX * DMAXY, true);
-		if (!position)
-			success = false;
-		else if (entry == ENTRY_PREV)
-			ViewPosition = position->megaToWorld() + Displacement { 3, 7 };
+	const Point upPos = upCandidates[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(upCandidates.size())))];
+	upSet.place(upPos);
+	CryptUpStairsMegaPos = upPos;
+	if (entry == ENTRY_MAIN || (currlevel == 21 && entry == ENTRY_TWARPDN)) {
+		ViewPosition = upPos.megaToWorld() + Displacement { 3, 5 };
 	}
 
-	return success;
+	// Place stairs down (on Crypt Level 4 / dlvl 24, routes down to Hell Level 15)
+	const std::optional<Point> downPos = PlaceCryptDownStairs(L5STAIRSDOWN, upPos);
+	if (!downPos) {
+		CryptUpStairsMegaPos = { -1, -1 };
+		return false;
+	}
+
+	CryptDownStairsMegaPos = *downPos;
+	if ((currlevel != 24 && entry == ENTRY_PREV) || (currlevel == 24 && entry == ENTRY_TWARPDN)) {
+		ViewPosition = downPos->megaToWorld() + Displacement { 3, 7 };
+	}
+
+	return true;
 }
 
 void CryptSubstitution()

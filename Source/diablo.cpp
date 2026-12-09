@@ -122,7 +122,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v0.10i";
+char gszProductName[64] = "DX-Eternity Beta v0.10l";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -147,7 +147,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v0.10i";
+char gszVersionNumber[64] = "Beta v0.10l";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1318,8 +1318,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v0.10i") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v0.10i") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v0.10l") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v0.10l") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1444,7 +1444,7 @@ void LoadLvlGFX()
 
 	switch (leveltype) {
 	case DTYPE_TOWN:
-		if (gbIsHellfire) {
+		if (gbIsHellfire || HasHellfireTownAssets()) {
 			pDungeonCels = LoadFileInMem("nlevels\\towndata\\town.cel");
 			pMegaTiles = LoadFileInMem<MegaTile>("nlevels\\towndata\\town.til");
 		} else {

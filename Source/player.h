@@ -430,6 +430,7 @@ struct Player {
 	uint8_t pDungMsgs2;
 	bool pOriginalCathedral;
 	uint8_t pDiabloKillLevel;
+	bool pAndarielQuestDone = false;
 	uint16_t wReflections;
 	ItemSpecialEffectHf pDamAcFlags;
 	uint16_t classSkillActiveTicks = 0;
@@ -646,12 +647,17 @@ struct Player {
 
 	[[nodiscard]] int GetInnerFocusLifeLeechPct() const
 	{
-		return ScaleClassSkillFromLv50(4, _pLevel);
+		return ScaleClassSkillFromLv50(8, _pLevel);
 	}
 
 	[[nodiscard]] int GetInnerFocusManaLeechPct() const
 	{
-		return ScaleClassSkillFromLv50(3, _pLevel);
+		return ScaleClassSkillFromLv50(6, _pLevel);
+	}
+
+	[[nodiscard]] int GetInnerFocusCritPct() const
+	{
+		return ScaleClassSkillFromLv50(35, _pLevel);
 	}
 
 	[[nodiscard]] int GetAdrenalineMeleeDamagePct() const
@@ -776,11 +782,12 @@ struct Player {
 	 */
 	int GetBlockChance(bool useLevel = true) const
 	{
-		int blkper = (_pClass == HeroClass::Monk && !IsShieldEquipped())
+		const bool isMonkUnshielded = (_pClass == HeroClass::Monk && !IsShieldEquipped());
+		int blkper = isMonkUnshielded
 		    ? (20 + (_pDexterity / 3))
 		    : (_pDexterity + _pBaseToBlk);
 		if (useLevel)
-			blkper += _pLevel * 2;
+			blkper += isMonkUnshielded ? _pLevel : (_pLevel * 2);
 		return blkper;
 	}
 
@@ -799,9 +806,10 @@ struct Player {
 	 */
 	[[nodiscard]] int GetEffectiveBlockChance(int attackerLevel, bool useLevel = true) const
 	{
+		const bool isMonkUnshielded = (_pClass == HeroClass::Monk && !IsShieldEquipped());
 		int blk = GetBlockChance(useLevel);
 		if (useLevel)
-			blk -= attackerLevel * 2;
+			blk -= isMonkUnshielded ? attackerLevel : (attackerLevel * 2);
 		return std::clamp(blk, 0, GetBlockChanceCap());
 	}
 
@@ -1092,5 +1100,12 @@ void PlayDungMsgs();
 bool HasUniqueItem(const Item &item, _unique_items uid);
 bool HasUniqueEquipped(const Player &player, _unique_items uid);
 HeroClass GetPlayerSpriteClass(HeroClass cls);
+
+#ifdef BUILD_TESTING
+struct Monster;
+bool TestPlayerHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, bool isCleaveHit = false);
+void TestPlayerStartAttack(Player &player, Direction d, bool includesFirstFrame);
+void TestPlayerStartRangeAttack(Player &player, Direction d, WorldTileCoord cx, WorldTileCoord cy, bool includesFirstFrame);
+#endif
 
 } // namespace devilution

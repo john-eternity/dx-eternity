@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <vector>
 
 #include <fmt/core.h>
 #include <fmt/format.h>
@@ -52,6 +54,9 @@
 #endif
 
 namespace devilution {
+
+extern Point CryptUpStairsMegaPos;
+extern Point CryptDownStairsMegaPos;
 
 CMonster LevelMonsterTypes[MaxLvlMTypes];
 size_t LevelMonsterTypeCount;
@@ -338,6 +343,189 @@ size_t GetMonsterTypeIndex(_monster_id type)
 	return LevelMonsterTypeCount;
 }
 
+bool IsCryptStairWorldTile(Point pt)
+{
+	if (!InDungeonBounds(pt))
+		return false;
+
+	const uint16_t piece = dPiece[pt.x][pt.y];
+	if (IsAnyOf(piece, 125, 157, 183))
+		return true;
+
+	if (leveltype == DTYPE_CRYPT) {
+		if (pt.x >= 16 && pt.y >= 16) {
+			const int mx = (pt.x - 16) / 2;
+			const int my = (pt.y - 16) / 2;
+			if (mx >= 0 && mx < DMAXX && my >= 0 && my < DMAXY) {
+				const uint8_t megaTile = dungeon[mx][my];
+				if (megaTile >= 45 && megaTile <= 68)
+					return true;
+			}
+		}
+
+		auto inStairBox = [&](Point stairMega) {
+			if (stairMega.x < 0 || stairMega.y < 0)
+				return false;
+			const Point origin = stairMega.megaToWorld();
+			return pt.x >= origin.x && pt.x < origin.x + 8
+			    && pt.y >= origin.y && pt.y < origin.y + 10;
+		};
+		if (inStairBox(CryptUpStairsMegaPos) || inStairBox(CryptDownStairsMegaPos))
+			return true;
+	}
+
+	return false;
+}
+
+bool IsAndarielClearTile(Point pt)
+{
+	if (!InDungeonBounds(pt))
+		return false;
+	const uint16_t piece = dPiece[pt.x][pt.y];
+	if (piece == 0 || TileHasAny(piece, TileProperties::Solid))
+		return false;
+	return !IsCryptStairWorldTile(pt);
+}
+
+std::optional<Point> GetAndarielSpawnPosition()
+{
+	struct Candidate {
+		Point pos;
+		int pentagramObjects = 0;
+	};
+
+	std::vector<Candidate> tier1;
+	std::vector<Candidate> tier2;
+	std::vector<Candidate> tier3;
+	std::vector<Candidate> tier4;
+	int bestTier4Open = -1;
+
+	for (int y = 16; y < 96; ++y) {
+		for (int x = 16; x < 96; ++x) {
+			const Point pos { x, y };
+			if (!CanPlaceMonster(pos) || !IsAndarielClearTile(pos))
+				continue;
+
+			int oct37Open = 0;
+			bool hasStairIn7x7 = false;
+			bool box7Clear = true;
+			int pentagramObjects = 0;
+			int corpseRingFree = 0;
+
+			for (int dy = -3; dy <= 3; ++dy) {
+				for (int dx = -3; dx <= 3; ++dx) {
+					const Point pt = pos + Displacement { dx, dy };
+					if (IsCryptStairWorldTile(pt))
+						hasStairIn7x7 = true;
+					const bool clear = IsAndarielClearTile(pt);
+					if (!clear)
+						box7Clear = false;
+					if (std::abs(dx) + std::abs(dy) <= 4 && clear)
+						++oct37Open;
+					if (InDungeonBounds(pt) && dObject[pt.x][pt.y] != 0)
+						++pentagramObjects;
+					const int cheb = std::max(std::abs(dx), std::abs(dy));
+					if (cheb >= 2 && cheb <= 3 && clear
+					    && dMonster[pt.x][pt.y] == 0
+					    && dObject[pt.x][pt.y] == 0
+					    && dPlayer[pt.x][pt.y] == 0
+					    && dItem[pt.x][pt.y] == 0) {
+						++corpseRingFree;
+					}
+				}
+			}
+
+			bool box9Clear = box7Clear;
+			if (box9Clear) {
+				for (int dy = -4; dy <= 4 && box9Clear; ++dy) {
+					for (int dx = -4; dx <= 4; ++dx) {
+						if (std::max(std::abs(dx), std::abs(dy)) != 4)
+							continue;
+						if (!IsAndarielClearTile(pos + Displacement { dx, dy })) {
+							box9Clear = false;
+							break;
+						}
+					}
+				}
+			}
+
+			bool box11Clear = box9Clear;
+			if (box11Clear) {
+				for (int dy = -5; dy <= 5 && box11Clear; ++dy) {
+					for (int dx = -5; dx <= 5; ++dx) {
+						if (std::max(std::abs(dx), std::abs(dy)) != 5)
+							continue;
+						if (!IsAndarielClearTile(pos + Displacement { dx, dy })) {
+							box11Clear = false;
+							break;
+						}
+					}
+				}
+			}
+
+			const Candidate cand { pos, pentagramObjects };
+			if (box11Clear && corpseRingFree >= 3) {
+				tier1.push_back(cand);
+			} else if (box9Clear) {
+				tier2.push_back(cand);
+			} else if (oct37Open == 37 && !hasStairIn7x7) {
+				tier3.push_back(cand);
+			} else if (oct37Open > bestTier4Open) {
+				bestTier4Open = oct37Open;
+				tier4.clear();
+				tier4.push_back(cand);
+			} else if (oct37Open == bestTier4Open) {
+				tier4.push_back(cand);
+			}
+		}
+	}
+
+	const std::vector<Candidate> *selected = nullptr;
+	if (!tier1.empty()) {
+		selected = &tier1;
+	} else if (!tier2.empty()) {
+		selected = &tier2;
+	} else if (!tier3.empty()) {
+		selected = &tier3;
+	} else if (!tier4.empty()) {
+		selected = &tier4;
+	} else {
+		return std::nullopt;
+	}
+
+	// Prefer candidates with zero objects overlapping the 7x7 pentagram/corpse area.
+	std::vector<Point> pool;
+	pool.reserve(selected->size());
+	for (const Candidate &cand : *selected) {
+		if (cand.pentagramObjects == 0)
+			pool.push_back(cand.pos);
+	}
+	if (pool.empty()) {
+		for (const Candidate &cand : *selected)
+			pool.push_back(cand.pos);
+	}
+
+	// Prefer candidates farthest from the Crypt 4 entrance stairs (top distance band, entry-independent).
+	if (CryptUpStairsMegaPos.x >= 0 && CryptUpStairsMegaPos.y >= 0) {
+		const Point upWorld = CryptUpStairsMegaPos.megaToWorld() + Displacement { 3, 5 };
+		int maxDist = -1;
+		for (const Point &pt : pool) {
+			const int dist = std::max(std::abs(pt.x - upWorld.x), std::abs(pt.y - upWorld.y));
+			maxDist = std::max(maxDist, dist);
+		}
+		std::vector<Point> farPool;
+		for (const Point &pt : pool) {
+			const int dist = std::max(std::abs(pt.x - upWorld.x), std::abs(pt.y - upWorld.y));
+			if (dist >= maxDist - 4)
+				farPool.push_back(pt);
+		}
+		if (!farPool.empty())
+			pool = std::move(farPool);
+	}
+
+	return pool[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(pool.size())))];
+}
+
 Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 {
 	if (setlevel) {
@@ -382,6 +570,11 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 		}
 		UberDiabloMonsterIndex = static_cast<int>(ActiveMonsterCount);
 		return { UberRow - 2, UberCol };
+	case UniqueMonsterType::Andariel:
+		if (std::optional<Point> andarielPos = GetAndarielSpawnPosition()) {
+			return *andarielPos;
+		}
+		break;
 	default:
 		break;
 	}
@@ -939,6 +1132,8 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 				SpawnUnique(UITEM_LOXLEYSBEND, monster.position.tile + Displacement { 1, -1 }, std::nullopt, sendmsg);
 			if (GenerateRnd(50) == 0)
 				SpawnUnique(UITEM_WORLDBREAKER, monster.position.tile + Displacement { -1, -1 }, std::nullopt, sendmsg);
+			if (GenerateRnd(50) == 0)
+				SpawnUnique(UITEM_SERENITY, monster.position.tile + Displacement { 0, 1 }, std::nullopt, sendmsg);
 		}
 	}
 	return true;
@@ -3590,7 +3785,6 @@ void GetLevelMTypes()
 	if (currlevel == 20)
 		AddMonsterType(MT_DEFILER, PLACE_UNIQUE);
 	if (currlevel == 24) {
-		AddMonsterType(MT_ARCHLICH, PLACE_SCATTER);
 		AddMonsterType(UniqueMonsterType::Andariel, PLACE_UNIQUE);
 		if (!HeadlessMode) {
 			GetMissileSpriteData(MissileGraphicID::Acid).LoadGFX();
@@ -3638,9 +3832,18 @@ void GetLevelMTypes()
 			typelist[nt++] = (_monster_id)i;
 		}
 
-		while (nt > 0 && LevelMonsterTypeCount < MaxLvlMTypes && monstimgtot < 4000) {
+		const auto isCrypt4RangedType = [](_monster_id type) {
+			return type == MT_HELLBAT || type == MT_BONEDEMN || type == MT_ARCHLICH;
+		};
+		// Crypt 4 pre-registers MT_GOLEM (386) + Andariel/MT_SOLBRNR (980) = 1366;
+		// 6500 ensures even MT_ARCHLICH (2000) + MT_REAPER (2120) still leaves room for >=2 melee types.
+		const int imgCap = (currlevel == 24) ? 6500 : 4000;
+		int crypt4RangedCount = 0;
+
+		while (nt > 0 && LevelMonsterTypeCount < MaxLvlMTypes && monstimgtot < imgCap) {
 			for (int i = 0; i < nt;) {
-				if (MonstersData[typelist[i]].image > 4000 - monstimgtot) {
+				if (MonstersData[typelist[i]].image > imgCap - monstimgtot
+				    || (currlevel == 24 && crypt4RangedCount >= 1 && isCrypt4RangedType(typelist[i]))) {
 					typelist[i] = typelist[--nt];
 					continue;
 				}
@@ -3650,7 +3853,10 @@ void GetLevelMTypes()
 
 			if (nt != 0) {
 				int i = GenerateRnd(nt);
-				AddMonsterType(typelist[i], PLACE_SCATTER);
+				const _monster_id picked = typelist[i];
+				AddMonsterType(picked, PLACE_SCATTER);
+				if (currlevel == 24 && isCrypt4RangedType(picked))
+					crypt4RangedCount++;
 				typelist[i] = typelist[--nt];
 			}
 		}

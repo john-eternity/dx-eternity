@@ -11,11 +11,14 @@
 #include "effects.h"
 #include "engine/palette.h"
 #include "engine/random.hpp"
+#include "engine/render/scrollrt.h"
+#include "engine/surface.hpp"
 #include "engine/trn.hpp"
 #include "init.h"
 #include "levels/crypt.h"
 #include "levels/drlg_l1.h"
 #include "levels/gendung.h"
+#include "levels/trigs.h"
 #include "lighting.h"
 #include "minitext.h"
 #include "missiles.h"
@@ -27,12 +30,17 @@
 #include "net/realm_protocol.hpp"
 #include "objects.h"
 #include "options.h"
+#include "pack.h"
 #include "player.h"
 #include "quests.h"
 #include "textdat.h"
 #include "towners.h"
 
 namespace devilution {
+
+extern Point CryptUpStairsMegaPos;
+extern Point CryptDownStairsMegaPos;
+
 namespace {
 
 class AndarielCrypt4Test : public ::testing::Test {
@@ -165,7 +173,7 @@ protected:
 TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090AU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090EU);
 	EXPECT_EQ(NUM_MTYPES, 138);
 
 	const size_t idx = static_cast<size_t>(UniqueMonsterType::Andariel);
@@ -181,10 +189,10 @@ TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 	EXPECT_EQ(andariel.mint, 3);
 	EXPECT_EQ(andariel.mMinDamage, 44);
 	EXPECT_EQ(andariel.mMaxDamage, 69);
-	EXPECT_EQ(andariel.mMagicRes, IMMUNE_MAGIC | RESIST_LIGHTNING);
+	EXPECT_EQ(andariel.mMagicRes, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING);
 	EXPECT_EQ(andariel.monsterPack, UniqueMonsterPack::None);
 	EXPECT_EQ(andariel.customToHit, 0);
-	EXPECT_EQ(andariel.customArmorClass, 128);
+	EXPECT_EQ(andariel.customArmorClass, 90);
 	EXPECT_EQ(andariel.mtalkmsg, TEXT_NONE);
 
 	// Sentinel must immediately follow Andariel.
@@ -247,6 +255,7 @@ TEST_F(AndarielCrypt4Test, Crypt4ProceduralGenHasNoNaKrulRoomLeverOrBooksAndQues
 	for (uint32_t seed : { 101U, 2024U, 99991U }) {
 		UberRow = 0;
 		UberCol = 0;
+		std::memset(dObject, 0, sizeof(dObject));
 		CreateL5Dungeon(seed, ENTRY_MAIN);
 		EXPECT_EQ(UberRow, 0) << "SetCryptRoom() must not run on Crypt 4 (seed=" << seed << ")";
 		EXPECT_EQ(UberCol, 0) << "SetCryptRoom() must not run on Crypt 4 (seed=" << seed << ")";
@@ -323,7 +332,7 @@ TEST_F(AndarielCrypt4Test, Crypt4BossSpawnsOnAllFourDifficultiesWithoutNaKrul)
 		EXPECT_EQ(foundAndariel->maxHitPoints >> 6, exp.expectedHp) << "HP mismatch on " << exp.name;
 		EXPECT_EQ(foundAndariel->level(exp.diff), exp.expectedLevel) << "Level mismatch on " << exp.name;
 		EXPECT_EQ(foundAndariel->exp(exp.diff), exp.expectedXp) << "XP mismatch on " << exp.name;
-		EXPECT_EQ(foundAndariel->resistance, IMMUNE_MAGIC | RESIST_LIGHTNING);
+		EXPECT_EQ(foundAndariel->resistance, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING);
 		EXPECT_NE(foundAndariel->uniqueMonsterTRN, nullptr);
 	}
 }
@@ -522,11 +531,11 @@ TEST_F(AndarielCrypt4Test, FireVulnerabilityIsExactSingleMultiplication1Point5x)
 	}
 	ASSERT_GT(hitSeed, 0);
 
-	// Fire hit: 100 damage -> 100 << 6 = 6400 -> * 3 / 2 = 9600 (150 HP), NOT 14400 (225 HP double-multiplied).
+	// Fire hit: 100 damage -> 100 << 6 = 6400 -> RESIST_FIRE (/ 4 = 1600) -> * 3 / 2 = 2400 (0.375x net).
 	andariel.hitPoints = baseHp;
 	SetRndSeed(hitSeed);
 	ASSERT_TRUE(MonsterTrapHit(mid, 100, 100, 0, MissileID::Firebolt, DamageType::Fire, false));
-	EXPECT_EQ(baseHp - andariel.hitPoints, 150 << 6);
+	EXPECT_EQ(baseHp - andariel.hitPoints, 2400);
 
 	// Physical hit: 100 damage -> exact 100 HP (no bonus).
 	andariel.hitPoints = baseHp;
@@ -546,7 +555,7 @@ TEST_F(AndarielCrypt4Test, FireVulnerabilityIsExactSingleMultiplication1Point5x)
 	EXPECT_FALSE(MonsterTrapHit(mid, 100, 100, 0, MissileID::BloodStar, DamageType::Magic, false));
 	EXPECT_EQ(andariel.hitPoints, baseHp);
 
-	// 2. Verify MonsterMHit() via player Fireball / FireWall missile collision -> exact 1.5x single-multiplication.
+	// 2. Verify MonsterMHit() via player Fireball / FireWall missile collision -> exact 0.375x (0.25x resist * 1.5x vuln).
 	andariel.hitPoints = baseHp;
 	MyPlayer->_pMagic = 200; // Guarantee high spell to-hit
 	MyPlayer->_pLevel = 50;
@@ -567,7 +576,7 @@ TEST_F(AndarielCrypt4Test, FireVulnerabilityIsExactSingleMultiplication1Point5x)
 
 	SetRndSeed(hitSeed);
 	ProcessFireWall(fireMissile);
-	EXPECT_EQ(baseHp - andariel.hitPoints, 150 << 6);
+	EXPECT_EQ(baseHp - andariel.hitPoints, 2400);
 }
 
 TEST_F(AndarielCrypt4Test, MaidenOfAnguishQuestDataSpeechesAndGossipTable)
@@ -594,9 +603,9 @@ TEST_F(AndarielCrypt4Test, MaidenOfAnguishQuestDataSpeechesAndGossipTable)
 	EXPECT_EQ(Speeches[TEXT_ANDARIEL_TAVERN].sfxnr, TSFX_TAVERN4);
 	EXPECT_EQ(Speeches[TEXT_ANDARIEL_WITCH].sfxnr, TSFX_WITCH6);
 
-	// Intro dialogue must direct players into the Crypt and remove raw upstream annotation.
+	// Intro dialogue must use original bmaid21 text with raw upstream annotation removed.
 	const std::string_view introText(Speeches[TEXT_ANDARIEL1].txtstr);
-	EXPECT_NE(introText.find("Crypt"), std::string_view::npos);
+	EXPECT_NE(introText.find("ash groves, but I've been too afraid to approach it."), std::string_view::npos);
 	EXPECT_EQ(introText.find("(= blood stars)"), std::string_view::npos);
 
 	// All 7 gossip NPCs + Gillian must be populated in QuestDialogTable[npc][Q_NAKRUL].
@@ -612,67 +621,156 @@ TEST_F(AndarielCrypt4Test, MaidenOfAnguishQuestDataSpeechesAndGossipTable)
 
 TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 {
-	// 1. Standard flow: Talk -> Active reminder -> Stash reachable -> Kill Andariel -> Turn in -> Done.
+	// Match real DX:Eternity runtime where gbIsHellfire is unconditionally false.
+	gbIsHellfire = false;
+
+	auto runFullStateMachine = [&](bool isMultiplayer, bool isClosedRealm) {
+		gbIsMultiplayer = isMultiplayer;
+		gbIsClosedRealm = isClosedRealm;
+		MyPlayer->pAndarielQuestDone = false;
+		std::memset(MyPlayer->_pLvlVisited, 0, sizeof(MyPlayer->_pLvlVisited));
+		InitQuests();
+		Quest &quest = Quests[Q_NAKRUL];
+		EXPECT_EQ(quest._qactive, QUEST_INIT);
+		EXPECT_EQ(quest._qlevel, 24);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+
+		// Fresh Level 1 character (has not visited Hell 13..24) must NOT trigger the quest intro.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+		EXPECT_EQ(quest._qactive, QUEST_INIT);
+		EXPECT_FALSE(quest._qlog);
+		EXPECT_EQ(quest._qvar1, 0);
+
+		// Visiting Hell Level 13 unlocks Gillian's quest intro.
+		MyPlayer->_pLvlVisited[13] = true;
+
+		// Click 1: accept quest.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL1);
+		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+		EXPECT_TRUE(quest._qlog);
+		EXPECT_EQ(quest._qvar1, 1);
+		EXPECT_EQ(quest._qvar2, 0);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+		EXPECT_FALSE(MyPlayer->pAndarielQuestDone);
+
+		// Click 2: active reminder plays once.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL2);
+		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+		EXPECT_EQ(quest._qvar1, 1);
+		EXPECT_EQ(quest._qvar2, 1);
+
+		// Click 3: returns TEXT_NONE so TalkToBarmaid opens Gillian's Stash/Talk UI.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+
+		// Kill Andariel (CheckQuestKill, not SpawnLoot).
+		Monster &andariel = SpawnTestAndariel({ 42, 42 }, DIFF_HELL);
+		CheckQuestKill(andariel, false);
+		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+		EXPECT_TRUE(quest._qlog);
+		EXPECT_EQ(quest._qvar1, 2);
+
+		// Turn in to Gillian -> QUEST_DONE + TEXT_ANDARIEL3 + pAndarielQuestDone.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
+		EXPECT_EQ(quest._qactive, QUEST_DONE);
+		EXPECT_TRUE(quest._qlog);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+		EXPECT_TRUE(MyPlayer->pAndarielQuestDone);
+
+		// Subsequent clicks open normal UI.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+
+		// Zero-softlock flow (fresh character): Kill Andariel BEFORE ever speaking to Gillian,
+		// even if _pLvlVisited[13..24] is false.
+		MyPlayer->pAndarielQuestDone = false;
+		std::memset(MyPlayer->_pLvlVisited, 0, sizeof(MyPlayer->_pLvlVisited));
+		InitQuests();
+		EXPECT_EQ(quest._qactive, QUEST_INIT);
+		EXPECT_EQ(quest._qvar1, 0);
+
+		CheckQuestKill(andariel, false);
+		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
+		EXPECT_TRUE(quest._qlog);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+		EXPECT_EQ(quest._qvar1, 2);
+
+		// Speaking to Gillian immediately completes the quest.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
+		EXPECT_EQ(quest._qactive, QUEST_DONE);
+		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+		EXPECT_TRUE(MyPlayer->pAndarielQuestDone);
+
+		// Killing Andariel again does not regress QUEST_DONE.
+		CheckQuestKill(andariel, false);
+		EXPECT_EQ(quest._qactive, QUEST_DONE);
+	};
+
+	// 1. Closed Realm (multiplayer).
+	runFullStateMachine(/*isMultiplayer=*/true, /*isClosedRealm=*/true);
+	// 2. Single Player.
+	runFullStateMachine(/*isMultiplayer=*/false, /*isClosedRealm=*/false);
+}
+
+TEST_F(AndarielCrypt4Test, AndarielQuestOncePerCharacterInMultiplayerAndPackRoundTrip)
+{
+	gbIsHellfire = false;
 	gbIsMultiplayer = true;
-	gbIsClosedRealm = true;
+	gbIsClosedRealm = false;
+
+	// Complete the quest with Gillian and verify MyPlayer->pAndarielQuestDone is set.
+	MyPlayer->pAndarielQuestDone = false;
+	MyPlayer->_pLvlVisited[13] = true;
+	MyPlayer->pDiabloKillLevel = 2;
+	std::strncpy(MyPlayer->_pName, "AndarielSlayer", sizeof(MyPlayer->_pName) - 1);
+	MyPlayer->_pName[sizeof(MyPlayer->_pName) - 1] = '\0';
+
 	InitQuests();
 	Quest &quest = Quests[Q_NAKRUL];
-	EXPECT_EQ(quest._qactive, QUEST_INIT);
-	EXPECT_EQ(quest._qlevel, 24);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
-
-	// Click 1: accept quest.
 	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL1);
-	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
-	EXPECT_TRUE(quest._qlog);
-	EXPECT_EQ(quest._qvar1, 1);
-	EXPECT_EQ(quest._qvar2, 0);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
-
-	// Click 2: active reminder plays once.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL2);
-	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
-	EXPECT_EQ(quest._qvar1, 1);
-	EXPECT_EQ(quest._qvar2, 1);
-
-	// Click 3: returns TEXT_NONE so TalkToBarmaid opens Gillian's Stash/Talk UI.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
-
-	// Kill Andariel under Closed Realm (CheckQuestKill, not SpawnLoot).
 	Monster &andariel = SpawnTestAndariel({ 42, 42 }, DIFF_HELL);
 	CheckQuestKill(andariel, false);
-	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
-	EXPECT_TRUE(quest._qlog);
-	EXPECT_EQ(quest._qvar1, 2);
-
-	// Turn in to Gillian -> QUEST_DONE + TEXT_ANDARIEL3.
 	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
-	EXPECT_EQ(quest._qactive, QUEST_DONE);
-	EXPECT_TRUE(quest._qlog);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
+	EXPECT_TRUE(MyPlayer->pAndarielQuestDone);
 
-	// Subsequent clicks open normal UI.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+	// Round-trip via PackPlayer() -> UnPackPlayer() using reserved3[0] bit 0 without altering other fields.
+	PlayerPack packed {};
+	PackPlayer(packed, *MyPlayer);
+	EXPECT_EQ(packed.reserved3[0] & 0x01U, 0x01U);
+	for (size_t i = 1; i < sizeof(packed.reserved3); ++i) {
+		EXPECT_EQ(packed.reserved3[i], 0U);
+	}
 
-	// 2. Zero-softlock flow: Kill Andariel BEFORE ever speaking to Gillian.
+	Player &reloaded = Players[1];
+	reloaded = {};
+	UnPackPlayer(packed, reloaded);
+	EXPECT_TRUE(reloaded.pAndarielQuestDone);
+	EXPECT_EQ(reloaded.pDiabloKillLevel, 2U);
+	EXPECT_EQ(reloaded._pLevel, MyPlayer->_pLevel);
+	EXPECT_EQ(reloaded._pClass, MyPlayer->_pClass);
+	EXPECT_STREQ(reloaded._pName, "AndarielSlayer");
+
+	// Also verify false round-trips cleanly with reserved3[0] bit 0 cleared.
+	reloaded.pAndarielQuestDone = false;
+	PlayerPack packedFresh {};
+	PackPlayer(packedFresh, reloaded);
+	EXPECT_EQ(packedFresh.reserved3[0] & 0x01U, 0U);
+	Player &freshUnpacked = Players[2];
+	freshUnpacked = {};
+	freshUnpacked.pAndarielQuestDone = true;
+	UnPackPlayer(packedFresh, freshUnpacked);
+	EXPECT_FALSE(freshUnpacked.pAndarielQuestDone);
+
+	// Fresh MP game: InitQuests() resets Q_NAKRUL to QUEST_INIT.
+	// Character with pAndarielQuestDone == true gets TEXT_NONE (no re-popup).
 	InitQuests();
-	EXPECT_EQ(quest._qactive, QUEST_INIT);
-	EXPECT_EQ(quest._qvar1, 0);
+	EXPECT_EQ(Quests[Q_NAKRUL]._qactive, QUEST_INIT);
+	MyPlayer->pAndarielQuestDone = true;
+	EXPECT_EQ(HandleBarmaidAndarielQuest(Quests[Q_NAKRUL]), TEXT_NONE);
+	EXPECT_EQ(Quests[Q_NAKRUL]._qactive, QUEST_INIT);
 
-	CheckQuestKill(andariel, false);
-	EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
-	EXPECT_TRUE(quest._qlog);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
-	EXPECT_EQ(quest._qvar1, 2);
-
-	// Speaking to Gillian immediately completes the quest.
-	EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL3);
-	EXPECT_EQ(quest._qactive, QUEST_DONE);
-	EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL3);
-
-	// Killing Andariel again does not regress QUEST_DONE.
-	CheckQuestKill(andariel, false);
-	EXPECT_EQ(quest._qactive, QUEST_DONE);
+	// Fresh character with pAndarielQuestDone == false still receives TEXT_ANDARIEL1.
+	MyPlayer->pAndarielQuestDone = false;
+	EXPECT_EQ(HandleBarmaidAndarielQuest(Quests[Q_NAKRUL]), TEXT_ANDARIEL1);
+	EXPECT_EQ(Quests[Q_NAKRUL]._qactive, QUEST_ACTIVE);
 }
 
 TEST_F(AndarielCrypt4Test, DeterministicAndarielCorpseDecals)
@@ -713,17 +811,83 @@ TEST_F(AndarielCrypt4Test, DeterministicAndarielCorpseDecals)
 	for (int32_t seed : { 7, 1337, 424242 }) {
 		const auto run1 = runPlacement(seed);
 		const auto run2 = runPlacement(seed);
-		EXPECT_GE(run1.size(), 2U);
-		EXPECT_LE(run1.size(), 3U);
+		EXPECT_EQ(run1.size(), 3U);
 		ASSERT_EQ(run1.size(), run2.size());
+		EXPECT_EQ(GetAndarielPentagramCenter(), andarielPos);
 		for (size_t i = 0; i < run1.size(); ++i) {
 			EXPECT_EQ(run1[i].first, run2[i].first);
 			EXPECT_EQ(run1[i].second, run2[i].second);
 			for (size_t j = i + 1; j < run1.size(); ++j) {
-				EXPECT_NE(run1[i].second, run1[j].second);
+				const int sep = std::max(std::abs(run1[i].second.x - run1[j].second.x), std::abs(run1[i].second.y - run1[j].second.y));
+				EXPECT_GE(sep, 3) << "Corpses should be spread in a triangle along the pentagram edges, not clumped";
 			}
 		}
+
+		// Verify center recovery via corpse centroid after simulated level reload / SP save load.
+		SetAndarielPentagramCenter({ 0, 0 });
+		const Point recovered = GetAndarielPentagramCenter();
+		EXPECT_LE(std::abs(recovered.x - andarielPos.x), 1);
+		EXPECT_LE(std::abs(recovered.y - andarielPos.y), 1);
 	}
+}
+
+TEST_F(AndarielCrypt4Test, AndarielGreenPentagramFloorOverlayRendersSafelyAndRespectsBounds)
+{
+	currlevel = 24;
+	setlevel = false;
+
+	// Populate identity light/blend tables for deterministic pixel verification in headless test.
+	for (size_t l = 0; l < 15; ++l) {
+		for (size_t c = 0; c < 256; ++c) {
+			LightTables[l][c] = static_cast<uint8_t>(c);
+		}
+	}
+	for (size_t a = 0; a < 256; ++a) {
+		for (size_t b = 0; b < 256; ++b) {
+			paletteTransparencyLookup[a][b] = static_cast<uint8_t>(b);
+		}
+	}
+
+	const Point center { 42, 42 };
+	SetAndarielPentagramCenter(center);
+
+	OwnedSurface surface(64, 32);
+	auto countChangedPixels = [&](Point tilePos, Point drawPos, int light) {
+		std::memset(surface.begin(), 10, 64 * 32);
+		DrawAndarielPentagramTile(surface, tilePos, drawPos, light);
+		int changed = 0;
+		for (int y = 0; y < 32; ++y) {
+			for (int x = 0; x < 64; ++x) {
+				const uint8_t px = surface[{ x, y }];
+				if (px != 10) {
+					EXPECT_GE(px, PAL16_YELLOW);
+					EXPECT_LT(px, PAL16_YELLOW + 16);
+					++changed;
+				}
+			}
+		}
+		return changed;
+	};
+
+	// 1. Tile intersecting the pentagram outer ring & star must render acid-green pixels.
+	EXPECT_GT(countChangedPixels({ 42, 39 }, { 0, 32 }, 0), 0);
+	EXPECT_GT(countChangedPixels({ 45, 42 }, { 0, 32 }, 0), 0);
+
+	// 2. Solid wall tile must not receive pentagram pixels.
+	dPiece[42][39] = 2;
+	EXPECT_EQ(countChangedPixels({ 42, 39 }, { 0, 32 }, 0), 0);
+	dPiece[42][39] = 1;
+
+	// 3. Tile outside [-3, +3] bounding box must not be modified.
+	EXPECT_EQ(countChangedPixels({ 48, 42 }, { 0, 32 }, 0), 0);
+
+	// 4. Non-Crypt-4 floor must not be modified.
+	currlevel = 23;
+	EXPECT_EQ(countChangedPixels({ 42, 39 }, { 0, 32 }, 0), 0);
+	currlevel = 24;
+
+	// 5. Partially off-screen clipping must remain OOB-safe (ASan/UBSan).
+	EXPECT_GE(countChangedPixels({ 42, 39 }, { -20, 12 }, 2), 0);
 }
 
 TEST_F(AndarielCrypt4Test, MissingAudioSafeGetSFXLengthReturnsZero)
@@ -742,6 +906,232 @@ TEST_F(AndarielCrypt4Test, FastestHitRecoverySkips5FramesForAndariel)
 	// MT_SOLBRNR GotHit has 7 frames; numSkippedFrames = 5 starts at frame 5 (2 frames / 100ms @ 20Hz).
 	EXPECT_EQ(andariel.animInfo.numberOfFrames, 7);
 	EXPECT_EQ(andariel.animInfo.currentFrame, 5);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4MonsterPoolVarietyAndRangedCapMultiSeed)
+{
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	const auto isRanged = [](_monster_id type) {
+		return type == MT_HELLBAT || type == MT_BONEDEMN || type == MT_ARCHLICH;
+	};
+	const auto isMelee = [](_monster_id type) {
+		return type == MT_FLESTHNG || type == MT_BICLOPS || type == MT_REAPER;
+	};
+
+	const auto collectTypes = [](int32_t seed) {
+		SetRndSeed(seed);
+		InitLevelMonsters();
+		GetLevelMTypes();
+		std::vector<std::pair<_monster_id, uint8_t>> result;
+		result.reserve(LevelMonsterTypeCount);
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			result.emplace_back(LevelMonsterTypes[i].type, LevelMonsterTypes[i].placeFlags);
+		}
+		return result;
+	};
+
+	for (int k = 0; k < 64; ++k) {
+		const int32_t seed = 1001 + k * 7919;
+		const auto run1 = collectTypes(seed);
+		const auto run2 = collectTypes(seed);
+		ASSERT_EQ(run1, run2) << "Lockstep determinism violated for seed=" << seed;
+
+		bool hasAndarielUnique = false;
+		int rangedScatterCount = 0;
+		int meleeScatterCount = 0;
+
+		for (const auto &[type, flags] : run1) {
+			if (type == MT_SOLBRNR) {
+				EXPECT_NE(flags & PLACE_UNIQUE, 0) << "seed=" << seed;
+				EXPECT_EQ(flags & PLACE_SCATTER, 0) << "MT_SOLBRNR must never be PLACE_SCATTER, seed=" << seed;
+				hasAndarielUnique = true;
+			}
+			if ((flags & PLACE_SCATTER) != 0) {
+				if (isRanged(type))
+					rangedScatterCount++;
+				if (isMelee(type))
+					meleeScatterCount++;
+			}
+		}
+
+		EXPECT_TRUE(hasAndarielUnique) << "Andariel (MT_SOLBRNR) missing on seed=" << seed;
+		EXPECT_LE(rangedScatterCount, 1) << "Too many ranged scatter types on seed=" << seed;
+		EXPECT_GE(meleeScatterCount, 2) << "Too few melee scatter types on seed=" << seed;
+	}
+
+	// Verify Andariel still spawns cleanly after the pool change.
+	Monster &andariel = SpawnTestAndariel({ 42, 40 }, DIFF_HELL);
+	EXPECT_EQ(andariel.uniqueType, UniqueMonsterType::Andariel);
+	EXPECT_EQ(andariel.type().type, MT_SOLBRNR);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
+{
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	gbIsMultiplayer = true;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	// Configure realistic Crypt mega-tile solidity:
+	// Floor, shadow, and stair mega-tiles are walkable (1); walls, dirt, pillars (15..17, 126..128, 143..145,
+	// 160..162, 167..171, 192), arches, doors, and fences are solid (2).
+	auto isWalkableCryptMega = [](uint16_t id) -> bool {
+		if (id == 13 || (id >= 45 && id <= 68) || (id >= 97 && id <= 101)
+		    || id == 124 || id == 141 || id == 158
+		    || (id >= 163 && id <= 166) || id == 172
+		    || (id >= 189 && id <= 191) || (id >= 193 && id <= 198)
+		    || (id >= 203 && id <= 217)) {
+			return true;
+		}
+		return false;
+	};
+	for (int i = 0; i < 217; ++i) {
+		const uint16_t megaId = static_cast<uint16_t>(i + 1);
+		const uint16_t sub = isWalkableCryptMega(megaId) ? 1U : 2U;
+		pMegaTiles[i] = { sub, sub, sub, sub };
+	}
+	pMegaTiles[56 - 1] = { 157, 1, 1, 1 };
+	pMegaTiles[46 - 1] = { 125, 1, 1, 1 };
+	pMegaTiles[64 - 1] = { 183, 1, 1, 1 };
+
+	auto isStairTile = [](Point pt) -> bool {
+		const uint16_t piece = dPiece[pt.x][pt.y];
+		if (piece == 125 || piece == 157 || piece == 183)
+			return true;
+		if (pt.x >= 16 && pt.y >= 16) {
+			const int mx = (pt.x - 16) / 2;
+			const int my = (pt.y - 16) / 2;
+			if (mx >= 0 && mx < DMAXX && my >= 0 && my < DMAXY) {
+				if (dungeon[mx][my] >= 45 && dungeon[mx][my] <= 68)
+					return true;
+			}
+		}
+		auto inBox = [&](Point st) {
+			if (st.x < 0 || st.y < 0)
+				return false;
+			const Point o = st.megaToWorld();
+			return pt.x >= o.x && pt.x < o.x + 8 && pt.y >= o.y && pt.y < o.y + 10;
+		};
+		return inBox(CryptUpStairsMegaPos) || inBox(CryptDownStairsMegaPos);
+	};
+
+	constexpr uint32_t kNumSeeds = 256;
+	int full37Count = 0;
+	int box9Count = 0;
+	int box11Count = 0;
+	int stairOverlapCount = 0;
+
+	for (uint32_t i = 0; i < kNumSeeds; ++i) {
+		const uint32_t seed = 0x13579BDFU + (24U * 10007U + i) * 0x9E3779B9U;
+
+		auto runCrypt4Spawn = [&](lvl_entry entry) -> std::pair<Point, std::vector<Point>> {
+			InitQuests();
+			std::memset(dMonster, 0, sizeof(dMonster));
+			std::memset(dPlayer, 0, sizeof(dPlayer));
+			std::memset(dObject, 0, sizeof(dObject));
+			std::memset(dItem, 0, sizeof(dItem));
+			std::memset(dFlags, 0, sizeof(dFlags));
+			CreateL5Dungeon(seed, entry);
+			InitCryptTriggers();
+
+			SetRndSeed(static_cast<int32_t>(seed));
+			InitObjects();
+			InitLevelMonsters();
+			GetLevelMTypes();
+			InitMonsters();
+
+			Point andarielPos { -1, -1 };
+			for (size_t m = 0; m < ActiveMonsterCount; ++m) {
+				const Monster &mon = Monsters[ActiveMonsters[m]];
+				if (mon.uniqueType == UniqueMonsterType::Andariel) {
+					andarielPos = mon.position.tile;
+					break;
+				}
+			}
+
+			std::vector<Point> corpses;
+			for (int o = 0; o < ActiveObjectCount; ++o) {
+				const Object &obj = Objects[ActiveObjects[o]];
+				if (obj._otype == OBJ_TNUDEM1 || obj._otype == OBJ_TNUDEM2 || obj._otype == OBJ_TNUDEM3 || obj._otype == OBJ_TNUDEM4) {
+					corpses.push_back(obj.position);
+				}
+			}
+			return { andarielPos, corpses };
+		};
+
+		const auto [andarielPos, corpses] = runCrypt4Spawn(ENTRY_MAIN);
+		ASSERT_TRUE(InDungeonBounds(andarielPos)) << "Andariel failed to spawn on seed=" << seed;
+		ASSERT_EQ(GetAndarielPentagramCenter(), andarielPos);
+		ASSERT_EQ(corpses.size(), 3U) << "Expected 3 corpse decals on seed=" << seed;
+
+		int oct37Visible = 0;
+		bool box9Clear = true;
+		bool box11Clear = true;
+		bool overlapsStair = false;
+
+		for (int dy = -5; dy <= 5; ++dy) {
+			for (int dx = -5; dx <= 5; ++dx) {
+				const Point pt = andarielPos + Displacement { dx, dy };
+				const bool walkable = InDungeonBounds(pt) && dPiece[pt.x][pt.y] != 0 && !TileHasAny(dPiece[pt.x][pt.y], TileProperties::Solid);
+				const bool stair = InDungeonBounds(pt) && isStairTile(pt);
+				const int cheb = std::max(std::abs(dx), std::abs(dy));
+
+				if (cheb <= 3) {
+					if (stair)
+						overlapsStair = true;
+					if (std::abs(dx) + std::abs(dy) <= 4 && walkable)
+						++oct37Visible;
+				}
+				if (cheb <= 4 && (!walkable || stair))
+					box9Clear = false;
+				if (!walkable || stair)
+					box11Clear = false;
+			}
+		}
+
+		for (const Point &cPos : corpses) {
+			ASSERT_FALSE(isStairTile(cPos)) << "Corpse overlapped staircase on seed=" << seed;
+			const int dist = std::max(std::abs(cPos.x - andarielPos.x), std::abs(cPos.y - andarielPos.y));
+			EXPECT_GE(dist, 2);
+			EXPECT_LE(dist, 3);
+		}
+
+		if (oct37Visible == 37)
+			++full37Count;
+		if (box9Clear)
+			++box9Count;
+		if (box11Clear)
+			++box11Count;
+		if (overlapsStair)
+			++stairOverlapCount;
+
+		EXPECT_EQ(oct37Visible, 37) << "Pentagram clipped on seed=" << seed;
+		EXPECT_TRUE(box9Clear) << "Andariel lacked >= 9x9 clearance on seed=" << seed;
+		EXPECT_FALSE(overlapsStair) << "Pentagram/corpse 7x7 overlapped stairs on seed=" << seed;
+
+		// Deterministic MP parity + entry-independence check on first 16 seeds.
+		if (i < 16U) {
+			const auto [posB, corpsesB] = runCrypt4Spawn(ENTRY_TWARPDN);
+			EXPECT_EQ(andarielPos, posB) << "MP/entry parity diverged for Andariel on seed=" << seed;
+			EXPECT_EQ(corpses, corpsesB) << "MP/entry parity diverged for corpses on seed=" << seed;
+		}
+	}
+
+	std::printf("[ANDARIEL_SANCTUARY_SWEEP] seeds=%u | 37/37=%d (%.1f%%) | >=9x9=%d (%.1f%%) | >=11x11=%d (%.1f%%) | stairOverlaps=%d\n",
+	    kNumSeeds,
+	    full37Count, 100.0 * full37Count / kNumSeeds,
+	    box9Count, 100.0 * box9Count / kNumSeeds,
+	    box11Count, 100.0 * box11Count / kNumSeeds,
+	    stairOverlapCount);
+
+	EXPECT_EQ(full37Count, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(box9Count, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(stairOverlapCount, 0);
 }
 
 } // namespace

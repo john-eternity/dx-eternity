@@ -925,6 +925,9 @@ void LoadQuest(LoadHelper *file, int i)
 	} else {
 		quest._qmsg = static_cast<_speech_id>(file->NextLE<uint8_t>());
 	}
+	if (i == Q_NAKRUL && !gbIsHellfireSaveGame) {
+		quest._qmsg = (quest._qactive == QUEST_DONE) ? TEXT_ANDARIEL3 : TEXT_ANDARIEL1;
+	}
 	quest._qvar1 = file->NextLE<uint8_t>();
 	quest._qvar2 = file->NextLE<uint8_t>();
 	file->Skip(2); // Alignment

@@ -3817,12 +3817,13 @@ bool TryActivateWhisperModeFromInput(LobbyState &state)
 
 void PrefillWhisper(LobbyState &state, const std::string &playerName)
 {
-	if (!playerName.empty() && ToLowerAscii(playerName) != ToLowerAscii(state.selfPlayer.name)) {
-		state.activeWhisperTarget = playerName.substr(0, 31u);
-		state.chatInputText.clear();
+	state.activeWhisperTarget.clear();
+	const std::string trimmedName = TrimAscii(playerName);
+	const std::string trimmedSelf = TrimAscii(state.selfPlayer.name);
+	if (!trimmedName.empty() && ToLowerAscii(trimmedName) != ToLowerAscii(trimmedSelf)) {
+		state.chatInputText = FormatLobbyWhisperPrefill(trimmedName);
 	} else {
-		state.activeWhisperTarget.clear();
-		state.chatInputText = "/w ";
+		state.chatInputText = FormatLobbyWhisperPrefill({});
 	}
 	state.focus = LobbyFocusField::ChatInput;
 	state.draggingInputSel = false;
@@ -8043,7 +8044,8 @@ void HandleMouseClick(
 			if (PointInRect(mx, my, rr.rect)) {
 				PlayLobbySfx(IS_TITLSLCT);
 				const uint32_t now = SDL_GetTicks();
-				const bool isDoubleClick = (rr.playerName == state.lastRosterClickName) && ((now - state.lastRosterClickTick) <= 400);
+				const bool isDoubleClick = (rr.playerName == state.lastRosterClickName)
+				    && (clicks >= 2 || (now - state.lastRosterClickTick) <= 400);
 				state.lastRosterClickName = rr.playerName;
 				state.lastRosterClickTick = now;
 
@@ -11220,5 +11222,34 @@ bool ShowInGameFeedbackDialog()
 	return submitted;
 }
 
+std::string FormatLobbyWhisperPrefill(std::string_view name)
+{
+	size_t start = 0;
+	while (start < name.size() && std::isspace(static_cast<unsigned char>(name[start])))
+		++start;
+	size_t end = name.size();
+	while (end > start && std::isspace(static_cast<unsigned char>(name[end - 1])))
+		--end;
+	std::string cleaned(name.substr(start, end - start));
+	if (cleaned.size() > 31u) {
+		cleaned.resize(31u);
+		while (!cleaned.empty() && std::isspace(static_cast<unsigned char>(cleaned.back())))
+			cleaned.pop_back();
+	}
+	if (cleaned.empty())
+		return "/w ";
+	bool hasSpace = false;
+	for (char c : cleaned) {
+		if (std::isspace(static_cast<unsigned char>(c))) {
+			hasSpace = true;
+			break;
+		}
+	}
+	if (hasSpace)
+		return "/w \"" + cleaned + "\" ";
+	return "/w " + cleaned + " ";
+}
+
 } // namespace devilution
+
 

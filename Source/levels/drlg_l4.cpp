@@ -1109,19 +1109,12 @@ bool PlaceStairs(lvl_entry entry)
 			}
 		}
 
-		// Place town warp stairs (or Crypt transition stairs up on Level 14)
+		// Place town warp stairs
 		if (currlevel == 13) {
 			position = PlaceMiniSet(L4TWARP);
 			if (!position)
 				return false;
 			if (entry == ENTRY_TWARPDN)
-				ViewPosition = position->megaToWorld() + Displacement { 6, 6 };
-		} else if (currlevel == 14) {
-			position = PlaceMiniSet(L4USTAIRS);
-			if (!position)
-				return false;
-			L4AltStairsPos = *position;
-			if (entry == ENTRY_TWARPDN || entry == ENTRY_TWARPUP)
 				ViewPosition = position->megaToWorld() + Displacement { 6, 6 };
 		}
 	} else {
@@ -1132,6 +1125,14 @@ bool PlaceStairs(lvl_entry entry)
 		Quests[Q_DIABLO].position = *position;
 		if (entry == ENTRY_PREV)
 			ViewPosition = position->megaToWorld() + Displacement { 6, 5 };
+
+		// Place Crypt 4 (Andariel) transition stairs up on Level 15
+		position = PlaceMiniSet(L4USTAIRS);
+		if (!position)
+			return false;
+		L4AltStairsPos = *position;
+		if (entry == ENTRY_TWARPDN || entry == ENTRY_TWARPUP)
+			ViewPosition = position->megaToWorld() + Displacement { 6, 6 };
 	}
 
 	return true;

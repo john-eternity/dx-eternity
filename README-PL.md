@@ -33,7 +33,7 @@ ostrzeżeń wymaga płatnego certyfikatu. Zawsze możesz przeskanować dx-eterni
 # Zawartość
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zamknięty serwer (hybrydowy serwer pośredniczący)
-Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoja maszyna odpowiada za prowadzenie gry, podczas gdy serwer losuje loot, synchronizuje grę wieloosobową, sprawdza cheaty w czasie rzeczywistym i przechowuje postacie. <details> <summary><b>Więcej</b></summary>
+Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz zhakowanego loota. Twoja maszyna odpowiada za prowadzenie gry, a serwer przechowuje postacie, losuje loot, synchronizuje rozgrywkę i sprawdza cheaty w czasie rzeczywistym. <details> <summary><b>Więcej</b></summary>
 
 - Śledzi złoto i przedmioty w ekwipunku, skrytce i na innych postaciach w czasie rzeczywistym, blokując dupowanie
 - Asortyment vendorów i naprawy przedmiotów są sprawdzane i przetwarzane przez serwer
@@ -69,13 +69,12 @@ Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz 
 
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Lęgowisko_ (The Hive) i _Krypta_ (The Crypt)
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Zintegrowane _Gniazdo_ i _Krypta_ oraz Andariel
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
-- Lęgowisko dostępne przez schody w dół na **poziomie 12 Jaskiń (Caves Level 12)**
-- Krypta dostępna przez schody w górę na **poziomie 14 Piekła (Hell Level 14)**
+- Gniazdo dostępne przez schody na **poziomie 12**
+- **Andariel** (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty wraz z przywróconym, niewykorzystanym wcześniej questem
+- Dwie drogi do Krypty: wejście prosto z Tristram lub skrót Piekło poz. 15 <-> Krypta poz. 4, dzięki któremu można zrobić Diablo i Andariel za jednym zamachem
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
-<!-- - Andariel (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty -->
-- Czyste tabele loota i afiksów z podstawowego _Diablo_ I
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Poziom trudności Udręka (Torment) i Przedmioty Wyższej Jakości (Superior)
@@ -89,7 +88,7 @@ Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 $\mathbf{\color{#C41E3A}\text{Pogromczyni}}$ to wycięty z _Hellfire_ Barbarzyńca, przerobiony na wojowniczkę z bronią dwuręczną (na recolorze Łotrzycy):
 - Wysokie limity Siły i Witalności, umiarkowana Zręczność oraz bazowa Magia wynosząca 0
 - Zyskuje `+VIT/2` do Klasy Pancerza oraz `+STR/5` do Celności przy użyciu broni dwuręcznej
-- Dostaje pasywnie +1 AC na poziom, +1% odporności na wszystko co 4 poziomy oraz wyższy próg odzyskiwania równowagi (`Poziom + (STR + VIT)/8`)
+- Zyskuje pasywnie +1% do odporności na wszystko co 4 poziomy, wyższy próg odzyskiwania równowagi `(Lvl + (STR + VIT)/8)` oraz bazowo `+Lvl / 4 do AC`
 - Umiejętność aktywna – **Adrenalina** (zastępuje Szał, szczegóły poniżej)
 
 <div align="center">

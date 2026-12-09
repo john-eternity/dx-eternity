@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -484,5 +485,8 @@ void RenderRealmTransitionFadeOutOverlay(SDL_Renderer *r);
 
 // Task A29: In-game Closed Realm Send Feedback modal dialog.
 bool ShowInGameFeedbackDialog();
+
+// UI-10: Format Lobby whisper prefill ("/w <name> ", "/w \"<name>\" ", or "/w ").
+std::string FormatLobbyWhisperPrefill(std::string_view name);
 
 } // namespace devilution

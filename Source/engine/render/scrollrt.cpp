@@ -6,6 +6,8 @@
 #include "engine/render/scrollrt.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 
 #include "DiabloUI/ui_flags.hpp"
@@ -17,6 +19,7 @@
 #include "effects.h"
 #include "engine/backbuffer_state.hpp"
 #include "engine/dx.h"
+#include "engine/palette.h"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/day_night.h"
 #include "engine/render/dun_render.hpp"
@@ -605,6 +608,7 @@ void DrawCell(const Surface &out, Point tilePosition, Point targetBufferPosition
 			}
 		}
 		DrawWeatherGroundTile(out, tilePosition, targetBufferPosition);
+		DrawAndarielPentagramTile(out, tilePosition, targetBufferPosition, LightTableIndex);
 		DrawGroundFogTileBase(out, tilePosition, targetBufferPosition, LightTableIndex);
 		targetBufferPosition.y -= TILE_HEIGHT;
 	}
@@ -1801,6 +1805,113 @@ void DrawAndBlit()
 	}
 
 	RenderPresent();
+}
+
+void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex)
+{
+	if (currlevel != 24 || setlevel || lightIndex >= LightsMax)
+		return;
+
+	const Point center = GetAndarielPentagramCenter();
+	if (center == Point { 0, 0 })
+		return;
+
+	const int dtx = tilePosition.x - center.x;
+	const int dty = tilePosition.y - center.y;
+	if (std::abs(dtx) > 3 || std::abs(dty) > 3)
+		return;
+
+	if (!InDungeonBounds(tilePosition))
+		return;
+	if (dPiece[tilePosition.x][tilePosition.y] == 0 || TileHasAny(dPiece[tilePosition.x][tilePosition.y], TileProperties::Solid))
+		return;
+
+	const int clipW = out.w();
+	const int clipH = out.h();
+	if (clipW <= 0 || clipH <= 0)
+		return;
+
+	constexpr float kOuterRadius = 2.72f;
+	constexpr float kInnerRadius = 2.48f;
+	constexpr float kMaxRadius = 2.95f;
+	constexpr float kCoreHalfWidth = 0.055f;
+	constexpr float kHaloHalfWidth = 0.125f;
+
+	// 5 regular pentagram vertices inscribed on kInnerRadius (angles -90 deg + k * 72 deg).
+	constexpr std::array<std::pair<float, float>, 5> kStarVerts = { {
+	    { 0.000000f, -2.480000f },
+	    { 2.358620f, -0.766362f },
+	    { 1.457707f, 2.006362f },
+	    { -1.457707f, 2.006362f },
+	    { -2.358620f, -0.766362f },
+	} };
+
+	const int clampedLight = std::clamp(lightIndex, 0, 14);
+	const uint8_t litCore = LightTables[clampedLight][PAL16_YELLOW + 2];
+	const uint8_t litHalo = LightTables[clampedLight][PAL16_YELLOW + 6];
+
+	auto distToSegSq = [](float px, float py, float ax, float ay, float bx, float by) -> float {
+		const float abx = bx - ax;
+		const float aby = by - ay;
+		const float lenSq = abx * abx + aby * aby;
+		const float t = std::clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0.0f, 1.0f);
+		const float cx = ax + t * abx - px;
+		const float cy = ay + t * aby - py;
+		return cx * cx + cy * cy;
+	};
+
+	const int leftX = targetBufferPosition.x;
+	const int topY = targetBufferPosition.y - TILE_HEIGHT;
+
+	for (int dy = 0; dy < TILE_HEIGHT; ++dy) {
+		const int screenY = topY + dy;
+		if (screenY < 0 || screenY >= clipH)
+			continue;
+
+		const int halfW = (dy < 16) ? (dy * 2 + 2) : ((31 - dy) * 2 + 2);
+		const int xStart = std::max(0, 32 - halfW);
+		const int xEnd = std::min(TILE_WIDTH, 32 + halfW);
+		const int relY = dy - 16;
+
+		uint8_t *dstRow = &out[{ 0, screenY }];
+
+		for (int dx = xStart; dx < xEnd; ++dx) {
+			const int screenX = leftX + dx;
+			if (screenX < 0 || screenX >= clipW)
+				continue;
+
+			const int relX = dx - 32;
+			const float u = static_cast<float>(relY * 2 + relX) * (1.0f / 64.0f);
+			const float v = static_cast<float>(relY * 2 - relX) * (1.0f / 64.0f);
+			const float wx = static_cast<float>(dtx) + u;
+			const float wy = static_cast<float>(dty) + v;
+
+			const float rSq = wx * wx + wy * wy;
+			if (rSq > kMaxRadius * kMaxRadius)
+				continue;
+
+			const float r = std::sqrt(rSq);
+			float minDist = std::min(std::abs(r - kOuterRadius), std::abs(r - kInnerRadius));
+
+			if (r <= kInnerRadius + kHaloHalfWidth) {
+				float minSegSq = minDist * minDist;
+				for (size_t k = 0; k < 5; ++k) {
+					const auto [ax, ay] = kStarVerts[k];
+					const auto [bx, by] = kStarVerts[(k + 2) % 5];
+					minSegSq = std::min(minSegSq, distToSegSq(wx, wy, ax, ay, bx, by));
+				}
+				minDist = std::sqrt(minSegSq);
+			}
+
+			if (minDist <= kCoreHalfWidth) {
+				const uint8_t dst = dstRow[screenX];
+				dstRow[screenX] = paletteTransparencyLookup[dst][litCore];
+			} else if (minDist <= kHaloHalfWidth) {
+				const uint8_t dst = dstRow[screenX];
+				dstRow[screenX] = paletteTransparencyLookup[dst][paletteTransparencyLookup[dst][litHalo]];
+			}
+		}
+	}
 }
 
 } // namespace devilution

@@ -28,6 +28,7 @@
 #include "help.h"
 #include "init.h"
 #include "inv_iterators.hpp"
+#include "levels/town_shortcuts.hpp"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "loadsave.h"
@@ -245,14 +246,12 @@ void StartAttack(Player &player, Direction d, bool includesFirstFrame)
 			skippedAnimationFrames = 1;
 		}
 	} else {
-		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterAttack)) {
-			// The combination of Faster and Fast Attack doesn't result in more skipped frames, because the second frame skip of Faster Attack is not triggered.
+		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
+			skippedAnimationFrames = 3;
+		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterAttack)) {
 			skippedAnimationFrames = 2;
 		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastAttack)) {
 			skippedAnimationFrames = 1;
-		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
-			// Fastest Attack is skipped if Fast or Faster Attack is also specified, because both skip the frame that triggers Fastest Attack skipping.
-			skippedAnimationFrames = 2;
 		}
 	}
 
@@ -275,7 +274,7 @@ void StartRangeAttack(Player &player, Direction d, WorldTileCoord cx, WorldTileC
 	int8_t skippedAnimationFrames = 0;
 	if (!gbIsHellfire) {
 		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestAttack)) {
-			skippedAnimationFrames = includesFirstFrame ? 4 : 2;
+			skippedAnimationFrames = includesFirstFrame ? 4 : 3;
 		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterAttack)) {
 			skippedAnimationFrames = includesFirstFrame ? 3 : 2;
 		} else {
@@ -638,7 +637,11 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 	if (!monster.isPossibleToHit())
 		return false;
 
-	if (adjacentDamage) {
+	const bool isSerenityMonkCleave = adjacentDamage
+	    && player._pClass == HeroClass::Monk
+	    && HasUniqueEquipped(player, UITEM_SERENITY);
+
+	if (adjacentDamage && !isSerenityMonkCleave) {
 		if (player._pLevel > 20)
 			hper -= 30;
 		else
@@ -678,6 +681,8 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 		if (GenerateRnd(100) < player._pLevel) {
 			dam *= 2;
 		}
+	} else if (player.IsInnerFocusActive() && player.IsUnarmedOrStaff() && GenerateRnd(100) < player.GetInnerFocusCritPct()) {
+		dam *= 2;
 	}
 
 	ItemType phanditype = ItemType::None;
@@ -729,8 +734,12 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, 
 		dam = dam * r / 100;
 	}
 
-	if (adjacentDamage)
-		dam >>= 2;
+	if (isSerenityMonkCleave)
+		dam = static_cast<int>((static_cast<int64_t>(dam) * 2) / 5); // 40%
+	else if (adjacentDamage)
+		dam >>= 2; // 25%
+	else if (isCleaveHit)
+		dam >>= 1; // 50% (Worldbreaker 360°)
 
 	if (&player == MyPlayer) {
 		if (HasAnyOf(player.pDamAcFlags, ItemSpecialEffectHf::Peril)) {
@@ -916,6 +925,8 @@ bool PlrHitPlr(Player &attacker, Player &target)
 		if (GenerateRnd(100) < attacker._pLevel) {
 			dam *= 2;
 		}
+	} else if (attacker.IsInnerFocusActive() && attacker.IsUnarmedOrStaff() && GenerateRnd(100) < attacker.GetInnerFocusCritPct()) {
+		dam *= 2;
 	}
 	int skdam = dam << 6;
 	if (attacker.IsAdrenalineActive()) {
@@ -3170,8 +3181,12 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 	case WM_DIABTWARPUP:
 		if (lvl == 0) {
 			if (sgGameInitInfo.nDifficulty == DIFF_TORMENT) {
-				if (&player == MyPlayer)
-					UnlockTormentSessionTownWarpForDungeonType(leveltype);
+				if (&player == MyPlayer) {
+					const dungeon_type warpType = (leveltype == DTYPE_CRYPT) ? DTYPE_HELL : leveltype;
+					UnlockTormentSessionTownWarpForDungeonType(warpType);
+				}
+			} else if (leveltype == DTYPE_CRYPT) {
+				MyPlayer->pTownWarps |= static_cast<uint8_t>(TownShortcutKind::Hell);
 			} else {
 				MyPlayer->pTownWarps |= 1 << (leveltype - 2);
 			}
@@ -3850,6 +3865,9 @@ bool HasUniqueItem(const Item &item, _unique_items uid)
 		return true;
 	}
 	const std::string_view name(item._iIName);
+	if (uid == UITEM_SERENITY) {
+		return name == "Serenity";
+	}
 	if (uid == UITEM_KADISFURY) {
 		return name == "Kadi's Fury";
 	}
@@ -3875,6 +3893,21 @@ bool HasUniqueEquipped(const Player &player, _unique_items uid)
 bool TestPlayerDoGotHit(Player &player)
 {
 	return DoGotHit(player);
+}
+
+bool TestPlayerHitMonst(Player &player, Monster &monster, bool adjacentDamage, bool isCleaveHit)
+{
+	return PlrHitMonst(player, monster, adjacentDamage, isCleaveHit);
+}
+
+void TestPlayerStartAttack(Player &player, Direction d, bool includesFirstFrame)
+{
+	StartAttack(player, d, includesFirstFrame);
+}
+
+void TestPlayerStartRangeAttack(Player &player, Direction d, WorldTileCoord cx, WorldTileCoord cy, bool includesFirstFrame)
+{
+	StartRangeAttack(player, d, cx, cy, includesFirstFrame);
 }
 #endif
 
