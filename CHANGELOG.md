@@ -16,7 +16,7 @@
 - **Co-op:** Party members can now use Town Portals to floors opened by teammates. Increased in-game idle timeout to `120` seconds
 - **Crypt Level 4:** Fixed monster pool limits so melee and ranged enemies spawn reliably alongside Andariel (capped excess ranged spawns)
 - Removed micro-freezes when picking up or dropping items on Closed Realm
-- Removed the *Support* option from the main menu
+
 
 ## Beta v0.10d *(Dec 6, 2026)*
 - Reduced multiplayer micro-stutters and input hiccups
