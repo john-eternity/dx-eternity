@@ -1,10 +1,11 @@
 # DX-Eternity Changelog
 
 ## Beta v0.10m *(Dec 9, 2026)*
-- **Crypt & Andariel:** Added a Tristram Crypt entrance and moved the Hell–Crypt connection to **Hell Level 15 ↔ Crypt Level 4**. Added an acid-green pentagram and corpse layout in Andariel's lair, gave her Fire Resistance and immunity to Stone Curse and Stone Nova, and made **Gillian's** quest once per character after reaching **Hell Level 13+**.
-- **Serenity:** Added new unique War Staff with `40%` Monk cleave damage.
-- **Balance:** **Inner Focus** now grants **Fastest Attack** and critical strike chance when unarmed or using a staff. Reduced **Slayer** weapon/Vitality damage scaling, resistance per level, and **Worldbreaker**'s Vitality bonus. Halved monster **Fireball** splash damage.
-- **Lobby & Vendors:** Improved lobby whisper prefill formatting and roster double-click handling. Updated Griswold and Adria shop item rules.
+- The Crypt is accessible from both Tristram and a two-way shortcut at Hell Level 15 ↔ Crypt Level 4, giving you two routes and letting you kill Diablo and Andariel in a single run
+- Made **Gillian's** quest once per character after reaching **Hell Level 13+**
+- Added **Serenity**, a new unique War Staff with `40%` Monk cleave damage.
+- **Inner Focus** now grants **Fastest Attack** and critical strike chance when unarmed or using a staff. Reduced **Slayer** weapon/Vitality damage scaling, resistance per level, and **Worldbreaker**'s Vitality bonus. Halved monster **Fireball** splash damage.
+- Improved lobby whisper prefill formatting and roster double-click handling. Updated Griswold and Adria shop item rules.
 
 ## Beta v0.10j *(Dec 8, 2026)*
 - **Andariel (Crypt Level 4):** Replaced Na-Krul with **Andariel**. Attacks with Acid Nova, Acid Spit, and green Acid Firewalls. Guaranteed **Superior** item drop on Closed Realm.
