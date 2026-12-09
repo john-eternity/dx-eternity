@@ -28,6 +28,7 @@
 #include "help.h"
 #include "init.h"
 #include "inv_iterators.hpp"
+#include "levels/town_shortcuts.hpp"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "loadsave.h"
@@ -3170,8 +3171,12 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 	case WM_DIABTWARPUP:
 		if (lvl == 0) {
 			if (sgGameInitInfo.nDifficulty == DIFF_TORMENT) {
-				if (&player == MyPlayer)
-					UnlockTormentSessionTownWarpForDungeonType(leveltype);
+				if (&player == MyPlayer) {
+					const dungeon_type warpType = (leveltype == DTYPE_CRYPT) ? DTYPE_HELL : leveltype;
+					UnlockTormentSessionTownWarpForDungeonType(warpType);
+				}
+			} else if (leveltype == DTYPE_CRYPT) {
+				MyPlayer->pTownWarps |= static_cast<uint8_t>(TownShortcutKind::Hell);
 			} else {
 				MyPlayer->pTownWarps |= 1 << (leveltype - 2);
 			}

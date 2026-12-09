@@ -732,7 +732,7 @@ bool PlaceCryptStairs(lvl_entry entry)
 	position = PlaceMiniSet(currlevel != 21 ? L5STAIRSUPHF : L5STAIRSTOWN, DMAXX * DMAXY, true);
 	if (!position) {
 		success = false;
-	} else if (entry == ENTRY_MAIN || entry == ENTRY_TWARPDN) {
+	} else if (entry == ENTRY_MAIN || (currlevel != 23 && entry == ENTRY_TWARPDN)) {
 		ViewPosition = position->megaToWorld() + Displacement { 3, 5 };
 	}
 
@@ -743,6 +743,15 @@ bool PlaceCryptStairs(lvl_entry entry)
 			success = false;
 		else if (entry == ENTRY_PREV)
 			ViewPosition = position->megaToWorld() + Displacement { 3, 7 };
+	}
+
+	// Crypt Level 3 (dlvl 23) also has a dedicated return staircase to Hell Level 14 (dlvl 14).
+	if (currlevel == 23) {
+		position = PlaceMiniSet(L5STAIRSTOWN, DMAXX * DMAXY, true);
+		if (!position)
+			success = false;
+		else if (entry == ENTRY_TWARPDN)
+			ViewPosition = position->megaToWorld() + Displacement { 3, 5 };
 	}
 
 	return success;

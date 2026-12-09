@@ -133,6 +133,20 @@ bool IsWarpOpen(dungeon_type type)
 		    TownShortcutKind::Hell);
 	}
 
+	if (type == DTYPE_CRYPT) {
+		if (!HasHellfireTownAssets())
+			return false;
+		if (gbIsMultiplayer)
+			return true;
+		return IsTownShortcutOpen(
+		    false,
+		    sgGameInitInfo.nDifficulty,
+		    myPlayer._pLevel,
+		    myPlayer.pTownWarps,
+		    gTormentSessionTownWarps,
+		    TownShortcutKind::Hell);
+	}
+
 	if (gbIsMultiplayer && type != DTYPE_NEST) // Opening the nest is part of in town quest
 		return true;
 
@@ -280,7 +294,7 @@ void InitL4Triggers()
 				if (currlevel == 14 && L4AltStairsPos.x >= 0 && L4AltStairsPos.y >= 0
 				    && WorldTileRectangle { L4AltStairsPos.megaToWorld(), { 8, 10 } }.contains(i, j)) {
 					trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-					trigs[numtrigs]._tlvl = 21;
+					trigs[numtrigs]._tlvl = 23;
 				} else {
 					trigs[numtrigs]._tmsg = WM_DIABPREVLVL;
 				}
@@ -364,7 +378,7 @@ void InitCryptTriggers()
 			if (dPiece[i][j] == 183) {
 				trigs[numtrigs].position = { i, j };
 				trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
-				trigs[numtrigs]._tlvl = 14;
+				trigs[numtrigs]._tlvl = (currlevel == 21) ? 0 : 14;
 				numtrigs++;
 			}
 			if (dPiece[i][j] == 157) {
@@ -628,7 +642,7 @@ bool ForceL4Trig()
 					int dy = abs(trigs[j].position.y - cursPosition.y);
 					if (dx < 4 && dy < 4) {
 						if (trigs[j]._tmsg == WM_DIABTOWNWARP)
-							InfoString = _("Up to Crypt");
+							InfoString = _("Up to Crypt level 3");
 						else
 							InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), currlevel - 1);
 						cursPosition = trigs[j].position;
@@ -771,7 +785,7 @@ bool ForceCryptTrig()
 			}
 		}
 	}
-	if (currlevel == 21) {
+	if (currlevel == 21 || currlevel == 23) {
 		for (const uint16_t tileId : L5TWarpUpList) {
 			if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
 				for (int j = 0; j < numtrigs; j++) {
@@ -779,7 +793,7 @@ bool ForceCryptTrig()
 						int dx = abs(trigs[j].position.x - cursPosition.x);
 						int dy = abs(trigs[j].position.y - cursPosition.y);
 						if (dx < 4 && dy < 4) {
-							InfoString = _("Back to Hell");
+							InfoString = (currlevel == 21) ? _("Up to town") : _("Back to Hell");
 							cursPosition = trigs[j].position;
 							return true;
 						}
