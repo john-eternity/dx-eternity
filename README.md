@@ -79,7 +79,7 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Hive & Crypt + Andariel
 - The Hive is accessible via **Caves Level 12**
 - The Crypt is accessible from Tristram and via **Hell Level 14** (linking to Crypt Level 3)
-- Cartoonish *Hellfire* monsters have been replaced with D1 variants
+- Cartoonish *Hellfire* monsters have been replaced with new D1 variants
 - **Andariel** (a toxic succubus) replaces Na-Krul as the Crypt boss, complete with a restored cut quest
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
