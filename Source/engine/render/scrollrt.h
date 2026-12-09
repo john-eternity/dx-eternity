@@ -87,4 +87,6 @@ void scrollrt_draw_game_screen();
  */
 void DrawAndBlit();
 
+void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex);
+
 } // namespace devilution

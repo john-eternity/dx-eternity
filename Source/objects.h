@@ -338,5 +338,7 @@ void SyncObjectAnim(Object &object);
 void GetObjectStr(const Object &object);
 void SyncNakrulRoom();
 void SpawnAndarielCorpseDecals(Point andarielPos);
+Point GetAndarielPentagramCenter();
+void SetAndarielPentagramCenter(Point pos);
 
 } // namespace devilution
