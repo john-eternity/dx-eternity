@@ -2,7 +2,7 @@
 
 <!-- ## Beta v0.10m *(Dec 9, 2026)*
 - The Crypt is accessible from both Tristram and a two-way shortcut at Hell Level 15 ↔ Crypt Level 4, giving you two routes and letting you kill Diablo and Andariel in a single run
-- Made **Gillian's** quest once per character after reaching **Hell Level 13+**
+- Made **Gillian's** quest once per game after reaching **Hell Level 13+**
 - Added **Serenity**, a new unique War Staff with `40%` Monk cleave damage.
 - **Inner Focus** now grants **Fastest Attack** and critical strike chance when unarmed or using a staff. Reduced **Slayer** weapon/Vitality damage scaling, resistance per level, and **Worldbreaker**'s Vitality bonus. Halved monster **Fireball** splash damage.
 - Improved lobby whisper prefill formatting and roster double-click handling. Updated Griswold and Adria shop item rules.
