@@ -291,10 +291,10 @@ void InitL4Triggers()
 		for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
 			if (dPiece[i][j] == 82) {
 				trigs[numtrigs].position = { i, j };
-				if (currlevel == 14 && L4AltStairsPos.x >= 0 && L4AltStairsPos.y >= 0
+				if (currlevel == 15 && L4AltStairsPos.x >= 0 && L4AltStairsPos.y >= 0
 				    && WorldTileRectangle { L4AltStairsPos.megaToWorld(), { 8, 10 } }.contains(i, j)) {
 					trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-					trigs[numtrigs]._tlvl = 23;
+					trigs[numtrigs]._tlvl = 24;
 				} else {
 					trigs[numtrigs]._tmsg = WM_DIABPREVLVL;
 				}
@@ -378,7 +378,7 @@ void InitCryptTriggers()
 			if (dPiece[i][j] == 183) {
 				trigs[numtrigs].position = { i, j };
 				trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
-				trigs[numtrigs]._tlvl = (currlevel == 21) ? 0 : 14;
+				trigs[numtrigs]._tlvl = 0;
 				numtrigs++;
 			}
 			if (dPiece[i][j] == 157) {
@@ -388,7 +388,12 @@ void InitCryptTriggers()
 			}
 			if (dPiece[i][j] == 125) {
 				trigs[numtrigs].position = { i, j };
-				trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
+				if (currlevel == 24) {
+					trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
+					trigs[numtrigs]._tlvl = 15;
+				} else {
+					trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
+				}
 				numtrigs++;
 			}
 		}
@@ -642,7 +647,7 @@ bool ForceL4Trig()
 					int dy = abs(trigs[j].position.y - cursPosition.y);
 					if (dx < 4 && dy < 4) {
 						if (trigs[j]._tmsg == WM_DIABTOWNWARP)
-							InfoString = _("Up to Crypt level 3");
+							InfoString = _("Up to Andariel");
 						else
 							InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), currlevel - 1);
 						cursPosition = trigs[j].position;
@@ -777,15 +782,18 @@ bool ForceCryptTrig()
 	for (const uint16_t tileId : L5DownList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
 			for (int j = 0; j < numtrigs; j++) {
-				if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
-					InfoString = fmt::format(fmt::runtime(_("Down to Crypt level {:d}")), currlevel - 19);
+				if (trigs[j]._tmsg == WM_DIABNEXTLVL || (currlevel == 24 && trigs[j]._tmsg == WM_DIABTWARPUP)) {
+					if (currlevel == 24)
+						InfoString = _("Down to hell");
+					else
+						InfoString = fmt::format(fmt::runtime(_("Down to Crypt level {:d}")), currlevel - 19);
 					cursPosition = trigs[j].position;
 					return true;
 				}
 			}
 		}
 	}
-	if (currlevel == 21 || currlevel == 23) {
+	if (currlevel == 21) {
 		for (const uint16_t tileId : L5TWarpUpList) {
 			if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
 				for (int j = 0; j < numtrigs; j++) {
@@ -793,7 +801,7 @@ bool ForceCryptTrig()
 						int dx = abs(trigs[j].position.x - cursPosition.x);
 						int dy = abs(trigs[j].position.y - cursPosition.y);
 						if (dx < 4 && dy < 4) {
-							InfoString = (currlevel == 21) ? _("Up to town") : _("Back to Hell");
+							InfoString = _("Up to town");
 							cursPosition = trigs[j].position;
 							return true;
 						}

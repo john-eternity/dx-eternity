@@ -229,12 +229,12 @@ protected:
 TEST_F(Crypt3StairsAndRoutingTest, LockedBuildPin)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090CU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090DU);
 }
 
-TEST_F(Crypt3StairsAndRoutingTest, Crypt3ThreeStairSeedSweep128Seeds)
+TEST_F(Crypt3StairsAndRoutingTest, Crypt4TwoStairSeedSweep128Seeds)
 {
-	currlevel = 23;
+	currlevel = 24;
 	leveltype = DTYPE_CRYPT;
 	setlevel = false;
 
@@ -251,11 +251,6 @@ TEST_F(Crypt3StairsAndRoutingTest, Crypt3ThreeStairSeedSweep128Seeds)
 		uint8_t dungeonMain[DMAXX][DMAXY];
 		std::memcpy(dungeonMain, dungeon, sizeof(dungeonMain));
 
-		CreateL5Dungeon(seed, ENTRY_PREV);
-		const Point posPrev = ViewPosition;
-		ASSERT_EQ(std::memcmp(dungeonMain, dungeon, sizeof(dungeonMain)), 0)
-		    << "Determinism violation on ENTRY_PREV for seed=" << seed;
-
 		CreateL5Dungeon(seed, ENTRY_TWARPDN);
 		const Point posTwarpDn = ViewPosition;
 		ASSERT_EQ(std::memcmp(dungeonMain, dungeon, sizeof(dungeonMain)), 0)
@@ -266,13 +261,11 @@ TEST_F(Crypt3StairsAndRoutingTest, Crypt3ThreeStairSeedSweep128Seeds)
 		                        .count();
 		ASSERT_LT(seedMs, 10000) << "GenerateLevel stall suspected for seed=" << seed << " (" << seedMs << " ms)";
 
-		// Verify all three staircase triggers exist on Crypt 3.
+		// Verify both staircase triggers exist on Crypt 4 (up to Crypt 3 + down to Hell 15).
 		InitCryptTriggers();
 		int prevCount = 0;
-		int nextCount = 0;
 		int warpUpCount = 0;
 		Point prevTrigPos { -1, -1 };
-		Point nextTrigPos { -1, -1 };
 		Point warpUpTrigPos { -1, -1 };
 
 		for (int t = 0; t < numtrigs; ++t) {
@@ -280,29 +273,24 @@ TEST_F(Crypt3StairsAndRoutingTest, Crypt3ThreeStairSeedSweep128Seeds)
 				EXPECT_EQ(dPiece[trigs[t].position.x][trigs[t].position.y], 157);
 				prevTrigPos = trigs[t].position;
 				++prevCount;
-			} else if (trigs[t]._tmsg == WM_DIABNEXTLVL) {
-				EXPECT_EQ(dPiece[trigs[t].position.x][trigs[t].position.y], 125);
-				nextTrigPos = trigs[t].position;
-				++nextCount;
 			} else if (trigs[t]._tmsg == WM_DIABTWARPUP) {
-				EXPECT_EQ(dPiece[trigs[t].position.x][trigs[t].position.y], 183);
-				EXPECT_EQ(trigs[t]._tlvl, 14);
+				EXPECT_EQ(dPiece[trigs[t].position.x][trigs[t].position.y], 125);
+				EXPECT_EQ(trigs[t]._tlvl, 15);
 				warpUpTrigPos = trigs[t].position;
 				++warpUpCount;
+			} else {
+				FAIL() << "Unexpected trigger message on Crypt 4: " << trigs[t]._tmsg << " for seed=" << seed;
 			}
 		}
 
-		ASSERT_EQ(prevCount, 1) << "Missing L5STAIRSUPHF (dPiece 157 -> Crypt 2) for seed=" << seed;
-		ASSERT_EQ(nextCount, 1) << "Missing L5STAIRSDOWN (dPiece 125 -> Crypt 4) for seed=" << seed;
-		ASSERT_EQ(warpUpCount, 1) << "Missing L5STAIRSTOWN (dPiece 183 -> Hell 14) for seed=" << seed;
-		ASSERT_EQ(numtrigs, 3) << "Unexpected trigger count on Crypt 3 for seed=" << seed;
+		ASSERT_EQ(prevCount, 1) << "Missing L5STAIRSUPHF (dPiece 157 -> Crypt 3) for seed=" << seed;
+		ASSERT_EQ(warpUpCount, 1) << "Missing L5STAIRSDOWN (dPiece 125 -> Hell 15) for seed=" << seed;
+		ASSERT_EQ(numtrigs, 2) << "Unexpected trigger count on Crypt 4 for seed=" << seed;
 
-		// Verify all three entry ViewPositions are pairwise distinct, in-bounds, and walkable.
-		ASSERT_NE(posMain, posPrev) << "ENTRY_MAIN and ENTRY_PREV collided for seed=" << seed;
-		ASSERT_NE(posMain, posTwarpDn) << "ENTRY_MAIN and ENTRY_TWARPDN collided for seed=" << seed;
-		ASSERT_NE(posPrev, posTwarpDn) << "ENTRY_PREV and ENTRY_TWARPDN collided for seed=" << seed;
+		// Verify ENTRY_MAIN and ENTRY_TWARPDN ViewPositions are distinct, in-bounds, and walkable.
+		ASSERT_NE(posMain, posTwarpDn) << "ENTRY_MAIN and ENTRY_TWARPDN collided on Crypt 4 for seed=" << seed;
 
-		const std::array<Point, 3> spawns = { posMain, posPrev, posTwarpDn };
+		const std::array<Point, 2> spawns = { posMain, posTwarpDn };
 		for (const Point &sp : spawns) {
 			ASSERT_GE(sp.x, 16) << "Spawn x out of playable bounds for seed=" << seed;
 			ASSERT_LT(sp.x, 16 + DMAXX * 2) << "Spawn x out of playable bounds for seed=" << seed;
@@ -314,22 +302,17 @@ TEST_F(Crypt3StairsAndRoutingTest, Crypt3ThreeStairSeedSweep128Seeds)
 			    << "Spawn landed on solid tile (piece=" << piece << ") for seed=" << seed;
 		}
 
-		// Verify tooltips on the first few seeds for all three Crypt 3 staircases.
+		// Verify tooltips on the first few seeds for both Crypt 4 staircases.
 		if (i < 4U) {
 			cursPosition = prevTrigPos;
 			CheckTrigForce();
 			EXPECT_TRUE(trigflag);
-			EXPECT_EQ(InfoString.str(), "Up to Crypt level 2");
-
-			cursPosition = nextTrigPos;
-			CheckTrigForce();
-			EXPECT_TRUE(trigflag);
-			EXPECT_EQ(InfoString.str(), "Down to Crypt level 4");
+			EXPECT_EQ(InfoString.str(), "Up to Crypt level 3");
 
 			cursPosition = warpUpTrigPos;
 			CheckTrigForce();
 			EXPECT_TRUE(trigflag);
-			EXPECT_EQ(InfoString.str(), "Back to Hell");
+			EXPECT_EQ(InfoString.str(), "Down to hell");
 		}
 	}
 
@@ -339,7 +322,40 @@ TEST_F(Crypt3StairsAndRoutingTest, Crypt3ThreeStairSeedSweep128Seeds)
 	ASSERT_LT(totalMs, 120000) << "128-seed sweep took unexpectedly long: " << totalMs << " ms";
 }
 
-TEST_F(Crypt3StairsAndRoutingTest, Crypt1AndHell14TriggerAndTooltipRouting)
+TEST_F(Crypt3StairsAndRoutingTest, Crypt3HasOnlyTwoStairsNoThirdStaircase)
+{
+	currlevel = 23;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	for (uint32_t seed = 1; seed <= 16; ++seed) {
+		CreateL5Dungeon(seed, ENTRY_MAIN);
+		const Point posMain = ViewPosition;
+		CreateL5Dungeon(seed, ENTRY_PREV);
+		const Point posPrev = ViewPosition;
+
+		InitCryptTriggers();
+		ASSERT_EQ(numtrigs, 2) << "Crypt 3 must have exactly 2 stairs for seed=" << seed;
+		int prevCount = 0;
+		int nextCount = 0;
+		for (int t = 0; t < numtrigs; ++t) {
+			const uint16_t piece = dPiece[trigs[t].position.x][trigs[t].position.y];
+			EXPECT_NE(piece, 183U) << "Crypt 3 must not contain L5STAIRSTOWN (dPiece 183)";
+			if (trigs[t]._tmsg == WM_DIABPREVLVL) {
+				EXPECT_EQ(piece, 157U);
+				++prevCount;
+			} else if (trigs[t]._tmsg == WM_DIABNEXTLVL) {
+				EXPECT_EQ(piece, 125U);
+				++nextCount;
+			}
+		}
+		EXPECT_EQ(prevCount, 1);
+		EXPECT_EQ(nextCount, 1);
+		EXPECT_NE(posMain, posPrev);
+	}
+}
+
+TEST_F(Crypt3StairsAndRoutingTest, Hell15AltStairsAndCrypt1TriggerAndTooltipRouting)
 {
 	// 1. Crypt 1 (dlvl 21): dPiece 183 -> WM_DIABTWARPUP (_tlvl = 0, "Up to town").
 	currlevel = 21;
@@ -367,39 +383,81 @@ TEST_F(Crypt3StairsAndRoutingTest, Crypt1AndHell14TriggerAndTooltipRouting)
 	EXPECT_TRUE(trigflag);
 	EXPECT_EQ(InfoString.str(), "Up to town");
 
-	// 2. Hell 14 (dlvl 14): L4AltStairsPos dPiece 82 -> WM_DIABTOWNWARP (_tlvl = 23, "Up to Crypt level 3").
-	currlevel = 14;
+	// 2. Hell 15 (dlvl 15): real CreateL4Dungeon places L4USTAIRS, L4PENTA2, and L4AltStairsPos.
+	gbIsMultiplayer = false;
+	sgGameInitInfo.fullQuests = 0;
+	Quests[Q_WARLORD]._qactive = QUEST_NOTAVAIL;
+	Quests[Q_BETRAYER]._qactive = QUEST_DONE;
+	Quests[Q_DIABLO]._qactive = QUEST_ACTIVE;
+
+	pMegaTiles = std::make_unique<MegaTile[]>(137);
+	for (int i = 0; i < 137; ++i) {
+		const uint16_t megaId = static_cast<uint16_t>(i + 1);
+		const uint16_t sub = (megaId == 30) ? kSolidPiece : kWalkablePiece;
+		pMegaTiles[i] = { sub, sub, sub, sub };
+	}
+	// L4USTAIRS places mega-tile 34 at {+1, +2}; L4PENTA2 places mega-tile 111 at {+2, +2}.
+	pMegaTiles[34 - 1] = { 82, kWalkablePiece, kWalkablePiece, kWalkablePiece };
+	pMegaTiles[111 - 1] = { 369, kWalkablePiece, kWalkablePiece, kWalkablePiece };
+
+	currlevel = 15;
 	leveltype = DTYPE_HELL;
 	setlevel = false;
-	std::memset(dPiece, 0, sizeof(dPiece));
-	L4AltStairsPos = { 10, 12 }; // megaToWorld = { 36, 40 }, rect { 36..43, 40..49 }
-	const Point normalUpPos { 20, 20 };
-	const Point cryptStairsPos { 38, 44 };
-	dPiece[normalUpPos.x][normalUpPos.y] = 82;
-	dPiece[cryptStairsPos.x][cryptStairsPos.y] = 82;
 
-	InitL4Triggers();
-	ASSERT_EQ(numtrigs, 2);
+	for (uint32_t seed = 1; seed <= 16; ++seed) {
+		CreateL4Dungeon(seed, ENTRY_MAIN);
+		const Point posMain = ViewPosition;
+		const Point altPos = L4AltStairsPos;
+		ASSERT_GE(altPos.x, 0) << "Hell 15 missing L4AltStairsPos for seed=" << seed;
+		ASSERT_GE(altPos.y, 0) << "Hell 15 missing L4AltStairsPos for seed=" << seed;
 
-	bool foundPrevLvl = false;
-	bool foundCrypt3Warp = false;
-	for (int i = 0; i < numtrigs; ++i) {
-		if (trigs[i].position == normalUpPos) {
-			EXPECT_EQ(trigs[i]._tmsg, WM_DIABPREVLVL);
-			foundPrevLvl = true;
-		} else if (trigs[i].position == cryptStairsPos) {
-			EXPECT_EQ(trigs[i]._tmsg, WM_DIABTOWNWARP);
-			EXPECT_EQ(trigs[i]._tlvl, 23);
-			foundCrypt3Warp = true;
+		CreateL4Dungeon(seed, ENTRY_PREV);
+		const Point posPrev = ViewPosition;
+
+		CreateL4Dungeon(seed, ENTRY_TWARPUP);
+		const Point posTwarpUp = ViewPosition;
+		EXPECT_EQ(L4AltStairsPos, altPos);
+		EXPECT_EQ(posTwarpUp, (altPos.megaToWorld() + Displacement { 6, 6 }));
+		EXPECT_NE(posTwarpUp, posMain);
+		EXPECT_NE(posTwarpUp, posPrev);
+
+		InitL4Triggers();
+		int prevCount = 0;
+		int andarielWarpCount = 0;
+		int diabloGateCount = 0;
+		Point andarielTrigPos { -1, -1 };
+		for (int i = 0; i < numtrigs; ++i) {
+			if (trigs[i]._tmsg == WM_DIABPREVLVL) {
+				++prevCount;
+			} else if (trigs[i]._tmsg == WM_DIABTOWNWARP) {
+				EXPECT_EQ(trigs[i]._tlvl, 24);
+				andarielTrigPos = trigs[i].position;
+				++andarielWarpCount;
+			} else if (trigs[i]._tmsg == WM_DIABNEXTLVL) {
+				++diabloGateCount;
+			}
+		}
+		ASSERT_EQ(prevCount, 1) << "Hell 15 missing normal stairs up for seed=" << seed;
+		ASSERT_EQ(andarielWarpCount, 1) << "Hell 15 missing Andariel alt stairs for seed=" << seed;
+		ASSERT_EQ(diabloGateCount, 1) << "Hell 15 missing Diablo Hell Gate for seed=" << seed;
+
+		if (seed <= 4) {
+			cursPosition = andarielTrigPos;
+			CheckTrigForce();
+			EXPECT_TRUE(trigflag);
+			EXPECT_EQ(InfoString.str(), "Up to Andariel");
 		}
 	}
-	ASSERT_TRUE(foundPrevLvl);
-	ASSERT_TRUE(foundCrypt3Warp);
 
-	cursPosition = cryptStairsPos;
-	CheckTrigForce();
-	EXPECT_TRUE(trigflag);
-	EXPECT_EQ(InfoString.str(), "Up to Crypt level 3");
+	// 3. Hell 14 (dlvl 14): L4AltStairsPos is no longer placed on Hell 14.
+	currlevel = 14;
+	leveltype = DTYPE_HELL;
+	CreateL4Dungeon(42U, ENTRY_MAIN);
+	EXPECT_EQ(L4AltStairsPos, Point(-1, -1));
+	InitL4Triggers();
+	for (int i = 0; i < numtrigs; ++i) {
+		EXPECT_NE(trigs[i]._tmsg, WM_DIABTOWNWARP) << "Hell 14 must not have a Crypt warp trigger";
+	}
 }
 
 #ifndef UNPACKED_MPQS
@@ -522,18 +580,18 @@ TEST_F(Crypt3StairsAndRoutingTest, SpNormalAndTormentWarpUpFromCryptUnlocksHellB
 	EXPECT_EQ(MyPlayer->pTownWarps, 0U);
 	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
 
-	// 3. Crypt 3 -> Hell 14 (WM_DIABTWARPUP, lvl=14): must NOT mutate pTownWarps or Torment session warps.
+	// 3. Crypt 4 -> Hell 15 (WM_DIABTWARPUP, lvl=15): must NOT mutate pTownWarps or Torment session warps.
 	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
 	ResetTormentSessionTownWarps();
 	MyPlayer->pTownWarps = 0;
-	currlevel = 23;
+	currlevel = 24;
 	leveltype = DTYPE_CRYPT;
-	MyPlayer->plrlevel = 23;
+	MyPlayer->plrlevel = 24;
 
-	StartNewLvl(*MyPlayer, WM_DIABTWARPUP, 14);
+	StartNewLvl(*MyPlayer, WM_DIABTWARPUP, 15);
 	EXPECT_EQ(MyPlayer->pTownWarps, 0U);
 	EXPECT_EQ(GetTormentSessionTownWarps(), 0U);
-	EXPECT_EQ(MyPlayer->plrlevel, 14);
+	EXPECT_EQ(MyPlayer->plrlevel, 15);
 }
 
 TEST_F(Crypt3StairsAndRoutingTest, TownCreateLandingAndMpCollisionParityAndFallback)
@@ -611,7 +669,7 @@ TEST_F(Crypt3StairsAndRoutingTest, TownCreateLandingAndMpCollisionParityAndFallb
 	}
 }
 
-TEST_F(Crypt3StairsAndRoutingTest, CheckTriggersMpLevelGateForCrypt1VsCrypt3)
+TEST_F(Crypt3StairsAndRoutingTest, CheckTriggersMpLevelGateForCrypt1VsCrypt4)
 {
 	MountSyntheticHellfireMpq("checktrigs", /*includeAllTownAssets=*/true);
 	gbIsHellfire = false;
@@ -634,19 +692,28 @@ TEST_F(Crypt3StairsAndRoutingTest, CheckTriggersMpLevelGateForCrypt1VsCrypt3)
 	CheckTriggers();
 	EXPECT_EQ(MyPlayer->plrlevel, 21);
 
-	// Hell 14 -> Crypt 3 (_tlvl == 23): NOT blocked by the town shortcut Lv17+ check.
-	currlevel = 14;
+	// Hell 15 -> Crypt 4 (_tlvl == 24): NOT blocked by the town shortcut Lv17+ check.
+	currlevel = 15;
 	leveltype = DTYPE_HELL;
 	numtrigs = 1;
 	trigs[0].position = { 38, 44 };
 	trigs[0]._tmsg = WM_DIABTOWNWARP;
-	trigs[0]._tlvl = 23;
-	MyPlayer->plrlevel = 14;
+	trigs[0]._tlvl = 24;
+	MyPlayer->plrlevel = 15;
 	MyPlayer->_pmode = PM_STAND;
 	MyPlayer->position.tile = { 38, 44 };
 	MyPlayer->_pLevel = 16;
 	CheckTriggers();
-	EXPECT_EQ(MyPlayer->plrlevel, 23);
+	EXPECT_EQ(MyPlayer->plrlevel, 24);
+
+	// Hell 15 -> Crypt 4 (_tlvl == 24): blocked when hellfire.mpq is absent (HasCryptHiveAssets(24) == false).
+	hellfire_mpq = std::nullopt;
+	MyPlayer->plrlevel = 15;
+	MyPlayer->_pmode = PM_STAND;
+	MyPlayer->position.tile = { 38, 44 };
+	MyPlayer->_pLevel = 30;
+	CheckTriggers();
+	EXPECT_EQ(MyPlayer->plrlevel, 15);
 }
 #endif
 

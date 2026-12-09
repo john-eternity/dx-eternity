@@ -166,7 +166,7 @@ protected:
 TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090CU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090DU);
 	EXPECT_EQ(NUM_MTYPES, 138);
 
 	const size_t idx = static_cast<size_t>(UniqueMonsterType::Andariel);
@@ -248,6 +248,7 @@ TEST_F(AndarielCrypt4Test, Crypt4ProceduralGenHasNoNaKrulRoomLeverOrBooksAndQues
 	for (uint32_t seed : { 101U, 2024U, 99991U }) {
 		UberRow = 0;
 		UberCol = 0;
+		std::memset(dObject, 0, sizeof(dObject));
 		CreateL5Dungeon(seed, ENTRY_MAIN);
 		EXPECT_EQ(UberRow, 0) << "SetCryptRoom() must not run on Crypt 4 (seed=" << seed << ")";
 		EXPECT_EQ(UberCol, 0) << "SetCryptRoom() must not run on Crypt 4 (seed=" << seed << ")";
