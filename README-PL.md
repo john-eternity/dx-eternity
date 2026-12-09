@@ -73,7 +73,7 @@ Zamknięty serwer stworzony w celu wyeliminowania edycji zapisów, dupingu oraz 
 Podziemia z *Hellfire* zostały wbudowane bezpośrednio w labirynt:
 - Gniazdo dostępne przez schody na **poziomie 12**
 - **Andariel** (toksyczny sukkub) zastępuje Na-Krula w roli bossa Krypty wraz z przywróconym, niewykorzystanym wcześniej questem
-- Dwie drogi do Krypty: wejście prosto z Tristram lub skrót Piekło poz. 15 ↔ Krypta poz. 4, dzięki któremu można zrobić Diablo i Andariel za jednym zamachem
+- Dwie drogi do Krypty: wejście prosto z Tristram lub skrót Piekło poz. 15 <-> Krypta poz. 4, dzięki któremu można zrobić Diablo i Andariel za jednym zamachem
 - Kreskówkowe potwory z *Hellfire* zostały zastąpione wariantami z D1
 
 
