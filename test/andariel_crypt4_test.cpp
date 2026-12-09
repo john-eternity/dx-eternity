@@ -620,11 +620,21 @@ TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 		gbIsMultiplayer = isMultiplayer;
 		gbIsClosedRealm = isClosedRealm;
 		MyPlayer->pAndarielQuestDone = false;
+		std::memset(MyPlayer->_pLvlVisited, 0, sizeof(MyPlayer->_pLvlVisited));
 		InitQuests();
 		Quest &quest = Quests[Q_NAKRUL];
 		EXPECT_EQ(quest._qactive, QUEST_INIT);
 		EXPECT_EQ(quest._qlevel, 24);
 		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
+
+		// Fresh Level 1 character (has not visited Hell 13..24) must NOT trigger the quest intro.
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+		EXPECT_EQ(quest._qactive, QUEST_INIT);
+		EXPECT_FALSE(quest._qlog);
+		EXPECT_EQ(quest._qvar1, 0);
+
+		// Visiting Hell Level 13 unlocks Gillian's quest intro.
+		MyPlayer->_pLvlVisited[13] = true;
 
 		// Click 1: accept quest.
 		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL1);
@@ -661,8 +671,10 @@ TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 		// Subsequent clicks open normal UI.
 		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
 
-		// Zero-softlock flow (fresh character): Kill Andariel BEFORE ever speaking to Gillian.
+		// Zero-softlock flow (fresh character): Kill Andariel BEFORE ever speaking to Gillian,
+		// even if _pLvlVisited[13..24] is false.
 		MyPlayer->pAndarielQuestDone = false;
+		std::memset(MyPlayer->_pLvlVisited, 0, sizeof(MyPlayer->_pLvlVisited));
 		InitQuests();
 		EXPECT_EQ(quest._qactive, QUEST_INIT);
 		EXPECT_EQ(quest._qvar1, 0);
@@ -698,6 +710,7 @@ TEST_F(AndarielCrypt4Test, AndarielQuestOncePerCharacterInMultiplayerAndPackRoun
 
 	// Complete the quest with Gillian and verify MyPlayer->pAndarielQuestDone is set.
 	MyPlayer->pAndarielQuestDone = false;
+	MyPlayer->_pLvlVisited[13] = true;
 	MyPlayer->pDiabloKillLevel = 2;
 	std::strncpy(MyPlayer->_pName, "AndarielSlayer", sizeof(MyPlayer->_pName) - 1);
 	MyPlayer->_pName[sizeof(MyPlayer->_pName) - 1] = '\0';
