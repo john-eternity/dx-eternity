@@ -807,6 +807,10 @@ const TownerData TownersData[] = {
 
 _speech_id HandleBarmaidAndarielQuest(Quest &quest)
 {
+	if (gbIsMultiplayer && MyPlayer != nullptr && MyPlayer->pAndarielQuestDone) {
+		return TEXT_NONE;
+	}
+
 	if (quest._qactive == QUEST_NOTAVAIL) {
 		return TEXT_NONE;
 	}
@@ -826,6 +830,9 @@ _speech_id HandleBarmaidAndarielQuest(Quest &quest)
 		quest._qactive = QUEST_DONE;
 		quest._qlog = true;
 		quest._qmsg = TEXT_ANDARIEL3;
+		if (MyPlayer != nullptr) {
+			MyPlayer->pAndarielQuestDone = true;
+		}
 		NetSendCmdQuest(true, quest);
 		InitQTextMsg(TEXT_ANDARIEL3);
 		return TEXT_ANDARIEL3;

@@ -654,7 +654,7 @@ const Speech Speeches[] = {
 	{ N_("In Spiritu Sanctum."), true, PS_WARR54 },
 	{ N_("Praedictum Otium."), true, PS_WARR55 },
 	{ N_("Efficio Obitus Ut Inimicus."), true, PS_WARR56 },
-	{ N_(/* TRANSLATORS: Quest dialog spoken by Gillian (The Maiden of Anguish intro) */ "Beg pardon, but have you heard what has been happening? Some of the men have vanished from the village. Dica's sons, Inaius and Roof, claimed to have seen strange lights glowing deep within the woods a few days ago, but no one has heard from them since. I, too, have seen a crimson shimmering beyond the ash groves, beckoning like a lure toward the dark entrance of the Crypt. I fear whatever dwells deep within the Crypt is drawing our men below, and that Ogden or our healer Pepin may be next. Won't you please descend into the Crypt and find out what has happened?"),
+	{ N_(/* TRANSLATORS: Quest dialog spoken by Gillian (The Maiden of Anguish intro) */ "Beg pardon, but have you heard what has been happening? Some of the men have vanished from the village. Dica's sons, Inaius and Roof, claim to have seen strange lights glowing deep within the woods a few days ago, but no one has heard from them since. I, too, have seen a crimson shimmering from beyond the ash groves, but I've been too afraid to approach it. I fear that Ogden or our healer Pepin may be next. Won't you please find out what has happened?"),
 	    true, TSFX_BMAID21 },
 	{ N_(/* TRANSLATORS: Quest dialog spoken by Gillian (The Maiden of Anguish active) */ "Have you looked into what has caused the strange lights yet? There are more men missing since last we spoke, and I'm beginning to fear that soon we may all vanish."),
 	    true, TSFX_BMAID22 },

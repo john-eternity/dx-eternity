@@ -430,6 +430,7 @@ struct Player {
 	uint8_t pDungMsgs2;
 	bool pOriginalCathedral;
 	uint8_t pDiabloKillLevel;
+	bool pAndarielQuestDone = false;
 	uint16_t wReflections;
 	ItemSpecialEffectHf pDamAcFlags;
 	uint16_t classSkillActiveTicks = 0;
