@@ -81,7 +81,7 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Seamless Hive & Crypt and Andariel
 *Hellfire's* dungeons are built straight into the labyrinth: 
 - The Hive is accessible via stairway down on **Caves Level 12**
-- The Crypt is accessible via stairway up on **Hell Level 14**
+- The Crypt is accessible from **Tristram** (Lv 17+, Crypt Level 1) and via stairway up on **Hell Level 14** (linking to **Crypt Level 3**)
 - Cartoonish *Hellfire* monsters have been replaced with D1 variants
 - **Andariel** (a toxic succubus) replaces Na-Krul as the Crypt boss, complete with a restored cut quest
 
@@ -114,7 +114,7 @@ Power scales with level:
 | $\mathbf{\color{#C69B6D}\text{Warrior}}$ | **Bulwark** *(Repair)* | 10s / 25s | +35% Armor Class, +20% All Resistances (max 85%), -25% damage taken, Hit-recovery immunity |
 | $\mathbf{\color{#FFF468}\text{Rogue}}$ | **Deadeye** *(Disarm)* | 10s / 25s | +40 Ranged To-Hit, Faster Attack, 20% critical strike chance, Piercing arrows, Passive trap disarming |
 | $\mathbf{\color{#3FC7EB}\text{Sorcerer}}$ | **Arcane Surge** *(Recharge)* | 8s / 25s | +2 to all spell levels, Faster cast speed, reduces immunities to 75% resistance |
-| $\mathbf{\color{#00FF98}\text{Monk}}$ | **Inner Focus** *(Search)* | 10s / 25s | Faster attack speed, faster walk speed, +15% dodge chance (unarmed or staff only), 4% life leech on hit, 3% mana leech on hit |
+| $\mathbf{\color{#00FF98}\text{Monk}}$ | **Inner Focus** *(Search)* | 10s / 25s | Fastest Attack (unarmed/staff), faster walk speed, +15% dodge chance (unarmed or staff only), 35% crit (2x, unarmed/staff), 8% life leech on hit, 6% mana leech on hit |
 | $\mathbf{\color{#C41E3A}\text{Slayer}}$ | **Adrenaline** *(Rage)* | 10s / 25s | +20% melee damage, faster walk speed, faster hit recovery, +5% max HP restored per melee kill |
 
 
@@ -131,10 +131,10 @@ Power scales with level:
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
 | **Kadi's Fury** | Broad Sword | `+100% To Hit`, `+175% Damage`, `Fastest Attack`, `+25–50 Unresistable Lightning Damage`, `Indestructible`, `Resist All: -30%`, $\color{yellow}\text{Fastest Walk}$ |
-| **Omen** | Quarter Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`, $\color{yellow}\text{10\\% chance on strike to unleash an apocalypse}$ |
+| **Omen** | Composite Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`, $\color{yellow}\text{10\\% chance on melee or spell hit to unleash an apocalypse}$ |
 | **Loxley** | Long War Bow | `Knocks Target Back`, `+40 to Dexterity`, `+30 to Maximum Damage`, `Steals 5% Mana (works on ranged hits)`, `-40% Light Radius`, `-50 to Maximum Life`, $\color{yellow}\text{15\\% chance to release an acid pool on hit}$ |
-| **Worldbreaker** | Great Axe | `+100% To Hit`, `+200% Damage`, `+50 to Vitality`, `Fast Attack`, `Resist All: -30%`, $\color{yellow}\text{360-degree adjacent cleave; 10\\% chance for a brief Stone Curse nova}$ |
-| **Serenity** | War Staff | `+100% To Hit`, `+175% Damage`, `Fastest Attack`, `+30 to Dexterity`, `Steals 5% Life`, `Resist All: -30%`, $\color{yellow}\text{15\\% chance on strike to release a Flash burst}$ |
+| **Worldbreaker** | Great Axe | `+100% To Hit`, `+200% Damage`, `+25 to Vitality`, `Fast Attack`, `Resist All: -30%`, $\color{yellow}\text{360-degree adjacent cleave (50\\% dmg); 10\\% chance for a brief Stone Curse nova}$ |
+| **Serenity** | War Staff | `+100% To Hit`, `+150% Damage`, `Faster Attack`, `+20 to Dexterity`, `Steals 5% Life`, `Resist All: -30%`, $\color{yellow}\text{Monk 3-tile staff cleave deals 40\\% damage with 0 adjacent To-Hit penalty}$ |
 ---
 
 

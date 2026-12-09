@@ -166,7 +166,7 @@ protected:
 TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090BU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090CU);
 	EXPECT_EQ(NUM_MTYPES, 138);
 
 	const size_t idx = static_cast<size_t>(UniqueMonsterType::Andariel);
@@ -182,10 +182,10 @@ TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 	EXPECT_EQ(andariel.mint, 3);
 	EXPECT_EQ(andariel.mMinDamage, 44);
 	EXPECT_EQ(andariel.mMaxDamage, 69);
-	EXPECT_EQ(andariel.mMagicRes, IMMUNE_MAGIC | RESIST_LIGHTNING);
+	EXPECT_EQ(andariel.mMagicRes, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING);
 	EXPECT_EQ(andariel.monsterPack, UniqueMonsterPack::None);
 	EXPECT_EQ(andariel.customToHit, 0);
-	EXPECT_EQ(andariel.customArmorClass, 128);
+	EXPECT_EQ(andariel.customArmorClass, 90);
 	EXPECT_EQ(andariel.mtalkmsg, TEXT_NONE);
 
 	// Sentinel must immediately follow Andariel.
@@ -324,7 +324,7 @@ TEST_F(AndarielCrypt4Test, Crypt4BossSpawnsOnAllFourDifficultiesWithoutNaKrul)
 		EXPECT_EQ(foundAndariel->maxHitPoints >> 6, exp.expectedHp) << "HP mismatch on " << exp.name;
 		EXPECT_EQ(foundAndariel->level(exp.diff), exp.expectedLevel) << "Level mismatch on " << exp.name;
 		EXPECT_EQ(foundAndariel->exp(exp.diff), exp.expectedXp) << "XP mismatch on " << exp.name;
-		EXPECT_EQ(foundAndariel->resistance, IMMUNE_MAGIC | RESIST_LIGHTNING);
+		EXPECT_EQ(foundAndariel->resistance, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING);
 		EXPECT_NE(foundAndariel->uniqueMonsterTRN, nullptr);
 	}
 }
@@ -523,11 +523,11 @@ TEST_F(AndarielCrypt4Test, FireVulnerabilityIsExactSingleMultiplication1Point5x)
 	}
 	ASSERT_GT(hitSeed, 0);
 
-	// Fire hit: 100 damage -> 100 << 6 = 6400 -> * 3 / 2 = 9600 (150 HP), NOT 14400 (225 HP double-multiplied).
+	// Fire hit: 100 damage -> 100 << 6 = 6400 -> RESIST_FIRE (/ 4 = 1600) -> * 3 / 2 = 2400 (0.375x net).
 	andariel.hitPoints = baseHp;
 	SetRndSeed(hitSeed);
 	ASSERT_TRUE(MonsterTrapHit(mid, 100, 100, 0, MissileID::Firebolt, DamageType::Fire, false));
-	EXPECT_EQ(baseHp - andariel.hitPoints, 150 << 6);
+	EXPECT_EQ(baseHp - andariel.hitPoints, 2400);
 
 	// Physical hit: 100 damage -> exact 100 HP (no bonus).
 	andariel.hitPoints = baseHp;
@@ -547,7 +547,7 @@ TEST_F(AndarielCrypt4Test, FireVulnerabilityIsExactSingleMultiplication1Point5x)
 	EXPECT_FALSE(MonsterTrapHit(mid, 100, 100, 0, MissileID::BloodStar, DamageType::Magic, false));
 	EXPECT_EQ(andariel.hitPoints, baseHp);
 
-	// 2. Verify MonsterMHit() via player Fireball / FireWall missile collision -> exact 1.5x single-multiplication.
+	// 2. Verify MonsterMHit() via player Fireball / FireWall missile collision -> exact 0.375x (0.25x resist * 1.5x vuln).
 	andariel.hitPoints = baseHp;
 	MyPlayer->_pMagic = 200; // Guarantee high spell to-hit
 	MyPlayer->_pLevel = 50;
@@ -568,7 +568,7 @@ TEST_F(AndarielCrypt4Test, FireVulnerabilityIsExactSingleMultiplication1Point5x)
 
 	SetRndSeed(hitSeed);
 	ProcessFireWall(fireMissile);
-	EXPECT_EQ(baseHp - andariel.hitPoints, 150 << 6);
+	EXPECT_EQ(baseHp - andariel.hitPoints, 2400);
 }
 
 TEST_F(AndarielCrypt4Test, MaidenOfAnguishQuestDataSpeechesAndGossipTable)
