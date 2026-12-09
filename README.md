@@ -77,11 +77,10 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 </p>
 
 
-
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Seamless Hive & Crypt and Andariel
 *Hellfire's* dungeons are built straight into the labyrinth: 
 - The Hive is accessible via stairway down on **Caves Level 12**
-- The Crypt is accessible from **Tristram** (Lv 17+, Crypt Level 1) and via stairway up on **Hell Level 14** (linking to **Crypt Level 3**)
+- The Crypt is accessible from **Tristram** and via stairway up on **Hell Level 14** (linking to **Crypt Level 3**)
 - Cartoonish *Hellfire* monsters have been replaced with D1 variants
 - **Andariel** (a toxic succubus) replaces Na-Krul as the Crypt boss, complete with a restored cut quest
 
