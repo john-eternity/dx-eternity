@@ -803,6 +803,16 @@ const TownerData TownersData[] = {
 	// clang-format on
 };
 
+bool HasVisitedHellOrCrypt(const Player &player)
+{
+	for (int lvl = 13; lvl < NUMLEVELS; ++lvl) {
+		if (player._pLvlVisited[lvl]) {
+			return true;
+		}
+	}
+	return false;
+}
+
 } // namespace
 
 _speech_id HandleBarmaidAndarielQuest(Quest &quest)
@@ -816,6 +826,9 @@ _speech_id HandleBarmaidAndarielQuest(Quest &quest)
 	}
 
 	if (quest._qactive == QUEST_INIT && quest._qvar1 < 2) {
+		if (MyPlayer == nullptr || !HasVisitedHellOrCrypt(*MyPlayer)) {
+			return TEXT_NONE;
+		}
 		quest._qactive = QUEST_ACTIVE;
 		quest._qlog = true;
 		quest._qvar1 = 1;
