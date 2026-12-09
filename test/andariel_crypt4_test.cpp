@@ -18,6 +18,7 @@
 #include "levels/crypt.h"
 #include "levels/drlg_l1.h"
 #include "levels/gendung.h"
+#include "levels/trigs.h"
 #include "lighting.h"
 #include "minitext.h"
 #include "missiles.h"
@@ -36,6 +37,10 @@
 #include "towners.h"
 
 namespace devilution {
+
+extern Point CryptUpStairsMegaPos;
+extern Point CryptDownStairsMegaPos;
+
 namespace {
 
 class AndarielCrypt4Test : public ::testing::Test {
@@ -962,6 +967,171 @@ TEST_F(AndarielCrypt4Test, Crypt4MonsterPoolVarietyAndRangedCapMultiSeed)
 	Monster &andariel = SpawnTestAndariel({ 42, 40 }, DIFF_HELL);
 	EXPECT_EQ(andariel.uniqueType, UniqueMonsterType::Andariel);
 	EXPECT_EQ(andariel.type().type, MT_SOLBRNR);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
+{
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	gbIsMultiplayer = true;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	// Configure realistic Crypt mega-tile solidity:
+	// Floor, shadow, and stair mega-tiles are walkable (1); walls, dirt, pillars (15..17, 126..128, 143..145,
+	// 160..162, 167..171, 192), arches, doors, and fences are solid (2).
+	auto isWalkableCryptMega = [](uint16_t id) -> bool {
+		if (id == 13 || (id >= 45 && id <= 68) || (id >= 97 && id <= 101)
+		    || id == 124 || id == 141 || id == 158
+		    || (id >= 163 && id <= 166) || id == 172
+		    || (id >= 189 && id <= 191) || (id >= 193 && id <= 198)
+		    || (id >= 203 && id <= 217)) {
+			return true;
+		}
+		return false;
+	};
+	for (int i = 0; i < 217; ++i) {
+		const uint16_t megaId = static_cast<uint16_t>(i + 1);
+		const uint16_t sub = isWalkableCryptMega(megaId) ? 1U : 2U;
+		pMegaTiles[i] = { sub, sub, sub, sub };
+	}
+	pMegaTiles[56 - 1] = { 157, 1, 1, 1 };
+	pMegaTiles[46 - 1] = { 125, 1, 1, 1 };
+	pMegaTiles[64 - 1] = { 183, 1, 1, 1 };
+
+	auto isStairTile = [](Point pt) -> bool {
+		const uint16_t piece = dPiece[pt.x][pt.y];
+		if (piece == 125 || piece == 157 || piece == 183)
+			return true;
+		if (pt.x >= 16 && pt.y >= 16) {
+			const int mx = (pt.x - 16) / 2;
+			const int my = (pt.y - 16) / 2;
+			if (mx >= 0 && mx < DMAXX && my >= 0 && my < DMAXY) {
+				if (dungeon[mx][my] >= 45 && dungeon[mx][my] <= 68)
+					return true;
+			}
+		}
+		auto inBox = [&](Point st) {
+			if (st.x < 0 || st.y < 0)
+				return false;
+			const Point o = st.megaToWorld();
+			return pt.x >= o.x && pt.x < o.x + 8 && pt.y >= o.y && pt.y < o.y + 10;
+		};
+		return inBox(CryptUpStairsMegaPos) || inBox(CryptDownStairsMegaPos);
+	};
+
+	constexpr uint32_t kNumSeeds = 256;
+	int full37Count = 0;
+	int box9Count = 0;
+	int box11Count = 0;
+	int stairOverlapCount = 0;
+
+	for (uint32_t i = 0; i < kNumSeeds; ++i) {
+		const uint32_t seed = 0x13579BDFU + (24U * 10007U + i) * 0x9E3779B9U;
+
+		auto runCrypt4Spawn = [&](lvl_entry entry) -> std::pair<Point, std::vector<Point>> {
+			InitQuests();
+			std::memset(dMonster, 0, sizeof(dMonster));
+			std::memset(dPlayer, 0, sizeof(dPlayer));
+			std::memset(dObject, 0, sizeof(dObject));
+			std::memset(dItem, 0, sizeof(dItem));
+			std::memset(dFlags, 0, sizeof(dFlags));
+			CreateL5Dungeon(seed, entry);
+			InitCryptTriggers();
+
+			SetRndSeed(static_cast<int32_t>(seed));
+			InitObjects();
+			InitLevelMonsters();
+			GetLevelMTypes();
+			InitMonsters();
+
+			Point andarielPos { -1, -1 };
+			for (size_t m = 0; m < ActiveMonsterCount; ++m) {
+				const Monster &mon = Monsters[ActiveMonsters[m]];
+				if (mon.uniqueType == UniqueMonsterType::Andariel) {
+					andarielPos = mon.position.tile;
+					break;
+				}
+			}
+
+			std::vector<Point> corpses;
+			for (int o = 0; o < ActiveObjectCount; ++o) {
+				const Object &obj = Objects[ActiveObjects[o]];
+				if (obj._otype == OBJ_TNUDEM1 || obj._otype == OBJ_TNUDEM2 || obj._otype == OBJ_TNUDEM3 || obj._otype == OBJ_TNUDEM4) {
+					corpses.push_back(obj.position);
+				}
+			}
+			return { andarielPos, corpses };
+		};
+
+		const auto [andarielPos, corpses] = runCrypt4Spawn(ENTRY_MAIN);
+		ASSERT_TRUE(InDungeonBounds(andarielPos)) << "Andariel failed to spawn on seed=" << seed;
+		ASSERT_EQ(GetAndarielPentagramCenter(), andarielPos);
+		ASSERT_EQ(corpses.size(), 3U) << "Expected 3 corpse decals on seed=" << seed;
+
+		int oct37Visible = 0;
+		bool box9Clear = true;
+		bool box11Clear = true;
+		bool overlapsStair = false;
+
+		for (int dy = -5; dy <= 5; ++dy) {
+			for (int dx = -5; dx <= 5; ++dx) {
+				const Point pt = andarielPos + Displacement { dx, dy };
+				const bool walkable = InDungeonBounds(pt) && dPiece[pt.x][pt.y] != 0 && !TileHasAny(dPiece[pt.x][pt.y], TileProperties::Solid);
+				const bool stair = InDungeonBounds(pt) && isStairTile(pt);
+				const int cheb = std::max(std::abs(dx), std::abs(dy));
+
+				if (cheb <= 3) {
+					if (stair)
+						overlapsStair = true;
+					if (std::abs(dx) + std::abs(dy) <= 4 && walkable)
+						++oct37Visible;
+				}
+				if (cheb <= 4 && (!walkable || stair))
+					box9Clear = false;
+				if (!walkable || stair)
+					box11Clear = false;
+			}
+		}
+
+		for (const Point &cPos : corpses) {
+			ASSERT_FALSE(isStairTile(cPos)) << "Corpse overlapped staircase on seed=" << seed;
+			const int dist = std::max(std::abs(cPos.x - andarielPos.x), std::abs(cPos.y - andarielPos.y));
+			EXPECT_GE(dist, 2);
+			EXPECT_LE(dist, 3);
+		}
+
+		if (oct37Visible == 37)
+			++full37Count;
+		if (box9Clear)
+			++box9Count;
+		if (box11Clear)
+			++box11Count;
+		if (overlapsStair)
+			++stairOverlapCount;
+
+		EXPECT_EQ(oct37Visible, 37) << "Pentagram clipped on seed=" << seed;
+		EXPECT_TRUE(box9Clear) << "Andariel lacked >= 9x9 clearance on seed=" << seed;
+		EXPECT_FALSE(overlapsStair) << "Pentagram/corpse 7x7 overlapped stairs on seed=" << seed;
+
+		// Deterministic MP parity + entry-independence check on first 16 seeds.
+		if (i < 16U) {
+			const auto [posB, corpsesB] = runCrypt4Spawn(ENTRY_TWARPDN);
+			EXPECT_EQ(andarielPos, posB) << "MP/entry parity diverged for Andariel on seed=" << seed;
+			EXPECT_EQ(corpses, corpsesB) << "MP/entry parity diverged for corpses on seed=" << seed;
+		}
+	}
+
+	std::printf("[ANDARIEL_SANCTUARY_SWEEP] seeds=%u | 37/37=%d (%.1f%%) | >=9x9=%d (%.1f%%) | >=11x11=%d (%.1f%%) | stairOverlaps=%d\n",
+	    kNumSeeds,
+	    full37Count, 100.0 * full37Count / kNumSeeds,
+	    box9Count, 100.0 * box9Count / kNumSeeds,
+	    box11Count, 100.0 * box11Count / kNumSeeds,
+	    stairOverlapCount);
+
+	EXPECT_EQ(full37Count, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(box9Count, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(stairOverlapCount, 0);
 }
 
 } // namespace

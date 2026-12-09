@@ -1,6 +1,10 @@
 #include "levels/drlg_l1.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <vector>
 
 #include "engine/load_file.hpp"
 #include "engine/point.hpp"
@@ -13,6 +17,10 @@
 #include "utils/bitset2d.hpp"
 
 namespace devilution {
+
+extern Point CryptUpStairsMegaPos;
+extern Point CryptDownStairsMegaPos;
+extern Rectangle AndarielSanctuaryMegaRect;
 
 namespace {
 
@@ -1154,6 +1162,69 @@ bool PlaceStairs(lvl_entry entry)
 	return PlaceCathedralStairs(entry);
 }
 
+void PrepareCrypt4AndarielSanctuary()
+{
+	AndarielSanctuaryMegaRect = {};
+
+	Point chamber1 { 0, 14 };
+	Point chamber2 { 14, 14 };
+	Point chamber3 { 28, 14 };
+	if (VerticalLayout) {
+		std::swap(chamber1.x, chamber1.y);
+		std::swap(chamber3.x, chamber3.y);
+	}
+
+	std::vector<Point> chambers;
+	if (HasChamber1)
+		chambers.push_back(chamber1);
+	if (HasChamber2)
+		chambers.push_back(chamber2);
+	if (HasChamber3)
+		chambers.push_back(chamber3);
+	if (chambers.empty())
+		return;
+
+	auto chamberOverlapsStairs = [](Point chamberOrigin, Point stairPos) {
+		if (stairPos.x < 0 || stairPos.y < 0)
+			return false;
+		// Chamber interior is [origin.x+1 .. origin.x+10] x [origin.y+1 .. origin.y+10]; stairs are 4x5.
+		return stairPos.x + 4 > chamberOrigin.x + 1
+		    && stairPos.x < chamberOrigin.x + 11
+		    && stairPos.y + 5 > chamberOrigin.y + 1
+		    && stairPos.y < chamberOrigin.y + 11;
+	};
+
+	Point bestChamber = chambers.front();
+	int bestScore = -1;
+	for (const Point &ch : chambers) {
+		const bool clean = !chamberOverlapsStairs(ch, CryptUpStairsMegaPos)
+		    && !chamberOverlapsStairs(ch, CryptDownStairsMegaPos);
+		const Point center = ch + Displacement { 5, 5 };
+		const int distFromUp = (CryptUpStairsMegaPos.x >= 0 && CryptUpStairsMegaPos.y >= 0)
+		    ? std::max(std::abs(center.x - CryptUpStairsMegaPos.x), std::abs(center.y - CryptUpStairsMegaPos.y))
+		    : 0;
+		const int score = (clean ? 1000 : 0) + distFromUp;
+		if (score > bestScore) {
+			bestScore = score;
+			bestChamber = ch;
+		}
+	}
+
+	const std::array<Point, 4> interiorPillars = { {
+	    bestChamber + Displacement { 4, 4 },
+	    bestChamber + Displacement { 7, 4 },
+	    bestChamber + Displacement { 4, 7 },
+	    bestChamber + Displacement { 7, 7 },
+	} };
+	for (const Point &pillar : interiorPillars) {
+		if (dungeon[pillar.x][pillar.y] == Pillar) {
+			dungeon[pillar.x][pillar.y] = Floor;
+		}
+	}
+
+	AndarielSanctuaryMegaRect = { bestChamber + Displacement { 1, 1 }, { 10, 10 } };
+}
+
 void GenerateLevel(lvl_entry entry)
 {
 	size_t minarea = 761;
@@ -1185,6 +1256,10 @@ void GenerateLevel(lvl_entry entry)
 		FloodTransparencyValues(13);
 		if (PlaceStairs(entry))
 			break;
+	}
+
+	if (leveltype == DTYPE_CRYPT && currlevel == 24) {
+		PrepareCrypt4AndarielSanctuary();
 	}
 
 	FreeQuestSetPieces();
@@ -1292,6 +1367,9 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 
 	UberRow = 0;
 	UberCol = 0;
+	CryptUpStairsMegaPos = { -1, -1 };
+	CryptDownStairsMegaPos = { -1, -1 };
+	AndarielSanctuaryMegaRect = {};
 
 	GenerateLevel(entry);
 

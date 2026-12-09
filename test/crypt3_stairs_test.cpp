@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include "controls/plrctrls.h"
 #include "cursor.h"
 #include "diablo.h"
+#include "engine/random.hpp"
 #include "init.h"
 #include "levels/crypt.h"
 #include "levels/drlg_l1.h"
@@ -716,6 +718,162 @@ TEST_F(Crypt3StairsAndRoutingTest, CheckTriggersMpLevelGateForCrypt1VsCrypt4)
 	EXPECT_EQ(MyPlayer->plrlevel, 15);
 }
 #endif
+
+TEST_F(Crypt3StairsAndRoutingTest, CryptStairSeparation256SeedSweepAllFloorsAndSpCornerStone)
+{
+	constexpr uint32_t kNumSeeds = 256;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	auto runFloorSweep = [&](uint8_t dlvl, bool isMultiplayer, const char *label) {
+		currlevel = dlvl;
+		gbIsMultiplayer = isMultiplayer;
+
+		std::vector<int> chebDists;
+		std::vector<int> manhDists;
+		chebDists.reserve(kNumSeeds);
+		manhDists.reserve(kNumSeeds);
+		int le10 = 0;
+		int le16 = 0;
+
+		for (uint32_t i = 0; i < kNumSeeds; ++i) {
+			const uint32_t seed = 0x13579BDFU + (static_cast<uint32_t>(dlvl) * 10007U + i) * 0x9E3779B9U;
+			const auto seedStart = std::chrono::steady_clock::now();
+
+			CreateL5Dungeon(seed, ENTRY_MAIN);
+			const Point upSpawn = ViewPosition;
+			const lvl_entry downEntry = (dlvl == 24) ? ENTRY_TWARPDN : ENTRY_PREV;
+			CreateL5Dungeon(seed, downEntry);
+			const Point downSpawn = ViewPosition;
+
+			const auto seedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+			    std::chrono::steady_clock::now() - seedStart)
+			                        .count();
+			ASSERT_LT(seedMs, 10000) << "GenerateLevel stall on " << label << " seed=" << seed;
+
+			InitCryptTriggers();
+			ASSERT_EQ(numtrigs, 2) << "Expected 2 triggers on " << label << " seed=" << seed;
+			const uint16_t expectedUpPiece = (dlvl == 21) ? 183U : 157U;
+			int upCount = 0;
+			int downCount = 0;
+			Point upTrig { -1, -1 };
+			Point downTrig { -1, -1 };
+			for (int t = 0; t < numtrigs; ++t) {
+				const uint16_t piece = dPiece[trigs[t].position.x][trigs[t].position.y];
+				if (piece == expectedUpPiece) {
+					upTrig = trigs[t].position;
+					++upCount;
+				} else if (piece == 125U) {
+					downTrig = trigs[t].position;
+					++downCount;
+				}
+			}
+			ASSERT_EQ(upCount, 1) << "Missing UP trigger on " << label << " seed=" << seed;
+			ASSERT_EQ(downCount, 1) << "Missing DOWN trigger on " << label << " seed=" << seed;
+			ASSERT_NE(upTrig, downTrig);
+			ASSERT_NE(upSpawn, downSpawn);
+
+			for (const Point &sp : { upSpawn, downSpawn }) {
+				ASSERT_GE(sp.x, 16);
+				ASSERT_LT(sp.x, 16 + DMAXX * 2);
+				ASSERT_GE(sp.y, 16);
+				ASSERT_LT(sp.y, 16 + DMAXY * 2);
+				const uint16_t piece = dPiece[sp.x][sp.y];
+				ASSERT_NE(piece, 0U);
+				ASSERT_FALSE(TileHasAny(piece, TileProperties::Solid));
+			}
+
+			const int cheb = std::max(std::abs(downSpawn.x - upSpawn.x), std::abs(downSpawn.y - upSpawn.y));
+			const int manh = std::abs(downSpawn.x - upSpawn.x) + std::abs(downSpawn.y - upSpawn.y);
+			chebDists.push_back(cheb);
+			manhDists.push_back(manh);
+			if (cheb <= 10)
+				++le10;
+			if (cheb <= 16)
+				++le16;
+		}
+
+		std::sort(chebDists.begin(), chebDists.end());
+		std::sort(manhDists.begin(), manhDists.end());
+		const int chebMin = chebDists.front();
+		const int chebP10 = chebDists[(kNumSeeds - 1) / 10];
+		const int chebP25 = chebDists[(kNumSeeds - 1) / 4];
+		const int chebMed = chebDists[(kNumSeeds - 1) / 2];
+		const int manhMed = manhDists[(kNumSeeds - 1) / 2];
+		const double pctLe10 = 100.0 * static_cast<double>(le10) / static_cast<double>(kNumSeeds);
+		const double pctLe16 = 100.0 * static_cast<double>(le16) / static_cast<double>(kNumSeeds);
+
+		std::printf("[CRYPT_STAIRS_SWEEP] %s: Cheb min=%d p10=%d p25=%d med=%d | Manh med=%d | <=10=%.2f%% <=16=%.2f%%\n",
+		    label, chebMin, chebP10, chebP25, chebMed, manhMed, pctLe10, pctLe16);
+
+		EXPECT_LT(pctLe16, 5.0) << label << " had too many close-stair spawns (<=16 tiles)";
+		EXPECT_GE(chebMed, 36) << label << " median Chebyshev distance too small";
+	};
+
+	runFloorSweep(21, /*isMultiplayer=*/true, "dlvl21_MP");
+	runFloorSweep(22, /*isMultiplayer=*/true, "dlvl22_MP");
+	runFloorSweep(23, /*isMultiplayer=*/true, "dlvl23_MP");
+	runFloorSweep(24, /*isMultiplayer=*/true, "dlvl24_MP");
+
+#ifndef UNPACKED_MPQS
+	// Also sweep SP dlvl 21 with CornerStone active (mounts synthetic nlevels\l5data\cornerstone.dun).
+	{
+		hellfire_mpq = std::nullopt;
+		const std::string path = CreateTempMpqPath("cornerstone_sweep");
+		std::remove(path.c_str());
+		tempFiles_.push_back(path);
+
+		// 8x8 .dun filled with Floor (13) so PlaceDunTiles marks the 8x8 chamber Protected.
+		std::vector<uint8_t> dunBytes(4 + 8 * 8 * 2, 0);
+		dunBytes[0] = 8;
+		dunBytes[2] = 8;
+		for (size_t idx = 0; idx < 64; ++idx) {
+			dunBytes[4 + idx * 2] = 13;
+		}
+		{
+			MpqWriter writer(path);
+			WriteDummyFile(writer, "nlevels\\l5data\\cornerstone.dun", dunBytes.data(), dunBytes.size());
+		}
+		int32_t err = 0;
+		hellfire_mpq = MpqArchive::Open(path.c_str(), err);
+		ASSERT_TRUE(hellfire_mpq.has_value());
+
+		runFloorSweep(21, /*isMultiplayer=*/false, "dlvl21_SP_CornerStone");
+	}
+#endif
+}
+
+TEST_F(Crypt3StairsAndRoutingTest, CryptStairsEntryIndependenceLockstep)
+{
+	gbIsMultiplayer = true;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	for (uint8_t dlvl : { uint8_t { 21 }, uint8_t { 22 }, uint8_t { 23 }, uint8_t { 24 } }) {
+		currlevel = dlvl;
+		for (uint32_t i = 0; i < 16; ++i) {
+			const uint32_t seed = 0x2468ACE1U + (static_cast<uint32_t>(dlvl) * 997U + i) * 0x9E3779B9U;
+
+			CreateL5Dungeon(seed, ENTRY_MAIN);
+			uint8_t dungeonMain[DMAXX][DMAXY];
+			uint16_t dPieceMain[MAXDUNX][MAXDUNY];
+			std::memcpy(dungeonMain, dungeon, sizeof(dungeonMain));
+			std::memcpy(dPieceMain, dPiece, sizeof(dPieceMain));
+			const int32_t rndAfterMain = GenerateRnd(0x7FFF);
+
+			for (lvl_entry altEntry : { ENTRY_PREV, ENTRY_TWARPDN }) {
+				CreateL5Dungeon(seed, altEntry);
+				const int32_t rndAfterAlt = GenerateRnd(0x7FFF);
+				ASSERT_EQ(std::memcmp(dungeonMain, dungeon, sizeof(dungeonMain)), 0)
+				    << "dungeon[][] diverged for dlvl=" << static_cast<int>(dlvl) << " seed=" << seed;
+				ASSERT_EQ(std::memcmp(dPieceMain, dPiece, sizeof(dPieceMain)), 0)
+				    << "dPiece[][] diverged for dlvl=" << static_cast<int>(dlvl) << " seed=" << seed;
+				ASSERT_EQ(rndAfterMain, rndAfterAlt)
+				    << "GenerateRnd() state diverged for dlvl=" << static_cast<int>(dlvl) << " seed=" << seed;
+			}
+		}
+	}
+}
 
 } // namespace
 } // namespace devilution
