@@ -9,7 +9,7 @@
 -->
 
 ## Beta v0.10j *(Dec 8, 2026)*
-- **Andariel** replaced Na-Krul as The Crypt boss
+- **Andariel** replaces Na-Krul as The Crypt boss
 - **New Quest - *"The Maiden of Anguish"*:** Restored unused quest, given by **Gillian**
 - **Monk:** Now available!
 - Converted **Quarter Staff** and **War Staff** into two-handed melee weapons with higher physical damage and Strength/Dexterity requirements instead of spell charges (no longer sold or recharged by Adria). Moved **Mindcry** and **Omen** to **Composite Staff**
