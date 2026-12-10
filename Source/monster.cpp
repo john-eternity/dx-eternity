@@ -57,6 +57,7 @@ namespace devilution {
 
 extern Point CryptUpStairsMegaPos;
 extern Point CryptDownStairsMegaPos;
+extern Rectangle AndarielSanctuaryMegaRect;
 
 CMonster LevelMonsterTypes[MaxLvlMTypes];
 size_t LevelMonsterTypeCount;
@@ -526,6 +527,241 @@ std::optional<Point> GetAndarielSpawnPosition()
 	return pool[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(pool.size())))];
 }
 
+std::optional<Point> GetCrypt4BalrogGuardSpawnPosition(Point andarielPos)
+{
+	auto isExcludedTile = [&](Point pt) -> bool {
+		if (!IsAndarielClearTile(pt))
+			return true;
+		for (int i = 0; i < numtrigs; ++i) {
+			if (std::max(std::abs(pt.x - trigs[i].position.x), std::abs(pt.y - trigs[i].position.y)) <= 1)
+				return true;
+		}
+		if (InDungeonBounds(andarielPos)) {
+			const int chebAnd = std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y));
+			if (chebAnd <= 3)
+				return true; // Exclude Andariel's 7x7 pentagram footprint.
+		}
+		return false;
+	};
+
+	const bool hasSanctuary = (AndarielSanctuaryMegaRect.size.width > 0 && AndarielSanctuaryMegaRect.size.height > 0);
+	const Point sancMin = hasSanctuary ? AndarielSanctuaryMegaRect.position.megaToWorld() : Point { 0, 0 };
+	const Point sancMax = hasSanctuary
+	    ? Point { sancMin.x + AndarielSanctuaryMegaRect.size.width * 2 - 1, sancMin.y + AndarielSanctuaryMegaRect.size.height * 2 - 1 }
+	    : Point { 0, 0 };
+
+	auto outsideSanctuaryDist = [&](Point pt) -> int {
+		if (!hasSanctuary)
+			return 0;
+		int dx = 0;
+		if (pt.x < sancMin.x)
+			dx = sancMin.x - pt.x;
+		else if (pt.x > sancMax.x)
+			dx = pt.x - sancMax.x;
+		int dy = 0;
+		if (pt.y < sancMin.y)
+			dy = sancMin.y - pt.y;
+		else if (pt.y > sancMax.y)
+			dy = pt.y - sancMax.y;
+		return std::max(dx, dy);
+	};
+
+	std::vector<Point> tier1; // Outer Sanctuary approach perimeter, broken LOS/room, cheb 12..22
+	std::vector<Point> tier2; // Outer Sanctuary approach perimeter, any LOS, cheb 12..26
+	std::vector<Point> tier3; // General outer ring around Andariel, cheb 10..24
+	std::vector<Point> tier4; // Any valid tile with cheb >= 10
+	std::vector<Point> tier5; // Fallback: farthest valid tile outside 7x7 pentagram
+	int bestTier5Dist = -1;
+
+	for (int y = 16; y < 96; ++y) {
+		for (int x = 16; x < 96; ++x) {
+			const Point pt { x, y };
+			if (!CanPlaceMonster(pt) || isExcludedTile(pt))
+				continue;
+
+			const int chebAnd = InDungeonBounds(andarielPos)
+			    ? std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y))
+			    : 14;
+			const int outDist = outsideSanctuaryDist(pt);
+			const bool brokenLos = !InDungeonBounds(andarielPos)
+			    || dTransVal[pt.x][pt.y] != dTransVal[andarielPos.x][andarielPos.y]
+			    || !LineClearMissile(pt, andarielPos);
+
+			if (hasSanctuary && outDist >= 1 && outDist <= 10 && chebAnd >= 12 && chebAnd <= 22 && brokenLos) {
+				tier1.push_back(pt);
+			} else if (hasSanctuary && outDist >= 1 && outDist <= 14 && chebAnd >= 12 && chebAnd <= 26) {
+				tier2.push_back(pt);
+			} else if (chebAnd >= 10 && chebAnd <= 24) {
+				tier3.push_back(pt);
+			} else if (chebAnd >= 10) {
+				tier4.push_back(pt);
+			} else if (chebAnd > bestTier5Dist) {
+				bestTier5Dist = chebAnd;
+				tier5.clear();
+				tier5.push_back(pt);
+			} else if (chebAnd == bestTier5Dist) {
+				tier5.push_back(pt);
+			}
+		}
+	}
+
+	std::vector<Point> pool;
+	if (!tier1.empty()) {
+		pool = std::move(tier1);
+	} else if (!tier2.empty()) {
+		pool = std::move(tier2);
+	} else if (!tier3.empty()) {
+		pool = std::move(tier3);
+	} else if (!tier4.empty()) {
+		pool = std::move(tier4);
+	} else if (!tier5.empty()) {
+		pool = std::move(tier5);
+	} else {
+		// Ultimate deterministic fallback ignoring trigger vision if all tiles were marked visible.
+		int bestEmergencyDist = -1;
+		for (int y = 16; y < 96; ++y) {
+			for (int x = 16; x < 96; ++x) {
+				const Point pt { x, y };
+				if (isExcludedTile(pt))
+					continue;
+				if (dMonster[pt.x][pt.y] != 0 || dPlayer[pt.x][pt.y] != 0 || dObject[pt.x][pt.y] != 0)
+					continue;
+				const int chebAnd = InDungeonBounds(andarielPos)
+				    ? std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y))
+				    : 14;
+				if (chebAnd > bestEmergencyDist) {
+					bestEmergencyDist = chebAnd;
+					pool.clear();
+					pool.push_back(pt);
+				} else if (chebAnd == bestEmergencyDist) {
+					pool.push_back(pt);
+				}
+			}
+		}
+		if (pool.empty())
+			return std::nullopt;
+	}
+
+	// Prefer approach-side candidates (closer to Crypt 4 entrance stairs than Andariel is) so players
+	// encounter Malakor on the approach to Andariel's Sanctuary.
+	if (InDungeonBounds(andarielPos) && CryptUpStairsMegaPos.x >= 0 && CryptUpStairsMegaPos.y >= 0) {
+		const Point upWorld = CryptUpStairsMegaPos.megaToWorld() + Displacement { 3, 5 };
+		const int andToUp = std::max(std::abs(andarielPos.x - upWorld.x), std::abs(andarielPos.y - upWorld.y));
+		std::vector<Point> approachPool;
+		for (const Point &pt : pool) {
+			const int ptToUp = std::max(std::abs(pt.x - upWorld.x), std::abs(pt.y - upWorld.y));
+			if (ptToUp < andToUp)
+				approachPool.push_back(pt);
+		}
+		if (!approachPool.empty())
+			pool = std::move(approachPool);
+	}
+
+	// Narrow to candidates near the ideal guard standoff (~14 tiles from Andariel).
+	if (InDungeonBounds(andarielPos) && pool.size() > 1) {
+		int minDelta = 9999;
+		for (const Point &pt : pool) {
+			const int chebAnd = std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y));
+			minDelta = std::min(minDelta, std::abs(chebAnd - 14));
+		}
+		std::vector<Point> tightPool;
+		for (const Point &pt : pool) {
+			const int chebAnd = std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y));
+			if (std::abs(chebAnd - 14) <= minDelta + 2)
+				tightPool.push_back(pt);
+		}
+		if (!tightPool.empty())
+			pool = std::move(tightPool);
+	}
+
+	return pool[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(pool.size())))];
+}
+
+void PlaceCrypt4ObsidianBalrog(Point andarielPos)
+{
+	const size_t typeIndex = GetMonsterTypeIndex(MT_BALROG);
+	if (typeIndex == LevelMonsterTypeCount || ActiveMonsterCount >= MaxMonsters)
+		return;
+
+	const std::optional<Point> spawnPos = GetCrypt4BalrogGuardSpawnPosition(andarielPos);
+	if (!spawnPos)
+		return;
+
+	PlaceMonster(ActiveMonsterCount, typeIndex, *spawnPos);
+	Monster &monster = Monsters[ActiveMonsterCount];
+	ActiveMonsterCount++;
+
+	// Runtime unique tuning for Malakor (tanky Hell-tier Sir Gorash equivalent, zero static table edits).
+	monster.flags |= MFLAG_OBSIDIAN_GUARD;
+	monster.ai = MonsterAIID::Mega;
+	monster.intelligence = 3;
+	monster.resistance = IMMUNE_FIRE | RESIST_MAGIC | RESIST_LIGHTNING;
+	monster.talkMsg = TEXT_NONE;
+
+	monster.maxHitPoints = 1100 << 6;
+	if (!gbIsMultiplayer)
+		monster.maxHitPoints = std::max(monster.maxHitPoints / 2, 64);
+	monster.hitPoints = monster.maxHitPoints;
+
+	monster.minDamage = 26;
+	monster.maxDamage = 44;
+	monster.minDamageSpecial = 26;
+	monster.maxDamageSpecial = 44;
+	monster.armorClass = 85;
+
+	if (sgGameInitInfo.nDifficulty == DIFF_NIGHTMARE) {
+		monster.maxHitPoints = 3 * monster.maxHitPoints;
+		if (gbIsHellfire)
+			monster.maxHitPoints += (gbIsMultiplayer ? 100 : 50) << 6;
+		else
+			monster.maxHitPoints += 100 << 6;
+		monster.hitPoints = monster.maxHitPoints;
+		monster.minDamage = 2 * (monster.minDamage + 2);
+		monster.maxDamage = 2 * (monster.maxDamage + 2);
+		monster.minDamageSpecial = 2 * (monster.minDamageSpecial + 2);
+		monster.maxDamageSpecial = 2 * (monster.maxDamageSpecial + 2);
+		monster.armorClass += NightmareAcBonus;
+	} else if (sgGameInitInfo.nDifficulty == DIFF_HELL) {
+		monster.maxHitPoints = 4 * monster.maxHitPoints;
+		if (gbIsHellfire)
+			monster.maxHitPoints += (gbIsMultiplayer ? 200 : 100) << 6;
+		else
+			monster.maxHitPoints += 200 << 6;
+		monster.hitPoints = monster.maxHitPoints;
+		monster.minDamage = 4 * monster.minDamage + 6;
+		monster.maxDamage = 4 * monster.maxDamage + 6;
+		monster.minDamageSpecial = 4 * monster.minDamageSpecial + 6;
+		monster.maxDamageSpecial = 4 * monster.maxDamageSpecial + 6;
+		monster.armorClass += HellAcBonus;
+	} else if (sgGameInitInfo.nDifficulty == DIFF_TORMENT) {
+		monster.maxHitPoints = 4 * monster.maxHitPoints;
+		if (gbIsHellfire)
+			monster.maxHitPoints += (gbIsMultiplayer ? 200 : 100) << 6;
+		else
+			monster.maxHitPoints += 200 << 6;
+		monster.maxHitPoints = (monster.maxHitPoints * 130) / 100;
+		monster.hitPoints = monster.maxHitPoints;
+		monster.minDamage = ((4 * monster.minDamage + 6) * 130) / 100;
+		monster.maxDamage = ((4 * monster.maxDamage + 6) * 130) / 100;
+		monster.minDamageSpecial = ((4 * monster.minDamageSpecial + 6) * 130) / 100;
+		monster.maxDamageSpecial = ((4 * monster.maxDamageSpecial + 6) * 130) / 100;
+		monster.armorClass = ((monster.armorClass + HellAcBonus) * 130) / 100;
+	}
+
+	monster.lightId = AddLight(monster.position.tile, 3);
+	{
+		auto trn = std::make_unique<uint8_t[]>(256);
+		std::copy_n(GetObsidianBalrogTRN(), 256, trn.get());
+		monster.uniqueMonsterTRN = std::move(trn);
+	}
+	monster.uniqTrans = uniquetrans++;
+
+	monster.changeAnimationData(MonsterGraphic::Stand);
+	monster.animInfo.currentFrame = GenerateRnd(monster.animInfo.numberOfFrames - 1);
+	monster.flags &= ~MFLAG_ALLOW_SPECIAL;
+	monster.mode = MonsterMode::Stand;
+}
+
 Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 {
 	if (setlevel) {
@@ -752,13 +988,16 @@ void PlaceQuestMonsters()
 		if (currlevel == 24) {
 			UberDiabloMonsterIndex = -1;
 			PlaceUniqueMonst(UniqueMonsterType::Andariel, 0, 0);
+			Point andarielPos { -1, -1 };
 			for (size_t i = ActiveMonsterCount; i > 0; --i) {
 				const Monster &monster = Monsters[i - 1];
 				if (monster.uniqueType == UniqueMonsterType::Andariel) {
-					SpawnAndarielCorpseDecals(monster.position.tile);
+					andarielPos = monster.position.tile;
+					SpawnAndarielCorpseDecals(andarielPos);
 					break;
 				}
 			}
+			PlaceCrypt4ObsidianBalrog(andarielPos);
 		}
 	} else if (setlvlnum == SL_SKELKING) {
 		PlaceUniqueMonst(UniqueMonsterType::SkeletonKing, 0, 0);
@@ -3640,6 +3879,12 @@ void InitTRNForUniqueMonster(Monster &monster)
 		monster.uniqueMonsterTRN = std::move(trn);
 		return;
 	}
+	if (monster.isObsidianBalrogGuard()) {
+		auto trn = std::make_unique<uint8_t[]>(256);
+		std::copy_n(GetObsidianBalrogTRN(), 256, trn.get());
+		monster.uniqueMonsterTRN = std::move(trn);
+		return;
+	}
 	char filestr[64];
 	*BufCopy(filestr, R"(monsters\monsters\)", UniqueMonstersData[static_cast<size_t>(monster.uniqueType)].mTrnName, ".trn") = '\0';
 	monster.uniqueMonsterTRN = LoadFileInMem<uint8_t>(filestr);
@@ -3786,6 +4031,7 @@ void GetLevelMTypes()
 		AddMonsterType(MT_DEFILER, PLACE_UNIQUE);
 	if (currlevel == 24) {
 		AddMonsterType(UniqueMonsterType::Andariel, PLACE_UNIQUE);
+		AddMonsterType(MT_BALROG, PLACE_UNIQUE);
 		if (!HeadlessMode) {
 			GetMissileSpriteData(MissileGraphicID::Acid).LoadGFX();
 			GetMissileSpriteData(MissileGraphicID::AcidSplat).LoadGFX();
@@ -3835,9 +4081,9 @@ void GetLevelMTypes()
 		const auto isCrypt4RangedType = [](_monster_id type) {
 			return type == MT_HELLBAT || type == MT_BONEDEMN || type == MT_ARCHLICH;
 		};
-		// Crypt 4 pre-registers MT_GOLEM (386) + Andariel/MT_SOLBRNR (980) = 1366;
-		// 6500 ensures even MT_ARCHLICH (2000) + MT_REAPER (2120) still leaves room for >=2 melee types.
-		const int imgCap = (currlevel == 24) ? 6500 : 4000;
+		// Crypt 4 pre-registers MT_GOLEM (386) + Andariel/MT_SOLBRNR (980) + Malakor/MT_BALROG (2220) = 3586;
+		// 8720 preserves the exact same 5134 scatter budget so MT_ARCHLICH (2000) + MT_REAPER (2120) still leaves room for >=2 melee types.
+		const int imgCap = (currlevel == 24) ? 8720 : 4000;
 		int crypt4RangedCount = 0;
 
 		while (nt > 0 && LevelMonsterTypeCount < MaxLvlMTypes && monstimgtot < imgCap) {
@@ -4293,7 +4539,7 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *ki
 			md = Direction::South;
 		NewMonsterAnim(monster, MonsterGraphic::Death, md, gGameLogicStep < GameLogicStep::ProcessMonsters ? AnimationDistributionFlags::ProcessAnimationPending : AnimationDistributionFlags::None);
 		monster.mode = MonsterMode::Death;
-	} else if (monster.isUnique()) {
+	} else if (monster.isUnique() || monster.isObsidianBalrogGuard()) {
 		AddUnLight(monster.lightId);
 	}
 	monster.goal = MonsterGoal::None;
@@ -4757,7 +5003,7 @@ void SyncMonsterAnim(Monster &monster)
 		monsterType.corpseId = 1;
 	}
 #endif
-	if (monster.isUnique()) {
+	if (monster.isUnique() || monster.isObsidianBalrogGuard()) {
 		InitTRNForUniqueMonster(monster);
 	}
 	MonsterGraphic graphic = MonsterGraphic::Stand;
@@ -5367,6 +5613,9 @@ MonsterMode Monster::getVisualMonsterMode() const
 
 string_view Monster::name() const
 {
+	if (isObsidianBalrogGuard())
+		return pgettext("monster", "Malakor");
+
 	if (uniqueType != UniqueMonsterType::None)
 		return pgettext("monster", UniqueMonstersData[static_cast<int8_t>(uniqueType)].mName);
 

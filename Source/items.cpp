@@ -3716,7 +3716,7 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn /*= fa
 		if (uniqueItem != nullptr && sendmsg)
 			NetSendCmdPItem(false, CMD_DROPITEM, uniqueItem->position, *uniqueItem);
 		return;
-	} else if (monster.isUnique() || dropsSpecialTreasure || IsAnyOf(monster.type().type, MT_DIABLO, MT_NAKRUL)) {
+	} else if (monster.isUnique() || monster.isObsidianBalrogGuard() || dropsSpecialTreasure || IsAnyOf(monster.type().type, MT_DIABLO, MT_NAKRUL)) {
 		// Unqiue monster is killed => use better item base (for example no gold)
 		idx = RndUItem(&monster);
 	} else if (dropBrain && !gbIsMultiplayer) {
@@ -3750,7 +3750,7 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn /*= fa
 	int ii = AllocateItem();
 	auto &item = Items[ii];
 	GetSuperItemSpace(position, ii);
-	int uper = (monster.isUnique() || IsAnyOf(monster.type().type, MT_DIABLO, MT_NAKRUL)) ? 15 : 1;
+	int uper = (monster.isUnique() || monster.isObsidianBalrogGuard() || IsAnyOf(monster.type().type, MT_DIABLO, MT_NAKRUL)) ? 15 : 1;
 
 	int8_t mLevel = monster.data().level;
 

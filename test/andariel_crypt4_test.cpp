@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1132,6 +1133,268 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 	EXPECT_EQ(full37Count, static_cast<int>(kNumSeeds));
 	EXPECT_EQ(box9Count, static_cast<int>(kNumSeeds));
 	EXPECT_EQ(stairOverlapCount, 0);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4MalakorGuardStatsTRNAndGreenFire)
+{
+	// 1. Verify frozen MonstersData[MT_BALROG] static fields remain untouched.
+	EXPECT_EQ(NUM_MTYPES, 138);
+	const MonsterData &balrogStatic = MonstersData[MT_BALROG];
+	EXPECT_EQ(balrogStatic.hitPointsMinimum, 180);
+	EXPECT_EQ(balrogStatic.hitPointsMaximum, 200);
+	EXPECT_EQ(balrogStatic.armorClass, 75);
+	EXPECT_EQ(balrogStatic.minDamage, 22);
+	EXPECT_EQ(balrogStatic.maxDamage, 30);
+	EXPECT_EQ(balrogStatic.exp, 3643);
+
+	// 2. Verify GetObsidianBalrogTRN() is 256 bytes, identity 0..127, obsidian dark body, green glow accents.
+	const uint8_t *obsidianTrn = GetObsidianBalrogTRN();
+	ASSERT_NE(obsidianTrn, nullptr);
+	EXPECT_EQ(obsidianTrn[0], 0);
+	EXPECT_EQ(obsidianTrn[255], 0);
+	for (size_t i = 0; i < 128; ++i) {
+		EXPECT_EQ(obsidianTrn[i], static_cast<uint8_t>(i));
+	}
+	for (size_t i = PAL16_RED; i < PAL16_RED + 16; ++i) {
+		EXPECT_GE(obsidianTrn[i], PAL16_GRAY);
+		EXPECT_LT(obsidianTrn[i], PAL16_GRAY + 15);
+	}
+	for (size_t i = PAL16_ORANGE; i < PAL16_ORANGE + 16; ++i) {
+		EXPECT_GE(obsidianTrn[i], PAL16_GRAY);
+		EXPECT_LT(obsidianTrn[i], PAL16_GRAY + 15);
+	}
+	for (size_t i = PAL16_YELLOW; i < PAL16_YELLOW + 16; ++i) {
+		EXPECT_GE(obsidianTrn[i], PAL16_YELLOW);
+		EXPECT_LT(obsidianTrn[i], PAL16_YELLOW + 16);
+	}
+
+	// 3. Verify Malakor spawns on all 4 difficulties with Hell-tier Sir Gorash equivalent runtime stats.
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+	gbIsMultiplayer = true;
+
+	struct ExpectedMalakor {
+		_difficulty diff;
+		const char *name;
+		int expectedHp;
+		uint16_t expectedMinDmg;
+		uint16_t expectedMaxDmg;
+		uint16_t expectedAc;
+		unsigned int expectedLevel;
+	};
+	constexpr std::array<ExpectedMalakor, 4> kExpected = { {
+	    { DIFF_NORMAL, "Normal", 1100, 26, 44, 85, 31U },
+	    { DIFF_NIGHTMARE, "Nightmare", 3400, 56, 92, 135, 46U },
+	    { DIFF_HELL, "Hell", 4600, 110, 182, 165, 61U },
+	    { DIFF_TORMENT, "Torment", 5980, 143, 236, 214, 79U },
+	} };
+
+	for (const ExpectedMalakor &exp : kExpected) {
+		sgGameInitInfo.nDifficulty = exp.diff;
+		InitQuests();
+		std::memset(dMonster, 0, sizeof(dMonster));
+		std::memset(dPlayer, 0, sizeof(dPlayer));
+		std::memset(dObject, 0, sizeof(dObject));
+		std::memset(dItem, 0, sizeof(dItem));
+		std::memset(dFlags, 0, sizeof(dFlags));
+		CreateL5Dungeon(424242U, ENTRY_MAIN);
+		InitCryptTriggers();
+		SetRndSeed(424242);
+		InitObjects();
+		InitLevelMonsters();
+		GetLevelMTypes();
+
+		bool hasBalrogUniqueType = false;
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			if (LevelMonsterTypes[i].type == MT_BALROG) {
+				EXPECT_NE(LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE, 0);
+				EXPECT_EQ(LevelMonsterTypes[i].placeFlags & PLACE_SCATTER, 0);
+				hasBalrogUniqueType = true;
+			}
+		}
+		EXPECT_TRUE(hasBalrogUniqueType) << "MT_BALROG must load as PLACE_UNIQUE on Crypt 4 (" << exp.name << ")";
+
+		InitMonsters();
+
+		int guardCount = 0;
+		const Monster *malakor = nullptr;
+		for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+			const Monster &m = Monsters[ActiveMonsters[i]];
+			if (m.isObsidianBalrogGuard()) {
+				++guardCount;
+				malakor = &m;
+			}
+		}
+		EXPECT_EQ(guardCount, 1) << "Expected exactly 1 Malakor on " << exp.name;
+		ASSERT_NE(malakor, nullptr);
+		EXPECT_EQ(malakor->name(), "Malakor");
+		EXPECT_EQ(malakor->type().type, MT_BALROG);
+		EXPECT_EQ(malakor->ai, MonsterAIID::Mega);
+		EXPECT_EQ(malakor->maxHitPoints >> 6, exp.expectedHp) << "HP mismatch on " << exp.name;
+		EXPECT_EQ(malakor->minDamage, exp.expectedMinDmg) << "MinDmg mismatch on " << exp.name;
+		EXPECT_EQ(malakor->maxDamage, exp.expectedMaxDmg) << "MaxDmg mismatch on " << exp.name;
+		EXPECT_EQ(malakor->armorClass, exp.expectedAc) << "AC mismatch on " << exp.name;
+		EXPECT_EQ(malakor->level(exp.diff), exp.expectedLevel) << "Level mismatch on " << exp.name;
+		EXPECT_EQ(malakor->resistance, IMMUNE_FIRE | RESIST_MAGIC | RESIST_LIGHTNING);
+		ASSERT_NE(malakor->uniqueMonsterTRN, nullptr);
+		EXPECT_EQ(std::memcmp(malakor->uniqueMonsterTRN.get(), obsidianTrn, 256), 0);
+
+		// 4. Verify Malakor's Inferno flame missile gets render-time green palette tint (isGreenFlame == true).
+		InitMissiles();
+		Missile *greenFlame = AddMissile(malakor->position.tile, malakor->position.tile + Displacement { 1, 0 }, Direction::South, MissileID::Inferno, TARGET_PLAYERS, static_cast<int>(malakor->getId()), 0, 0);
+		ASSERT_NE(greenFlame, nullptr);
+		EXPECT_TRUE(greenFlame->isGreenFlame);
+		EXPECT_FALSE(greenFlame->isAcidFireWall);
+		EXPECT_GE(greenFlame->_midam, static_cast<int>(exp.expectedMinDmg));
+		EXPECT_LE(greenFlame->_midam, static_cast<int>(exp.expectedMaxDmg));
+	}
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4MalakorGuard256SeedSweepAndAggroSeparation)
+{
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	gbIsMultiplayer = true;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	auto isWalkableCryptMega = [](uint16_t id) -> bool {
+		if (id == 13 || (id >= 45 && id <= 68) || (id >= 97 && id <= 101)
+		    || id == 124 || id == 141 || id == 158
+		    || (id >= 163 && id <= 166) || id == 172
+		    || (id >= 189 && id <= 191) || (id >= 193 && id <= 198)
+		    || (id >= 203 && id <= 217)) {
+			return true;
+		}
+		return false;
+	};
+	for (int i = 0; i < 217; ++i) {
+		const uint16_t megaId = static_cast<uint16_t>(i + 1);
+		const uint16_t sub = isWalkableCryptMega(megaId) ? 1U : 2U;
+		pMegaTiles[i] = { sub, sub, sub, sub };
+	}
+	pMegaTiles[56 - 1] = { 157, 1, 1, 1 };
+	pMegaTiles[46 - 1] = { 125, 1, 1, 1 };
+	pMegaTiles[64 - 1] = { 183, 1, 1, 1 };
+
+	auto isStairTile = [](Point pt) -> bool {
+		const uint16_t piece = dPiece[pt.x][pt.y];
+		if (piece == 125 || piece == 157 || piece == 183)
+			return true;
+		if (pt.x >= 16 && pt.y >= 16) {
+			const int mx = (pt.x - 16) / 2;
+			const int my = (pt.y - 16) / 2;
+			if (mx >= 0 && mx < DMAXX && my >= 0 && my < DMAXY) {
+				if (dungeon[mx][my] >= 45 && dungeon[mx][my] <= 68)
+					return true;
+			}
+		}
+		auto inBox = [&](Point st) {
+			if (st.x < 0 || st.y < 0)
+				return false;
+			const Point o = st.megaToWorld();
+			return pt.x >= o.x && pt.x < o.x + 8 && pt.y >= o.y && pt.y < o.y + 10;
+		};
+		return inBox(CryptUpStairsMegaPos) || inBox(CryptDownStairsMegaPos);
+	};
+
+	constexpr uint32_t kNumSeeds = 256;
+	int spawnedCount = 0;
+	int pentagramOverlaps = 0;
+	int stairOverlaps = 0;
+	int brokenLosCount = 0;
+	std::vector<int> chebDists;
+	chebDists.reserve(kNumSeeds);
+
+	for (uint32_t i = 0; i < kNumSeeds; ++i) {
+		const uint32_t seed = 0x13579BDFU + (24U * 10007U + i) * 0x9E3779B9U;
+
+		auto runCrypt4 = [&](lvl_entry entry) -> std::tuple<Point, Point, size_t> {
+			InitQuests();
+			std::memset(dMonster, 0, sizeof(dMonster));
+			std::memset(dPlayer, 0, sizeof(dPlayer));
+			std::memset(dObject, 0, sizeof(dObject));
+			std::memset(dItem, 0, sizeof(dItem));
+			std::memset(dFlags, 0, sizeof(dFlags));
+			CreateL5Dungeon(seed, entry);
+			InitCryptTriggers();
+
+			SetRndSeed(static_cast<int32_t>(seed));
+			InitObjects();
+			InitLevelMonsters();
+			GetLevelMTypes();
+			InitMonsters();
+
+			Point andarielPos { -1, -1 };
+			Point malakorPos { -1, -1 };
+			size_t malakorSlot = MaxMonsters;
+			for (size_t m = 0; m < ActiveMonsterCount; ++m) {
+				const Monster &mon = Monsters[ActiveMonsters[m]];
+				if (mon.uniqueType == UniqueMonsterType::Andariel) {
+					andarielPos = mon.position.tile;
+				} else if (mon.isObsidianBalrogGuard()) {
+					malakorPos = mon.position.tile;
+					malakorSlot = m;
+				}
+			}
+			return { andarielPos, malakorPos, malakorSlot };
+		};
+
+		const auto [andarielPos, malakorPos, malakorSlot] = runCrypt4(ENTRY_MAIN);
+		ASSERT_TRUE(InDungeonBounds(andarielPos)) << "Andariel missing on seed=" << seed;
+		ASSERT_TRUE(InDungeonBounds(malakorPos)) << "Malakor missing on seed=" << seed;
+		++spawnedCount;
+
+		// Spawned in PlaceQuestMonsters() before general floor scatter (right after golems + Andariel).
+		EXPECT_LT(malakorSlot, 10U) << "Malakor must spawn before floor scatter on seed=" << seed;
+
+		const int chebDist = std::max(std::abs(malakorPos.x - andarielPos.x), std::abs(malakorPos.y - andarielPos.y));
+		chebDists.push_back(chebDist);
+
+		if (chebDist <= 3)
+			++pentagramOverlaps;
+		if (isStairTile(malakorPos))
+			++stairOverlaps;
+		for (int t = 0; t < numtrigs; ++t) {
+			const int trigDist = std::max(std::abs(malakorPos.x - trigs[t].position.x), std::abs(malakorPos.y - trigs[t].position.y));
+			EXPECT_GT(trigDist, 1) << "Malakor overlapped trigger on seed=" << seed;
+		}
+
+		const bool brokenLos = (dTransVal[malakorPos.x][malakorPos.y] != dTransVal[andarielPos.x][andarielPos.y])
+		    || !LineClearMissile(malakorPos, andarielPos);
+		if (brokenLos)
+			++brokenLosCount;
+
+		EXPECT_GE(chebDist, 10) << "Malakor too close to Andariel on seed=" << seed;
+		EXPECT_GT(chebDist, 3) << "Malakor overlapped 7x7 pentagram on seed=" << seed;
+		EXPECT_FALSE(isStairTile(malakorPos)) << "Malakor overlapped stairs on seed=" << seed;
+
+		// Bit-identical MP lockstep & entry-independence check across first 32 seeds.
+		if (i < 32U) {
+			const auto [andB, malB, slotB] = runCrypt4(ENTRY_TWARPDN);
+			EXPECT_EQ(andarielPos, andB) << "Andariel MP parity diverged on seed=" << seed;
+			EXPECT_EQ(malakorPos, malB) << "Malakor MP parity diverged on seed=" << seed;
+			EXPECT_EQ(malakorSlot, slotB) << "Malakor slot parity diverged on seed=" << seed;
+		}
+	}
+
+	std::sort(chebDists.begin(), chebDists.end());
+	const int minDist = chebDists.front();
+	const int medianDist = chebDists[chebDists.size() / 2];
+	const int maxDist = chebDists.back();
+
+	std::printf("[MALAKOR_GUARD_SWEEP] seeds=%u | spawned=%d (%.1f%%) | minCheb=%d | medianCheb=%d | maxCheb=%d | brokenLos=%d (%.1f%%) | pentagramOverlaps=%d | stairOverlaps=%d\n",
+	    kNumSeeds,
+	    spawnedCount, 100.0 * spawnedCount / kNumSeeds,
+	    minDist, medianDist, maxDist,
+	    brokenLosCount, 100.0 * brokenLosCount / kNumSeeds,
+	    pentagramOverlaps, stairOverlaps);
+
+	EXPECT_EQ(spawnedCount, static_cast<int>(kNumSeeds));
+	EXPECT_GE(minDist, 10);
+	EXPECT_EQ(pentagramOverlaps, 0);
+	EXPECT_EQ(stairOverlaps, 0);
 }
 
 } // namespace
