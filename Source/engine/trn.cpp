@@ -880,21 +880,68 @@ const uint8_t *GetAndarielGreenFireWallTRN()
 const uint8_t *GetObsidianBalrogTRN()
 {
 	// In-memory 256-byte palette swap for Malakor (Crypt 4 Obsidian Balrog guard, MT_BALROG base):
-	// charred volcanic obsidian hide/wings (PAL16_GRAY+2..4), smoked ash-bone horns/claws (PAL16_GRAY+1),
-	// and eerie toxic-green flame/eye accents (PAL16_YELLOW+1..2) matching its green Inferno breath.
-	static constexpr MonsterRampSpec kObsidianBalrogRampSpec = {
-		Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE    -> deep obsidian shadow
-		Ramp16(PAL16_GRAY, 4),   // PAL8_RED     -> charred volcanic obsidian
-		Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW  -> toxic emerald-green eye/blade glow
-		Ramp16(PAL16_GRAY, 3),   // PAL8_ORANGE  -> dark volcanic slate
-		Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE  -> smoked ash-bone horns, claws & ribs
-		Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE   -> deep obsidian shadow
-		Ramp16(PAL16_YELLOW, 2), // PAL16_YELLOW -> venomous green flame accents
-		Ramp16(PAL16_GRAY, 3),   // PAL16_ORANGE -> obsidian-charcoal wing membranes
-		Ramp16(PAL16_GRAY, 4),   // PAL16_RED    -> charred volcanic obsidian hide
-		Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY   -> darkened volcanic iron/charcoal
-	};
-	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kObsidianBalrogRampSpec);
+	// compressed-contrast volcanic obsidian hide/wings (darker lit midtones PAL16_GRAY+6..7 instead of
+	// flat mid-grey, lifted shadow tail capped at PAL16_GRAY+12 instead of crushing to pitch-black +14),
+	// smoked ash-bone horns/claws (PAL16_GRAY+4..11), and eerie toxic-green flame/eye accents
+	// (PAL16_YELLOW+1..2) matching its green Inferno breath.
+	static const std::array<uint8_t, 256> Table = []() {
+		static constexpr MonsterRampSpec kObsidianBaseSpec = {
+			Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE    (overridden below)
+			Ramp16(PAL16_GRAY, 4),   // PAL8_RED     (overridden below)
+			Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW  -> toxic emerald-green eye/blade glow
+			Ramp16(PAL16_GRAY, 3),   // PAL8_ORANGE  (overridden below)
+			Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE  (overridden below)
+			Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE   (overridden below)
+			Ramp16(PAL16_YELLOW, 2), // PAL16_YELLOW -> venomous green flame accents
+			Ramp16(PAL16_GRAY, 3),   // PAL16_ORANGE (overridden below)
+			Ramp16(PAL16_GRAY, 4),   // PAL16_RED    (overridden below)
+			Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY   (overridden below)
+		};
+		std::array<uint8_t, 256> trn = BuildDungeonMonsterTRN(kObsidianBaseSpec);
+
+		// Compressed-contrast obsidian curves on PAL16_GRAY (240..254):
+		// Darker highlights/midtones (+6/+7) for true volcanic obsidian + lifted shadow floor (+12 max)
+		// so shaded folds stay readable under Crypt 4's l5base.pal lighting.
+		constexpr std::array<uint8_t, 16> kObsidianHideCurve = {
+			7, 7, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 12
+		};
+		constexpr std::array<uint8_t, 16> kObsidianWingCurve = {
+			6, 7, 7, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12
+		};
+		constexpr std::array<uint8_t, 16> kObsidianBoneCurve = {
+			4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 11
+		};
+		constexpr std::array<uint8_t, 8> kObsidianHideCurve8 = {
+			7, 8, 9, 10, 10, 11, 11, 12
+		};
+		constexpr std::array<uint8_t, 8> kObsidianWingCurve8 = {
+			6, 7, 8, 9, 10, 10, 11, 12
+		};
+
+		auto applyCurve16 = [&](uint8_t srcBase, const std::array<uint8_t, 16> &offsets) {
+			for (size_t i = 0; i < 16; ++i) {
+				trn[static_cast<size_t>(srcBase) + i] = static_cast<uint8_t>(PAL16_GRAY + offsets[i]);
+			}
+		};
+		auto applyCurve8 = [&](uint8_t srcBase, const std::array<uint8_t, 8> &offsets) {
+			for (size_t i = 0; i < 8; ++i) {
+				trn[static_cast<size_t>(srcBase) + i] = static_cast<uint8_t>(PAL16_GRAY + offsets[i]);
+			}
+		};
+
+		applyCurve8(PAL8_BLUE, kObsidianHideCurve8);
+		applyCurve8(PAL8_RED, kObsidianHideCurve8);
+		applyCurve8(PAL8_ORANGE, kObsidianWingCurve8);
+		applyCurve16(PAL16_BEIGE, kObsidianBoneCurve);
+		applyCurve16(PAL16_BLUE, kObsidianHideCurve);
+		applyCurve16(PAL16_ORANGE, kObsidianWingCurve);
+		applyCurve16(PAL16_RED, kObsidianHideCurve);
+		applyCurve16(PAL16_GRAY, kObsidianWingCurve);
+
+		trn[0] = 0;
+		trn[255] = 0;
+		return trn;
+	}();
 	return Table.data();
 }
 

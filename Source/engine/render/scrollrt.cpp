@@ -1834,8 +1834,10 @@ void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point tar
 	constexpr float kOuterRadius = 2.72f;
 	constexpr float kInnerRadius = 2.48f;
 	constexpr float kMaxRadius = 2.95f;
-	constexpr float kCoreHalfWidth = 0.055f;
-	constexpr float kHaloHalfWidth = 0.125f;
+	constexpr float kCoreHalfWidth = 0.052f;
+	constexpr float kMidHalfWidth = 0.088f;
+	constexpr float kHaloHalfWidth = 0.130f;
+	constexpr float kRejectHalfWidth = kHaloHalfWidth + 0.060f;
 
 	// 5 regular pentagram vertices inscribed on kInnerRadius (angles -90 deg + k * 72 deg).
 	constexpr std::array<std::pair<float, float>, 5> kStarVerts = { {
@@ -1846,9 +1848,19 @@ void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point tar
 	    { -2.358620f, -0.766362f },
 	} };
 
+	// 4-tap Rotated Grid Super-Sampling (RGSS) subpixel offsets in screen pixel space.
+	constexpr std::array<std::pair<float, float>, 4> kRgssOffsets = { {
+	    { -0.375f, -0.125f },
+	    { 0.125f, -0.375f },
+	    { 0.375f, 0.125f },
+	    { -0.125f, 0.375f },
+	} };
+
 	const int clampedLight = std::clamp(lightIndex, 0, 14);
 	const uint8_t litCore = LightTables[clampedLight][PAL16_YELLOW + 2];
-	const uint8_t litHalo = LightTables[clampedLight][PAL16_YELLOW + 6];
+	const uint8_t litMid = LightTables[clampedLight][PAL16_YELLOW + 5];
+	const uint8_t litHalo = LightTables[clampedLight][PAL16_YELLOW + 8];
+	const uint8_t litEdge = LightTables[clampedLight][PAL16_YELLOW + 11];
 
 	auto distToSegSq = [](float px, float py, float ax, float ay, float bx, float by) -> float {
 		const float abx = bx - ax;
@@ -1858,6 +1870,26 @@ void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point tar
 		const float cx = ax + t * abx - px;
 		const float cy = ay + t * aby - py;
 		return cx * cx + cy * cy;
+	};
+
+	auto evalPentagramDist = [&](float wx, float wy) -> float {
+		const float rSq = wx * wx + wy * wy;
+		if (rSq > kMaxRadius * kMaxRadius)
+			return kRejectHalfWidth + 1.0f;
+
+		const float r = std::sqrt(rSq);
+		float minDist = std::min(std::abs(r - kOuterRadius), std::abs(r - kInnerRadius));
+
+		if (r <= kInnerRadius + kRejectHalfWidth) {
+			float minSegSq = minDist * minDist;
+			for (size_t k = 0; k < 5; ++k) {
+				const auto [ax, ay] = kStarVerts[k];
+				const auto [bx, by] = kStarVerts[(k + 2) % 5];
+				minSegSq = std::min(minSegSq, distToSegSq(wx, wy, ax, ay, bx, by));
+			}
+			minDist = std::sqrt(minSegSq);
+		}
+		return minDist;
 	};
 
 	const int leftX = targetBufferPosition.x;
@@ -1881,34 +1913,45 @@ void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point tar
 				continue;
 
 			const int relX = dx - 32;
-			const float u = static_cast<float>(relY * 2 + relX) * (1.0f / 64.0f);
-			const float v = static_cast<float>(relY * 2 - relX) * (1.0f / 64.0f);
-			const float wx = static_cast<float>(dtx) + u;
-			const float wy = static_cast<float>(dty) + v;
+			const float baseU = static_cast<float>(relY * 2 + relX) * (1.0f / 64.0f);
+			const float baseV = static_cast<float>(relY * 2 - relX) * (1.0f / 64.0f);
+			const float centerWx = static_cast<float>(dtx) + baseU;
+			const float centerWy = static_cast<float>(dty) + baseV;
 
-			const float rSq = wx * wx + wy * wy;
-			if (rSq > kMaxRadius * kMaxRadius)
+			// Fast center-sample rejection skips >90% of tile pixels without supersampling.
+			const float centerDist = evalPentagramDist(centerWx, centerWy);
+			if (centerDist > kRejectHalfWidth)
 				continue;
 
-			const float r = std::sqrt(rSq);
-			float minDist = std::min(std::abs(r - kOuterRadius), std::abs(r - kInnerRadius));
-
-			if (r <= kInnerRadius + kHaloHalfWidth) {
-				float minSegSq = minDist * minDist;
-				for (size_t k = 0; k < 5; ++k) {
-					const auto [ax, ay] = kStarVerts[k];
-					const auto [bx, by] = kStarVerts[(k + 2) % 5];
-					minSegSq = std::min(minSegSq, distToSegSq(wx, wy, ax, ay, bx, by));
+			float coverage = 0.0f;
+			for (const auto &[ox, oy] : kRgssOffsets) {
+				const float subU = (2.0f * oy + ox) * (1.0f / 64.0f);
+				const float subV = (2.0f * oy - ox) * (1.0f / 64.0f);
+				const float d = evalPentagramDist(centerWx + subU, centerWy + subV);
+				if (d <= kCoreHalfWidth) {
+					coverage += 1.0f;
+				} else if (d <= kMidHalfWidth) {
+					coverage += 0.62f;
+				} else if (d <= kHaloHalfWidth) {
+					coverage += 0.28f;
 				}
-				minDist = std::sqrt(minSegSq);
 			}
+			coverage *= 0.25f;
 
-			if (minDist <= kCoreHalfWidth) {
-				const uint8_t dst = dstRow[screenX];
+			const uint8_t dst = dstRow[screenX];
+			if (coverage >= 0.78f) {
+				// Core stroke: 50% blend with bright acid-green core.
 				dstRow[screenX] = paletteTransparencyLookup[dst][litCore];
-			} else if (minDist <= kHaloHalfWidth) {
-				const uint8_t dst = dstRow[screenX];
+			} else if (coverage >= 0.50f) {
+				// Inner AA shoulder: 50% blend with stepped mid-green.
+				dstRow[screenX] = paletteTransparencyLookup[dst][litMid];
+			} else if (coverage >= 0.24f) {
+				// Outer AA halo: 25% blend with darkened green.
 				dstRow[screenX] = paletteTransparencyLookup[dst][paletteTransparencyLookup[dst][litHalo]];
+			} else if (coverage >= 0.07f) {
+				// Soft AA edge fringe: 12.5% blend with deep shadow-green rim.
+				const uint8_t blend25 = paletteTransparencyLookup[dst][paletteTransparencyLookup[dst][litEdge]];
+				dstRow[screenX] = paletteTransparencyLookup[dst][blend25];
 			}
 		}
 	}

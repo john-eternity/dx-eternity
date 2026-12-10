@@ -52,6 +52,7 @@ int AvailableObjects[MAXOBJECTS];
 int ActiveObjects[MAXOBJECTS];
 int ActiveObjectCount;
 bool LoadingMapObjects;
+extern Point AndarielSanctuaryWorldCenter;
 
 namespace {
 
@@ -310,6 +311,16 @@ _speech_id StoryText[3][3] = {
 	{ TEXT_BOOK31, TEXT_BOOK32, TEXT_BOOK33 }
 };
 
+bool IsInsideCrypt4AndarielPentagramBox(Point pos)
+{
+	if (currlevel != 24 || setlevel)
+		return false;
+	if (AndarielSanctuaryWorldCenter.x < 0 || AndarielSanctuaryWorldCenter.y < 0)
+		return false;
+	return std::abs(pos.x - AndarielSanctuaryWorldCenter.x) <= 3
+	    && std::abs(pos.y - AndarielSanctuaryWorldCenter.y) <= 3;
+}
+
 bool RndLocOk(int xp, int yp)
 {
 	if (dMonster[xp][yp] != 0)
@@ -319,6 +330,8 @@ bool RndLocOk(int xp, int yp)
 	if (IsObjectAtPosition({ xp, yp }))
 		return false;
 	if (TileContainsSetPiece({ xp, yp }))
+		return false;
+	if (IsInsideCrypt4AndarielPentagramBox({ xp, yp }))
 		return false;
 	if (TileHasAny(dPiece[xp][yp], TileProperties::Solid))
 		return false;
@@ -3911,6 +3924,8 @@ void AddCryptObjects(int x1, int y1, int x2, int y2)
 {
 	for (int j = y1; j < y2; j++) {
 		for (int i = x1; i < x2; i++) {
+			if (IsInsideCrypt4AndarielPentagramBox({ i, j }))
+				continue;
 			int pn = dPiece[i][j];
 			if (pn == 76)
 				AddObject(OBJ_L5LDOOR, { i, j });

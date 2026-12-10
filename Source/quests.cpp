@@ -215,14 +215,14 @@ int QuestLogMouseToEntry()
 	return -1;
 }
 
-void PrintQLString(const Surface &out, int x, int y, string_view str, bool marked, bool disabled = false)
+void PrintQLString(const Surface &out, int x, int y, string_view str, bool marked, UiFlags color)
 {
 	int width = GetLineWidth(str);
 	x += std::max((257 - width) / 2, 0);
 	if (marked) {
 		ClxDraw(out, GetPanelPosition(UiPanels::Quest, { x - 20, y + 13 }), (*pSPentSpn2Cels)[PentSpn2Spin()]);
 	}
-	DrawString(out, str, { GetPanelPosition(UiPanels::Quest, { x, y }), { 257, 0 } }, disabled ? UiFlags::ColorWhitegold : UiFlags::ColorWhite);
+	DrawString(out, str, { GetPanelPosition(UiPanels::Quest, { x, y }), { 257, 0 } }, color);
 	if (marked) {
 		ClxDraw(out, GetPanelPosition(UiPanels::Quest, { x + width + 7, y + 13 }), (*pSPentSpn2Cels)[PentSpn2Spin()]);
 	}
@@ -800,6 +800,14 @@ void ResyncQuests()
 	LoadingMapObjects = false;
 }
 
+UiFlags GetQuestLogEntryColor(quest_id questId, bool isFinished)
+{
+	if (isFinished || questId == Q_NAKRUL) {
+		return UiFlags::ColorWhitegold;
+	}
+	return UiFlags::ColorWhite;
+}
+
 void DrawQuestLog(const Surface &out)
 {
 	int l = QuestLogMouseToEntry();
@@ -813,7 +821,7 @@ void DrawQuestLog(const Surface &out)
 		if (i == FirstFinishedQuest) {
 			y += FinishedQuestOffset;
 		}
-		PrintQLString(out, x, y, _(QuestsData[EncounteredQuests[i]]._qlstr), i == SelectedQuest, i >= FirstFinishedQuest);
+		PrintQLString(out, x, y, _(QuestsData[EncounteredQuests[i]]._qlstr), i == SelectedQuest, GetQuestLogEntryColor(EncounteredQuests[i], i >= FirstFinishedQuest));
 		y += LineSpacing;
 	}
 }
