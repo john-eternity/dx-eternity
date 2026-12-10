@@ -21,6 +21,8 @@ namespace devilution {
 extern Point CryptUpStairsMegaPos;
 extern Point CryptDownStairsMegaPos;
 extern Rectangle AndarielSanctuaryMegaRect;
+extern Point AndarielSanctuaryWorldCenter;
+extern Rectangle AndarielSanctuaryWorldBounds;
 
 namespace {
 
@@ -1165,6 +1167,8 @@ bool PlaceStairs(lvl_entry entry)
 void PrepareCrypt4AndarielSanctuary()
 {
 	AndarielSanctuaryMegaRect = {};
+	AndarielSanctuaryWorldCenter = { -1, -1 };
+	AndarielSanctuaryWorldBounds = {};
 
 	Point chamber1 { 0, 14 };
 	Point chamber2 { 14, 14 };
@@ -1222,7 +1226,86 @@ void PrepareCrypt4AndarielSanctuary()
 		}
 	}
 
+	auto nearStairs = [](Point tile, Point stairPos) {
+		if (stairPos.x < 0 || stairPos.y < 0)
+			return false;
+		return tile.x >= stairPos.x - 1 && tile.x < stairPos.x + 5
+		    && tile.y >= stairPos.y - 1 && tile.y < stairPos.y + 6;
+	};
+
+	auto isChamberPerimeterOpening = [](Point wallTile, Displacement outward) {
+		if (wallTile.x < 0 || wallTile.x >= DMAXX || wallTile.y < 0 || wallTile.y >= DMAXY)
+			return false;
+		const uint8_t t = dungeon[wallTile.x][wallTile.y];
+		if (t == Floor || t == VDoor || t == HDoor || t == HDoorVDoor || t == HArchVDoor || t == VDoorEnd || t == HDoorEnd)
+			return true;
+		if (t == VArch || t == HArch || t == DArch || t == VArchEnd || t == HArchEnd || t == HArchVWall || t == HWallVArch) {
+			const Point outside = wallTile + outward;
+			if (outside.x >= 0 && outside.x < DMAXX && outside.y >= 0 && outside.y < DMAXY) {
+				if (dungeon[outside.x][outside.y] == Floor)
+					return true;
+			}
+		}
+		return false;
+	};
+
+	// Re-place 4 symmetrical framing pillars pushed outward by 2 mega-tiles (+2/+9, +2/+9),
+	// leaving an unobstructed 6x6 mega-tile (12x12 world-tile, >= 11x11) center arena.
+	// Doorway Safety Gate: skip any corner pillar that would sit on or choke a corridor opening.
+	constexpr std::array<Displacement, 4> kFramingOffsets = { {
+	    { 2, 2 },
+	    { 9, 2 },
+	    { 2, 9 },
+	    { 9, 9 },
+	} };
+	for (const Displacement &off : kFramingOffsets) {
+		const Point pillar = bestChamber + off;
+		if (pillar.x < 1 || pillar.x >= DMAXX - 1 || pillar.y < 1 || pillar.y >= DMAXY - 1)
+			continue;
+		if (dungeon[pillar.x][pillar.y] != Floor || Protected.test(pillar.x, pillar.y))
+			continue;
+		if (nearStairs(pillar, CryptUpStairsMegaPos) || nearStairs(pillar, CryptDownStairsMegaPos))
+			continue;
+
+		bool allNeighborsFloor = true;
+		for (int ny = -1; ny <= 1 && allNeighborsFloor; ++ny) {
+			for (int nx = -1; nx <= 1; ++nx) {
+				if (nx == 0 && ny == 0)
+					continue;
+				if (dungeon[pillar.x + nx][pillar.y + ny] != Floor) {
+					allNeighborsFloor = false;
+					break;
+				}
+			}
+		}
+		if (!allNeighborsFloor)
+			continue;
+
+		const int wallY = (off.deltaY == 2) ? bestChamber.y : bestChamber.y + 11;
+		const Displacement outwardY { 0, (off.deltaY == 2) ? -1 : 1 };
+		const int cornerX = bestChamber.x + ((off.deltaX == 2) ? 1 : 10);
+
+		const int wallX = (off.deltaX == 2) ? bestChamber.x : bestChamber.x + 11;
+		const Displacement outwardX { (off.deltaX == 2) ? -1 : 1, 0 };
+		const int cornerY = bestChamber.y + ((off.deltaY == 2) ? 1 : 10);
+
+		if (isChamberPerimeterOpening({ pillar.x, wallY }, outwardY)
+		    || isChamberPerimeterOpening({ cornerX, wallY }, outwardY)
+		    || isChamberPerimeterOpening({ wallX, pillar.y }, outwardX)
+		    || isChamberPerimeterOpening({ wallX, cornerY }, outwardX)) {
+			continue;
+		}
+
+		dungeon[pillar.x][pillar.y] = Pillar;
+	}
+
 	AndarielSanctuaryMegaRect = { bestChamber + Displacement { 1, 1 }, { 10, 10 } };
+	AndarielSanctuaryWorldBounds = {
+		AndarielSanctuaryMegaRect.position.megaToWorld(),
+		{ AndarielSanctuaryMegaRect.size.width * 2, AndarielSanctuaryMegaRect.size.height * 2 },
+	};
+	AndarielSanctuaryWorldCenter = AndarielSanctuaryWorldBounds.position
+	    + Displacement { AndarielSanctuaryWorldBounds.size.width / 2, AndarielSanctuaryWorldBounds.size.height / 2 };
 }
 
 void GenerateLevel(lvl_entry entry)
@@ -1370,6 +1453,8 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 	CryptUpStairsMegaPos = { -1, -1 };
 	CryptDownStairsMegaPos = { -1, -1 };
 	AndarielSanctuaryMegaRect = {};
+	AndarielSanctuaryWorldCenter = { -1, -1 };
+	AndarielSanctuaryWorldBounds = {};
 
 	GenerateLevel(entry);
 
