@@ -880,20 +880,24 @@ const uint8_t *GetAndarielGreenFireWallTRN()
 const uint8_t *GetObsidianBalrogTRN()
 {
 	// In-memory 256-byte palette swap for Malakor (Crypt 4 Obsidian Balrog guard, MT_BALROG base):
-	// full-contrast volcanic obsidian hide/wings across PAL16_GRAY+4..+14 (crisp muted steel/ash rim
-	// highlights on shoulders/wing ridges, deep charcoal-obsidian midtones, and near-black shadow
-	// creases so musculature and wing ribs read cleanly) with high-contrast smoked ash-bone horns,
-	// fangs, and forged steel blade edges (PAL16_GRAY+1..+14).
+	// DrawMonster renders uniqueMonsterTRN via ClxDrawTRN (direct shade 0, bypassing LightTables),
+	// so the +3 Crypt shade falloff is baked directly into the curves below: crisp muted steel/ash
+	// rim highlights (PAL16_GRAY+7..+10), dark charcoal-obsidian midtones (PAL16_GRAY+11..+14),
+	// and non-zero near-black obsidian shadow creases (PAL16_BLUE+15 = 191, RGB(5,7,12)) so
+	// musculature and wing ribs read cleanly without crushing to transparent 0.
 	static const std::array<uint8_t, 256> Table = []() {
 		std::array<uint8_t, 256> trn {};
 		for (size_t i = 0; i < 256; ++i) {
 			trn[i] = static_cast<uint8_t>(i);
 		}
 
-		// Verified against megan.cl2 (MT_BALROG) pixel histogram & nlevels/l5data/l5base.pal:
-		// PAL16_RED (224..239) carries ~57% of all pixels (torso, limbs, wings; heavy mass at 232..238),
-		// PAL16_BEIGE (160..175) ~11-15% (hooves, wing ridges, speculars), PAL16_ORANGE/BLUE/GRAY ~7%
-		// (ankles, sword), and PAL16_YELLOW ~1% (horns, teeth, wing spurs).
+		// Sentinel offset 15 maps to PAL16_BLUE + 15 (idx 191, RGB(5,7,12), non-zero near-black obsidian).
+		constexpr uint8_t kObsidianDeepBlack = PAL16_BLUE + 15;
+		constexpr auto mapObsidianOffset = [](uint8_t offset) constexpr noexcept -> uint8_t {
+			const uint8_t shaded = static_cast<uint8_t>(offset + 3);
+			return (shaded <= 14) ? static_cast<uint8_t>(PAL16_GRAY + shaded) : kObsidianDeepBlack;
+		};
+
 		constexpr std::array<uint8_t, 16> kObsidianBodyCurve = {
 			4, 5, 5, 6, 7, 7, 8, 9, 10, 10, 11, 12, 13, 13, 14, 14
 		};
@@ -921,12 +925,12 @@ const uint8_t *GetObsidianBalrogTRN()
 
 		auto applyCurve16 = [&](uint8_t srcBase, const std::array<uint8_t, 16> &offsets) {
 			for (size_t i = 0; i < 16; ++i) {
-				trn[static_cast<size_t>(srcBase) + i] = static_cast<uint8_t>(PAL16_GRAY + offsets[i]);
+				trn[static_cast<size_t>(srcBase) + i] = mapObsidianOffset(offsets[i]);
 			}
 		};
 		auto applyCurve8 = [&](uint8_t srcBase, const std::array<uint8_t, 8> &offsets) {
 			for (size_t i = 0; i < 8; ++i) {
-				trn[static_cast<size_t>(srcBase) + i] = static_cast<uint8_t>(PAL16_GRAY + offsets[i]);
+				trn[static_cast<size_t>(srcBase) + i] = mapObsidianOffset(offsets[i]);
 			}
 		};
 
