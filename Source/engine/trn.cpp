@@ -877,6 +877,27 @@ const uint8_t *GetAndarielGreenFireWallTRN()
 	return Table.data();
 }
 
+const uint8_t *GetObsidianBalrogTRN()
+{
+	// In-memory 256-byte palette swap for Malakor (Crypt 4 Obsidian Balrog guard, MT_BALROG base):
+	// charred volcanic obsidian hide/wings (PAL16_GRAY+2..4), smoked ash-bone horns/claws (PAL16_GRAY+1),
+	// and eerie toxic-green flame/eye accents (PAL16_YELLOW+1..2) matching its green Inferno breath.
+	static constexpr MonsterRampSpec kObsidianBalrogRampSpec = {
+		Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE    -> deep obsidian shadow
+		Ramp16(PAL16_GRAY, 4),   // PAL8_RED     -> charred volcanic obsidian
+		Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW  -> toxic emerald-green eye/blade glow
+		Ramp16(PAL16_GRAY, 3),   // PAL8_ORANGE  -> dark volcanic slate
+		Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE  -> smoked ash-bone horns, claws & ribs
+		Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE   -> deep obsidian shadow
+		Ramp16(PAL16_YELLOW, 2), // PAL16_YELLOW -> venomous green flame accents
+		Ramp16(PAL16_GRAY, 3),   // PAL16_ORANGE -> obsidian-charcoal wing membranes
+		Ramp16(PAL16_GRAY, 4),   // PAL16_RED    -> charred volcanic obsidian hide
+		Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY   -> darkened volcanic iron/charcoal
+	};
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kObsidianBalrogRampSpec);
+	return Table.data();
+}
+
 const uint8_t *GetDiabloFireBoneSpiritTRN()
 {
 	// In-memory 256-byte fire palette remap for Diablo's Fire Bone Spirit:

@@ -1351,7 +1351,7 @@ void AddBerserk(Missile &missile, AddMissileParameter &parameter)
 			    return false;
 		    if ((monster.flags & MFLAG_BERSERK) != 0)
 			    return false;
-		    if (monster.isUnique() || monster.ai == MonsterAIID::Diablo)
+		    if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.ai == MonsterAIID::Diablo)
 			    return false;
 		    if (IsAnyOf(monster.mode, MonsterMode::FadeIn, MonsterMode::FadeOut, MonsterMode::Charge))
 			    return false;
@@ -2732,9 +2732,12 @@ void AddInferno(Missile &missile, AddMissileParameter &parameter)
 	if (missile._micaster == TARGET_MONSTERS) {
 		int i = GenerateRnd(Players[missile._misource]._pLevel) + GenerateRnd(2);
 		missile._midam = 8 * i + 16 + ((8 * i + 16) / 2);
-	} else {
+	} else if (missile._misource >= 0 && static_cast<size_t>(missile._misource) < MaxMonsters) {
 		auto &monster = Monsters[missile._misource];
 		missile._midam = monster.minDamage + GenerateRnd(monster.maxDamage - monster.minDamage + 1);
+		if (monster.isObsidianBalrogGuard()) {
+			missile.isGreenFlame = true;
+		}
 	}
 }
 

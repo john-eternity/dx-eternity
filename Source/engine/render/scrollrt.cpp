@@ -307,7 +307,7 @@ void DrawMissilePrivate(const Surface &out, const Missile &missile, Point target
 
 	const Point missileRenderPosition { targetBufferPosition + missile.position.offsetForRendering - Displacement { missile._miAnimWidth2, 0 } };
 	const ClxSprite sprite = (*missile._miAnimData)[missile._miAnimFrame - 1];
-	if (missile.isAcidFireWall)
+	if (missile.isAcidFireWall || missile.isGreenFlame)
 		ClxDrawTRN(out, missileRenderPosition, sprite, GetAndarielGreenFireWallTRN());
 	else if (missile.isFireBoneSpirit)
 		ClxDrawTRN(out, missileRenderPosition, sprite, GetDiabloFireBoneSpiritTRN());
@@ -355,7 +355,7 @@ void DrawMonster(const Surface &out, Point tilePosition, Point targetBufferPosit
 		return;
 	}
 	uint8_t *trn = nullptr;
-	if (monster.isUnique())
+	if (monster.isUnique() || monster.isObsidianBalrogGuard())
 		trn = monster.uniqueMonsterTRN.get();
 	if (monster.mode == MonsterMode::Petrified)
 		trn = GetStoneTRN();

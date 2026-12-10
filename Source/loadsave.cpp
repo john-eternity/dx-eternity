@@ -716,13 +716,19 @@ void LoadMonster(LoadHelper *file, Monster &monster, MonsterConversionData *mons
 	monster.armorClass = file->NextLE<uint8_t>();
 	if (sgGameInitInfo.nDifficulty == DIFF_TORMENT && monsterConversionData == nullptr && !monster.isPlayerMinion()) {
 		constexpr uint16_t HellAcBonus = 80;
-		monster.minDamage = ((4 * monster.data().minDamage + 6) * 130) / 100;
-		monster.maxDamage = ((4 * monster.data().maxDamage + 6) * 130) / 100;
-		monster.minDamageSpecial = ((4 * monster.data().minDamageSpecial + 6) * 130) / 100;
-		monster.maxDamageSpecial = ((4 * monster.data().maxDamageSpecial + 6) * 130) / 100;
+		const uint16_t baseMinDmg = monster.isObsidianBalrogGuard() ? 26U : static_cast<uint16_t>(monster.data().minDamage);
+		const uint16_t baseMaxDmg = monster.isObsidianBalrogGuard() ? 44U : static_cast<uint16_t>(monster.data().maxDamage);
+		const uint16_t baseMinSpec = monster.isObsidianBalrogGuard() ? 26U : static_cast<uint16_t>(monster.data().minDamageSpecial);
+		const uint16_t baseMaxSpec = monster.isObsidianBalrogGuard() ? 44U : static_cast<uint16_t>(monster.data().maxDamageSpecial);
+		monster.minDamage = ((4 * baseMinDmg + 6) * 130) / 100;
+		monster.maxDamage = ((4 * baseMaxDmg + 6) * 130) / 100;
+		monster.minDamageSpecial = ((4 * baseMinSpec + 6) * 130) / 100;
+		monster.maxDamageSpecial = ((4 * baseMaxSpec + 6) * 130) / 100;
 		uint16_t baseAc = monster.data().armorClass;
 		if (monster.isUnique() && UniqueMonstersData[static_cast<size_t>(monster.uniqueType)].customArmorClass != 0)
 			baseAc = UniqueMonstersData[static_cast<size_t>(monster.uniqueType)].customArmorClass;
+		else if (monster.isObsidianBalrogGuard())
+			baseAc = 85;
 		monster.armorClass = ((baseAc + HellAcBonus) * 130) / 100;
 	}
 	file->Skip(1); // Alignment
@@ -1982,7 +1988,7 @@ void LoadLevel(LevelConversionData *levelConversionData)
 			if (levelConversionData != nullptr)
 				monsterConversionData = &levelConversionData->monsterConversionData[ActiveMonsters[i]];
 			LoadMonster(&file, monster, monsterConversionData);
-			if (monster.isUnique() && monster.lightId != NO_LIGHT)
+			if ((monster.isUnique() || monster.isObsidianBalrogGuard()) && monster.lightId != NO_LIGHT)
 				Lights[monster.lightId].isInvalid = false;
 		}
 		if (!gbSkipSync) {
