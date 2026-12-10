@@ -41,6 +41,9 @@ namespace devilution {
 
 extern Point CryptUpStairsMegaPos;
 extern Point CryptDownStairsMegaPos;
+extern Rectangle AndarielSanctuaryMegaRect;
+extern Point AndarielSanctuaryWorldCenter;
+extern Rectangle AndarielSanctuaryWorldBounds;
 
 namespace {
 
@@ -1021,16 +1024,63 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 		return inBox(CryptUpStairsMegaPos) || inBox(CryptDownStairsMegaPos);
 	};
 
+	auto isPillarMegaTile = [](uint8_t tile) -> bool {
+		return tile == 15 || tile == 16 || tile == 17
+		    || (tile >= 126 && tile <= 128)
+		    || (tile >= 143 && tile <= 145)
+		    || (tile >= 160 && tile <= 162)
+		    || (tile >= 167 && tile <= 171)
+		    || tile == 192;
+	};
+
+	auto isArchMegaTile = [](uint8_t t) -> bool {
+		return t == 5 || t == 8 || t == 9 || t == 10 || t == 11 || t == 12 || t == 14
+		    || t == 95 || t == 96
+		    || t == 116 || (t >= 119 && t <= 123) || t == 125
+		    || t == 133 || (t >= 136 && t <= 140) || t == 142
+		    || t == 150 || (t >= 153 && t <= 157) || t == 159
+		    || (t >= 185 && t <= 188);
+	};
+
+	auto isChamberPerimeterOpening = [&](Point wallTile, Displacement outward) -> bool {
+		if (wallTile.x < 0 || wallTile.x >= DMAXX || wallTile.y < 0 || wallTile.y >= DMAXY)
+			return false;
+		const uint8_t t = dungeon[wallTile.x][wallTile.y];
+		if (isWalkableCryptMega(t) || t == 25 || t == 26 || t == 28 || t == 30 || t == 31 || t == 39)
+			return true;
+		if (isArchMegaTile(t)) {
+			const Point outside = wallTile + outward;
+			if (outside.x >= 0 && outside.x < DMAXX && outside.y >= 0 && outside.y < DMAXY) {
+				if (isWalkableCryptMega(dungeon[outside.x][outside.y]))
+					return true;
+			}
+		}
+		return false;
+	};
+
 	constexpr uint32_t kNumSeeds = 256;
 	int full37Count = 0;
 	int box9Count = 0;
 	int box11Count = 0;
 	int stairOverlapCount = 0;
+	int chokedDoorwayCount = 0;
+	int inSanctuaryCount = 0;
+	int exactCenterAnchorCount = 0;
+	int totalFramingPillars = 0;
 
 	for (uint32_t i = 0; i < kNumSeeds; ++i) {
 		const uint32_t seed = 0x13579BDFU + (24U * 10007U + i) * 0x9E3779B9U;
 
-		auto runCrypt4Spawn = [&](lvl_entry entry) -> std::pair<Point, std::vector<Point>> {
+		struct SweepResult {
+			Point andarielPos { -1, -1 };
+			Point sanctuaryCenter { -1, -1 };
+			Rectangle sanctuaryBounds {};
+			Rectangle sanctuaryMega {};
+			std::vector<Point> corpses;
+			std::array<uint8_t, DMAXX * DMAXY> dungeonCopy {};
+		};
+
+		auto runCrypt4Spawn = [&](lvl_entry entry) -> SweepResult {
 			InitQuests();
 			std::memset(dMonster, 0, sizeof(dMonster));
 			std::memset(dPlayer, 0, sizeof(dPlayer));
@@ -1046,29 +1096,97 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 			GetLevelMTypes();
 			InitMonsters();
 
-			Point andarielPos { -1, -1 };
+			SweepResult res {};
+			res.sanctuaryCenter = AndarielSanctuaryWorldCenter;
+			res.sanctuaryBounds = AndarielSanctuaryWorldBounds;
+			res.sanctuaryMega = AndarielSanctuaryMegaRect;
+			std::memcpy(res.dungeonCopy.data(), dungeon, sizeof(dungeon));
+
 			for (size_t m = 0; m < ActiveMonsterCount; ++m) {
 				const Monster &mon = Monsters[ActiveMonsters[m]];
 				if (mon.uniqueType == UniqueMonsterType::Andariel) {
-					andarielPos = mon.position.tile;
+					res.andarielPos = mon.position.tile;
 					break;
 				}
 			}
 
-			std::vector<Point> corpses;
 			for (int o = 0; o < ActiveObjectCount; ++o) {
 				const Object &obj = Objects[ActiveObjects[o]];
 				if (obj._otype == OBJ_TNUDEM1 || obj._otype == OBJ_TNUDEM2 || obj._otype == OBJ_TNUDEM3 || obj._otype == OBJ_TNUDEM4) {
-					corpses.push_back(obj.position);
+					res.corpses.push_back(obj.position);
 				}
 			}
-			return { andarielPos, corpses };
+			return res;
 		};
 
-		const auto [andarielPos, corpses] = runCrypt4Spawn(ENTRY_MAIN);
+		const SweepResult mainRun = runCrypt4Spawn(ENTRY_MAIN);
+		const Point andarielPos = mainRun.andarielPos;
+		const auto &corpses = mainRun.corpses;
+
 		ASSERT_TRUE(InDungeonBounds(andarielPos)) << "Andariel failed to spawn on seed=" << seed;
 		ASSERT_EQ(GetAndarielPentagramCenter(), andarielPos);
 		ASSERT_EQ(corpses.size(), 3U) << "Expected 3 corpse decals on seed=" << seed;
+		ASSERT_EQ(mainRun.sanctuaryMega.size.width, 10);
+		ASSERT_EQ(mainRun.sanctuaryMega.size.height, 10);
+		ASSERT_EQ(mainRun.sanctuaryBounds.size.width, 20);
+		ASSERT_EQ(mainRun.sanctuaryBounds.size.height, 20);
+		ASSERT_TRUE(mainRun.sanctuaryBounds.contains(mainRun.sanctuaryCenter));
+		if (mainRun.sanctuaryBounds.contains(andarielPos))
+			++inSanctuaryCount;
+		if (andarielPos == mainRun.sanctuaryCenter)
+			++exactCenterAnchorCount;
+
+		// Verify CryptPillar1..5 (167..171) were skipped inside the Sanctuary chamber,
+		// and verify the 4 framing pillars (+2/+9 relative to chamber origin, i.e. +1/+8 relative to mega rect)
+		// never choke a doorway opening into the 10x10 chamber.
+		const Point chamberOrigin = mainRun.sanctuaryMega.position - Displacement { 1, 1 };
+		for (int my = mainRun.sanctuaryMega.position.y; my < mainRun.sanctuaryMega.position.y + mainRun.sanctuaryMega.size.height; ++my) {
+			for (int mx = mainRun.sanctuaryMega.position.x; mx < mainRun.sanctuaryMega.position.x + mainRun.sanctuaryMega.size.width; ++mx) {
+				EXPECT_FALSE(dungeon[mx][my] >= 167 && dungeon[mx][my] <= 171)
+				    << "Random CryptPillar1..5 leaked into Sanctuary at (" << mx << "," << my << ") seed=" << seed;
+			}
+		}
+
+		bool seedChokedDoorway = false;
+		constexpr std::array<Displacement, 4> kFramingOffsets = { {
+		    { 2, 2 },
+		    { 9, 2 },
+		    { 2, 9 },
+		    { 9, 9 },
+		} };
+		for (const Displacement &off : kFramingOffsets) {
+			const Point pillar = chamberOrigin + off;
+			if (!isPillarMegaTile(dungeon[pillar.x][pillar.y]))
+				continue;
+			++totalFramingPillars;
+
+			// Every placed framing pillar must have a clear 1-mega-tile walkable ring and must not choke a corner doorway.
+			for (int ny = -1; ny <= 1; ++ny) {
+				for (int nx = -1; nx <= 1; ++nx) {
+					if (nx == 0 && ny == 0)
+						continue;
+					if (!isWalkableCryptMega(dungeon[pillar.x + nx][pillar.y + ny]))
+						seedChokedDoorway = true;
+				}
+			}
+
+			const int wallY = (off.deltaY == 2) ? chamberOrigin.y : chamberOrigin.y + 11;
+			const Displacement outwardY { 0, (off.deltaY == 2) ? -1 : 1 };
+			const int cornerX = chamberOrigin.x + ((off.deltaX == 2) ? 1 : 10);
+			const int wallX = (off.deltaX == 2) ? chamberOrigin.x : chamberOrigin.x + 11;
+			const Displacement outwardX { (off.deltaX == 2) ? -1 : 1, 0 };
+			const int cornerY = chamberOrigin.y + ((off.deltaY == 2) ? 1 : 10);
+
+			if (isChamberPerimeterOpening({ pillar.x, wallY }, outwardY)
+			    || isChamberPerimeterOpening({ cornerX, wallY }, outwardY)
+			    || isChamberPerimeterOpening({ wallX, pillar.y }, outwardX)
+			    || isChamberPerimeterOpening({ wallX, cornerY }, outwardX)) {
+				seedChokedDoorway = true;
+			}
+		}
+		if (seedChokedDoorway)
+			++chokedDoorwayCount;
+		EXPECT_FALSE(seedChokedDoorway) << "Sanctuary framing pillar choked a doorway on seed=" << seed;
 
 		int oct37Visible = 0;
 		bool box9Clear = true;
@@ -1113,26 +1231,46 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 
 		EXPECT_EQ(oct37Visible, 37) << "Pentagram clipped on seed=" << seed;
 		EXPECT_TRUE(box9Clear) << "Andariel lacked >= 9x9 clearance on seed=" << seed;
+		EXPECT_TRUE(box11Clear) << "Andariel lacked >= 11x11 clearance on seed=" << seed;
 		EXPECT_FALSE(overlapsStair) << "Pentagram/corpse 7x7 overlapped stairs on seed=" << seed;
 
-		// Deterministic MP parity + entry-independence check on first 16 seeds.
-		if (i < 16U) {
-			const auto [posB, corpsesB] = runCrypt4Spawn(ENTRY_TWARPDN);
-			EXPECT_EQ(andarielPos, posB) << "MP/entry parity diverged for Andariel on seed=" << seed;
-			EXPECT_EQ(corpses, corpsesB) << "MP/entry parity diverged for corpses on seed=" << seed;
+		// Deterministic MP lockstep parity across ENTRY_MAIN / ENTRY_PREV / ENTRY_TWARPDN.
+		if (i < 32U) {
+			for (lvl_entry altEntry : { ENTRY_PREV, ENTRY_TWARPDN }) {
+				const SweepResult altRun = runCrypt4Spawn(altEntry);
+				EXPECT_EQ(mainRun.dungeonCopy, altRun.dungeonCopy)
+				    << "MP/entry parity diverged in dungeon[][] for entry=" << static_cast<int>(altEntry) << " seed=" << seed;
+				EXPECT_EQ(mainRun.sanctuaryMega.position, altRun.sanctuaryMega.position);
+				EXPECT_EQ(mainRun.sanctuaryMega.size, altRun.sanctuaryMega.size);
+				EXPECT_EQ(mainRun.sanctuaryBounds.position, altRun.sanctuaryBounds.position);
+				EXPECT_EQ(mainRun.sanctuaryBounds.size, altRun.sanctuaryBounds.size);
+				EXPECT_EQ(mainRun.sanctuaryCenter, altRun.sanctuaryCenter);
+				EXPECT_EQ(andarielPos, altRun.andarielPos)
+				    << "MP/entry parity diverged for Andariel on entry=" << static_cast<int>(altEntry) << " seed=" << seed;
+				EXPECT_EQ(corpses, altRun.corpses)
+				    << "MP/entry parity diverged for corpses on entry=" << static_cast<int>(altEntry) << " seed=" << seed;
+			}
 		}
 	}
 
-	std::printf("[ANDARIEL_SANCTUARY_SWEEP] seeds=%u | 37/37=%d (%.1f%%) | >=9x9=%d (%.1f%%) | >=11x11=%d (%.1f%%) | stairOverlaps=%d\n",
+	std::printf("[ANDARIEL_SANCTUARY_SWEEP] seeds=%u | 37/37=%d (%.1f%%) | >=9x9=%d (%.1f%%) | >=11x11=%d (%.1f%%) | stairOverlaps=%d | chokedDoorways=%d | inSanctuary=%d (%.1f%%) | exactCenter=%d | framingPillars=%d\n",
 	    kNumSeeds,
 	    full37Count, 100.0 * full37Count / kNumSeeds,
 	    box9Count, 100.0 * box9Count / kNumSeeds,
 	    box11Count, 100.0 * box11Count / kNumSeeds,
-	    stairOverlapCount);
+	    stairOverlapCount,
+	    chokedDoorwayCount,
+	    inSanctuaryCount, 100.0 * inSanctuaryCount / kNumSeeds,
+	    exactCenterAnchorCount,
+	    totalFramingPillars);
 
 	EXPECT_EQ(full37Count, static_cast<int>(kNumSeeds));
 	EXPECT_EQ(box9Count, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(box11Count, static_cast<int>(kNumSeeds));
 	EXPECT_EQ(stairOverlapCount, 0);
+	EXPECT_EQ(chokedDoorwayCount, 0);
+	EXPECT_GE(inSanctuaryCount, 240);
+	EXPECT_GT(totalFramingPillars, 0);
 }
 
 TEST_F(AndarielCrypt4Test, Crypt4MalakorGuardStatsTRNAndGreenFire)

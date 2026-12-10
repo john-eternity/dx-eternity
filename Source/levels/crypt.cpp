@@ -23,6 +23,8 @@ int UberDiabloMonsterIndex;
 Point CryptUpStairsMegaPos { -1, -1 };
 Point CryptDownStairsMegaPos { -1, -1 };
 Rectangle AndarielSanctuaryMegaRect {};
+Point AndarielSanctuaryWorldCenter { -1, -1 };
+Rectangle AndarielSanctuaryWorldBounds {};
 
 /** Miniset: stairs up. */
 const Miniset L5STAIRSUP {
@@ -650,24 +652,36 @@ void CryptSubstitions1(int rndper)
 	}
 }
 
-void CryptSubstitions2(int rndper)
+void PlaceCryptPillarRandom(const Miniset &miniset, int rndper)
 {
-	PlaceMiniSetRandom(CryptPillar1, rndper);
-	PlaceMiniSetRandom(CryptPillar2, rndper);
-	PlaceMiniSetRandom(CryptPillar3, rndper);
-	PlaceMiniSetRandom(CryptPillar4, rndper);
-	PlaceMiniSetRandom(CryptPillar5, rndper);
-	if (currlevel == 24 && AndarielSanctuaryMegaRect.size.width > 0 && AndarielSanctuaryMegaRect.size.height > 0) {
-		const int xEnd = std::min(DMAXX, AndarielSanctuaryMegaRect.position.x + AndarielSanctuaryMegaRect.size.width);
-		const int yEnd = std::min(DMAXY, AndarielSanctuaryMegaRect.position.y + AndarielSanctuaryMegaRect.size.height);
-		for (int y = std::max(0, AndarielSanctuaryMegaRect.position.y); y < yEnd; y++) {
-			for (int x = std::max(0, AndarielSanctuaryMegaRect.position.x); x < xEnd; x++) {
-				if (dungeon[x][y] >= PillarHalf && dungeon[x][y] <= 171) {
-					dungeon[x][y] = Floor;
-				}
-			}
+	if (currlevel != 24 || AndarielSanctuaryMegaRect.size.width <= 0 || AndarielSanctuaryMegaRect.size.height <= 0) {
+		PlaceMiniSetRandom(miniset, rndper);
+		return;
+	}
+
+	const WorldTileCoord sw = miniset.size.width;
+	const WorldTileCoord sh = miniset.size.height;
+	for (WorldTileCoord sy = 0; sy < DMAXY - sh; sy++) {
+		for (WorldTileCoord sx = 0; sx < DMAXX - sw; sx++) {
+			const Point center { sx + 1, sy + 1 };
+			if (AndarielSanctuaryMegaRect.contains(center))
+				continue;
+			if (!miniset.matches({ sx, sy }, false))
+				continue;
+			if (GenerateRnd(100) >= rndper)
+				continue;
+			miniset.place({ sx, sy });
 		}
 	}
+}
+
+void CryptSubstitions2(int rndper)
+{
+	PlaceCryptPillarRandom(CryptPillar1, rndper);
+	PlaceCryptPillarRandom(CryptPillar2, rndper);
+	PlaceCryptPillarRandom(CryptPillar3, rndper);
+	PlaceCryptPillarRandom(CryptPillar4, rndper);
+	PlaceCryptPillarRandom(CryptPillar5, rndper);
 	PlaceMiniSetRandom(CryptStar, rndper);
 
 	for (ReplaceTile pair : Substition1Floor) {

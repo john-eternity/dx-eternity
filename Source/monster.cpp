@@ -58,6 +58,8 @@ namespace devilution {
 extern Point CryptUpStairsMegaPos;
 extern Point CryptDownStairsMegaPos;
 extern Rectangle AndarielSanctuaryMegaRect;
+extern Point AndarielSanctuaryWorldCenter;
+extern Rectangle AndarielSanctuaryWorldBounds;
 
 CMonster LevelMonsterTypes[MaxLvlMTypes];
 size_t LevelMonsterTypeCount;
@@ -388,8 +390,42 @@ bool IsAndarielClearTile(Point pt)
 	return !IsCryptStairWorldTile(pt);
 }
 
+bool IsAndarielSanctuaryAnchorValid(Point center)
+{
+	if (!InDungeonBounds(center) || !CanPlaceMonster(center) || !IsAndarielClearTile(center))
+		return false;
+
+	int corpseRingFree = 0;
+	for (int dy = -5; dy <= 5; ++dy) {
+		for (int dx = -5; dx <= 5; ++dx) {
+			const Point pt = center + Displacement { dx, dy };
+			if (!IsAndarielClearTile(pt))
+				return false;
+
+			const int cheb = std::max(std::abs(dx), std::abs(dy));
+			if (cheb <= 3) {
+				if (dObject[pt.x][pt.y] != 0)
+					return false;
+				if (cheb >= 2
+				    && dMonster[pt.x][pt.y] == 0
+				    && dPlayer[pt.x][pt.y] == 0
+				    && dItem[pt.x][pt.y] == 0) {
+					++corpseRingFree;
+				}
+			}
+		}
+	}
+
+	return corpseRingFree >= 3;
+}
+
 std::optional<Point> GetAndarielSpawnPosition()
 {
+	if (AndarielSanctuaryWorldCenter.x >= 0 && AndarielSanctuaryWorldCenter.y >= 0
+	    && IsAndarielSanctuaryAnchorValid(AndarielSanctuaryWorldCenter)) {
+		return AndarielSanctuaryWorldCenter;
+	}
+
 	struct Candidate {
 		Point pos;
 		int pentagramObjects = 0;
@@ -399,7 +435,9 @@ std::optional<Point> GetAndarielSpawnPosition()
 	std::vector<Candidate> tier2;
 	std::vector<Candidate> tier3;
 	std::vector<Candidate> tier4;
+	std::vector<Candidate> tier5;
 	int bestTier4Open = -1;
+	int bestTier5Open = -1;
 
 	for (int y = 16; y < 96; ++y) {
 		for (int x = 16; x < 96; ++x) {
@@ -469,14 +507,24 @@ std::optional<Point> GetAndarielSpawnPosition()
 				tier1.push_back(cand);
 			} else if (box9Clear) {
 				tier2.push_back(cand);
-			} else if (oct37Open == 37 && !hasStairIn7x7) {
+			} else if (box7Clear || (oct37Open == 37 && !hasStairIn7x7)) {
 				tier3.push_back(cand);
-			} else if (oct37Open > bestTier4Open) {
-				bestTier4Open = oct37Open;
-				tier4.clear();
-				tier4.push_back(cand);
-			} else if (oct37Open == bestTier4Open) {
-				tier4.push_back(cand);
+			} else if (!hasStairIn7x7) {
+				if (oct37Open > bestTier4Open) {
+					bestTier4Open = oct37Open;
+					tier4.clear();
+					tier4.push_back(cand);
+				} else if (oct37Open == bestTier4Open) {
+					tier4.push_back(cand);
+				}
+			} else {
+				if (oct37Open > bestTier5Open) {
+					bestTier5Open = oct37Open;
+					tier5.clear();
+					tier5.push_back(cand);
+				} else if (oct37Open == bestTier5Open) {
+					tier5.push_back(cand);
+				}
 			}
 		}
 	}
@@ -490,6 +538,8 @@ std::optional<Point> GetAndarielSpawnPosition()
 		selected = &tier3;
 	} else if (!tier4.empty()) {
 		selected = &tier4;
+	} else if (!tier5.empty()) {
+		selected = &tier5;
 	} else {
 		return std::nullopt;
 	}
@@ -506,7 +556,32 @@ std::optional<Point> GetAndarielSpawnPosition()
 			pool.push_back(cand.pos);
 	}
 
-	// Prefer candidates farthest from the Crypt 4 entrance stairs (top distance band, entry-independent).
+	// Prefer candidates inside the designated Sanctuary chamber closest to its center.
+	if (AndarielSanctuaryWorldBounds.size.width > 0 && AndarielSanctuaryWorldBounds.size.height > 0
+	    && AndarielSanctuaryWorldCenter.x >= 0 && AndarielSanctuaryWorldCenter.y >= 0) {
+		bool foundInSanctuary = false;
+		Point bestInSanctuary { -1, -1 };
+		int bestCheb = INT_MAX;
+		int bestDistSq = INT_MAX;
+		for (const Point &pt : pool) {
+			if (!AndarielSanctuaryWorldBounds.contains(pt))
+				continue;
+			const int dx = std::abs(pt.x - AndarielSanctuaryWorldCenter.x);
+			const int dy = std::abs(pt.y - AndarielSanctuaryWorldCenter.y);
+			const int cheb = std::max(dx, dy);
+			const int distSq = dx * dx + dy * dy;
+			if (!foundInSanctuary || cheb < bestCheb || (cheb == bestCheb && distSq < bestDistSq)) {
+				foundInSanctuary = true;
+				bestInSanctuary = pt;
+				bestCheb = cheb;
+				bestDistSq = distSq;
+			}
+		}
+		if (foundInSanctuary)
+			return bestInSanctuary;
+	}
+
+	// Fallback: prefer candidates farthest from the Crypt 4 entrance stairs (top distance band, entry-independent).
 	if (CryptUpStairsMegaPos.x >= 0 && CryptUpStairsMegaPos.y >= 0) {
 		const Point upWorld = CryptUpStairsMegaPos.megaToWorld() + Displacement { 3, 5 };
 		int maxDist = -1;

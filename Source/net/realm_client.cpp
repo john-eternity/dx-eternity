@@ -2885,7 +2885,7 @@ bool RealmClient::WorkerHandleAsyncNotification(
 			return false;
 		}
 
-		// Preserve low-16-bit hard tamper flags strictly; map non-kick telemetry into high-16-bit Server 0.8f bits.
+		// Preserve low-16-bit hard tamper flags strictly; map non-kick telemetry into high-16-bit WARDEN_TELEMETRY_MASK (0xFFFF0000U).
 		resp.anomalyFlags &= 0x0000FFFFU;
 		const uint32_t teleFlags = DxGuard_GetTelemetryFlags();
 		if ((teleFlags & (DX_GUARD_TELEMETRY_NTDLL_AV_HOOK | DX_GUARD_TELEMETRY_NTDLL_QPC_HOOK)) != 0U) {
@@ -2893,6 +2893,12 @@ bool RealmClient::WorkerHandleAsyncNotification(
 		}
 		if ((teleFlags & DX_GUARD_TELEMETRY_CLOCK_SLEEP_PAUSED) != 0U) {
 			resp.anomalyFlags |= realm::WARDEN_TELEMETRY_CLOCK_JITTER;
+		}
+		if ((teleFlags & DX_GUARD_TELEMETRY_UNBACKED_EXEC_PAGE) != 0U) {
+			resp.anomalyFlags |= realm::WARDEN_TELEMETRY_UNBACKED_EXEC_PAGE;
+		}
+		if ((teleFlags & DX_GUARD_TELEMETRY_TEXT_COW_PAGE) != 0U) {
+			resp.anomalyFlags |= realm::WARDEN_TELEMETRY_TEXT_COW_PAGE;
 		}
 
 		if (!WorkerEncodeAndQueueFrame(realm::RealmOpcode::OP_WARDEN_CHALLENGE_RESP, &resp, sizeof(resp), outError)) {
