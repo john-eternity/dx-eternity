@@ -1249,14 +1249,14 @@ void PrepareCrypt4AndarielSanctuary()
 		return false;
 	};
 
-	// Re-place 4 symmetrical framing pillars pushed outward by 2 mega-tiles (+2/+9, +2/+9),
-	// leaving an unobstructed 6x6 mega-tile (12x12 world-tile, >= 11x11) center arena.
+	// Re-place 4 symmetrical framing pillars pushed outward by 1 mega-tile (+3/+8, +3/+8),
+	// leaving an unobstructed 4x4 mega-tile (8x8 world-tile) center arena tightly framing the 7x7 pentagram.
 	// Doorway Safety Gate: skip any corner pillar that would sit on or choke a corridor opening.
 	constexpr std::array<Displacement, 4> kFramingOffsets = { {
-	    { 2, 2 },
-	    { 9, 2 },
-	    { 2, 9 },
-	    { 9, 9 },
+	    { 3, 3 },
+	    { 8, 3 },
+	    { 3, 8 },
+	    { 8, 8 },
 	} };
 	for (const Displacement &off : kFramingOffsets) {
 		const Point pillar = bestChamber + off;
@@ -1281,13 +1281,13 @@ void PrepareCrypt4AndarielSanctuary()
 		if (!allNeighborsFloor)
 			continue;
 
-		const int wallY = (off.deltaY == 2) ? bestChamber.y : bestChamber.y + 11;
-		const Displacement outwardY { 0, (off.deltaY == 2) ? -1 : 1 };
-		const int cornerX = bestChamber.x + ((off.deltaX == 2) ? 1 : 10);
+		const int wallY = (off.deltaY == 3) ? bestChamber.y : bestChamber.y + 11;
+		const Displacement outwardY { 0, (off.deltaY == 3) ? -1 : 1 };
+		const int cornerX = bestChamber.x + ((off.deltaX == 3) ? 1 : 10);
 
-		const int wallX = (off.deltaX == 2) ? bestChamber.x : bestChamber.x + 11;
-		const Displacement outwardX { (off.deltaX == 2) ? -1 : 1, 0 };
-		const int cornerY = bestChamber.y + ((off.deltaY == 2) ? 1 : 10);
+		const int wallX = (off.deltaX == 3) ? bestChamber.x : bestChamber.x + 11;
+		const Displacement outwardX { (off.deltaX == 3) ? -1 : 1, 0 };
+		const int cornerY = bestChamber.y + ((off.deltaY == 3) ? 1 : 10);
 
 		if (isChamberPerimeterOpening({ pillar.x, wallY }, outwardY)
 		    || isChamberPerimeterOpening({ cornerX, wallY }, outwardY)

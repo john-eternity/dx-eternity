@@ -396,22 +396,20 @@ bool IsAndarielSanctuaryAnchorValid(Point center)
 		return false;
 
 	int corpseRingFree = 0;
-	for (int dy = -5; dy <= 5; ++dy) {
-		for (int dx = -5; dx <= 5; ++dx) {
+	for (int dy = -3; dy <= 3; ++dy) {
+		for (int dx = -3; dx <= 3; ++dx) {
 			const Point pt = center + Displacement { dx, dy };
 			if (!IsAndarielClearTile(pt))
 				return false;
+			if (dObject[pt.x][pt.y] != 0)
+				return false;
 
 			const int cheb = std::max(std::abs(dx), std::abs(dy));
-			if (cheb <= 3) {
-				if (dObject[pt.x][pt.y] != 0)
-					return false;
-				if (cheb >= 2
-				    && dMonster[pt.x][pt.y] == 0
-				    && dPlayer[pt.x][pt.y] == 0
-				    && dItem[pt.x][pt.y] == 0) {
-					++corpseRingFree;
-				}
+			if (cheb >= 2
+			    && dMonster[pt.x][pt.y] == 0
+			    && dPlayer[pt.x][pt.y] == 0
+			    && dItem[pt.x][pt.y] == 0) {
+				++corpseRingFree;
 			}
 		}
 	}
@@ -529,32 +527,29 @@ std::optional<Point> GetAndarielSpawnPosition()
 		}
 	}
 
-	const std::vector<Candidate> *selected = nullptr;
-	if (!tier1.empty()) {
-		selected = &tier1;
-	} else if (!tier2.empty()) {
-		selected = &tier2;
-	} else if (!tier3.empty()) {
-		selected = &tier3;
-	} else if (!tier4.empty()) {
-		selected = &tier4;
-	} else if (!tier5.empty()) {
-		selected = &tier5;
-	} else {
-		return std::nullopt;
-	}
-
-	// Prefer candidates with zero objects overlapping the 7x7 pentagram/corpse area.
+	// Prefer the highest clearance tier that has zero objects overlapping the 7x7 pentagram/corpse area.
 	std::vector<Point> pool;
-	pool.reserve(selected->size());
-	for (const Candidate &cand : *selected) {
-		if (cand.pentagramObjects == 0)
-			pool.push_back(cand.pos);
+	const std::array<const std::vector<Candidate> *, 5> tiers = { { &tier1, &tier2, &tier3, &tier4, &tier5 } };
+	for (const std::vector<Candidate> *tier : tiers) {
+		for (const Candidate &cand : *tier) {
+			if (cand.pentagramObjects == 0)
+				pool.push_back(cand.pos);
+		}
+		if (!pool.empty())
+			break;
 	}
 	if (pool.empty()) {
-		for (const Candidate &cand : *selected)
-			pool.push_back(cand.pos);
+		for (const std::vector<Candidate> *tier : tiers) {
+			if (!tier->empty()) {
+				pool.reserve(tier->size());
+				for (const Candidate &cand : *tier)
+					pool.push_back(cand.pos);
+				break;
+			}
+		}
 	}
+	if (pool.empty())
+		return std::nullopt;
 
 	// Prefer candidates inside the designated Sanctuary chamber closest to its center.
 	if (AndarielSanctuaryWorldBounds.size.width > 0 && AndarielSanctuaryWorldBounds.size.height > 0
