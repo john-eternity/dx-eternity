@@ -2,13 +2,10 @@
 
 <!--
 ## Beta v0.10p *(Dec 10, 2026)*
-- Added a Tristram Crypt entrance, moved the Hell–Crypt connection to **Hell Level 15 ↔ Crypt Level 4**. 
-- Added a 4-pillar Sanctuary arena with an acid-green pentagram, corpse layout, and **Malakor** (obsidian Balrog guard). 
-- Gave **Andariel** Fire Resistance and Stone Curse/Stone Nova immunity*
-- **Diablo:** Added dedicated Diablo AI with Fire Bone Spirit and Guardian casts
+- Added a Tristram Crypt entrance, moved the Hell–Crypt connection to **Hell Level 15 <-> Crypt Level 4** to make double-boss runs faster
+- **Andariel** now has a custom boss area and a new bodyguard; she also gets Fire Resistance and Stone Curse/Stone Nova immunity
+- upgraded **Diablo** AI with Fire Bone Spirit and Guardian casts
 - **Serenity:** Added new unique War Staff with `40%` Monk cleave damage
-- **Balance & Drops:** **Inner Focus** now grants **Fastest Attack** and critical strike chance when unarmed or using a staff. Reduced **Slayer** weapon/Vitality damage scaling, resistance per level, and **Worldbreaker**'s Vitality bonus. Halved monster **Fireball** splash damage. Mirrored Closed Realm boss **Superior** drop curve for Diablo and Andariel in Single Player
-- **Visuals & Lobby:** Fixed dark random-palette shadow crush and live-toggle gamma restore. Improved lobby whisper prefill formatting, roster double-click handling, and Griswold/Adria shop rules
 -->
 
 ## Beta v0.10j *(Dec 8, 2026)*
