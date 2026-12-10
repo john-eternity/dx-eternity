@@ -1279,8 +1279,8 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuardStatsTRNAndGreenFire)
 	EXPECT_EQ(balrogStatic.maxDamage, 30);
 	EXPECT_EQ(balrogStatic.exp, 3643);
 
-	// 2. Verify GetObsidianBalrogTRN() is 256 bytes, identity 0..127, deep obsidian dark body with
-	// crisp specular rim highlights and non-zero shadow floor at Crypt shade 3 (max offset +11 -> +14).
+	// 2. Verify GetObsidianBalrogTRN() is 256 bytes, identity 0..127, full-contrast dark volcanic obsidian
+	// body/wings (PAL16_GRAY+4..+14) with crisp steel/ash highlights and smoked ash-bone horns/fangs.
 	const uint8_t *obsidianTrn = GetObsidianBalrogTRN();
 	ASSERT_NE(obsidianTrn, nullptr);
 	EXPECT_EQ(obsidianTrn[0], 0);
@@ -1293,26 +1293,29 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuardStatsTRNAndGreenFire)
 		EXPECT_EQ(obsidianTrn[i], static_cast<uint8_t>(i));
 	}
 	for (size_t i = PAL16_RED; i < PAL16_RED + 16; ++i) {
-		EXPECT_GE(obsidianTrn[i], PAL16_GRAY + 6);
-		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 11);
+		EXPECT_GE(obsidianTrn[i], PAL16_GRAY + 4);
+		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 14);
 		if (i > PAL16_RED) {
 			EXPECT_GE(obsidianTrn[i], obsidianTrn[i - 1]);
 		}
 	}
-	// Verify body midtones (steps 6..15) anchor at deep obsidian PAL16_GRAY + 11 (non-zero at shade 3).
-	EXPECT_EQ(obsidianTrn[PAL16_RED + 0], PAL16_GRAY + 6);
-	EXPECT_EQ(obsidianTrn[PAL16_RED + 8], PAL16_GRAY + 11);
-	EXPECT_EQ(obsidianTrn[PAL16_RED + 15], PAL16_GRAY + 11);
+	// Verify full-contrast obsidian curve spans crisp rim (+4) through dark midtones (+10) to near-black (+14).
+	EXPECT_EQ(obsidianTrn[PAL16_RED + 0], PAL16_GRAY + 4);
+	EXPECT_EQ(obsidianTrn[PAL16_RED + 8], PAL16_GRAY + 10);
+	EXPECT_EQ(obsidianTrn[PAL16_RED + 15], PAL16_GRAY + 14);
 	for (size_t i = PAL16_ORANGE; i < PAL16_ORANGE + 16; ++i) {
 		EXPECT_GE(obsidianTrn[i], PAL16_GRAY + 5);
-		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 11);
+		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 14);
 		if (i > PAL16_ORANGE) {
 			EXPECT_GE(obsidianTrn[i], obsidianTrn[i - 1]);
 		}
 	}
 	for (size_t i = PAL16_YELLOW; i < PAL16_YELLOW + 16; ++i) {
-		EXPECT_GE(obsidianTrn[i], PAL16_YELLOW);
-		EXPECT_LT(obsidianTrn[i], PAL16_YELLOW + 16);
+		EXPECT_GE(obsidianTrn[i], PAL16_GRAY + 1);
+		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 14);
+		if (i > PAL16_YELLOW) {
+			EXPECT_GE(obsidianTrn[i], obsidianTrn[i - 1]);
+		}
 	}
 
 	// 3. Verify Malakor spawns on all 4 difficulties with Hell-tier Sir Gorash equivalent runtime stats.

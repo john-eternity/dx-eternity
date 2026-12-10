@@ -377,20 +377,20 @@ constexpr std::array<DungeonMonsterVariantEntry, 18> kDungeonMonsterVariants = {
 	},
 	{
 	    DTYPE_CRYPT,
-	    MT_BICLOPS, // base: fat\fat (Flayed One) -> Corpse Ash-Bone & Cursed Crimson-Iron
+	    MT_BICLOPS, // base: fat\fat (Flayed One) -> Charred Obsidian & Arterial Crimson
 	    P_("monster", "Crypt Butcher"),
 	    "Rzeźnik Krypty",
 	    {
-	        Ramp16(PAL16_RED, 2),  // PAL8_BLUE -> cursed dark crimson-iron
-	        Ramp16(PAL16_GRAY, 0), // PAL8_RED -> pallid corpse-ash flesh
-	        Ramp16(PAL16_RED, 2),  // PAL8_YELLOW -> oxblood-iron straps
-	        Ramp16(PAL16_GRAY, 0), // PAL8_ORANGE -> ash-bone flesh
-	        Ramp16(PAL16_GRAY, 0), // PAL16_BEIGE -> marble-ash corpse skin
-	        Ramp16(PAL16_RED, 2),  // PAL16_BLUE -> dark crimson-iron cleaver
-	        Ramp16(PAL16_RED, 2),  // PAL16_YELLOW -> cursed crimson leather
-	        Ramp16(PAL16_GRAY, 0), // PAL16_ORANGE -> pallid ash-bone body
-	        Ramp16(PAL16_GRAY, 0), // PAL16_RED -> bleached corpse skin
-	        Ramp16(PAL16_GRAY, 1), // PAL16_GRAY -> shadowed ash-stone
+	        Ramp16(PAL16_RED, 1),   // PAL8_BLUE -> cursed arterial crimson
+	        Ramp16(PAL16_GRAY, 1),  // PAL8_RED -> charred obsidian-ash hide
+	        Ramp16(PAL16_RED, 0),   // PAL8_YELLOW -> vivid arterial blood
+	        Ramp16(PAL16_RED, 1),   // PAL8_ORANGE -> flayed crimson wounds
+	        Ramp16(PAL16_GRAY, 1),  // PAL16_BEIGE -> charred obsidian corpse skin
+	        Ramp16(PAL16_GRAY, -1), // PAL16_BLUE -> pale bone-steel trim
+	        Ramp16(PAL16_RED, 0),   // PAL16_YELLOW -> arterial crimson gashes
+	        Ramp16(PAL16_RED, 1),   // PAL16_ORANGE -> flayed crimson flesh
+	        Ramp16(PAL16_RED, 2),   // PAL16_RED -> deep oxblood shadow creases
+	        Ramp16(PAL16_GRAY, -1), // PAL16_GRAY -> bleached bone horns & spike
 	    },
 	},
 	{
@@ -880,44 +880,43 @@ const uint8_t *GetAndarielGreenFireWallTRN()
 const uint8_t *GetObsidianBalrogTRN()
 {
 	// In-memory 256-byte palette swap for Malakor (Crypt 4 Obsidian Balrog guard, MT_BALROG base):
-	// compressed-contrast volcanic obsidian hide/wings (darker lit midtones PAL16_GRAY+6..7 instead of
-	// flat mid-grey, lifted shadow tail capped at PAL16_GRAY+12 instead of crushing to pitch-black +14),
-	// smoked ash-bone horns/claws (PAL16_GRAY+4..11), and eerie toxic-green flame/eye accents
-	// (PAL16_YELLOW+1..2) matching its green Inferno breath.
+	// full-contrast volcanic obsidian hide/wings across PAL16_GRAY+4..+14 (crisp muted steel/ash rim
+	// highlights on shoulders/wing ridges, deep charcoal-obsidian midtones, and near-black shadow
+	// creases so musculature and wing ribs read cleanly) with high-contrast smoked ash-bone horns,
+	// fangs, and forged steel blade edges (PAL16_GRAY+1..+14).
 	static const std::array<uint8_t, 256> Table = []() {
-		static constexpr MonsterRampSpec kObsidianBaseSpec = {
-			Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE    (overridden below)
-			Ramp16(PAL16_GRAY, 4),   // PAL8_RED     (overridden below)
-			Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW  -> toxic emerald-green eye/blade glow
-			Ramp16(PAL16_GRAY, 3),   // PAL8_ORANGE  (overridden below)
-			Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE  (overridden below)
-			Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE   (overridden below)
-			Ramp16(PAL16_YELLOW, 2), // PAL16_YELLOW -> venomous green flame accents
-			Ramp16(PAL16_GRAY, 3),   // PAL16_ORANGE (overridden below)
-			Ramp16(PAL16_GRAY, 4),   // PAL16_RED    (overridden below)
-			Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY   (overridden below)
-		};
-		std::array<uint8_t, 256> trn = BuildDungeonMonsterTRN(kObsidianBaseSpec);
+		std::array<uint8_t, 256> trn {};
+		for (size_t i = 0; i < 256; ++i) {
+			trn[i] = static_cast<uint8_t>(i);
+		}
 
-		// Deep volcanic obsidian curves on PAL16_GRAY (240..254):
-		// Crisp specular rim highlight on top 1-2 lit steps (+5/+6, +7/+8) dropping steeply into
-		// dark charcoal/obsidian midtones (+10/+11), with shadow floor capped at +11 so that at
-		// Crypt 4 player center light (shade 3, LightTables[3][240+11] = 254) silhouette folds
-		// stay just above pure black (#000000) instead of crushing or washing out to flat mid-grey.
-		constexpr std::array<uint8_t, 16> kObsidianHideCurve = {
-			6, 8, 9, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11
+		// Verified against megan.cl2 (MT_BALROG) pixel histogram & nlevels/l5data/l5base.pal:
+		// PAL16_RED (224..239) carries ~57% of all pixels (torso, limbs, wings; heavy mass at 232..238),
+		// PAL16_BEIGE (160..175) ~11-15% (hooves, wing ridges, speculars), PAL16_ORANGE/BLUE/GRAY ~7%
+		// (ankles, sword), and PAL16_YELLOW ~1% (horns, teeth, wing spurs).
+		constexpr std::array<uint8_t, 16> kObsidianBodyCurve = {
+			4, 5, 5, 6, 7, 7, 8, 9, 10, 10, 11, 12, 13, 13, 14, 14
 		};
-		constexpr std::array<uint8_t, 16> kObsidianWingCurve = {
-			5, 7, 9, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11
+		constexpr std::array<uint8_t, 16> kObsidianBeigeCurve = {
+			3, 4, 5, 6, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 14
 		};
-		constexpr std::array<uint8_t, 16> kObsidianBoneCurve = {
-			5, 6, 8, 9, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11
+		constexpr std::array<uint8_t, 16> kObsidianOrangeCurve = {
+			5, 6, 7, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 14, 14, 14
+		};
+		constexpr std::array<uint8_t, 16> kObsidianBlueCurve = {
+			5, 6, 7, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14
+		};
+		constexpr std::array<uint8_t, 16> kObsidianSteelCurve = {
+			2, 3, 4, 5, 6, 7, 8, 8, 9, 10, 11, 12, 12, 13, 14, 14
+		};
+		constexpr std::array<uint8_t, 16> kObsidianHornCurve = {
+			1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11, 12, 13, 14
 		};
 		constexpr std::array<uint8_t, 8> kObsidianHideCurve8 = {
-			6, 8, 10, 10, 11, 11, 11, 11
+			4, 6, 8, 9, 11, 12, 13, 14
 		};
-		constexpr std::array<uint8_t, 8> kObsidianWingCurve8 = {
-			5, 7, 9, 10, 11, 11, 11, 11
+		constexpr std::array<uint8_t, 8> kObsidianHornCurve8 = {
+			2, 4, 6, 7, 9, 10, 12, 13
 		};
 
 		auto applyCurve16 = [&](uint8_t srcBase, const std::array<uint8_t, 16> &offsets) {
@@ -933,12 +932,14 @@ const uint8_t *GetObsidianBalrogTRN()
 
 		applyCurve8(PAL8_BLUE, kObsidianHideCurve8);
 		applyCurve8(PAL8_RED, kObsidianHideCurve8);
-		applyCurve8(PAL8_ORANGE, kObsidianWingCurve8);
-		applyCurve16(PAL16_BEIGE, kObsidianBoneCurve);
-		applyCurve16(PAL16_BLUE, kObsidianHideCurve);
-		applyCurve16(PAL16_ORANGE, kObsidianWingCurve);
-		applyCurve16(PAL16_RED, kObsidianHideCurve);
-		applyCurve16(PAL16_GRAY, kObsidianWingCurve);
+		applyCurve8(PAL8_YELLOW, kObsidianHornCurve8);
+		applyCurve8(PAL8_ORANGE, kObsidianHideCurve8);
+		applyCurve16(PAL16_BEIGE, kObsidianBeigeCurve);
+		applyCurve16(PAL16_BLUE, kObsidianBlueCurve);
+		applyCurve16(PAL16_YELLOW, kObsidianHornCurve);
+		applyCurve16(PAL16_ORANGE, kObsidianOrangeCurve);
+		applyCurve16(PAL16_RED, kObsidianBodyCurve);
+		applyCurve16(PAL16_GRAY, kObsidianSteelCurve);
 
 		trn[0] = 0;
 		trn[255] = 0;
