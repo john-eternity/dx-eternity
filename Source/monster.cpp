@@ -390,9 +390,19 @@ bool IsAndarielClearTile(Point pt)
 	return !IsCryptStairWorldTile(pt);
 }
 
+bool CanPlaceAndarielInSanctuary(Point position)
+{
+	return InDungeonBounds(position)
+	    && dMonster[position.x][position.y] == 0
+	    && dPlayer[position.x][position.y] == 0
+	    && !TileContainsSetPiece(position)
+	    && !IsTileOccupied(position)
+	    && IsAndarielClearTile(position);
+}
+
 bool IsAndarielSanctuaryAnchorValid(Point center)
 {
-	if (!InDungeonBounds(center) || !CanPlaceMonster(center) || !IsAndarielClearTile(center))
+	if (!CanPlaceAndarielInSanctuary(center))
 		return false;
 
 	int corpseRingFree = 0;
@@ -422,6 +432,39 @@ std::optional<Point> GetAndarielSpawnPosition()
 	if (AndarielSanctuaryWorldCenter.x >= 0 && AndarielSanctuaryWorldCenter.y >= 0
 	    && IsAndarielSanctuaryAnchorValid(AndarielSanctuaryWorldCenter)) {
 		return AndarielSanctuaryWorldCenter;
+	}
+
+	// Strictly prefer any valid 7x7-clear, 0-object anchor inside the designated Sanctuary chamber
+	// closest to AndarielSanctuaryWorldCenter before ever scanning map-wide 9x9/11x11 fallback tiers.
+	if (AndarielSanctuaryWorldBounds.size.width > 0 && AndarielSanctuaryWorldBounds.size.height > 0
+	    && AndarielSanctuaryWorldCenter.x >= 0 && AndarielSanctuaryWorldCenter.y >= 0) {
+		bool foundInSanctuary = false;
+		Point bestInSanctuary { -1, -1 };
+		int bestCheb = INT_MAX;
+		int bestDistSq = INT_MAX;
+		const int minX = std::max(16, AndarielSanctuaryWorldBounds.position.x);
+		const int maxX = std::min(96, AndarielSanctuaryWorldBounds.position.x + AndarielSanctuaryWorldBounds.size.width);
+		const int minY = std::max(16, AndarielSanctuaryWorldBounds.position.y);
+		const int maxY = std::min(96, AndarielSanctuaryWorldBounds.position.y + AndarielSanctuaryWorldBounds.size.height);
+		for (int y = minY; y < maxY; ++y) {
+			for (int x = minX; x < maxX; ++x) {
+				const Point pt { x, y };
+				if (!IsAndarielSanctuaryAnchorValid(pt))
+					continue;
+				const int dx = std::abs(pt.x - AndarielSanctuaryWorldCenter.x);
+				const int dy = std::abs(pt.y - AndarielSanctuaryWorldCenter.y);
+				const int cheb = std::max(dx, dy);
+				const int distSq = dx * dx + dy * dy;
+				if (!foundInSanctuary || cheb < bestCheb || (cheb == bestCheb && distSq < bestDistSq)) {
+					foundInSanctuary = true;
+					bestInSanctuary = pt;
+					bestCheb = cheb;
+					bestDistSq = distSq;
+				}
+			}
+		}
+		if (foundInSanctuary)
+			return bestInSanctuary;
 	}
 
 	struct Candidate {

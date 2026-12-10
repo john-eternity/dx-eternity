@@ -1198,16 +1198,48 @@ void PrepareCrypt4AndarielSanctuary()
 		    && stairPos.y < chamberOrigin.y + 11;
 	};
 
+	constexpr std::array<Displacement, 4> kFramingOffsets = { {
+	    { 3, 3 },
+	    { 8, 3 },
+	    { 3, 8 },
+	    { 8, 8 },
+	} };
+
+	auto isValidFramingChamber = [&](Point ch) -> bool {
+		for (const Displacement &off : kFramingOffsets) {
+			const Point pillar = ch + off;
+			if (pillar.x < 1 || pillar.x >= DMAXX - 1 || pillar.y < 1 || pillar.y >= DMAXY - 1)
+				return false;
+			if (dungeon[pillar.x][pillar.y] != Floor || Protected.test(pillar.x, pillar.y))
+				return false;
+			for (int ny = -1; ny <= 1; ++ny) {
+				for (int nx = -1; nx <= 1; ++nx) {
+					if (nx == 0 && ny == 0)
+						continue;
+					const Point nb = pillar + Displacement { nx, ny };
+					// Default interior pillars (+4/+7) will be cleared to Floor when this chamber is chosen.
+					const bool isDefaultInteriorPillar = (nb.x == ch.x + 4 || nb.x == ch.x + 7)
+					    && (nb.y == ch.y + 4 || nb.y == ch.y + 7)
+					    && dungeon[nb.x][nb.y] == Pillar;
+					if (dungeon[nb.x][nb.y] != Floor && !isDefaultInteriorPillar)
+						return false;
+				}
+			}
+		}
+		return true;
+	};
+
 	Point bestChamber = chambers.front();
 	int bestScore = -1;
 	for (const Point &ch : chambers) {
+		const bool validFraming = isValidFramingChamber(ch);
 		const bool clean = !chamberOverlapsStairs(ch, CryptUpStairsMegaPos)
 		    && !chamberOverlapsStairs(ch, CryptDownStairsMegaPos);
 		const Point center = ch + Displacement { 5, 5 };
 		const int distFromUp = (CryptUpStairsMegaPos.x >= 0 && CryptUpStairsMegaPos.y >= 0)
 		    ? std::max(std::abs(center.x - CryptUpStairsMegaPos.x), std::abs(center.y - CryptUpStairsMegaPos.y))
 		    : 0;
-		const int score = (clean ? 1000 : 0) + distFromUp;
+		const int score = (validFraming ? 2000 : 0) + (clean ? 1000 : 0) + distFromUp;
 		if (score > bestScore) {
 			bestScore = score;
 			bestChamber = ch;
@@ -1226,77 +1258,16 @@ void PrepareCrypt4AndarielSanctuary()
 		}
 	}
 
-	auto nearStairs = [](Point tile, Point stairPos) {
-		if (stairPos.x < 0 || stairPos.y < 0)
-			return false;
-		return tile.x >= stairPos.x - 1 && tile.x < stairPos.x + 5
-		    && tile.y >= stairPos.y - 1 && tile.y < stairPos.y + 6;
-	};
-
-	auto isChamberPerimeterOpening = [](Point wallTile, Displacement outward) {
-		if (wallTile.x < 0 || wallTile.x >= DMAXX || wallTile.y < 0 || wallTile.y >= DMAXY)
-			return false;
-		const uint8_t t = dungeon[wallTile.x][wallTile.y];
-		if (t == Floor || t == VDoor || t == HDoor || t == HDoorVDoor || t == HArchVDoor || t == VDoorEnd || t == HDoorEnd)
-			return true;
-		if (t == VArch || t == HArch || t == DArch || t == VArchEnd || t == HArchEnd || t == HArchVWall || t == HWallVArch) {
-			const Point outside = wallTile + outward;
-			if (outside.x >= 0 && outside.x < DMAXX && outside.y >= 0 && outside.y < DMAXY) {
-				if (dungeon[outside.x][outside.y] == Floor)
-					return true;
-			}
-		}
-		return false;
-	};
-
 	// Re-place 4 symmetrical framing pillars pushed outward by 1 mega-tile (+3/+8, +3/+8),
 	// leaving an unobstructed 4x4 mega-tile (8x8 world-tile) center arena tightly framing the 7x7 pentagram.
-	// Doorway Safety Gate: skip any corner pillar that would sit on or choke a corridor opening.
-	constexpr std::array<Displacement, 4> kFramingOffsets = { {
-	    { 3, 3 },
-	    { 8, 3 },
-	    { 3, 8 },
-	    { 8, 8 },
-	} };
-	for (const Displacement &off : kFramingOffsets) {
-		const Point pillar = bestChamber + off;
-		if (pillar.x < 1 || pillar.x >= DMAXX - 1 || pillar.y < 1 || pillar.y >= DMAXY - 1)
-			continue;
-		if (dungeon[pillar.x][pillar.y] != Floor || Protected.test(pillar.x, pillar.y))
-			continue;
-		if (nearStairs(pillar, CryptUpStairsMegaPos) || nearStairs(pillar, CryptDownStairsMegaPos))
-			continue;
-
-		bool allNeighborsFloor = true;
-		for (int ny = -1; ny <= 1 && allNeighborsFloor; ++ny) {
-			for (int nx = -1; nx <= 1; ++nx) {
-				if (nx == 0 && ny == 0)
-					continue;
-				if (dungeon[pillar.x + nx][pillar.y + ny] != Floor) {
-					allNeighborsFloor = false;
-					break;
-				}
-			}
+	// Because +3/+8 sit 2 full mega-tiles (4 world tiles) inward from all four perimeter walls (+0/+11),
+	// they can never choke any chamber perimeter doorway or connecting arch. Enforce all-or-nothing
+	// 4-pillar symmetry so the Sanctuary never degrades into an asymmetric 2- or 3-pillar room.
+	if (isValidFramingChamber(bestChamber)) {
+		for (const Displacement &off : kFramingOffsets) {
+			const Point pillar = bestChamber + off;
+			dungeon[pillar.x][pillar.y] = Pillar;
 		}
-		if (!allNeighborsFloor)
-			continue;
-
-		const int wallY = (off.deltaY == 3) ? bestChamber.y : bestChamber.y + 11;
-		const Displacement outwardY { 0, (off.deltaY == 3) ? -1 : 1 };
-		const int cornerX = bestChamber.x + ((off.deltaX == 3) ? 1 : 10);
-
-		const int wallX = (off.deltaX == 3) ? bestChamber.x : bestChamber.x + 11;
-		const Displacement outwardX { (off.deltaX == 3) ? -1 : 1, 0 };
-		const int cornerY = bestChamber.y + ((off.deltaY == 3) ? 1 : 10);
-
-		if (isChamberPerimeterOpening({ pillar.x, wallY }, outwardY)
-		    || isChamberPerimeterOpening({ cornerX, wallY }, outwardY)
-		    || isChamberPerimeterOpening({ wallX, pillar.y }, outwardX)
-		    || isChamberPerimeterOpening({ wallX, cornerY }, outwardX)) {
-			continue;
-		}
-
-		dungeon[pillar.x][pillar.y] = Pillar;
 	}
 
 	AndarielSanctuaryMegaRect = { bestChamber + Displacement { 1, 1 }, { 10, 10 } };

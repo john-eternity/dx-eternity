@@ -899,23 +899,25 @@ const uint8_t *GetObsidianBalrogTRN()
 		};
 		std::array<uint8_t, 256> trn = BuildDungeonMonsterTRN(kObsidianBaseSpec);
 
-		// Compressed-contrast obsidian curves on PAL16_GRAY (240..254):
-		// Darker highlights/midtones (+6/+7) for true volcanic obsidian + lifted shadow floor (+12 max)
-		// so shaded folds stay readable under Crypt 4's l5base.pal lighting.
+		// Deep volcanic obsidian curves on PAL16_GRAY (240..254):
+		// Crisp specular rim highlight on top 1-2 lit steps (+5/+6, +7/+8) dropping steeply into
+		// dark charcoal/obsidian midtones (+10/+11), with shadow floor capped at +11 so that at
+		// Crypt 4 player center light (shade 3, LightTables[3][240+11] = 254) silhouette folds
+		// stay just above pure black (#000000) instead of crushing or washing out to flat mid-grey.
 		constexpr std::array<uint8_t, 16> kObsidianHideCurve = {
-			7, 7, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 12
+			6, 8, 9, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11
 		};
 		constexpr std::array<uint8_t, 16> kObsidianWingCurve = {
-			6, 7, 7, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12
+			5, 7, 9, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11
 		};
 		constexpr std::array<uint8_t, 16> kObsidianBoneCurve = {
-			4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 11
+			5, 6, 8, 9, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11
 		};
 		constexpr std::array<uint8_t, 8> kObsidianHideCurve8 = {
-			7, 8, 9, 10, 10, 11, 11, 12
+			6, 8, 10, 10, 11, 11, 11, 11
 		};
 		constexpr std::array<uint8_t, 8> kObsidianWingCurve8 = {
-			6, 7, 8, 9, 10, 10, 11, 12
+			5, 7, 9, 10, 11, 11, 11, 11
 		};
 
 		auto applyCurve16 = [&](uint8_t srcBase, const std::array<uint8_t, 16> &offsets) {

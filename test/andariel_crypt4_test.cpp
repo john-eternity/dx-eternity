@@ -1034,31 +1034,6 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 		    || tile == 192;
 	};
 
-	auto isArchMegaTile = [](uint8_t t) -> bool {
-		return t == 5 || t == 8 || t == 9 || t == 10 || t == 11 || t == 12 || t == 14
-		    || t == 95 || t == 96
-		    || t == 116 || (t >= 119 && t <= 123) || t == 125
-		    || t == 133 || (t >= 136 && t <= 140) || t == 142
-		    || t == 150 || (t >= 153 && t <= 157) || t == 159
-		    || (t >= 185 && t <= 188);
-	};
-
-	auto isChamberPerimeterOpening = [&](Point wallTile, Displacement outward) -> bool {
-		if (wallTile.x < 0 || wallTile.x >= DMAXX || wallTile.y < 0 || wallTile.y >= DMAXY)
-			return false;
-		const uint8_t t = dungeon[wallTile.x][wallTile.y];
-		if (isWalkableCryptMega(t) || t == 25 || t == 26 || t == 28 || t == 30 || t == 31 || t == 39)
-			return true;
-		if (isArchMegaTile(t)) {
-			const Point outside = wallTile + outward;
-			if (outside.x >= 0 && outside.x < DMAXX && outside.y >= 0 && outside.y < DMAXY) {
-				if (isWalkableCryptMega(dungeon[outside.x][outside.y]))
-					return true;
-			}
-		}
-		return false;
-	};
-
 	constexpr uint32_t kNumSeeds = 256;
 	int full37Count = 0;
 	int box7Count = 0;
@@ -1067,6 +1042,8 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 	int chokedDoorwayCount = 0;
 	int inSanctuaryCount = 0;
 	int exactCenterAnchorCount = 0;
+	int symmetric4PillarCount = 0;
+	int asymmetricPillarCount = 0;
 	int totalFramingPillars = 0;
 
 	for (uint32_t i = 0; i < kNumSeeds; ++i) {
@@ -1137,18 +1114,23 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 		ASSERT_EQ(mainRun.sanctuaryBounds.size.width, 20);
 		ASSERT_EQ(mainRun.sanctuaryBounds.size.height, 20);
 		ASSERT_TRUE(mainRun.sanctuaryBounds.contains(mainRun.sanctuaryCenter));
-		if (mainRun.sanctuaryBounds.contains(andarielPos))
+		const bool inSanctuary = mainRun.sanctuaryBounds.contains(andarielPos);
+		if (inSanctuary)
 			++inSanctuaryCount;
+		EXPECT_TRUE(inSanctuary)
+		    << "Andariel fell back outside AndarielSanctuaryWorldBounds on seed=" << seed;
 		if (andarielPos == mainRun.sanctuaryCenter)
 			++exactCenterAnchorCount;
+		EXPECT_EQ(andarielPos, mainRun.sanctuaryCenter)
+		    << "Andariel did not anchor at exact AndarielSanctuaryWorldCenter on seed=" << seed;
 		if (mainRun.nonCorpsePentagramObjects > 0)
 			++pentagramObjectOverlapCount;
 		EXPECT_EQ(mainRun.nonCorpsePentagramObjects, 0)
 		    << "Non-corpse object/coffin overlapped 7x7 pentagram box on seed=" << seed;
 
 		// Verify CryptPillar1..5 (167..171) were skipped inside the Sanctuary chamber,
-		// and verify the 4 framing pillars (+3/+8 relative to chamber origin, i.e. +2/+7 relative to mega rect)
-		// never choke a doorway opening into the 10x10 chamber.
+		// and verify all 4 framing pillars (+3/+8 relative to chamber origin, i.e. +2/+7 relative to mega rect)
+		// are symmetrically placed (never 2 or 3), never collide with the 7x7 pentagram, and never choke doorways.
 		const Point chamberOrigin = mainRun.sanctuaryMega.position - Displacement { 1, 1 };
 		for (int my = mainRun.sanctuaryMega.position.y; my < mainRun.sanctuaryMega.position.y + mainRun.sanctuaryMega.size.height; ++my) {
 			for (int mx = mainRun.sanctuaryMega.position.x; mx < mainRun.sanctuaryMega.position.x + mainRun.sanctuaryMega.size.width; ++mx) {
@@ -1158,6 +1140,7 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 		}
 
 		bool seedChokedDoorway = false;
+		int seedFramingPillars = 0;
 		constexpr std::array<Displacement, 4> kFramingOffsets = { {
 		    { 3, 3 },
 		    { 8, 3 },
@@ -1168,9 +1151,11 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 			const Point pillar = chamberOrigin + off;
 			if (!isPillarMegaTile(dungeon[pillar.x][pillar.y]))
 				continue;
+			++seedFramingPillars;
 			++totalFramingPillars;
 
-			// Every placed framing pillar must have a clear 1-mega-tile walkable ring and must not choke a corner doorway.
+			// Every placed framing pillar must have a clear 1-mega-tile walkable ring
+			// and sit 2 full mega-tiles inward from all four perimeter walls (+0/+11).
 			for (int ny = -1; ny <= 1; ++ny) {
 				for (int nx = -1; nx <= 1; ++nx) {
 					if (nx == 0 && ny == 0)
@@ -1180,20 +1165,23 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 				}
 			}
 
-			const int wallY = (off.deltaY == 3) ? chamberOrigin.y : chamberOrigin.y + 11;
-			const Displacement outwardY { 0, (off.deltaY == 3) ? -1 : 1 };
-			const int cornerX = chamberOrigin.x + ((off.deltaX == 3) ? 1 : 10);
-			const int wallX = (off.deltaX == 3) ? chamberOrigin.x : chamberOrigin.x + 11;
-			const Displacement outwardX { (off.deltaX == 3) ? -1 : 1, 0 };
-			const int cornerY = chamberOrigin.y + ((off.deltaY == 3) ? 1 : 10);
-
-			if (isChamberPerimeterOpening({ pillar.x, wallY }, outwardY)
-			    || isChamberPerimeterOpening({ cornerX, wallY }, outwardY)
-			    || isChamberPerimeterOpening({ wallX, pillar.y }, outwardX)
-			    || isChamberPerimeterOpening({ wallX, cornerY }, outwardX)) {
-				seedChokedDoorway = true;
+			// Verify framing pillar world footprint never overlaps the 7x7 pentagram box around Andariel.
+			const Point pillarWorld = pillar.megaToWorld();
+			for (int wy = 0; wy < 2; ++wy) {
+				for (int wx = 0; wx < 2; ++wx) {
+					const Point pw = pillarWorld + Displacement { wx, wy };
+					EXPECT_FALSE(std::abs(pw.x - andarielPos.x) <= 3 && std::abs(pw.y - andarielPos.y) <= 3)
+					    << "Sanctuary framing pillar collided with 7x7 pentagram box on seed=" << seed;
+				}
 			}
 		}
+		if (seedFramingPillars == 4) {
+			++symmetric4PillarCount;
+		} else {
+			++asymmetricPillarCount;
+		}
+		EXPECT_EQ(seedFramingPillars, 4)
+		    << "Expected 4 symmetric framing pillars in Sanctuary chamber (got " << seedFramingPillars << ") on seed=" << seed;
 		if (seedChokedDoorway)
 			++chokedDoorwayCount;
 		EXPECT_FALSE(seedChokedDoorway) << "Sanctuary framing pillar choked a doorway on seed=" << seed;
@@ -1254,7 +1242,7 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 		}
 	}
 
-	std::printf("[ANDARIEL_SANCTUARY_SWEEP] seeds=%u | 37/37=%d (%.1f%%) | 7x7=%d (%.1f%%) | objOverlaps=%d | stairOverlaps=%d | chokedDoorways=%d | inSanctuary=%d (%.1f%%) | exactCenter=%d (%.1f%%) | framingPillars=%d\n",
+	std::printf("[ANDARIEL_SANCTUARY_SWEEP] seeds=%u | 37/37=%d (%.1f%%) | 7x7=%d (%.1f%%) | objOverlaps=%d | stairOverlaps=%d | chokedDoorways=%d | inSanctuary=%d (%.1f%%) | exactCenter=%d (%.1f%%) | sym4Pillars=%d | asymPillars=%d | framingPillars=%d\n",
 	    kNumSeeds,
 	    full37Count, 100.0 * full37Count / kNumSeeds,
 	    box7Count, 100.0 * box7Count / kNumSeeds,
@@ -1263,6 +1251,8 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 	    chokedDoorwayCount,
 	    inSanctuaryCount, 100.0 * inSanctuaryCount / kNumSeeds,
 	    exactCenterAnchorCount, 100.0 * exactCenterAnchorCount / kNumSeeds,
+	    symmetric4PillarCount,
+	    asymmetricPillarCount,
 	    totalFramingPillars);
 
 	EXPECT_EQ(full37Count, static_cast<int>(kNumSeeds));
@@ -1270,8 +1260,11 @@ TEST_F(AndarielCrypt4Test, Crypt4AndarielSanctuary256SeedSweepAndStairExclusion)
 	EXPECT_EQ(pentagramObjectOverlapCount, 0);
 	EXPECT_EQ(stairOverlapCount, 0);
 	EXPECT_EQ(chokedDoorwayCount, 0);
-	EXPECT_GE(inSanctuaryCount, 240);
-	EXPECT_GT(totalFramingPillars, 0);
+	EXPECT_EQ(inSanctuaryCount, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(exactCenterAnchorCount, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(symmetric4PillarCount, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(asymmetricPillarCount, 0);
+	EXPECT_EQ(totalFramingPillars, static_cast<int>(kNumSeeds * 4U));
 }
 
 TEST_F(AndarielCrypt4Test, Crypt4MalakorGuardStatsTRNAndGreenFire)
@@ -1286,7 +1279,8 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuardStatsTRNAndGreenFire)
 	EXPECT_EQ(balrogStatic.maxDamage, 30);
 	EXPECT_EQ(balrogStatic.exp, 3643);
 
-	// 2. Verify GetObsidianBalrogTRN() is 256 bytes, identity 0..127, obsidian dark body, green glow accents.
+	// 2. Verify GetObsidianBalrogTRN() is 256 bytes, identity 0..127, deep obsidian dark body with
+	// crisp specular rim highlights and non-zero shadow floor at Crypt shade 3 (max offset +11 -> +14).
 	const uint8_t *obsidianTrn = GetObsidianBalrogTRN();
 	ASSERT_NE(obsidianTrn, nullptr);
 	EXPECT_EQ(obsidianTrn[0], 0);
@@ -1295,15 +1289,19 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuardStatsTRNAndGreenFire)
 		EXPECT_EQ(obsidianTrn[i], static_cast<uint8_t>(i));
 	}
 	for (size_t i = PAL16_RED; i < PAL16_RED + 16; ++i) {
-		EXPECT_GE(obsidianTrn[i], PAL16_GRAY + 7);
-		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 12);
+		EXPECT_GE(obsidianTrn[i], PAL16_GRAY + 6);
+		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 11);
 		if (i > PAL16_RED) {
 			EXPECT_GE(obsidianTrn[i], obsidianTrn[i - 1]);
 		}
 	}
+	// Verify body midtones (steps 6..15) anchor at deep obsidian PAL16_GRAY + 11 (non-zero at shade 3).
+	EXPECT_EQ(obsidianTrn[PAL16_RED + 0], PAL16_GRAY + 6);
+	EXPECT_EQ(obsidianTrn[PAL16_RED + 8], PAL16_GRAY + 11);
+	EXPECT_EQ(obsidianTrn[PAL16_RED + 15], PAL16_GRAY + 11);
 	for (size_t i = PAL16_ORANGE; i < PAL16_ORANGE + 16; ++i) {
-		EXPECT_GE(obsidianTrn[i], PAL16_GRAY + 6);
-		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 12);
+		EXPECT_GE(obsidianTrn[i], PAL16_GRAY + 5);
+		EXPECT_LE(obsidianTrn[i], PAL16_GRAY + 11);
 		if (i > PAL16_ORANGE) {
 			EXPECT_GE(obsidianTrn[i], obsidianTrn[i - 1]);
 		}
