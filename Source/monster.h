@@ -274,6 +274,9 @@ struct Monster { // note: missing field _mAFNum
 	/** Transient deterministic tick cooldowns for Andariel boss AI (not serialized). */
 	uint16_t acidNovaCooldown = 0;
 	uint16_t acidWallCooldown = 0;
+	/** Transient deterministic tick cooldowns for Diablo boss AI (not serialized). */
+	uint16_t boneSpiritCooldown = 0;
+	uint16_t guardianCooldown = 0;
 
 	static constexpr uint8_t NoLeader = -1;
 

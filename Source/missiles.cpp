@@ -720,12 +720,45 @@ bool CheckIfTrig(Point position)
 	return false;
 }
 
+int CountActiveMonsterGuardiansExcluding(const Missile *exclude)
+{
+	int count = 0;
+	for (const Missile &m : Missiles) {
+		if (&m == exclude) {
+			continue;
+		}
+		if (m._mitype == MissileID::Guardian && m._micaster == TARGET_PLAYERS && !m._miDelFlag) {
+			count++;
+		}
+	}
+	return count;
+}
+
 bool GuardianTryFireAt(Missile &missile, Point target)
 {
+	if (!InDungeonBounds(target))
+		return false;
+
 	Point position = missile.position.tile;
 
 	if (!LineClearMissile(position, target))
 		return false;
+
+	if (missile._micaster == TARGET_PLAYERS) {
+		const int pid = dPlayer[target.x][target.y] - 1;
+		if (pid < 0 || pid >= MAX_PLRS || static_cast<size_t>(pid) >= Players.size())
+			return false;
+		const Player &player = Players[pid];
+		if (!player.plractive || (player._pHitPoints >> 6) <= 0 || player.plrlevel != currlevel || player._pInvincible)
+			return false;
+
+		Direction dir = GetDirection(position, target);
+		AddMissile(position, target, dir, MissileID::Firebolt, TARGET_PLAYERS, missile._misource, missile._midam, 0, &missile);
+		SetMissDir(missile, 2);
+		missile.var2 = 3;
+		return true;
+	}
+
 	int mid = dMonster[target.x][target.y] - 1;
 	if (mid < 0)
 		return false;
@@ -1147,7 +1180,7 @@ bool PlayerMHit(int pnum, Monster *monster, int dist, int mind, int maxd, Missil
 	}
 
 	int dam;
-	if (mtype == MissileID::BoneSpirit) {
+	if (mtype == MissileID::BoneSpirit && damageType != DamageType::Fire) {
 		dam = player._pHitPoints / 3;
 	} else {
 		if (!shift) {
@@ -2222,16 +2255,29 @@ void AddFlameWave(Missile &missile, AddMissileParameter &parameter)
 	missile.position.offset.deltaY -= 32;
 }
 
+int CountActiveMonsterGuardians()
+{
+	return CountActiveMonsterGuardiansExcluding(nullptr);
+}
+
 void AddGuardian(Missile &missile, AddMissileParameter &parameter)
 {
-	Player &player = Players[missile._misource];
+	const bool isMonsterCaster = missile._micaster == TARGET_PLAYERS;
+	if (isMonsterCaster && CountActiveMonsterGuardiansExcluding(&missile) >= 2) {
+		missile._miDelFlag = true;
+		parameter.spellFizzled = true;
+		return;
+	}
 
 	std::optional<Point> spawnPosition = FindClosestValidPosition(
-	    [start = missile.position.start](Point target) {
+	    [start = missile.position.start, isMonsterCaster](Point target) {
 		    if (!InDungeonBounds(target)) {
 			    return false;
 		    }
 		    if (dMonster[target.x][target.y] != 0) {
+			    return false;
+		    }
+		    if (isMonsterCaster && dPlayer[target.x][target.y] != 0) {
 			    return false;
 		    }
 		    if (IsObjectAtPosition(target)) {
@@ -2261,11 +2307,16 @@ void AddGuardian(Missile &missile, AddMissileParameter &parameter)
 	missile.position.start = *spawnPosition;
 
 	missile._mlid = AddLight(missile.position.tile, 1);
-	missile._mirange = missile._mispllvl + (player._pLevel / 2);
+	if (isMonsterCaster) {
+		missile._mirange = 200; // Deterministic ~10s at 20Hz
+	} else {
+		Player &player = Players[missile._misource];
+		missile._mirange = missile._mispllvl + (player._pLevel / 2);
 
-	if (missile._mirange > 30)
-		missile._mirange = 30;
-	missile._mirange <<= 4;
+		if (missile._mirange > 30)
+			missile._mirange = 30;
+		missile._mirange <<= 4;
+	}
 	if (missile._mirange < 30)
 		missile._mirange = 30;
 
@@ -2772,6 +2823,19 @@ void AddBoneSpirit(Missile &missile, AddMissileParameter &parameter)
 	Point dst = parameter.dst;
 	if (missile.position.start == dst) {
 		dst += parameter.midir;
+	}
+	if (missile._micaster == TARGET_PLAYERS) {
+		missile.isFireBoneSpirit = true;
+		UpdateMissileVelocity(missile, dst, 12);
+		SetMissDir(missile, GetDirection(missile.position.start, dst));
+		missile._mirange = 90;
+		missile.var1 = missile.position.start.x;
+		missile.var2 = missile.position.start.y;
+		missile.var3 = 0;
+		missile.var4 = dst.x;
+		missile.var5 = dst.y;
+		missile._mlid = AddLight(missile.position.start, 8);
+		return;
 	}
 	UpdateMissileVelocity(missile, dst, 16);
 	SetMissDir(missile, GetDirection(missile.position.start, dst));
@@ -4377,6 +4441,10 @@ void ProcessElemental(Missile &missile)
 
 void ProcessBoneSpirit(Missile &missile)
 {
+	constexpr int FireBoneSpiritSpeed = 12;
+	constexpr int FireBoneSpiritTurnInterval = 7;
+	constexpr int FireBoneSpiritAggroRange = 15;
+
 	missile._mirange--;
 	int dam = missile._midam;
 	if (missile._mimfnum == 8) {
@@ -4384,6 +4452,51 @@ void ProcessBoneSpirit(Missile &missile)
 		if (missile._mirange == 0) {
 			missile._miDelFlag = true;
 			AddUnLight(missile._mlid);
+		}
+		PutMissile(missile);
+	} else if (missile._micaster == TARGET_PLAYERS || missile.isFireBoneSpirit) {
+		MoveMissileAndCheckMissileCol(missile, DamageType::Fire, dam, dam, false, false);
+		Point c = missile.position.tile;
+		if (missile._mirange > 0) {
+			missile.var3++;
+			if (missile.var3 >= FireBoneSpiritTurnInterval) {
+				missile.var3 = 0;
+				const Player *nearestTarget = nullptr;
+				int bestDist = FireBoneSpiritAggroRange + 1;
+				for (size_t i = 0; i < Players.size() && i < MAX_PLRS; i++) {
+					const Player &player = Players[i];
+					if (!player.plractive || player.plrlevel != currlevel || (player._pHitPoints >> 6) <= 0 || player._pInvincible) {
+						continue;
+					}
+					const int dist = c.WalkingDistance(player.position.tile);
+					if (dist < bestDist) {
+						bestDist = dist;
+						nearestTarget = &player;
+					}
+				}
+				if (nearestTarget != nullptr && c != nearestTarget->position.tile) {
+					const Direction desiredDir = GetDirection(c, nearestTarget->position.tile);
+					const int curIdx = missile._mimfnum & 7;
+					const int targetIdx = static_cast<int>(desiredDir) & 7;
+					const int delta = (targetIdx - curIdx + 8) % 8;
+					if (delta != 0) {
+						const int step = (delta <= 4) ? 1 : -1;
+						const Direction nextDir = static_cast<Direction>((curIdx + step + 8) % 8);
+						SetMissDir(missile, nextDir);
+						UpdateMissileVelocity(missile, c + nextDir, FireBoneSpiritSpeed);
+					}
+				}
+			}
+		}
+		if (c != Point { missile.var1, missile.var2 }) {
+			missile.var1 = c.x;
+			missile.var2 = c.y;
+			ChangeLight(missile._mlid, c, 8);
+		}
+		if (missile._mirange == 0) {
+			SetMissDir(missile, 8);
+			missile.position.velocity = {};
+			missile._mirange = 7;
 		}
 		PutMissile(missile);
 	} else {
