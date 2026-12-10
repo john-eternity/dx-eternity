@@ -7,6 +7,7 @@
 - **Serenity:** Added new unique War Staff with `40%` Monk cleave damage.
 - **Balance & Drops:** **Inner Focus** now grants **Fastest Attack** and critical strike chance when unarmed or using a staff. Reduced **Slayer** weapon/Vitality damage scaling, resistance per level, and **Worldbreaker**'s Vitality bonus. Halved monster **Fireball** splash damage. Mirrored Closed Realm boss **Superior** drop curve for Diablo and Andariel in Single Player.
 - **Visuals & Lobby:** Fixed dark random-palette shadow crush and live-toggle gamma restore. Improved lobby whisper prefill formatting, roster double-click handling, and Griswold/Adria shop rules.
+-->
 
 ## Beta v0.10j *(Dec 8, 2026)*
 - **Andariel (Crypt Level 4):** Replaced Na-Krul with **Andariel**. Attacks with Acid Nova, Acid Spit, and green Acid Firewalls. Guaranteed **Superior** item drop on Closed Realm.
@@ -44,4 +45,4 @@
 - **Torment & Superior Items:** Unlocked at Level 33+ after killing Diablo on Hell; `10%` chance for magic items to roll **Superior** (maxed stats)
 - **New Hell/Torment Diablo Uniques:** **Kadi's Fury**, **Omen**, **Loxley**, and **Worldbreaker**
 - **Atmosphere & QoL:** Tristram weather (rain, snow, ash), day/night cycle, randomized dungeon palettes, surround/HRTF audio with per-dungeon reverb, persistent keybinds, *Repair Equipped* at Griswold's, full Diablo loot without closing the game, and unlocked Single Player Nightmare/Hell dungeon shortcuts
--->
+
