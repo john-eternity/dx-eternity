@@ -25,7 +25,7 @@ constexpr size_t PacketKxSecretKeySize = 32U;   // X25519 ephemeral secret key
 constexpr uint32_t MaxPayloadSize = 65536U;     // 64 KB max plaintext payload
 constexpr uint32_t MaxWirePayloadSize = MaxPayloadSize + static_cast<uint32_t>(PacketAeadTagSize); // 65552 B max AEAD ciphertext
 constexpr uint16_t DefaultRealmPort = 6112U;
-constexpr uint32_t kClientBuildVersion = 0x0000090EU; // Beta v0.10m+: (0 << 16) | (9 << 8) | 14
+constexpr uint32_t kClientBuildVersion = 0x0000090EU; // Beta v0.10n: (0 << 16) | (9 << 8) | 14
 constexpr uint32_t ClientBuildVersion = kClientBuildVersion;
 
 enum RealmPacketFlags : uint16_t {
@@ -249,9 +249,11 @@ enum WardenClientAnomalyFlags : uint32_t {
 	WARDEN_FLAG_SUSPICIOUS_DLL = 1U << 2,
 	WARDEN_FLAG_XOR_CANARY_MISMATCH = 1U << 3,
 	WARDEN_FLAG_TEXT_SECTION_MODIFIED = 1U << 4,
-	// High-16-bit non-kick telemetry flags (Server 0.8f parity; never OR into low 16 bits)
+	// High-16-bit non-kick telemetry flags (Server 0.8f+ parity; never OR into low 16 bits)
 	WARDEN_TELEMETRY_NTDLL_HOOK = 1U << 16,
 	WARDEN_TELEMETRY_CLOCK_JITTER = 1U << 19,
+	WARDEN_TELEMETRY_UNBACKED_EXEC_PAGE = 1U << 20, // 0x00100000U (Guard PR #3)
+	WARDEN_TELEMETRY_TEXT_COW_PAGE = 1U << 21,      // 0x00200000U (Guard PR #3)
 };
 
 enum class RealmChatChannel : uint8_t {

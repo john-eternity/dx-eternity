@@ -49,6 +49,8 @@ typedef enum DxGuardTelemetryFlags {
 	DX_GUARD_TELEMETRY_NTDLL_AV_HOOK = 1U << 0,
 	DX_GUARD_TELEMETRY_NTDLL_QPC_HOOK = 1U << 1,
 	DX_GUARD_TELEMETRY_CLOCK_SLEEP_PAUSED = 1U << 2,
+	DX_GUARD_TELEMETRY_UNBACKED_EXEC_PAGE = 1U << 3,
+	DX_GUARD_TELEMETRY_TEXT_COW_PAGE = 1U << 4,
 } DxGuardTelemetryFlags;
 
 typedef struct DxGuardEngineTableView {
