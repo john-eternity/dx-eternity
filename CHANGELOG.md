@@ -2,18 +2,18 @@
 
 <!--
 ## Beta v0.10p *(Dec 10, 2026)*
-- Added a Tristram Crypt entrance and moved the Hell–Crypt connection to **Hell Level 15 ↔ Crypt Level 4** to make double-boss runs faster
+- Added a Tristram Crypt entrance and a **Hell Level 15 <-> Crypt Level 4** connection to make double-boss runs faster
 - Improved **Andariel** with a custom boss arena, a new bodyguard, Fire Resistance and immunity to Stone Curse/Stone Nova
 - Upgraded **Diablo's** AI to cast Fire Bone Spirit and Guardian
-- Added **Serenity**, a new unique War Staff with 40% Monk cleave damage
+- Added **Serenity**, a unique War Staff with 40% Monk cleave damage
 -->
 
 ## Beta v0.10j *(Dec 8, 2026)*
 - **Andariel** replaced Na-Krul as The Crypt boss
 - **New Quest - *"The Maiden of Anguish"*:** Restored unused quest, given by **Gillian**
 - **Monk:** Now available!
-- **Melee Staves:** Converted **Quarter Staff** and **War Staff** into two-handed melee weapons with higher physical damage and Strength/Dexterity requirements instead of spell charges (no longer sold or recharged by Adria). Moved **Mindcry** and **Omen** to **Composite Staff**
-- **Co-op:** Party members can now use Town Portals to floors opened by teammates. Increased in-game idle timeout to `120` seconds
+- Converted **Quarter Staff** and **War Staff** into two-handed melee weapons with higher physical damage and Strength/Dexterity requirements instead of spell charges (no longer sold or recharged by Adria). Moved **Mindcry** and **Omen** to **Composite Staff**
+- Party members can now use Town Portals to floors opened by teammates. Increased in-game idle timeout to `120` seconds
 - **Crypt Level 4:** Fixed monster pool limits so melee and ranged enemies spawn reliably alongside Andariel (capped excess ranged spawns)
 - Removed micro-freezes when picking up or dropping items on Closed Realm.
 - Removed the *Support* option from the main menu.
