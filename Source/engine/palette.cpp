@@ -441,6 +441,60 @@ void LoadPalette(const char *pszFileName, bool blend /*= true*/)
 	}
 }
 
+void ApplyRandomPaletteLuminanceFloor(std::array<SDL_Color, 256> &palette, const std::array<SDL_Color, 256> &basePalette)
+{
+	constexpr float kNearBlackLum = 2.0F;
+	constexpr float kMaxScale = 4.0F;
+
+	for (unsigned i = 32; i < 128; i++) {
+		const float baseLum = 0.2126F * static_cast<float>(basePalette[i].r)
+		    + 0.7152F * static_cast<float>(basePalette[i].g)
+		    + 0.0722F * static_cast<float>(basePalette[i].b);
+		if (baseLum <= 0.0F)
+			continue;
+
+		const float r = static_cast<float>(palette[i].r);
+		const float g = static_cast<float>(palette[i].g);
+		const float b = static_cast<float>(palette[i].b);
+		const float curLum = 0.2126F * r + 0.7152F * g + 0.0722F * b;
+		if (curLum >= baseLum)
+			continue;
+
+		const Uint8 cmax = std::max({ palette[i].r, palette[i].g, palette[i].b });
+		if (curLum < kNearBlackLum || cmax < 4) {
+			const auto v = static_cast<Uint8>(clamp(static_cast<int>(baseLum + 0.5F), 0, 255));
+			palette[i].r = v;
+			palette[i].g = v;
+			palette[i].b = v;
+			continue;
+		}
+
+		const float scale = std::min(baseLum / curLum, kMaxScale);
+		float r1 = std::min(255.0F, r * scale);
+		float g1 = std::min(255.0F, g * scale);
+		float b1 = std::min(255.0F, b * scale);
+
+		const float scaledLum = 0.2126F * r1 + 0.7152F * g1 + 0.0722F * b1;
+		if (scaledLum < baseLum && scaledLum < 254.999F) {
+			const float t = clamp((baseLum - scaledLum) / (255.0F - scaledLum), 0.0F, 1.0F);
+			r1 += t * (255.0F - r1);
+			g1 += t * (255.0F - g1);
+			b1 += t * (255.0F - b1);
+		}
+
+		palette[i].r = static_cast<Uint8>(clamp(static_cast<int>(r1 + 0.5F), 0, 255));
+		palette[i].g = static_cast<Uint8>(clamp(static_cast<int>(g1 + 0.5F), 0, 255));
+		palette[i].b = static_cast<Uint8>(clamp(static_cast<int>(b1 + 0.5F), 0, 255));
+	}
+}
+
+uint32_t SelectUniformRandomPaletteIndex(const std::vector<uint32_t> &validIndices, uint32_t hash)
+{
+	if (validIndices.empty())
+		return 0;
+	return validIndices[hash % static_cast<uint32_t>(validIndices.size())];
+}
+
 void LoadRndLvlPal(dungeon_type l)
 {
 	if (HeadlessMode)
@@ -466,49 +520,66 @@ void LoadRndLvlPal(dungeon_type l)
 			const char *folder;
 			const char *prefix;
 			uint32_t count;
+			size_t cacheSlot;
 		};
 
-		RndPalInfo info = { "l1data", "l1", 66 };
+		RndPalInfo info = { "l1data", "l1", 66, 0 };
 		switch (l) {
 		case DTYPE_CATHEDRAL:
-			info = { "l1data", "l1", 66 };
+			info = { "l1data", "l1", 66, 0 };
 			break;
 		case DTYPE_CATACOMBS:
-			info = { "l2data", "l2", 74 };
+			info = { "l2data", "l2", 74, 1 };
 			break;
 		case DTYPE_CAVES:
-			info = { "l3data", "l3", 58 };
+			info = { "l3data", "l3", 58, 2 };
 			break;
 		case DTYPE_HELL:
-			info = { "l4data", "l4", 46 };
+			info = { "l4data", "l4", 46, 3 };
 			break;
 		case DTYPE_NEST:
-			info = { "l6data", "l6", 79 };
+			info = { "l6data", "l6", 79, 4 };
 			break;
 		case DTYPE_CRYPT:
-			info = { "l5data", "l5", 74 };
+			info = { "l5data", "l5", 74, 5 };
 			break;
 		default:
 			break;
 		}
 
-		const uint32_t startIdx = hash % info.count;
-		for (uint32_t step = 0; step < info.count; step++) {
-			const uint32_t rndIdx = ((startIdx + step) % info.count) + 1;
-			*fmt::format_to(szRndFileName, R"(palette\{0}\{1}_{2}.pal)", info.folder, info.prefix, rndIdx) = '\0';
-			if (!AssetPaletteExists(szRndFileName)) {
-				if (step == 0)
-					break; // Palette folder for this dungeon is not installed
-				continue;
-			}
+		struct ValidPaletteCacheEntry {
+			bool scanned = false;
+			std::vector<uint32_t> validIndices;
+		};
+		static std::array<ValidPaletteCacheEntry, 6> sValidPaletteCache;
+		ValidPaletteCacheEntry &cache = sValidPaletteCache[info.cacheSlot];
 
+		if (!cache.scanned) {
+			cache.scanned = true;
+			cache.validIndices.clear();
+			for (uint32_t idx = 1; idx <= info.count; idx++) {
+				*fmt::format_to(szRndFileName, R"(palette\{0}\{1}_{2}.pal)", info.folder, info.prefix, idx) = '\0';
+				if (!AssetPaletteExists(szRndFileName)) {
+					if (idx == 1)
+						break; // Palette folder for this dungeon is not installed
+					continue;
+				}
+				std::array<RawPalColor, 256> probeData;
+				LoadFileInMem(szRndFileName, probeData);
+				if (IsMultiHuePalette(probeData)) {
+					cache.validIndices.push_back(idx);
+				}
+			}
+		}
+
+		const uint32_t rndIdx = SelectUniformRandomPaletteIndex(cache.validIndices, hash);
+		if (rndIdx != 0) {
+			*fmt::format_to(szRndFileName, R"(palette\{0}\{1}_{2}.pal)", info.folder, info.prefix, rndIdx) = '\0';
 			std::array<RawPalColor, 256> palData;
 			LoadFileInMem(szRndFileName, palData);
-			if (!IsMultiHuePalette(palData))
-				continue; // Reject flat 1-color monochrome preset and try next preset
 
 			// Load the vanilla base palette first so animated/special ramps (like Hell's
-			// red blood/lava ramp 1..31) have their authentic vanilla shades ready
+			// red blood/lava ramp 1..31) and luminance floor targets have authentic vanilla shades ready
 			if (l == DTYPE_CRYPT) {
 				LoadPalette("nlevels\\l5data\\l5base.pal", /*blend=*/false);
 			} else if (l == DTYPE_NEST) {
@@ -521,6 +592,8 @@ void LoadRndLvlPal(dungeon_type l)
 				*fmt::format_to(szBase, R"(levels\l{0}data\l{0}_{1}.pal)", static_cast<int>(l), rv) = '\0';
 				LoadPalette(szBase, /*blend=*/false);
 			}
+
+			const std::array<SDL_Color, 256> basePalette = orig_palette;
 
 			for (unsigned i = 0; i < palData.size(); i++) {
 				if (l == DTYPE_HELL) {
@@ -551,6 +624,9 @@ void LoadRndLvlPal(dungeon_type l)
 				orig_palette[i].a = SDL_ALPHA_OPAQUE;
 #endif
 			}
+
+			ApplyRandomPaletteLuminanceFloor(orig_palette, basePalette);
+
 			if (l == DTYPE_CAVES) {
 				ApplyCavesLavaVariant(hash);
 				GenerateBlendedLookupTable(orig_palette, 1, 31);

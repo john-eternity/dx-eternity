@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 #include "levels/gendung.h"
 
@@ -55,6 +56,8 @@ void palette_update(int first = 0, int ncolor = 256);
 void palette_init();
 void LoadPalette(const char *pszFileName, bool blend = true);
 void LoadRndLvlPal(dungeon_type l);
+void ApplyRandomPaletteLuminanceFloor(std::array<SDL_Color, 256> &palette, const std::array<SDL_Color, 256> &basePalette);
+uint32_t SelectUniformRandomPaletteIndex(const std::vector<uint32_t> &validIndices, uint32_t hash);
 void IncreaseGamma();
 void ApplyGamma(std::array<SDL_Color, 256> &dst, const std::array<SDL_Color, 256> &src, int n);
 void DecreaseGamma();
