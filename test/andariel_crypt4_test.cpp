@@ -1285,6 +1285,10 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuardStatsTRNAndGreenFire)
 	ASSERT_NE(obsidianTrn, nullptr);
 	EXPECT_EQ(obsidianTrn[0], 0);
 	EXPECT_EQ(obsidianTrn[255], 0);
+	for (size_t i = 1; i < 255; ++i) {
+		EXPECT_NE(obsidianTrn[i], 0) << "Malakor TRN mapped visible palette index " << i << " to transparent 0";
+		EXPECT_NE(obsidianTrn[i], 255) << "Malakor TRN mapped visible palette index " << i << " to 255";
+	}
 	for (size_t i = 0; i < 128; ++i) {
 		EXPECT_EQ(obsidianTrn[i], static_cast<uint8_t>(i));
 	}
@@ -1459,9 +1463,11 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuard256SeedSweepAndAggroSeparation)
 
 	constexpr uint32_t kNumSeeds = 256;
 	int spawnedCount = 0;
+	int inSanctuaryCount = 0;
+	int reachableCount = 0;
 	int pentagramOverlaps = 0;
 	int stairOverlaps = 0;
-	int brokenLosCount = 0;
+	int objectOverlaps = 0;
 	std::vector<int> chebDists;
 	chebDists.reserve(kNumSeeds);
 
@@ -1507,6 +1513,38 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuard256SeedSweepAndAggroSeparation)
 		// Spawned in PlaceQuestMonsters() before general floor scatter (right after golems + Andariel).
 		EXPECT_LT(malakorSlot, 10U) << "Malakor must spawn before floor scatter on seed=" << seed;
 
+		const bool inSanctuary = AndarielSanctuaryWorldBounds.contains(malakorPos);
+		if (inSanctuary)
+			++inSanctuaryCount;
+		EXPECT_TRUE(inSanctuary) << "Malakor spawned outside Sanctuary chamber on seed=" << seed;
+
+		// Verify BFS walkable reachability between Andariel and Malakor (never trapped in sealed pocket).
+		std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> visited {};
+		std::vector<Point> bfsQueue;
+		bfsQueue.push_back(andarielPos);
+		visited[andarielPos.x][andarielPos.y] = 1;
+		bool malakorReachable = false;
+		for (size_t qi = 0; qi < bfsQueue.size(); ++qi) {
+			const Point cur = bfsQueue[qi];
+			if (cur == malakorPos) {
+				malakorReachable = true;
+				break;
+			}
+			constexpr std::array<Displacement, 4> kDirs = { { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } };
+			for (const Displacement &d : kDirs) {
+				const Point nxt = cur + d;
+				if (!InDungeonBounds(nxt) || visited[nxt.x][nxt.y] != 0)
+					continue;
+				if (dPiece[nxt.x][nxt.y] == 0 || TileHasAny(dPiece[nxt.x][nxt.y], TileProperties::Solid))
+					continue;
+				visited[nxt.x][nxt.y] = 1;
+				bfsQueue.push_back(nxt);
+			}
+		}
+		if (malakorReachable)
+			++reachableCount;
+		EXPECT_TRUE(malakorReachable) << "Malakor trapped/unreachable from Andariel on seed=" << seed;
+
 		const int chebDist = std::max(std::abs(malakorPos.x - andarielPos.x), std::abs(malakorPos.y - andarielPos.y));
 		chebDists.push_back(chebDist);
 
@@ -1514,26 +1552,27 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuard256SeedSweepAndAggroSeparation)
 			++pentagramOverlaps;
 		if (isStairTile(malakorPos))
 			++stairOverlaps;
+		if (dObject[malakorPos.x][malakorPos.y] != 0)
+			++objectOverlaps;
 		for (int t = 0; t < numtrigs; ++t) {
 			const int trigDist = std::max(std::abs(malakorPos.x - trigs[t].position.x), std::abs(malakorPos.y - trigs[t].position.y));
 			EXPECT_GT(trigDist, 1) << "Malakor overlapped trigger on seed=" << seed;
 		}
 
-		const bool brokenLos = (dTransVal[malakorPos.x][malakorPos.y] != dTransVal[andarielPos.x][andarielPos.y])
-		    || !LineClearMissile(malakorPos, andarielPos);
-		if (brokenLos)
-			++brokenLosCount;
-
-		EXPECT_GE(chebDist, 10) << "Malakor too close to Andariel on seed=" << seed;
-		EXPECT_GT(chebDist, 3) << "Malakor overlapped 7x7 pentagram on seed=" << seed;
+		EXPECT_GE(chebDist, 4) << "Malakor overlapped 7x7 pentagram on seed=" << seed;
 		EXPECT_FALSE(isStairTile(malakorPos)) << "Malakor overlapped stairs on seed=" << seed;
+		EXPECT_EQ(dObject[malakorPos.x][malakorPos.y], 0) << "Malakor overlapped object on seed=" << seed;
+		EXPECT_FALSE(TileHasAny(dPiece[malakorPos.x][malakorPos.y], TileProperties::Solid))
+		    << "Malakor spawned on solid tile on seed=" << seed;
 
 		// Bit-identical MP lockstep & entry-independence check across first 32 seeds.
 		if (i < 32U) {
-			const auto [andB, malB, slotB] = runCrypt4(ENTRY_TWARPDN);
-			EXPECT_EQ(andarielPos, andB) << "Andariel MP parity diverged on seed=" << seed;
-			EXPECT_EQ(malakorPos, malB) << "Malakor MP parity diverged on seed=" << seed;
-			EXPECT_EQ(malakorSlot, slotB) << "Malakor slot parity diverged on seed=" << seed;
+			for (lvl_entry altEntry : { ENTRY_PREV, ENTRY_TWARPDN }) {
+				const auto [andB, malB, slotB] = runCrypt4(altEntry);
+				EXPECT_EQ(andarielPos, andB) << "Andariel MP parity diverged on seed=" << seed;
+				EXPECT_EQ(malakorPos, malB) << "Malakor MP parity diverged on seed=" << seed;
+				EXPECT_EQ(malakorSlot, slotB) << "Malakor slot parity diverged on seed=" << seed;
+			}
 		}
 	}
 
@@ -1542,17 +1581,277 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuard256SeedSweepAndAggroSeparation)
 	const int medianDist = chebDists[chebDists.size() / 2];
 	const int maxDist = chebDists.back();
 
-	std::printf("[MALAKOR_GUARD_SWEEP] seeds=%u | spawned=%d (%.1f%%) | minCheb=%d | medianCheb=%d | maxCheb=%d | brokenLos=%d (%.1f%%) | pentagramOverlaps=%d | stairOverlaps=%d\n",
+	std::printf("[MALAKOR_GUARD_SWEEP] seeds=%u | spawned=%d (%.1f%%) | inSanctuary=%d (%.1f%%) | reachable=%d (%.1f%%) | minCheb=%d | medianCheb=%d | maxCheb=%d | pentagramOverlaps=%d | stairOverlaps=%d | objOverlaps=%d\n",
 	    kNumSeeds,
 	    spawnedCount, 100.0 * spawnedCount / kNumSeeds,
+	    inSanctuaryCount, 100.0 * inSanctuaryCount / kNumSeeds,
+	    reachableCount, 100.0 * reachableCount / kNumSeeds,
 	    minDist, medianDist, maxDist,
-	    brokenLosCount, 100.0 * brokenLosCount / kNumSeeds,
-	    pentagramOverlaps, stairOverlaps);
+	    pentagramOverlaps, stairOverlaps, objectOverlaps);
 
 	EXPECT_EQ(spawnedCount, static_cast<int>(kNumSeeds));
-	EXPECT_GE(minDist, 10);
+	EXPECT_EQ(inSanctuaryCount, static_cast<int>(kNumSeeds));
+	EXPECT_EQ(reachableCount, static_cast<int>(kNumSeeds));
+	EXPECT_GE(minDist, 4);
 	EXPECT_EQ(pentagramOverlaps, 0);
 	EXPECT_EQ(stairOverlaps, 0);
+	EXPECT_EQ(objectOverlaps, 0);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4MalakorAndPentagramCenterMatrixAndAsciiProof)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	// Configure realistic Hellfire Crypt l5.til/l5.sol micro-tile solidity:
+	// - Floor/shadow/stair tiles: all 4 micro-tiles walkable (1)
+	// - Pillar mega-tiles (15..17, 126..128, 143..145, 160..162, 167..171, 192): solid column on micro1 (+0,+0) = 2, others walkable (1)
+	// - VWall tiles (1, 3, 6, 7, 18, 25, 29, 30, ...): solid on left edge micro1,micro3 (2,1,2,1)
+	// - HWall tiles (2, 19, 26, 31, ...): solid on top edge micro1,micro2 (2,2,1,1)
+	// - Corner tiles (4, 10, ...): solid on micro1,micro2,micro3 (2,2,2,1)
+	// - Dirt/void/other solid tiles: all 4 micro-tiles solid (2,2,2,2)
+	auto isWalkableCryptMega = [](uint16_t id) -> bool {
+		return id == 13 || (id >= 45 && id <= 68) || (id >= 97 && id <= 101)
+		    || id == 124 || id == 141 || id == 158
+		    || (id >= 163 && id <= 166) || id == 172
+		    || (id >= 189 && id <= 191) || (id >= 193 && id <= 198)
+		    || (id >= 203 && id <= 217);
+	};
+	auto isPillarCryptMega = [](uint16_t id) -> bool {
+		return id == 15 || id == 16 || id == 17
+		    || (id >= 126 && id <= 128)
+		    || (id >= 143 && id <= 145)
+		    || (id >= 160 && id <= 162)
+		    || (id >= 167 && id <= 171)
+		    || id == 192;
+	};
+	auto isVWallCryptMega = [](uint16_t id) -> bool {
+		return id == 1 || id == 6 || id == 11 || id == 18 || id == 25 || id == 29 || id == 30
+		    || (id >= 69 && id <= 75) || (id >= 86 && id <= 89) || id == 112 || id == 129 || id == 146 || id == 176;
+	};
+	auto isHWallCryptMega = [](uint16_t id) -> bool {
+		return id == 2 || id == 7 || id == 12 || id == 19 || id == 26 || id == 31
+		    || (id >= 76 && id <= 85) || (id >= 90 && id <= 93) || id == 113 || id == 130 || id == 147 || id == 179;
+	};
+	for (int i = 0; i < 217; ++i) {
+		const uint16_t megaId = static_cast<uint16_t>(i + 1);
+		if (isWalkableCryptMega(megaId)) {
+			pMegaTiles[i] = { 1, 1, 1, 1 };
+		} else if (isPillarCryptMega(megaId)) {
+			pMegaTiles[i] = { 2, 1, 1, 1 };
+		} else if (isVWallCryptMega(megaId)) {
+			pMegaTiles[i] = { 2, 1, 2, 1 };
+		} else if (isHWallCryptMega(megaId)) {
+			pMegaTiles[i] = { 2, 2, 1, 1 };
+		} else if (megaId == 4 || megaId == 10 || megaId == 3 || megaId == 28) {
+			pMegaTiles[i] = { 2, 2, 2, 1 };
+		} else {
+			pMegaTiles[i] = { 2, 2, 2, 2 };
+		}
+	}
+	pMegaTiles[56 - 1] = { 157, 1, 1, 1 };
+	pMegaTiles[46 - 1] = { 125, 1, 1, 1 };
+	pMegaTiles[64 - 1] = { 183, 1, 1, 1 };
+
+	// Audit Malakor TRN: zero indices in 1..254 may map to 0 (transparent) or 255.
+	const uint8_t *obsidianTrn = GetObsidianBalrogTRN();
+	ASSERT_NE(obsidianTrn, nullptr);
+	for (size_t idx = 1; idx < 255; ++idx) {
+		ASSERT_NE(obsidianTrn[idx], 0) << "TRN[" << idx << "] mapped to transparent 0";
+		ASSERT_NE(obsidianTrn[idx], 255) << "TRN[" << idx << "] mapped to 255";
+	}
+
+	constexpr std::array<bool, 2> kModes = { false, true }; // SP, MP
+	constexpr std::array<_difficulty, 4> kDiffs = { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT };
+	constexpr std::array<uint32_t, 4> kSeeds = {
+		0x13579BDFU + (24U * 10007U + 0U) * 0x9E3779B9U,
+		0x13579BDFU + (24U * 10007U + 1U) * 0x9E3779B9U,
+		0x13579BDFU + (24U * 10007U + 2U) * 0x9E3779B9U,
+		0x13579BDFU + (24U * 10007U + 5U) * 0x9E3779B9U,
+	};
+
+	int totalMatrixRuns = 0;
+	int totalMatrixPasses = 0;
+
+	for (bool isMp : kModes) {
+		for (_difficulty diff : kDiffs) {
+			gbIsMultiplayer = isMp;
+			sgGameInitInfo.nDifficulty = diff;
+			int cellPass = 0;
+
+			for (uint32_t seed : kSeeds) {
+				++totalMatrixRuns;
+				InitQuests();
+				std::memset(dMonster, 0, sizeof(dMonster));
+				std::memset(dPlayer, 0, sizeof(dPlayer));
+				std::memset(dObject, 0, sizeof(dObject));
+				std::memset(dItem, 0, sizeof(dItem));
+				std::memset(dFlags, 0, sizeof(dFlags));
+				CreateL5Dungeon(seed, ENTRY_MAIN);
+				InitCryptTriggers();
+				SetRndSeed(static_cast<int32_t>(seed));
+				InitObjects();
+				InitLevelMonsters();
+				GetLevelMTypes();
+				InitGolems();
+				InitMonsters();
+
+				const Monster *andariel = nullptr;
+				const Monster *malakor = nullptr;
+				for (size_t m = 0; m < ActiveMonsterCount; ++m) {
+					const Monster &mon = Monsters[ActiveMonsters[m]];
+					if (mon.uniqueType == UniqueMonsterType::Andariel)
+						andariel = &mon;
+					else if (mon.isObsidianBalrogGuard())
+						malakor = &mon;
+				}
+				ASSERT_NE(andariel, nullptr) << "Andariel missing mp=" << isMp << " diff=" << static_cast<int>(diff) << " seed=" << seed;
+				ASSERT_NE(malakor, nullptr) << "Malakor missing mp=" << isMp << " diff=" << static_cast<int>(diff) << " seed=" << seed;
+
+				EXPECT_FALSE(malakor->isInvalid);
+				EXPECT_GT(malakor->hitPoints, 0);
+				EXPECT_EQ(malakor->mode, MonsterMode::Stand);
+				EXPECT_NE(dMonster[malakor->position.tile.x][malakor->position.tile.y], 0);
+				EXPECT_FALSE(TileHasAny(dPiece[malakor->position.tile.x][malakor->position.tile.y], TileProperties::Solid));
+				EXPECT_EQ(dObject[malakor->position.tile.x][malakor->position.tile.y], 0);
+				EXPECT_TRUE(AndarielSanctuaryWorldBounds.contains(malakor->position.tile))
+				    << "Malakor outside Sanctuary mp=" << isMp << " diff=" << static_cast<int>(diff) << " seed=" << seed;
+
+				// Compute actual solid micro-tile coordinates of the 4 placed Sanctuary framing pillars.
+				const Point chamberOrigin = AndarielSanctuaryMegaRect.position - Displacement { 1, 1 };
+				constexpr std::array<Displacement, 4> kFramingOffsets = { { { 3, 3 }, { 8, 3 }, { 3, 8 }, { 8, 8 } } };
+				std::array<Point, 4> solidPillars {};
+				int sumPX = 0;
+				int sumPY = 0;
+				for (size_t pIdx = 0; pIdx < 4; ++pIdx) {
+					const Point pm = chamberOrigin + kFramingOffsets[pIdx];
+					ASSERT_TRUE(isPillarCryptMega(dungeon[pm.x][pm.y]));
+					const Point pw = pm.megaToWorld();
+					int foundSolid = 0;
+					for (int dy = 0; dy < 2; ++dy) {
+						for (int dx = 0; dx < 2; ++dx) {
+							const Point pt = pw + Displacement { dx, dy };
+							if (TileHasAny(dPiece[pt.x][pt.y], TileProperties::Solid)) {
+								solidPillars[pIdx] = pt;
+								++foundSolid;
+							}
+						}
+					}
+					ASSERT_EQ(foundSolid, 1) << "Expected single solid micro-tile per Crypt pillar";
+					sumPX += solidPillars[pIdx].x;
+					sumPY += solidPillars[pIdx].y;
+				}
+				const Point pillarMidpoint { sumPX / 4, sumPY / 4 };
+				const Point pentCenter = GetAndarielPentagramCenter();
+				EXPECT_EQ(pentCenter, andariel->position.tile);
+				EXPECT_EQ(pentCenter, AndarielSanctuaryWorldCenter);
+				EXPECT_EQ(pentCenter, pillarMidpoint);
+				EXPECT_LE(std::abs(pentCenter.x - pillarMidpoint.x), 1);
+				EXPECT_LE(std::abs(pentCenter.y - pillarMidpoint.y), 1);
+
+				// Verify exact symmetric walkable clearance between 7x7 pentagram [c-3..c+3] and all 4 pillars.
+				const int gapW = (pentCenter.x - 3) - solidPillars[0].x - 1;
+				const int gapE = solidPillars[1].x - (pentCenter.x + 3) - 1;
+				const int gapN = (pentCenter.y - 3) - solidPillars[0].y - 1;
+				const int gapS = solidPillars[2].y - (pentCenter.y + 3) - 1;
+				EXPECT_EQ(gapW, 1);
+				EXPECT_EQ(gapE, 1);
+				EXPECT_EQ(gapN, 1);
+				EXPECT_EQ(gapS, 1);
+
+				// Verify Malakor is outside the 7x7 pentagram and not on any pillar tile.
+				const int malCheb = std::max(
+				    std::abs(malakor->position.tile.x - pentCenter.x),
+				    std::abs(malakor->position.tile.y - pentCenter.y));
+				EXPECT_GE(malCheb, 4);
+				for (const Point &sp : solidPillars) {
+					EXPECT_NE(malakor->position.tile, sp);
+				}
+
+				++cellPass;
+				++totalMatrixPasses;
+
+				// Print real micro-tile ASCII maps of the generated Sanctuary chamber for 3 distinct seeds
+				// on SP Normal (the live-reported mode/difficulty).
+				if (!isMp && diff == DIFF_NORMAL && cellPass <= 3) {
+					const Point wallStart = chamberOrigin.megaToWorld();
+					const int minX = wallStart.x;
+					const int maxX = wallStart.x + 22;
+					const int minY = wallStart.y;
+					const int maxY = wallStart.y + 22;
+					std::printf("\n[SANCTUARY_ASCII_PROOF seed=%u mode=SP diff=Normal] center=(%d,%d) pillarMid=(%d,%d) gaps(N=%d,S=%d,W=%d,E=%d) A=(%d,%d) M=(%d,%d)\n",
+					    seed, pentCenter.x, pentCenter.y, pillarMidpoint.x, pillarMidpoint.y,
+					    gapN, gapS, gapW, gapE,
+					    andariel->position.tile.x, andariel->position.tile.y,
+					    malakor->position.tile.x, malakor->position.tile.y);
+					for (int y = minY; y <= maxY; ++y) {
+						std::printf("y=%02d ", y);
+						for (int x = minX; x <= maxX; ++x) {
+							const Point pt { x, y };
+							const bool isSolid = dPiece[x][y] == 0 || TileHasAny(dPiece[x][y], TileProperties::Solid);
+							bool isPillarTile = false;
+							for (const Point &sp : solidPillars) {
+								if (pt == sp)
+									isPillarTile = true;
+							}
+							const bool isPentagram = std::abs(x - pentCenter.x) <= 3 && std::abs(y - pentCenter.y) <= 3;
+							char ch = isSolid ? '#' : '.';
+							if (isPentagram && !isSolid)
+								ch = '*';
+							if (dObject[x][y] != 0)
+								ch = 'O';
+							if (isPillarTile)
+								ch = 'P';
+							if (pt == malakor->position.tile)
+								ch = 'M';
+							if (pt == andariel->position.tile)
+								ch = 'A';
+							std::putchar(ch);
+						}
+						std::putchar('\n');
+					}
+				}
+			}
+			std::printf("[MATRIX_CELL] mode=%s diff=%d passed=%d/%zu\n",
+			    isMp ? "MP" : "SP", static_cast<int>(diff), cellPass, kSeeds.size());
+		}
+	}
+
+	// Also verify Diablo-classic (gbIsHellfire == false) SP + MP Normal still spawns Malakor cleanly.
+	gbIsHellfire = false;
+	for (bool isMp : kModes) {
+		gbIsMultiplayer = isMp;
+		sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+		InitQuests();
+		std::memset(dMonster, 0, sizeof(dMonster));
+		std::memset(dPlayer, 0, sizeof(dPlayer));
+		std::memset(dObject, 0, sizeof(dObject));
+		std::memset(dItem, 0, sizeof(dItem));
+		std::memset(dFlags, 0, sizeof(dFlags));
+		CreateL5Dungeon(kSeeds[0], ENTRY_MAIN);
+		InitCryptTriggers();
+		SetRndSeed(static_cast<int32_t>(kSeeds[0]));
+		InitObjects();
+		InitLevelMonsters();
+		GetLevelMTypes();
+		InitGolems();
+		InitMonsters();
+
+		bool foundMalakor = false;
+		for (size_t m = 0; m < ActiveMonsterCount; ++m) {
+			const Monster &mon = Monsters[ActiveMonsters[m]];
+			if (mon.isObsidianBalrogGuard()) {
+				foundMalakor = true;
+				EXPECT_GT(mon.hitPoints, 0);
+				EXPECT_TRUE(AndarielSanctuaryWorldBounds.contains(mon.position.tile));
+			}
+		}
+		EXPECT_TRUE(foundMalakor) << "Malakor missing with gbIsHellfire=false mp=" << isMp;
+	}
+	gbIsHellfire = true;
+
+	EXPECT_EQ(totalMatrixPasses, totalMatrixRuns);
 }
 
 } // namespace

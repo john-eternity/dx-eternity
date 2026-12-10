@@ -3048,6 +3048,10 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 		CreateLevel(lvldir);
 		IncProgress();
 		LoadLevelSOLData();
+		if (leveltype == DTYPE_CRYPT && currlevel == 24) {
+			extern void UpdateCrypt4AndarielSanctuaryCenter();
+			UpdateCrypt4AndarielSanctuaryCenter();
+		}
 		SetRndSeed(glSeedTbl[currlevel]);
 
 		if (leveltype != DTYPE_TOWN) {

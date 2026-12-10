@@ -657,10 +657,23 @@ std::optional<Point> GetCrypt4BalrogGuardSpawnPosition(Point andarielPos)
 		return false;
 	};
 
-	const bool hasSanctuary = (AndarielSanctuaryMegaRect.size.width > 0 && AndarielSanctuaryMegaRect.size.height > 0);
-	const Point sancMin = hasSanctuary ? AndarielSanctuaryMegaRect.position.megaToWorld() : Point { 0, 0 };
+	auto isValidGuardTile = [&](Point pt) -> bool {
+		return CanPlaceAndarielInSanctuary(pt)
+		    && dObject[pt.x][pt.y] == 0
+		    && !isExcludedTile(pt);
+	};
+
+	auto hasOpenCardinalRing = [](Point pt) -> bool {
+		return IsAndarielClearTile(pt + Displacement { 1, 0 })
+		    && IsAndarielClearTile(pt + Displacement { -1, 0 })
+		    && IsAndarielClearTile(pt + Displacement { 0, 1 })
+		    && IsAndarielClearTile(pt + Displacement { 0, -1 });
+	};
+
+	const bool hasSanctuary = (AndarielSanctuaryWorldBounds.size.width > 0 && AndarielSanctuaryWorldBounds.size.height > 0);
+	const Point sancMin = hasSanctuary ? AndarielSanctuaryWorldBounds.position : Point { 0, 0 };
 	const Point sancMax = hasSanctuary
-	    ? Point { sancMin.x + AndarielSanctuaryMegaRect.size.width * 2 - 1, sancMin.y + AndarielSanctuaryMegaRect.size.height * 2 - 1 }
+	    ? Point { sancMin.x + AndarielSanctuaryWorldBounds.size.width - 1, sancMin.y + AndarielSanctuaryWorldBounds.size.height - 1 }
 	    : Point { 0, 0 };
 
 	auto outsideSanctuaryDist = [&](Point pt) -> int {
@@ -679,40 +692,69 @@ std::optional<Point> GetCrypt4BalrogGuardSpawnPosition(Point andarielPos)
 		return std::max(dx, dy);
 	};
 
-	std::vector<Point> tier1; // Outer Sanctuary approach perimeter, broken LOS/room, cheb 12..22
-	std::vector<Point> tier2; // Outer Sanctuary approach perimeter, any LOS, cheb 12..26
-	std::vector<Point> tier3; // General outer ring around Andariel, cheb 10..24
-	std::vector<Point> tier4; // Any valid tile with cheb >= 10
-	std::vector<Point> tier5; // Fallback: farthest valid tile outside 7x7 pentagram
-	int bestTier5Dist = -1;
+	// Compute walkable BFS reachability from Andariel so Malakor can NEVER spawn trapped
+	// inside sealed 1x2 GenerateHall() wall pockets or disconnected side rooms.
+	std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> reachable {};
+	if (InDungeonBounds(andarielPos) && IsAndarielClearTile(andarielPos)) {
+		std::vector<Point> queue;
+		queue.reserve(1024);
+		queue.push_back(andarielPos);
+		reachable[andarielPos.x][andarielPos.y] = 1;
+		constexpr std::array<Displacement, 4> kDirs = { {
+		    { 1, 0 },
+		    { -1, 0 },
+		    { 0, 1 },
+		    { 0, -1 },
+		} };
+		for (size_t qi = 0; qi < queue.size(); ++qi) {
+			const Point cur = queue[qi];
+			for (const Displacement &d : kDirs) {
+				const Point nxt = cur + d;
+				if (nxt.x < 16 || nxt.x >= 96 || nxt.y < 16 || nxt.y >= 96)
+					continue;
+				if (reachable[nxt.x][nxt.y] != 0)
+					continue;
+				if (std::max(std::abs(nxt.x - andarielPos.x), std::abs(nxt.y - andarielPos.y)) > 24)
+					continue;
+				if (!IsAndarielClearTile(nxt))
+					continue;
+				reachable[nxt.x][nxt.y] = 1;
+				queue.push_back(nxt);
+			}
+		}
+	}
+
+	std::vector<Point> tier1; // Inside Sanctuary outer guard ring (cheb 6..9), open 4-neighbor floor, BFS-reachable
+	std::vector<Point> tier2; // Inside Sanctuary (cheb >= 5), BFS-reachable
+	std::vector<Point> tier3; // Inside Sanctuary (cheb >= 4), BFS-reachable
+	std::vector<Point> tier4; // Directly connected approach outside Sanctuary (outDist <= 6), BFS-reachable
+	std::vector<Point> tier5; // Fallback: any BFS-reachable valid tile outside 7x7 pentagram
 
 	for (int y = 16; y < 96; ++y) {
 		for (int x = 16; x < 96; ++x) {
 			const Point pt { x, y };
-			if (!CanPlaceMonster(pt) || isExcludedTile(pt))
+			if (!isValidGuardTile(pt))
+				continue;
+
+			const bool isReachable = !InDungeonBounds(andarielPos) || reachable[pt.x][pt.y] != 0;
+			if (!isReachable)
 				continue;
 
 			const int chebAnd = InDungeonBounds(andarielPos)
 			    ? std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y))
-			    : 14;
+			    : 8;
 			const int outDist = outsideSanctuaryDist(pt);
-			const bool brokenLos = !InDungeonBounds(andarielPos)
-			    || dTransVal[pt.x][pt.y] != dTransVal[andarielPos.x][andarielPos.y]
-			    || !LineClearMissile(pt, andarielPos);
+			const bool inSanctuary = hasSanctuary && outDist == 0;
 
-			if (hasSanctuary && outDist >= 1 && outDist <= 10 && chebAnd >= 12 && chebAnd <= 22 && brokenLos) {
+			if (inSanctuary && chebAnd >= 6 && chebAnd <= 9 && hasOpenCardinalRing(pt)) {
 				tier1.push_back(pt);
-			} else if (hasSanctuary && outDist >= 1 && outDist <= 14 && chebAnd >= 12 && chebAnd <= 26) {
+			} else if (inSanctuary && chebAnd >= 5) {
 				tier2.push_back(pt);
-			} else if (chebAnd >= 10 && chebAnd <= 24) {
+			} else if (inSanctuary && chebAnd >= 4) {
 				tier3.push_back(pt);
-			} else if (chebAnd >= 10) {
+			} else if (hasSanctuary && outDist <= 6 && chebAnd >= 4) {
 				tier4.push_back(pt);
-			} else if (chebAnd > bestTier5Dist) {
-				bestTier5Dist = chebAnd;
-				tier5.clear();
-				tier5.push_back(pt);
-			} else if (chebAnd == bestTier5Dist) {
+			} else if (chebAnd >= 4) {
 				tier5.push_back(pt);
 			}
 		}
@@ -730,18 +772,16 @@ std::optional<Point> GetCrypt4BalrogGuardSpawnPosition(Point andarielPos)
 	} else if (!tier5.empty()) {
 		pool = std::move(tier5);
 	} else {
-		// Ultimate deterministic fallback ignoring trigger vision if all tiles were marked visible.
+		// Ultimate deterministic fallback if BFS failed (e.g., degenerate synthetic map).
 		int bestEmergencyDist = -1;
 		for (int y = 16; y < 96; ++y) {
 			for (int x = 16; x < 96; ++x) {
 				const Point pt { x, y };
-				if (isExcludedTile(pt))
-					continue;
-				if (dMonster[pt.x][pt.y] != 0 || dPlayer[pt.x][pt.y] != 0 || dObject[pt.x][pt.y] != 0)
+				if (!isValidGuardTile(pt))
 					continue;
 				const int chebAnd = InDungeonBounds(andarielPos)
 				    ? std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y))
-				    : 14;
+				    : 8;
 				if (chebAnd > bestEmergencyDist) {
 					bestEmergencyDist = chebAnd;
 					pool.clear();
@@ -756,7 +796,7 @@ std::optional<Point> GetCrypt4BalrogGuardSpawnPosition(Point andarielPos)
 	}
 
 	// Prefer approach-side candidates (closer to Crypt 4 entrance stairs than Andariel is) so players
-	// encounter Malakor on the approach to Andariel's Sanctuary.
+	// encounter Malakor guarding the approach into Andariel's Sanctuary.
 	if (InDungeonBounds(andarielPos) && CryptUpStairsMegaPos.x >= 0 && CryptUpStairsMegaPos.y >= 0) {
 		const Point upWorld = CryptUpStairsMegaPos.megaToWorld() + Displacement { 3, 5 };
 		const int andToUp = std::max(std::abs(andarielPos.x - upWorld.x), std::abs(andarielPos.y - upWorld.y));
@@ -770,17 +810,18 @@ std::optional<Point> GetCrypt4BalrogGuardSpawnPosition(Point andarielPos)
 			pool = std::move(approachPool);
 	}
 
-	// Narrow to candidates near the ideal guard standoff (~14 tiles from Andariel).
+	// Narrow to candidates near the ideal Sanctuary perimeter guard standoff (~8 tiles from Andariel,
+	// cleanly outside the 7x7 pentagram and 4 framing pillars).
 	if (InDungeonBounds(andarielPos) && pool.size() > 1) {
 		int minDelta = 9999;
 		for (const Point &pt : pool) {
 			const int chebAnd = std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y));
-			minDelta = std::min(minDelta, std::abs(chebAnd - 14));
+			minDelta = std::min(minDelta, std::abs(chebAnd - 8));
 		}
 		std::vector<Point> tightPool;
 		for (const Point &pt : pool) {
 			const int chebAnd = std::max(std::abs(pt.x - andarielPos.x), std::abs(pt.y - andarielPos.y));
-			if (std::abs(chebAnd - 14) <= minDelta + 2)
+			if (std::abs(chebAnd - 8) <= minDelta + 1)
 				tightPool.push_back(pt);
 		}
 		if (!tightPool.empty())
@@ -2091,7 +2132,7 @@ void MonsterDeath(Monster &monster)
 			M_UpdateRelations(monster);
 		}
 	} else if (monster.animInfo.isLastFrame()) {
-		if (monster.isUnique())
+		if (monster.isUnique() || monster.isObsidianBalrogGuard())
 			AddCorpse(monster.position.tile, monster.corpseId, monster.direction);
 		else
 			AddCorpse(monster.position.tile, monster.type().corpseId, monster.direction);
