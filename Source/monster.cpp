@@ -1437,6 +1437,9 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 			SpawnItem(monster, monster.position.tile, sendmsg);
 	} else if (!monster.isPlayerMinion()) {
 		SpawnItem(monster, monster.position.tile, sendmsg);
+		if (!gbIsClosedRealm && !gbIsMultiplayer) {
+			SpawnSpBossSuperiorDrops(monster, monster.position.tile);
+		}
 		if (!gbIsClosedRealm && monster.type().type == MT_DIABLO && IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT)) {
 			if (GenerateRnd(50) == 0)
 				SpawnUnique(UITEM_KADISFURY, monster.position.tile + Displacement { 1, 1 }, std::nullopt, sendmsg);

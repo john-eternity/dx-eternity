@@ -1668,6 +1668,15 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 	SetupItem(item);
 }
 
+void ApplyTormentPerfectRoll(const Player &player, Item &item, _item_indexes idx, uint32_t iseed, int lvl, int uper, bool onlygood, bool pregen)
+{
+	const Point savedPos = item.position;
+	item = {};
+	item.position = savedPos;
+	item.dwBuff = CF_TORMENT;
+	SetupAllItemsCore(player, item, idx, iseed, lvl, uper, onlygood, false, pregen, nullptr);
+}
+
 void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t iseed, int lvl, int uper, bool onlygood, bool recreate, bool pregen, bool allowTormentPerfectRoll = false)
 {
 	TormentAffixTrace trace {};
@@ -1677,11 +1686,7 @@ void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t
 	    && (item.dwBuff & CF_TORMENT) == 0
 	    && IsEligibleForTormentPerfectRoll(item, trace)
 	    && GenerateRnd(100) < kTormentPerfectRollChancePercent) {
-		const Point savedPos = item.position;
-		item = {};
-		item.position = savedPos;
-		item.dwBuff = CF_TORMENT;
-		SetupAllItemsCore(player, item, idx, iseed, lvl, uper, onlygood, false, pregen, nullptr);
+		ApplyTormentPerfectRoll(player, item, idx, iseed, lvl, uper, onlygood, pregen);
 	}
 }
 
@@ -3760,6 +3765,113 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn /*= fa
 		NetSendCmdPItem(false, CMD_DROPITEM, item.position, item);
 	if (spawn)
 		NetSendCmdPItem(false, CMD_SPAWNITEM, item.position, item);
+}
+
+int RollSpBossSuperiorDropCount(_difficulty difficulty)
+{
+	if (gbIsClosedRealm || gbIsMultiplayer)
+		return 0;
+
+	switch (difficulty) {
+	case DIFF_NORMAL:
+		return 0;
+	case DIFF_NIGHTMARE:
+		return (GenerateRnd(100) < 50) ? 1 : 0;
+	case DIFF_HELL:
+	case DIFF_TORMENT: {
+		int count = 1;
+		if (GenerateRnd(100) < 50) {
+			++count;
+			if (GenerateRnd(100) < 50) {
+				++count;
+			}
+		}
+		return count;
+	}
+	}
+	return 0;
+}
+
+bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level)
+{
+	if (gbIsClosedRealm || gbIsMultiplayer || monster.isPlayerMinion())
+		return false;
+
+	const bool isAndarielOnL24 = (monster.uniqueType == UniqueMonsterType::Andariel && level == 24);
+	const bool isDiabloOnL16 = (monster.type().type == MT_DIABLO && level == 16);
+	return isDiabloOnL16 || isAndarielOnL24;
+}
+
+int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
+{
+	if (gbIsClosedRealm || gbIsMultiplayer)
+		return 0;
+	if (!IsSpBossSuperiorDropEligible(monster, currlevel))
+		return 0;
+	if (MyPlayer == nullptr)
+		return 0;
+
+	const int dropCount = RollSpBossSuperiorDropCount(sgGameInitInfo.nDifficulty);
+	if (dropCount <= 0)
+		return 0;
+
+	const int8_t mLevel = monster.data().level;
+	constexpr int kBossUper = 15;
+	constexpr bool kBossOnlyGood = true;
+	constexpr int kMaxAttemptsPerDrop = 256;
+
+	int spawned = 0;
+	for (int dropIdx = 0; dropIdx < dropCount; ++dropIdx) {
+		if (ActiveItemCount >= MAXITEMS)
+			break;
+
+		Item superiorItem {};
+		bool rolled = false;
+		for (int attempt = 0; attempt < kMaxAttemptsPerDrop; ++attempt) {
+			const _item_indexes idx = RndUItem(&monster);
+			if (idx == IDI_NONE)
+				continue;
+
+			const uint32_t itemSeed = AdvanceRndSeed();
+			const uint32_t nextSeed = GetLCGEngineState();
+
+			Item candidate {};
+			TormentAffixTrace trace {};
+			SetupAllItemsCore(*MyPlayer, candidate, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false, false, &trace);
+			if (!IsEligibleForTormentPerfectRoll(candidate, trace)) {
+				SetRndSeed(nextSeed);
+				continue;
+			}
+
+			superiorItem = {};
+			ApplyTormentPerfectRoll(*MyPlayer, superiorItem, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false);
+			SetRndSeed(nextSeed);
+
+			if (!superiorItem.isEmpty()
+			    && superiorItem._iMagical == ITEM_QUALITY_MAGIC
+			    && (superiorItem.dwBuff & CF_TORMENT) != 0) {
+				rolled = true;
+				break;
+			}
+		}
+
+		if (!rolled)
+			continue;
+		if (ActiveItemCount >= MAXITEMS)
+			break;
+
+		const int ii = AllocateItem();
+		Items[ii] = superiorItem;
+		GetSuperItemSpace(position, static_cast<int8_t>(ii));
+		const Point placed = Items[ii].position;
+		if (!InDungeonBounds(placed) || dItem[placed.x][placed.y] != ii + 1) {
+			DeleteItem(ii);
+			break;
+		}
+		++spawned;
+	}
+
+	return spawned;
 }
 
 void CreateRndItem(Point position, bool onlygood, bool sendmsg, bool delta)
