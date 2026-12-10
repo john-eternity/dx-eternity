@@ -1275,8 +1275,16 @@ void PrepareCrypt4AndarielSanctuary()
 		AndarielSanctuaryMegaRect.position.megaToWorld(),
 		{ AndarielSanctuaryMegaRect.size.width * 2, AndarielSanctuaryMegaRect.size.height * 2 },
 	};
-	AndarielSanctuaryWorldCenter = AndarielSanctuaryWorldBounds.position
-	    + Displacement { AndarielSanctuaryWorldBounds.size.width / 2, AndarielSanctuaryWorldBounds.size.height / 2 };
+	// Initial center from the 4 placed framing pillars' micro1 (+0,+0) coordinates (refined from
+	// actual dPiece/SOLData pillar micro-tiles in UpdateCrypt4AndarielSanctuaryCenter() after Pass3/LoadLevelSOLData).
+	int initPillarSumX = 0;
+	int initPillarSumY = 0;
+	for (const Displacement &off : kFramingOffsets) {
+		const Point pillarWorld = (bestChamber + off).megaToWorld();
+		initPillarSumX += pillarWorld.x;
+		initPillarSumY += pillarWorld.y;
+	}
+	AndarielSanctuaryWorldCenter = { initPillarSumX / 4, initPillarSumY / 4 };
 }
 
 void GenerateLevel(lvl_entry entry)
@@ -1415,6 +1423,61 @@ WorldTilePosition SelectChamber()
 	}
 }
 
+void UpdateCrypt4AndarielSanctuaryCenter()
+{
+	if (AndarielSanctuaryMegaRect.size.width <= 0 || AndarielSanctuaryMegaRect.size.height <= 0)
+		return;
+
+	const Point bestChamber = AndarielSanctuaryMegaRect.position - Displacement { 1, 1 };
+	constexpr std::array<Displacement, 4> kFramingOffsets = { {
+	    { 3, 3 },
+	    { 8, 3 },
+	    { 3, 8 },
+	    { 8, 8 },
+	} };
+
+	int sumX2 = 0;
+	int sumY2 = 0;
+	int pillarCount = 0;
+
+	for (const Displacement &off : kFramingOffsets) {
+		const Point pillarMega = bestChamber + off;
+		const Point pillarWorld = pillarMega.megaToWorld();
+
+		// Read the actual solid micro-tile(s) of this framing pillar from dPiece + SOLData.
+		// In Hellfire Crypt l5.til/l5.sol, each Pillar mega-tile places its solid column on micro1 (+0,+0)
+		// while the other 3 sub-tiles are walkable floor, yielding an exact integer midpoint with
+		// symmetric 1-tile clearance between the 7x7 pentagram and all 4 pillars.
+		int solidSumX = 0;
+		int solidSumY = 0;
+		int solidCount = 0;
+		for (int dy = 0; dy < 2; ++dy) {
+			for (int dx = 0; dx < 2; ++dx) {
+				const Point pt = pillarWorld + Displacement { dx, dy };
+				if (InDungeonBounds(pt) && dPiece[pt.x][pt.y] != 0
+				    && TileHasAny(dPiece[pt.x][pt.y], TileProperties::Solid)) {
+					solidSumX += pt.x;
+					solidSumY += pt.y;
+					++solidCount;
+				}
+			}
+		}
+
+		if (solidCount > 0 && solidCount < 4) {
+			sumX2 += (solidSumX * 2) / solidCount;
+			sumY2 += (solidSumY * 2) / solidCount;
+		} else {
+			sumX2 += pillarWorld.x * 2;
+			sumY2 += pillarWorld.y * 2;
+		}
+		++pillarCount;
+	}
+
+	if (pillarCount == 4) {
+		AndarielSanctuaryWorldCenter = { sumX2 / 8, sumY2 / 8 };
+	}
+}
+
 void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 {
 	SetRndSeed(rseed);
@@ -1432,6 +1495,8 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 	Pass3();
 
 	if (leveltype == DTYPE_CRYPT) {
+		if (currlevel == 24)
+			UpdateCrypt4AndarielSanctuaryCenter();
 		PlaceCryptLights();
 		SetCryptSetPieceRoom();
 	}
