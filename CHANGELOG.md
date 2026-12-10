@@ -2,10 +2,10 @@
 
 <!--
 ## Beta v0.10p *(Dec 10, 2026)*
-- Added a Tristram Crypt entrance, moved the Hell–Crypt connection to **Hell Level 15 <-> Crypt Level 4** to make double-boss runs faster
-- **Andariel** now has a custom boss area and a new bodyguard; she also gets Fire Resistance and Stone Curse/Stone Nova immunity
-- upgraded **Diablo** AI with Fire Bone Spirit and Guardian casts
-- **Serenity:** Added new unique War Staff with `40%` Monk cleave damage
+- Added a Tristram Crypt entrance and moved the Hell–Crypt connection to **Hell Level 15 ↔ Crypt Level 4** to make double-boss runs faster
+- Reworked **Andariel** with a custom boss arena, a new bodyguard, Fire Resistance and immunity to Stone Curse/Stone Nova
+- Upgraded **Diablo's** AI to cast Fire Bone Spirit and Guardian
+- Added **Serenity**, a new unique War Staff with 40% Monk cleave damage
 -->
 
 ## Beta v0.10j *(Dec 8, 2026)*
