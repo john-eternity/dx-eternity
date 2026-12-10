@@ -334,6 +334,7 @@ void GamemenuGameSettings(bool bActivate)
 		LoadRndLvlPal(leveltype);
 		ApplyGamma(logical_palette, orig_palette, 256);
 		SetFadeLevel(256);
+		logical_palette = orig_palette;
 		palette_update();
 	}
 	if (leveltype == DTYPE_TOWN && !setlevel) {
