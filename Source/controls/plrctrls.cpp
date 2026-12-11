@@ -1101,6 +1101,13 @@ bool BlurInventory()
 			MyPlayer->Say(HeroSpeech::WhereWouldIPutThis);
 			return false;
 		}
+		if (gbIsClosedRealm && !MyPlayer->HoldItem.isEmpty()
+		    && GetRealmClient().IsAsyncItemDropMatching(MyPlayer->HoldItem)) {
+			CloseInventory();
+			if (chrflag)
+				FocusOnCharInfo();
+			return true;
+		}
 	}
 
 	CloseInventory();
@@ -2087,8 +2094,13 @@ void PerformSpellAction()
 		return;
 	}
 
-	if (!MyPlayer->HoldItem.isEmpty() && !TryDropItem())
-		return;
+	if (!MyPlayer->HoldItem.isEmpty()) {
+		if (!TryDropItem())
+			return;
+		if (gbIsClosedRealm && !MyPlayer->HoldItem.isEmpty()
+		    && GetRealmClient().IsAsyncItemDropMatching(MyPlayer->HoldItem))
+			return;
+	}
 	if (pcurs > CURSOR_HAND)
 		NewCursor(CURSOR_HAND);
 
@@ -2187,8 +2199,13 @@ void PerformSecondaryAction()
 		return;
 	}
 
-	if (!MyPlayer->HoldItem.isEmpty() && !TryDropItem())
-		return;
+	if (!MyPlayer->HoldItem.isEmpty()) {
+		if (!TryDropItem())
+			return;
+		if (gbIsClosedRealm && !MyPlayer->HoldItem.isEmpty()
+		    && GetRealmClient().IsAsyncItemDropMatching(MyPlayer->HoldItem))
+			return;
+	}
 	if (pcurs > CURSOR_HAND)
 		NewCursor(CURSOR_HAND);
 

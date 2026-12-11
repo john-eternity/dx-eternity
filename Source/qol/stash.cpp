@@ -826,6 +826,21 @@ bool CommitClosedRealmStashGroundDrop(Player &player, Point itemTile, bool syncP
 		return false;
 	}
 
+	if (ActiveItemCount >= MAXITEMS) {
+		EventPlrMsg("Drop failed: no room on the ground.", UiFlags::ColorRed);
+		PlaySFX(IS_TITLEMOV);
+		return false;
+	}
+	if (!CanPut(itemTile)) {
+		std::optional<Point> fallbackTile = FindAdjacentPositionForItem(player.position.tile, player._pdir);
+		if (!fallbackTile) {
+			EventPlrMsg("Drop failed: no room on the ground.", UiFlags::ColorRed);
+			PlaySFX(IS_TITLEMOV);
+			return false;
+		}
+		itemTile = *fallbackTile;
+	}
+
 	ScopedStashTransferGuard transferGuard;
 	const Item itemToDrop = player.HoldItem;
 	StashStruct committedBackup {};
@@ -885,6 +900,16 @@ void RegisterPreCommittedClosedRealmGroundDrop(const Item &item, bool wasHeroDro
 	    item.IDidx,
 	    item._iCreateInfo,
 	    wasHeroDrop });
+}
+
+bool HasPreCommittedClosedRealmGroundDropByKey(uint32_t seed, _item_indexes idx, uint16_t createInfo)
+{
+	for (const auto &entry : gPreCommittedGroundDrops) {
+		if (seed == entry.seed && idx == entry.idx && createInfo == entry.createInfo) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool ConsumePreCommittedClosedRealmGroundDropByKey(uint32_t seed, _item_indexes idx, uint16_t createInfo, bool *outWasHeroDrop)

@@ -43,6 +43,7 @@ enum class AsyncItemReplyOutcome : uint8_t {
 	CleanupGhostGroundItem,
 	RejectNoOp,
 	ApplyDrop,
+	ApplyDropFromSnapshot,
 	RestoreRejectedDrop,
 };
 
@@ -231,7 +232,8 @@ constexpr AsyncItemReplyOutcome EvaluateDropReplyOutcome(
     bool transportOk,
     bool statusIsOk,
     bool sameGameAndLevel,
-    bool holdItemMatches) noexcept
+    bool holdItemMatches,
+    bool holdItemEmpty = false) noexcept
 {
 	if (!sameGameAndLevel) {
 		return AsyncItemReplyOutcome::IgnoreStale;
@@ -240,7 +242,15 @@ constexpr AsyncItemReplyOutcome EvaluateDropReplyOutcome(
 		return holdItemMatches ? AsyncItemReplyOutcome::RestoreRejectedDrop : AsyncItemReplyOutcome::RejectNoOp;
 	}
 	if (statusIsOk) {
-		return holdItemMatches ? AsyncItemReplyOutcome::ApplyDrop : AsyncItemReplyOutcome::RejectNoOp;
+		if (holdItemMatches) {
+			return AsyncItemReplyOutcome::ApplyDrop;
+		}
+		// Server has already atomically transitioned item_ledger -> OnGround and
+		// stripped the item from characters.player_pack_blob. If HoldItem was
+		// cleared mid-RTT, spawn the authoritative ground item from dropItemSnapshot
+		// so the item can NEVER vanish ("poof"). If HoldItem holds a different item,
+		// keep RejectNoOp so we do not clobber the unrelated item.
+		return holdItemEmpty ? AsyncItemReplyOutcome::ApplyDropFromSnapshot : AsyncItemReplyOutcome::RejectNoOp;
 	}
 	return holdItemMatches ? AsyncItemReplyOutcome::RestoreRejectedDrop : AsyncItemReplyOutcome::RejectNoOp;
 }

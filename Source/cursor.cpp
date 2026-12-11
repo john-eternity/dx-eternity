@@ -315,9 +315,20 @@ void NewCursor(int cursId)
 		if (!TryDropItem()) {
 			return;
 		}
+		if (gbIsClosedRealm && MyPlayer != nullptr && !MyPlayer->HoldItem.isEmpty()
+		    && GetRealmClient().IsAsyncItemDropMatching(MyPlayer->HoldItem)) {
+			// Closed Realm hero ground drop is asynchronous: preserve HoldItem & item
+			// cursor until OP_ITEM_DROP_RESP lands in PumpAsyncRealmReplies().
+			return;
+		}
 	}
 
 	if (cursId < CURSOR_HOURGLASS && MyPlayer != nullptr) {
+		if (gbIsClosedRealm && !MyPlayer->HoldItem.isEmpty()
+		    && GetRealmClient().IsAsyncItemDropMatching(MyPlayer->HoldItem)) {
+			// Never wipe HoldItem while its OP_ITEM_DROP_REQ is in flight.
+			return;
+		}
 		if (gbIsClosedRealm && (IsHoldItemFromStash() || HasCommittedStashSnapshot())) {
 			RestoreCommittedStashSnapshot(*MyPlayer);
 		} else {
