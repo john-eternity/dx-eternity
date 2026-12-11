@@ -7,7 +7,7 @@
 - Upgraded **Diablo's** AI to cast Fire Bone Spirit and Guardian
 - Added **Serenity**, a unique War Staff with 40% Monk cleave damage
 
-Unique weapons are now split between Diablo and Andariel (Hell/Torment only):
+Th new unique weapons are now split between Diablo and Andariel (Hell/Torment only):
 - **Diablo** drops weapons for vanilla classes (Kadi's Fury, Loxley, Omen)
 - **Andariel** drops weapons for Slayer and Monk (Worldbreaker, Serenity)
 - **Smart drop weighting:** If a boss's pool includes a weapon for the killer's class, it has a 65% chance to roll that weapon over the others
