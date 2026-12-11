@@ -180,7 +180,7 @@ protected:
 TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090EU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090FU);
 	EXPECT_EQ(NUM_MTYPES, 138);
 
 	const size_t idx = static_cast<size_t>(UniqueMonsterType::Andariel);
@@ -2802,6 +2802,86 @@ TEST_F(AndarielCrypt4Test, Crypt4VenomfletchPoisonArrowMagicDamageAndTrnInvarian
 	EXPECT_GT(dmgBase, 0);
 	EXPECT_EQ(dmgFireRes, dmgBase) << "Venomfletch FireArrow must NOT be reduced by Fire Resist";
 	EXPECT_LT(dmgMagRes, dmgBase / 2) << "Venomfletch FireArrow must be reduced by Magic Resist";
+}
+
+TEST_F(AndarielCrypt4Test, VenomfletchClosedRealmKillReportingMirrorsMalakor)
+{
+	gbIsMultiplayer = true;
+	gbIsHellfire = false;
+	currlevel = 24;
+	setlevel = false;
+
+	const std::array<_difficulty, 4> diffs = { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT };
+	for (_difficulty diff : diffs) {
+		sgGameInitInfo.nDifficulty = diff;
+		InitLighting();
+		InitLevelMonsters();
+		GetLevelMTypes();
+		std::memset(dMonster, 0, sizeof(dMonster));
+
+		size_t malType = LevelMonsterTypeCount;
+		size_t venType = LevelMonsterTypeCount;
+		for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+			if (LevelMonsterTypes[t].type == MT_BALROG)
+				malType = t;
+			else if (LevelMonsterTypes[t].type == MT_GGOATBW)
+				venType = t;
+		}
+		ASSERT_LT(malType, LevelMonsterTypeCount);
+		ASSERT_LT(venType, LevelMonsterTypeCount);
+
+		Monster *andariel = AddMonster({ 40, 40 }, Direction::South, malType, true);
+		Monster *malakor = AddMonster({ 36, 40 }, Direction::South, malType, true);
+		Monster *venomfletch = AddMonster({ 38, 42 }, Direction::South, venType, true);
+		ASSERT_NE(andariel, nullptr);
+		ASSERT_NE(malakor, nullptr);
+		ASSERT_NE(venomfletch, nullptr);
+
+		andariel->uniqueType = UniqueMonsterType::Andariel;
+		andariel->maxHitPoints = 1800 << 6;
+		malakor->uniqueType = UniqueMonsterType::None;
+		malakor->flags |= MFLAG_OBSIDIAN_GUARD;
+		malakor->maxHitPoints = 1100 << 6;
+		venomfletch->uniqueType = UniqueMonsterType::None;
+		venomfletch->flags |= MFLAG_VENOMFLETCH_GUARD | MFLAG_SEARCH | MFLAG_CAN_OPEN_DOOR;
+		venomfletch->maxHitPoints = 850 << 6;
+
+		// Both Crypt 4 runtime unique guards have uniqueType == None (zero static UniqueMonstersData edits).
+		EXPECT_FALSE(malakor->isUnique());
+		EXPECT_FALSE(venomfletch->isUnique());
+		EXPECT_TRUE(andariel->isUnique());
+		EXPECT_TRUE(malakor->isObsidianBalrogGuard());
+		EXPECT_TRUE(venomfletch->isVenomfletchGuard());
+
+		const realm::MonsterDropRequestPayload malReq = RealmClient::BuildMonsterDropRequest(
+		    *malakor, /*gameId=*/42ULL, /*level=*/24U, /*localDamageDealt=*/100, /*maxSingleHitDealt=*/50, /*combatMs=*/1200U);
+		const realm::MonsterDropRequestPayload venReq = RealmClient::BuildMonsterDropRequest(
+		    *venomfletch, /*gameId=*/42ULL, /*level=*/24U, /*localDamageDealt=*/100, /*maxSingleHitDealt=*/50, /*combatMs=*/1200U);
+		const realm::MonsterDropRequestPayload andReq = RealmClient::BuildMonsterDropRequest(
+		    *andariel, /*gameId=*/42ULL, /*level=*/24U, /*localDamageDealt=*/100, /*maxSingleHitDealt=*/50, /*combatMs=*/1200U);
+
+		// Wire contract parity: both guards report isUniqueMonster=0 + base MonsterType on currlevel=24
+		// so Server SERVER-S22 matches them identically to isCrypt4MalakorGuard without UniqueMonstersData bounds errors.
+		EXPECT_EQ(malReq.currlevel, 24U);
+		EXPECT_EQ(venReq.currlevel, 24U);
+		EXPECT_EQ(malReq.isUniqueMonster, 0U);
+		EXPECT_EQ(venReq.isUniqueMonster, 0U);
+		EXPECT_EQ(malReq.monsterTypeOrUid, static_cast<int16_t>(MT_BALROG));
+		EXPECT_EQ(venReq.monsterTypeOrUid, static_cast<int16_t>(MT_GGOATBW));
+		EXPECT_EQ(malReq.totalDamageDealt, malakor->maxHitPoints >> 6);
+		EXPECT_EQ(venReq.totalDamageDealt, venomfletch->maxHitPoints >> 6);
+
+		// Static unique (Andariel) still reports isUniqueMonster=1 + UniqueMonsterType::Andariel.
+		EXPECT_EQ(andReq.isUniqueMonster, 1U);
+		EXPECT_EQ(andReq.monsterTypeOrUid, static_cast<int16_t>(UniqueMonsterType::Andariel));
+
+		// Runtime metadata parity: Venomfletch carries 2x unique EXP multiplier and base level 30.
+		const unsigned int venExp = venomfletch->exp(diff);
+		const unsigned int venLvl = venomfletch->level(diff);
+		venomfletch->flags &= ~MFLAG_VENOMFLETCH_GUARD;
+		EXPECT_EQ(venExp, venomfletch->exp(diff) * 2U);
+		EXPECT_GT(venLvl, venomfletch->level(diff));
+	}
 }
 
 } // namespace

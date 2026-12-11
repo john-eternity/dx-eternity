@@ -127,6 +127,13 @@ public:
 	void ResetMonsterCombatSlot(size_t monsterId);
 	void RecordMonsterDamage(const Monster &monster, int rawFixedPointDamage, bool recordMaxHit = true);
 	bool ShouldGrantCoopAssistXp(const Monster &monster, const Player *killer) const;
+	static realm::MonsterDropRequestPayload BuildMonsterDropRequest(
+	    const Monster &monster,
+	    uint64_t gameId,
+	    uint8_t level,
+	    int32_t localDamageDealt,
+	    int32_t maxSingleHitDealt,
+	    uint32_t combatMs);
 	bool HandleMonsterKill(const Monster &monster, bool sendmsg, const Player *killer = nullptr);
 	bool RequestChestDrop(uint8_t level, uint8_t tileX, uint8_t tileY, uint8_t chestQuality, uint16_t objectIndex, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);
 	bool HandleChestOpen(const Object &chest, bool sendLootMsg, realm::DungeonContainerType containerType = realm::DungeonContainerType::ChestStandard);

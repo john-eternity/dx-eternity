@@ -6671,6 +6671,38 @@ bool RealmClient::ShouldGrantCoopAssistXp(const Monster &monster, const Player *
 	return false;
 }
 
+realm::MonsterDropRequestPayload RealmClient::BuildMonsterDropRequest(
+    const Monster &monster,
+    uint64_t gameId,
+    uint8_t level,
+    int32_t localDamageDealt,
+    int32_t maxSingleHitDealt,
+    uint32_t combatMs)
+{
+	const int32_t monsterHp = std::max<int32_t>(monster.maxHitPoints >> 6, 1);
+
+	// Note: Crypt 4 runtime unique guards Malakor (isObsidianBalrogGuard(), MT_BALROG) and
+	// Venomfletch (isVenomfletchGuard(), MT_GGOATBW) intentionally have uniqueType == None
+	// (zero static UniqueMonstersData edits). Both report isUniqueMonster = 0 with their base
+	// MonsterType on currlevel == 24 so the Realm server recognizes them via
+	// (currlevel == 24 && isUniqueMonster == 0 && monsterTypeOrUid == MT_BALROG / MT_GGOATBW)
+	// without failing ServerUniqueMonstersData[] bounds validation.
+	realm::MonsterDropRequestPayload req {};
+	req.gameId = gameId;
+	req.currlevel = level;
+	req.tileX = ClampRealmTileCoord(monster.position.tile.x);
+	req.tileY = ClampRealmTileCoord(monster.position.tile.y);
+	req.isUniqueMonster = monster.isUnique() ? 1 : 0;
+	req.monsterIndex = static_cast<uint16_t>(monster.getId());
+	req.monsterTypeOrUid = monster.isUnique()
+	    ? static_cast<int16_t>(monster.uniqueType)
+	    : static_cast<int16_t>(monster.type().type);
+	req.totalDamageDealt = std::max<int32_t>(monsterHp, localDamageDealt);
+	req.maxSingleHitDealt = maxSingleHitDealt;
+	req.combatDurationMs = combatMs;
+	return req;
+}
+
 bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const Player *killer)
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -6732,24 +6764,12 @@ bool RealmClient::HandleMonsterKill(const Monster &monster, bool sendmsg, const 
 		combatMs = dwellMs;
 	}
 
-	const int32_t monsterHp = std::max<int32_t>(monster.maxHitPoints >> 6, 1);
 	const int32_t maxSingleHitDealt = (track.localPlayerDamaged && localDamageDealt > 0)
 	    ? std::max<int32_t>(track.maxSingleHitDealt, 1)
 	    : 0;
 
-	realm::MonsterDropRequestPayload req {};
-	req.gameId = activeGameId_;
-	req.currlevel = currlevel;
-	req.tileX = ClampRealmTileCoord(monster.position.tile.x);
-	req.tileY = ClampRealmTileCoord(monster.position.tile.y);
-	req.isUniqueMonster = monster.isUnique() ? 1 : 0;
-	req.monsterIndex = static_cast<uint16_t>(monsterId);
-	req.monsterTypeOrUid = monster.isUnique()
-	    ? static_cast<int16_t>(monster.uniqueType)
-	    : static_cast<int16_t>(monster.type().type);
-	req.totalDamageDealt = std::max<int32_t>(monsterHp, localDamageDealt);
-	req.maxSingleHitDealt = maxSingleHitDealt;
-	req.combatDurationMs = combatMs;
+	const realm::MonsterDropRequestPayload req = BuildMonsterDropRequest(
+	    monster, activeGameId_, currlevel, localDamageDealt, maxSingleHitDealt, combatMs);
 
 	// PERF-01: Dispatch asynchronously on dedicated network worker thread so monster kills never stall
 	// the 25 Hz main loop. Reply is drained on the main thread via PumpAsyncRealmReplies().

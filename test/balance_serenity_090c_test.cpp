@@ -190,7 +190,7 @@ protected:
 TEST_F(BalanceSerenity090cTest, BuildPinFrozenTablesAndMonsterParity)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090EU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090FU);
 	EXPECT_FALSE(gbIsHellfire);
 
 	// Frozen table counts (AllItemsList == 170 and UniqueItems == 115 are also static_asserted in itemdat.cpp)

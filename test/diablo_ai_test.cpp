@@ -168,7 +168,7 @@ protected:
 TEST_F(DiabloAiTest, ProtocolBuildPinAndFrozenTableInvariants)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090EU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090FU);
 	EXPECT_EQ(NUM_MTYPES, 138);
 
 	// Diablo's base MonstersData entry must remain untouched.
