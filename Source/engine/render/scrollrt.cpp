@@ -307,7 +307,15 @@ void DrawMissilePrivate(const Surface &out, const Missile &missile, Point target
 
 	const Point missileRenderPosition { targetBufferPosition + missile.position.offsetForRendering - Displacement { missile._miAnimWidth2, 0 } };
 	const ClxSprite sprite = (*missile._miAnimData)[missile._miAnimFrame - 1];
-	if (missile.isAcidFireWall || missile.isGreenFlame)
+	const bool isVenomfletchArrow = missile._mitype == MissileID::FireArrow
+	    && missile._micaster == TARGET_PLAYERS
+	    && !missile.IsTrap()
+	    && missile._misource >= 0
+	    && static_cast<size_t>(missile._misource) < MaxMonsters
+	    && Monsters[missile._misource].isVenomfletchGuard();
+	if (isVenomfletchArrow)
+		ClxDrawTRN(out, missileRenderPosition, sprite, GetVenomfletchArrowTRN());
+	else if (missile.isAcidFireWall || missile.isGreenFlame)
 		ClxDrawTRN(out, missileRenderPosition, sprite, GetAndarielGreenFireWallTRN());
 	else if (missile.isFireBoneSpirit)
 		ClxDrawTRN(out, missileRenderPosition, sprite, GetDiabloFireBoneSpiritTRN());
@@ -355,7 +363,7 @@ void DrawMonster(const Surface &out, Point tilePosition, Point targetBufferPosit
 		return;
 	}
 	uint8_t *trn = nullptr;
-	if (monster.isUnique() || monster.isObsidianBalrogGuard())
+	if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard())
 		trn = monster.uniqueMonsterTRN.get();
 	if (monster.mode == MonsterMode::Petrified)
 		trn = GetStoneTRN();

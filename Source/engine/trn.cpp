@@ -952,6 +952,117 @@ const uint8_t *GetObsidianBalrogTRN()
 	return Table.data();
 }
 
+const uint8_t *GetVenomfletchTRN()
+{
+	// In-memory 256-byte dark blighted palette swap for Venomfletch the Blighted
+	// (Crypt 4 Goat Archer lieutenant, MT_GGOATBW base):
+	// DrawMonster renders uniqueMonsterTRN via ClxDrawTRN (direct shade 0, bypassing LightTables),
+	// so Crypt 4 shade 3 is baked into the curves: deep charcoal/ashen fur, hide, and armor
+	// (PAL16_GRAY dark ramp with non-zero near-black shadow floor PAL16_BLUE+15 = 191) paired with
+	// muted sickly olive-green cloth/trim/quiver accents (PAL16_YELLOW+5..+15, no neon greens),
+	// preserving identity 0..127 and trn[0] = trn[255] = 0.
+	static const std::array<uint8_t, 256> Table = []() {
+		std::array<uint8_t, 256> trn {};
+		for (size_t i = 0; i < 256; ++i) {
+			trn[i] = static_cast<uint8_t>(i);
+		}
+
+		constexpr uint8_t kCharcoalDeepFloor = PAL16_BLUE + 15; // idx 191, non-zero near-black shadow floor
+		constexpr auto mapCharcoalOffset = [](uint8_t offset) constexpr noexcept -> uint8_t {
+			const uint8_t shaded = static_cast<uint8_t>(offset + 3);
+			return (shaded <= 14) ? static_cast<uint8_t>(PAL16_GRAY + shaded) : kCharcoalDeepFloor;
+		};
+		constexpr auto mapMutedBlightOffset = [](uint8_t offset) constexpr noexcept -> uint8_t {
+			const uint8_t clamped = (offset < 5) ? 5 : ((offset > 15) ? 15 : offset);
+			return static_cast<uint8_t>(PAL16_YELLOW + clamped);
+		};
+
+		constexpr std::array<uint8_t, 16> kCharcoalFurCurve = {
+			3, 4, 5, 6, 7, 8, 8, 9, 10, 10, 11, 12, 12, 13, 14, 14
+		};
+		constexpr std::array<uint8_t, 16> kCharcoalArmorCurve = {
+			2, 3, 4, 5, 6, 7, 8, 9, 9, 10, 11, 12, 12, 13, 14, 14
+		};
+		constexpr std::array<uint8_t, 16> kCharcoalShadowCurve = {
+			4, 5, 6, 7, 8, 9, 9, 10, 11, 11, 12, 12, 13, 13, 14, 14
+		};
+		constexpr std::array<uint8_t, 8> kCharcoalCurve8 = {
+			4, 6, 7, 9, 10, 12, 13, 14
+		};
+		// Muted sickly olive-green cloth/trim/accent ramp (PAL16_YELLOW+5..15 = 197..207, no neon green).
+		constexpr std::array<uint8_t, 16> kMutedBlightClothCurve = {
+			5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 15, 15
+		};
+		constexpr std::array<uint8_t, 16> kMutedBlightTrimCurve = {
+			5, 5, 6, 7, 8, 8, 9, 10, 10, 11, 12, 12, 13, 14, 15, 15
+		};
+		constexpr std::array<uint8_t, 8> kMutedBlightCurve8 = {
+			5, 7, 8, 10, 11, 13, 14, 15
+		};
+
+		auto applyCharcoal16 = [&](uint8_t srcBase, const std::array<uint8_t, 16> &offsets) {
+			for (size_t i = 0; i < 16; ++i) {
+				trn[static_cast<size_t>(srcBase) + i] = mapCharcoalOffset(offsets[i]);
+			}
+		};
+		auto applyCharcoal8 = [&](uint8_t srcBase, const std::array<uint8_t, 8> &offsets) {
+			for (size_t i = 0; i < 8; ++i) {
+				trn[static_cast<size_t>(srcBase) + i] = mapCharcoalOffset(offsets[i]);
+			}
+		};
+		auto applyBlight16 = [&](uint8_t srcBase, const std::array<uint8_t, 16> &offsets) {
+			for (size_t i = 0; i < 16; ++i) {
+				trn[static_cast<size_t>(srcBase) + i] = mapMutedBlightOffset(offsets[i]);
+			}
+		};
+		auto applyBlight8 = [&](uint8_t srcBase, const std::array<uint8_t, 8> &offsets) {
+			for (size_t i = 0; i < 8; ++i) {
+				trn[static_cast<size_t>(srcBase) + i] = mapMutedBlightOffset(offsets[i]);
+			}
+		};
+
+		// Fur, hide, horns, and armor -> deep charcoal / ashen PAL16_GRAY dark ramp.
+		applyCharcoal8(PAL8_BLUE, kCharcoalCurve8);
+		applyCharcoal16(PAL16_BEIGE, kCharcoalFurCurve);
+		applyCharcoal16(PAL16_BLUE, kCharcoalShadowCurve);
+		applyCharcoal16(PAL16_GRAY, kCharcoalArmorCurve);
+
+		// Cloth, wraps, trim, and accents -> muted sickly olive-green (not full-body neon).
+		applyBlight8(PAL8_RED, kMutedBlightCurve8);
+		applyBlight8(PAL8_YELLOW, kMutedBlightCurve8);
+		applyBlight8(PAL8_ORANGE, kMutedBlightCurve8);
+		applyBlight16(PAL16_YELLOW, kMutedBlightTrimCurve);
+		applyBlight16(PAL16_ORANGE, kMutedBlightClothCurve);
+		applyBlight16(PAL16_RED, kMutedBlightClothCurve);
+
+		trn[0] = 0;
+		trn[255] = 0;
+		return trn;
+	}();
+	return Table.data();
+}
+
+const uint8_t *GetVenomfletchArrowTRN()
+{
+	// In-memory 256-byte toxic-green flame remap for Venomfletch's poisoned Fire Arrows
+	// (MIS_FARROW + MagmaBallExplosion impact burst): remaps warm fire/ember ramps into
+	// bright luminous toxic green while keeping 0..127 identity + trn[0] = trn[255] = 0.
+	static constexpr MonsterRampSpec kVenomfletchArrowRampSpec = {
+		Ramp16(PAL16_YELLOW, 6), // PAL8_BLUE    -> dark toxic shadow
+		Ramp16(PAL16_YELLOW, 4), // PAL8_RED     -> venomous olive outer flame
+		Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW  -> bright toxic-green flame core
+		Ramp16(PAL16_YELLOW, 3), // PAL8_ORANGE  -> vibrant poison-green flame
+		Ramp16(PAL16_YELLOW, 2), // PAL16_BEIGE  -> luminous acid-green glow
+		Ramp16(PAL16_YELLOW, 6), // PAL16_BLUE   -> dark acid shadow
+		Ramp16(PAL16_YELLOW, 1), // PAL16_YELLOW -> bright toxic-green core
+		Ramp16(PAL16_YELLOW, 2), // PAL16_ORANGE -> vivid toxic-green flame body
+		Ramp16(PAL16_YELLOW, 4), // PAL16_RED    -> venomous olive flame edge
+		Ramp16(PAL16_YELLOW, 5), // PAL16_GRAY   -> toxic-green trail/smoke tint
+	};
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kVenomfletchArrowRampSpec);
+	return Table.data();
+}
+
 const uint8_t *GetDiabloFireBoneSpiritTRN()
 {
 	// In-memory 256-byte fire palette remap for Diablo's Fire Bone Spirit:

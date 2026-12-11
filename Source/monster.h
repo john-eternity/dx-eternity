@@ -49,7 +49,8 @@ enum monster_flag : uint16_t {
 	MFLAG_NO_ENEMY        = 1 << 10,
 	MFLAG_BERSERK         = 1 << 11,
 	MFLAG_NOLIFESTEAL     = 1 << 12,
-	MFLAG_OBSIDIAN_GUARD  = 1 << 13,
+	MFLAG_OBSIDIAN_GUARD    = 1 << 13,
+	MFLAG_VENOMFLETCH_GUARD = 1 << 14,
 	// clang-format on
 };
 
@@ -350,7 +351,7 @@ struct Monster { // note: missing field _mAFNum
 			monsterExp = (4 * (monsterExp + 1000) * 130) / 100;
 		}
 
-		if (isUnique() || isObsidianBalrogGuard()) {
+		if (isUnique() || isObsidianBalrogGuard() || isVenomfletchGuard()) {
 			monsterExp *= 2;
 		}
 
@@ -391,6 +392,8 @@ struct Monster { // note: missing field _mAFNum
 			}
 		} else if (isObsidianBalrogGuard()) {
 			baseLevel = data().level + 5;
+		} else if (isVenomfletchGuard()) {
+			baseLevel = 30;
 		}
 
 		if (type().type == MT_DIABLO && !gbIsHellfire) {
@@ -456,6 +459,11 @@ struct Monster { // note: missing field _mAFNum
 	[[nodiscard]] bool isObsidianBalrogGuard() const
 	{
 		return (flags & MFLAG_OBSIDIAN_GUARD) != 0;
+	}
+
+	[[nodiscard]] bool isVenomfletchGuard() const
+	{
+		return (flags & MFLAG_VENOMFLETCH_GUARD) != 0;
 	}
 
 	bool tryLiftGargoyle();

@@ -1409,7 +1409,7 @@ void DrawInfoBox(const Surface &out)
 				const auto &monster = Monsters[pcursmonst];
 				InfoColor = UiFlags::ColorWhite;
 				InfoString = monster.name();
-				if (monster.isUnique() || monster.isObsidianBalrogGuard()) {
+				if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard()) {
 					InfoColor = UiFlags::ColorWhitegold;
 					PrintUniqueHistory();
 				} else {

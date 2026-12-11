@@ -58,7 +58,7 @@ void FreeMonsterHealthBar()
 
 UiFlags GetMonsterHealthBarNameColor(const Monster &monster)
 {
-	if (monster.isUnique() || monster.isObsidianBalrogGuard())
+	if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard())
 		return UiFlags::ColorWhitegold;
 	if (monster.leader != Monster::NoLeader)
 		return UiFlags::ColorBlue;
@@ -145,7 +145,7 @@ void DrawMonsterHealthBar(const Surface &out)
 
 	if (multiplier > 0)
 		DrawString(out, StrCat("x", multiplier), { position, { width - 2, height } }, UiFlags::ColorWhite | UiFlags::AlignRight | UiFlags::VerticalCenter);
-	if (monster.isUnique() || monster.isObsidianBalrogGuard() || MonsterKillCounts[monster.type().type] >= 15) {
+	if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard() || MonsterKillCounts[monster.type().type] >= 15) {
 		monster_resistance immunes[] = { IMMUNE_MAGIC, IMMUNE_FIRE, IMMUNE_LIGHTNING };
 		monster_resistance resists[] = { RESIST_MAGIC, RESIST_FIRE, RESIST_LIGHTNING };
 

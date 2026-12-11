@@ -1351,7 +1351,7 @@ void AddBerserk(Missile &missile, AddMissileParameter &parameter)
 			    return false;
 		    if ((monster.flags & MFLAG_BERSERK) != 0)
 			    return false;
-		    if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.ai == MonsterAIID::Diablo)
+		    if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard() || monster.ai == MonsterAIID::Diablo)
 			    return false;
 		    if (IsAnyOf(monster.mode, MonsterMode::FadeIn, MonsterMode::FadeOut, MonsterMode::Charge))
 			    return false;
@@ -3128,6 +3128,12 @@ void ProcessElementalArrow(Missile &missile)
 		int maxd;
 		int p = missile._misource;
 		missile._midist++;
+		const bool isVenomfletchArrow = missile._mitype == MissileID::FireArrow
+		    && missile._micaster == TARGET_PLAYERS
+		    && !missile.IsTrap()
+		    && p >= 0
+		    && static_cast<size_t>(p) < MaxMonsters
+		    && Monsters[p].isVenomfletchGuard();
 		if (!missile.IsTrap()) {
 			if (missile._micaster == TARGET_MONSTERS) {
 				// BUGFIX: damage of missile should be encoded in missile struct; player can be dead/have left the game before missile arrives.
@@ -3144,49 +3150,63 @@ void ProcessElementalArrow(Missile &missile)
 			mind = GenerateRnd(10) + 1 + currlevel;
 			maxd = GenerateRnd(10) + 1 + currlevel * 2;
 		}
-		MoveMissileAndCheckMissileCol(missile, DamageType::Physical, mind, maxd, true, false);
+		MoveMissileAndCheckMissileCol(missile, isVenomfletchArrow ? DamageType::Magic : DamageType::Physical, mind, maxd, true, false);
 		if (missile._mirange == 0) {
 			missile._mimfnum = 0;
 			missile._mirange = missile._miAnimLen - 1;
 			missile.position.StopMissile();
 
-			int eMind;
-			int eMaxd;
-			MissileGraphicID eAnim;
-			DamageType damageType;
-			switch (missile._mitype) {
-			case MissileID::LightningArrow:
-				if (!missile.IsTrap()) {
-					// BUGFIX: damage of missile should be encoded in missile struct; player can be dead/have left the game before missile arrives.
-					const Player &player = Players[p];
-					eMind = player._pILMinDam;
-					eMaxd = player._pILMaxDam;
-				} else {
-					eMind = GenerateRnd(10) + 1 + currlevel;
-					eMaxd = GenerateRnd(10) + 1 + currlevel * 2;
+			if (isVenomfletchArrow) {
+				// Venomfletch's poisoned Fire Arrow deals Magic (D1 Acid/poison resistance bucket) damage
+				// on arrow hit and switches to a toxic-green MagmaBallExplosion visual burst on impact.
+				SetMissAnim(missile, MissileGraphicID::MagmaBallExplosion);
+			} else {
+				int eMind;
+				int eMaxd;
+				MissileGraphicID eAnim;
+				DamageType damageType;
+				switch (missile._mitype) {
+				case MissileID::LightningArrow:
+					if (!missile.IsTrap() && missile._micaster == TARGET_MONSTERS) {
+						// BUGFIX: damage of missile should be encoded in missile struct; player can be dead/have left the game before missile arrives.
+						const Player &player = Players[p];
+						eMind = player._pILMinDam;
+						eMaxd = player._pILMaxDam;
+					} else if (!missile.IsTrap() && p >= 0 && static_cast<size_t>(p) < MaxMonsters) {
+						const Monster &monster = Monsters[p];
+						eMind = monster.minDamage;
+						eMaxd = monster.maxDamage;
+					} else {
+						eMind = GenerateRnd(10) + 1 + currlevel;
+						eMaxd = GenerateRnd(10) + 1 + currlevel * 2;
+					}
+					eAnim = MissileGraphicID::ChargedBolt;
+					damageType = DamageType::Lightning;
+					break;
+				case MissileID::FireArrow:
+					if (!missile.IsTrap() && missile._micaster == TARGET_MONSTERS) {
+						// BUGFIX: damage of missile should be encoded in missile struct; player can be dead/have left the game before missile arrives.
+						const Player &player = Players[p];
+						eMind = player._pIFMinDam;
+						eMaxd = player._pIFMaxDam;
+					} else if (!missile.IsTrap() && p >= 0 && static_cast<size_t>(p) < MaxMonsters) {
+						const Monster &monster = Monsters[p];
+						eMind = monster.minDamage;
+						eMaxd = monster.maxDamage;
+					} else {
+						eMind = GenerateRnd(10) + 1 + currlevel;
+						eMaxd = GenerateRnd(10) + 1 + currlevel * 2;
+					}
+					eAnim = MissileGraphicID::MagmaBallExplosion;
+					damageType = DamageType::Fire;
+					break;
+				default:
+					app_fatal(StrCat("wrong missile ID ", static_cast<int>(missile._mitype)));
+					break;
 				}
-				eAnim = MissileGraphicID::ChargedBolt;
-				damageType = DamageType::Lightning;
-				break;
-			case MissileID::FireArrow:
-				if (!missile.IsTrap()) {
-					// BUGFIX: damage of missile should be encoded in missile struct; player can be dead/have left the game before missile arrives.
-					const Player &player = Players[p];
-					eMind = player._pIFMinDam;
-					eMaxd = player._pIFMaxDam;
-				} else {
-					eMind = GenerateRnd(10) + 1 + currlevel;
-					eMaxd = GenerateRnd(10) + 1 + currlevel * 2;
-				}
-				eAnim = MissileGraphicID::MagmaBallExplosion;
-				damageType = DamageType::Fire;
-				break;
-			default:
-				app_fatal(StrCat("wrong missile ID ", static_cast<int>(missile._mitype)));
-				break;
+				SetMissAnim(missile, eAnim);
+				CheckMissileCol(missile, damageType, eMind, eMaxd, false, missile.position.tile, true);
 			}
-			SetMissAnim(missile, eAnim);
-			CheckMissileCol(missile, damageType, eMind, eMaxd, false, missile.position.tile, true);
 		} else {
 			if (missile.position.tile != Point { missile.var1, missile.var2 }) {
 				missile.var1 = missile.position.tile.x;
