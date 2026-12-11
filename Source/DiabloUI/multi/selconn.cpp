@@ -581,7 +581,7 @@ bool RunRealmCredentialsDialog(
 	    descBuf,
 	    sizeof(descBuf),
 	    "Server:\n%s:%u\n\n%s",
-	    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
+	    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : kDefaultClosedRealmHost,
 	    static_cast<unsigned>(*sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112),
 	    isRegister
 	        ? "Usernames: 3-20 chars.\nTab switches fields.\nF2 toggles password."
@@ -1352,7 +1352,7 @@ bool RunClosedRealmAccountDialog()
 		    infoBuf,
 		    sizeof(infoBuf),
 		    "Server:\n%s:%u\n\nSaved accounts: %zu / %zu\n\nWarning: Only save passwords on a private machine you trust.",
-		    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
+		    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : kDefaultClosedRealmHost,
 		    static_cast<unsigned>(*sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112),
 		    savedAccounts.size(),
 		    kMaxSavedRealmAccounts);
@@ -1433,7 +1433,7 @@ bool RunClosedRealmAccountDialog()
 
 		if (chosenAction == 2) {
 			char hostBuf[129] {};
-			CopyUtf8(hostBuf, sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1", sizeof(hostBuf));
+			CopyUtf8(hostBuf, sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : kDefaultClosedRealmHost, sizeof(hostBuf));
 			if (RunTextPromptDialog(
 			        _("Closed Realm Server").data(),
 			        _("Enter Server IP").data(),
@@ -1445,7 +1445,7 @@ bool RunClosedRealmAccountDialog()
 				std::string cleanHost;
 				uint16_t cleanPort = currentPort;
 				if (!RealmClient::ParseRealmHostPort(hostBuf, currentPort, cleanHost, cleanPort)) {
-					cleanHost = "127.0.0.1";
+					cleanHost = kDefaultClosedRealmHost;
 					cleanPort = currentPort;
 				}
 				CopyUtf8(sgOptions.Network.szRealmHost, cleanHost, sizeof(sgOptions.Network.szRealmHost));
@@ -1479,11 +1479,11 @@ bool RunClosedRealmAccountDialog()
 			std::string cleanHost;
 			uint16_t cleanPort = currentPort;
 			if (!RealmClient::ParseRealmHostPort(
-			        sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
+			        sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : kDefaultClosedRealmHost,
 			        currentPort,
 			        cleanHost,
 			        cleanPort)) {
-				cleanHost = "127.0.0.1";
+				cleanHost = kDefaultClosedRealmHost;
 				cleanPort = currentPort;
 			}
 			CopyUtf8(sgOptions.Network.szRealmHost, cleanHost, sizeof(sgOptions.Network.szRealmHost));
@@ -1622,8 +1622,8 @@ void SelconnFocus(int value)
 		std::snprintf(
 		    selconn_Gateway,
 		    sizeof(selconn_Gateway),
-		    "%s:%u",
-		    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : "127.0.0.1",
+		    "%.120s:%u",
+		    sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : kDefaultClosedRealmHost,
 		    static_cast<unsigned>(*sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112));
 		players = MAX_PLRS;
 		break;

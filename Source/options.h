@@ -714,6 +714,23 @@ struct NetworkOptions : OptionCategoryBase {
 	int lastCreateGameSpeed = 1;
 };
 
+inline constexpr const char *kProdClosedRealmHost = "89.144.32.160";
+inline constexpr const char *kDevClosedRealmHost = "127.0.0.1";
+#ifdef DX_DEV_CHEATS
+inline constexpr const char *kDefaultClosedRealmHost = kDevClosedRealmHost;
+#else
+inline constexpr const char *kDefaultClosedRealmHost = kProdClosedRealmHost;
+#endif
+
+/**
+ * @brief Resolves the Closed Realm host loaded from diablo.ini.
+ *
+ * Production builds (!DX_DEV_CHEATS) unconditionally overwrite any stale or missing
+ * Realm Host with kProdClosedRealmHost and return true when diablo.ini needs persisting.
+ * Local -DEV builds (DX_DEV_CHEATS) preserve 127.0.0.1 / local dev overrides and return false.
+ */
+bool ResolveRealmHostOnLoad(const char *iniValue, bool isDevCheatsBuild, char *outHost, size_t outHostSize);
+
 struct ChatOptions : OptionCategoryBase {
 	ChatOptions();
 	std::vector<OptionEntryBase *> GetEntries() override;
