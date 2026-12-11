@@ -372,8 +372,9 @@ TEST_F(TormentYellowItemsTest, SyncDropItemPreservesTormentFlagAcrossDifficultie
 	EXPECT_EQ(Items[blueIdx]._iPLHP, refBlue._iPLHP);
 }
 
-// (f) Fresh DIFF_TORMENT dungeon drops stamp CF_TORMENT at ~10% on eligible magic items only,
-// never on White/Unique/cursed/non-Torment drops, and every Yellow drop recreates 1:1 across all difficulties.
+// (f) Fresh dungeon drops stamp CF_TORMENT at a uniform ~10% on eligible magic items across ALL 4
+// difficulties (Normal/Nightmare/Hell/Torment), never on White/Unique/cursed drops, and every
+// Superior drop recreates 1:1 identically across all difficulties.
 TEST_F(TormentYellowItemsTest, TormentDungeonDropsRollTenPercentYellowAndRecreateIdentically)
 {
 	const Point dropPos { 25, 25 };
@@ -382,76 +383,62 @@ TEST_F(TormentYellowItemsTest, TormentDungeonDropsRollTenPercentYellowAndRecreat
 	std::memset(dPlayer, 0, sizeof(dPlayer));
 	std::memset(dMonster, 0, sizeof(dMonster));
 
-	// Non-Torment dungeon drops must NEVER receive CF_TORMENT
-	for (_difficulty diff : { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL }) {
+	for (_difficulty diff : { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT }) {
 		sgGameInitInfo.nDifficulty = diff;
-		SetRndSeed(0x10000001 + static_cast<int>(diff) * 777);
-		for (int i = 0; i < 150; ++i) {
+		SetRndSeed(0x2468ACE1 + static_cast<int>(diff) * 777);
+		int magicDrops = 0;
+		int yellowDrops = 0;
+		int nonMagicDrops = 0;
+
+		for (int i = 0; i < 1500; ++i) {
 			InitItems();
 			std::memset(dItem, 0, sizeof(dItem));
+			ClearUniqueItemFlags();
 			const int beforeCount = ActiveItemCount;
-			CreateRndItem(dropPos, true, false, false);
-			ASSERT_EQ(ActiveItemCount, beforeCount + 1);
-			const Item &dropped = Items[ActiveItems[ActiveItemCount - 1]];
-			EXPECT_EQ(dropped.dwBuff & CF_TORMENT, 0U) << "diff=" << static_cast<int>(diff);
+			CreateRndItem(dropPos, (i % 3) != 0, false, false);
+			if (ActiveItemCount != beforeCount + 1)
+				continue;
+			const Item dropped = Items[ActiveItems[ActiveItemCount - 1]];
+			const bool isYellow = (dropped.dwBuff & CF_TORMENT) != 0U;
+
+			if (dropped._iMagical != ITEM_QUALITY_MAGIC) {
+				++nonMagicDrops;
+				EXPECT_FALSE(isYellow) << "Non-magic item stamped CF_TORMENT: diff=" << static_cast<int>(diff) << " idx=" << dropped.IDidx;
+				continue;
+			}
+
+			++magicDrops;
+			if (isYellow) {
+				++yellowDrops;
+				EXPECT_FALSE(IsCursedAffixType(dropped._iPrePower));
+				EXPECT_FALSE(IsCursedAffixType(dropped._iSufPower));
+				EXPECT_EQ(dropped.getTextColor(), UiFlags::ColorYellow);
+
+				// Must recreate 1:1 identically in DIFF_NORMAL without extra RNG drift
+				sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+				Item recreated {};
+				recreated.dwBuff = CF_TORMENT;
+				RecreateItem(testPlayer_, recreated, dropped.IDidx, dropped._iCreateInfo, dropped._iSeed, dropped._ivalue, false);
+				EXPECT_NE(recreated.dwBuff & CF_TORMENT, 0U);
+				EXPECT_EQ(recreated._iAC, dropped._iAC);
+				EXPECT_EQ(recreated._iPLAC, dropped._iPLAC);
+				EXPECT_EQ(recreated._iPLToHit, dropped._iPLToHit);
+				EXPECT_EQ(recreated._iPLDam, dropped._iPLDam);
+				EXPECT_EQ(recreated._iPLHP, dropped._iPLHP);
+				EXPECT_EQ(recreated._iPLMana, dropped._iPLMana);
+				EXPECT_EQ(recreated._iDurability, dropped._iDurability);
+				EXPECT_EQ(recreated._iMaxDur, dropped._iMaxDur);
+				EXPECT_EQ(recreated._iCharges, dropped._iCharges);
+				EXPECT_EQ(recreated._iMaxCharges, dropped._iMaxCharges);
+				sgGameInitInfo.nDifficulty = diff;
+			}
 		}
+
+		EXPECT_GT(nonMagicDrops, 100) << "diff=" << static_cast<int>(diff);
+		EXPECT_GT(magicDrops, 800) << "diff=" << static_cast<int>(diff);
+		EXPECT_GT(yellowDrops, magicDrops / 20) << "diff=" << static_cast<int>(diff); // > 5%
+		EXPECT_LT(yellowDrops, magicDrops / 6) << "diff=" << static_cast<int>(diff);  // < 16.7%
 	}
-
-	// DIFF_TORMENT dungeon drops: ~10% Yellow among magic items, 0% on White/Unique/cursed, 1:1 recreation
-	sgGameInitInfo.nDifficulty = DIFF_TORMENT;
-	SetRndSeed(0x2468ACE1);
-	int magicDrops = 0;
-	int yellowDrops = 0;
-	int nonMagicDrops = 0;
-
-	for (int i = 0; i < 1500; ++i) {
-		InitItems();
-		std::memset(dItem, 0, sizeof(dItem));
-		ClearUniqueItemFlags();
-		const int beforeCount = ActiveItemCount;
-		CreateRndItem(dropPos, (i % 3) != 0, false, false);
-		if (ActiveItemCount != beforeCount + 1)
-			continue;
-		const Item dropped = Items[ActiveItems[ActiveItemCount - 1]];
-		const bool isYellow = (dropped.dwBuff & CF_TORMENT) != 0U;
-
-		if (dropped._iMagical != ITEM_QUALITY_MAGIC) {
-			++nonMagicDrops;
-			EXPECT_FALSE(isYellow) << "Non-magic item stamped CF_TORMENT: idx=" << dropped.IDidx;
-			continue;
-		}
-
-		++magicDrops;
-		if (isYellow) {
-			++yellowDrops;
-			EXPECT_FALSE(IsCursedAffixType(dropped._iPrePower));
-			EXPECT_FALSE(IsCursedAffixType(dropped._iSufPower));
-			EXPECT_EQ(dropped.getTextColor(), UiFlags::ColorYellow);
-
-			// Must recreate 1:1 identically in DIFF_NORMAL without extra RNG drift
-			sgGameInitInfo.nDifficulty = DIFF_NORMAL;
-			Item recreated {};
-			recreated.dwBuff = CF_TORMENT;
-			RecreateItem(testPlayer_, recreated, dropped.IDidx, dropped._iCreateInfo, dropped._iSeed, dropped._ivalue, false);
-			EXPECT_NE(recreated.dwBuff & CF_TORMENT, 0U);
-			EXPECT_EQ(recreated._iAC, dropped._iAC);
-			EXPECT_EQ(recreated._iPLAC, dropped._iPLAC);
-			EXPECT_EQ(recreated._iPLToHit, dropped._iPLToHit);
-			EXPECT_EQ(recreated._iPLDam, dropped._iPLDam);
-			EXPECT_EQ(recreated._iPLHP, dropped._iPLHP);
-			EXPECT_EQ(recreated._iPLMana, dropped._iPLMana);
-			EXPECT_EQ(recreated._iDurability, dropped._iDurability);
-			EXPECT_EQ(recreated._iMaxDur, dropped._iMaxDur);
-			EXPECT_EQ(recreated._iCharges, dropped._iCharges);
-			EXPECT_EQ(recreated._iMaxCharges, dropped._iMaxCharges);
-			sgGameInitInfo.nDifficulty = DIFF_TORMENT;
-		}
-	}
-
-	EXPECT_GT(nonMagicDrops, 100);
-	EXPECT_GT(magicDrops, 800);
-	EXPECT_GT(yellowDrops, magicDrops / 20); // > 5%
-	EXPECT_LT(yellowDrops, magicDrops / 6);  // < 16.7%
 }
 
 } // namespace

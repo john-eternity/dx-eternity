@@ -1682,7 +1682,6 @@ void SetupAllItems(const Player &player, Item &item, _item_indexes idx, uint32_t
 	TormentAffixTrace trace {};
 	SetupAllItemsCore(player, item, idx, iseed, lvl, uper, onlygood, recreate, pregen, allowTormentPerfectRoll ? &trace : nullptr);
 	if (allowTormentPerfectRoll && !gbIsClosedRealm && !recreate
-	    && sgGameInitInfo.nDifficulty == DIFF_TORMENT
 	    && (item.dwBuff & CF_TORMENT) == 0
 	    && IsEligibleForTormentPerfectRoll(item, trace)
 	    && GenerateRnd(100) < kTormentPerfectRollChancePercent) {
