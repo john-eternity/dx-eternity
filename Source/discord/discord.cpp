@@ -25,8 +25,8 @@
 namespace devilution {
 namespace discord_manager {
 
-// App ID used for DevilutionX's Diablo (classic Diablo's is 496571953147150354)
-constexpr discord::ClientId DiscordDevilutionxAppId = 795760213524742205;
+// App ID used for DevilutionX: Eternity
+constexpr discord::ClientId DiscordDevilutionxAppId = 1581029501863854214;
 
 constexpr auto IgnoreResult = [](discord::Result result) {};
 
@@ -154,13 +154,13 @@ void UpdateGame()
 
 		activity.GetTimestamps().SetStart(start_time);
 
-		// Set image assets
-		std::string playerAssetStr = GetPlayerAssetString();
-		activity.GetAssets().SetLargeImage(playerAssetStr.c_str());
-		std::string tooltipStr = GetTooltipString();
-		activity.GetAssets().SetLargeText(tooltipStr.c_str());
-		activity.GetAssets().SetSmallImage(GetIconAsset());
-		activity.GetAssets().SetSmallText(gszProductName);
+		// Image keys are intentionally omitted until custom Rich Presence art assets are uploaded.
+		// std::string playerAssetStr = GetPlayerAssetString();
+		// activity.GetAssets().SetLargeImage(playerAssetStr.c_str());
+		// std::string tooltipStr = GetTooltipString();
+		// activity.GetAssets().SetLargeText(tooltipStr.c_str());
+		// activity.GetAssets().SetSmallImage(GetIconAsset());
+		// activity.GetAssets().SetSmallText(gszProductName);
 
 		discord_core->ActivityManager().UpdateActivity(activity, IgnoreResult);
 	}
@@ -194,8 +194,9 @@ void UpdateMenu(bool forced)
 
 		activity.GetTimestamps().SetStart(start_time);
 
-		activity.GetAssets().SetLargeImage(GetIconAsset());
-		activity.GetAssets().SetLargeText(gszProductName);
+		// Image keys are intentionally omitted until custom Rich Presence art assets are uploaded.
+		// activity.GetAssets().SetLargeImage(GetIconAsset());
+		// activity.GetAssets().SetLargeText(gszProductName);
 
 		discord_core->ActivityManager().UpdateActivity(activity, IgnoreResult);
 	}
