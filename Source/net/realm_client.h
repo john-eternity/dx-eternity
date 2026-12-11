@@ -350,6 +350,8 @@ private:
 		int16_t groundSlot = -1;
 		bool autoPlace = false;
 		bool syncPutCmd = false;
+		Item dropItemSnapshot {};
+		bool hasDropItemSnapshot = false;
 		std::chrono::steady_clock::time_point sentAt {};
 	};
 

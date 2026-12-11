@@ -1043,7 +1043,7 @@ bool IsPItemValid(const TCmdPItem &message, const Player &player)
 
 	if (idx != IDI_EAR) {
 		uint16_t creationFlags = SDL_SwapLE16(message.item.wCI);
-		uint32_t dwBuff = SDL_SwapLE16(message.item.dwBuff);
+		uint32_t dwBuff = SDL_SwapLE32(message.item.dwBuff);
 
 		if (idx != IDI_GOLD)
 			ValidateField(creationFlags, IsCreationFlagComboValid(creationFlags));
@@ -1383,59 +1383,70 @@ size_t OnPutItem(const TCmd *pCmd, size_t pnum)
 
 	if (gbBufferMsgs == 1) {
 		SendPacket(pnum, &message, sizeof(message));
-	} else if (IsPItemValid(message, player)) {
-		const Point position { message.x, message.y };
-		Player &player = Players[pnum];
-		bool isSelf = &player == MyPlayer;
+	} else {
+		const bool isSelf = &player == MyPlayer;
 		const int32_t dwSeed = SDL_SwapLE32(message.def.dwSeed);
 		const uint16_t wCI = SDL_SwapLE16(message.def.wCI);
 		const _item_indexes wIndx = static_cast<_item_indexes>(SDL_SwapLE16(message.def.wIndx));
-		if (player.isOnActiveLevel()) {
-			int ii;
-			if (isSelf) {
-				std::optional<Point> itemTile;
-				if (gbIsClosedRealm && CanPut(position))
-					itemTile = position;
-				else
-					itemTile = FindAdjacentPositionForItem(player.position.tile, GetDirection(player.position.tile, position));
-				if (itemTile)
-					ii = PlaceItemInWorld(std::move(ItemLimbo), *itemTile);
-				else
-					ii = -1;
-			} else
-				ii = SyncDropItem(message);
-			if (ii != -1) {
-				if (isSelf && gbIsClosedRealm) {
-					bool wasHeroDrop = false;
-					if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii], &wasHeroDrop)) {
-						PutItemRecord(dwSeed, wCI, wIndx);
-						DeltaPutItem(message, Items[ii].position, player);
-						SetHoldItemFromStash(false);
-						if (wasHeroDrop)
-							pfile_save_hero_async();
-					} else if (GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position)) {
-						PutItemRecord(dwSeed, wCI, wIndx);
-						DeltaPutItem(message, Items[ii].position, player);
-						SetHoldItemFromStash(false);
-						pfile_update(true);
+		bool valid = IsPItemValid(message, player);
+		if (!valid && isSelf && gbIsClosedRealm
+		    && HasPreCommittedClosedRealmGroundDropByKey(static_cast<uint32_t>(dwSeed), wIndx, wCI)) {
+			RealmTraceLog("[DROP] OnPutItem IsPItemValid failed for server-confirmed drop idx=%d wCI=0x%04X seed=0x%08X — honoring authoritative server drop",
+			    static_cast<int>(wIndx), static_cast<unsigned>(wCI), static_cast<unsigned>(dwSeed));
+			valid = true;
+		}
+		if (valid) {
+			const Point position { message.x, message.y };
+			Player &mutPlayer = Players[pnum];
+			if (mutPlayer.isOnActiveLevel()) {
+				int ii;
+				if (isSelf) {
+					std::optional<Point> itemTile;
+					if (gbIsClosedRealm && CanPut(position))
+						itemTile = position;
+					else
+						itemTile = FindAdjacentPositionForItem(mutPlayer.position.tile, GetDirection(mutPlayer.position.tile, position));
+					if (itemTile)
+						ii = PlaceItemInWorld(std::move(ItemLimbo), *itemTile);
+					else
+						ii = -1;
+				} else
+					ii = SyncDropItem(message);
+				if (ii != -1) {
+					if (isSelf && gbIsClosedRealm) {
+						bool wasHeroDrop = false;
+						if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii], &wasHeroDrop)) {
+							PutItemRecord(dwSeed, wCI, wIndx);
+							DeltaPutItem(message, Items[ii].position, mutPlayer);
+							SetHoldItemFromStash(false);
+							if (wasHeroDrop)
+								pfile_save_hero_async();
+						} else if (GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position)) {
+							PutItemRecord(dwSeed, wCI, wIndx);
+							DeltaPutItem(message, Items[ii].position, mutPlayer);
+							SetHoldItemFromStash(false);
+							pfile_update(true);
+						} else {
+							RollbackRejectedClosedRealmGroundDrop(ii);
+						}
 					} else {
-						RollbackRejectedClosedRealmGroundDrop(ii);
+						PutItemRecord(dwSeed, wCI, wIndx);
+						DeltaPutItem(message, Items[ii].position, mutPlayer);
+						if (isSelf)
+							pfile_update(true);
 					}
-				} else {
-					PutItemRecord(dwSeed, wCI, wIndx);
-					DeltaPutItem(message, Items[ii].position, player);
-					if (isSelf)
-						pfile_update(true);
+				} else if (isSelf && gbIsClosedRealm) {
+					RealmTraceLog("[DROP] OnPutItem failed to place pre-committed drop idx=%d seed=0x%08X ActiveItemCount=%d",
+					    static_cast<int>(wIndx), static_cast<unsigned>(dwSeed), ActiveItemCount);
+					ConsumePreCommittedClosedRealmGroundDropByKey(static_cast<uint32_t>(dwSeed), wIndx, wCI);
 				}
-			} else if (isSelf && gbIsClosedRealm) {
-				ConsumePreCommittedClosedRealmGroundDropByKey(static_cast<uint32_t>(dwSeed), wIndx, wCI);
+				return sizeof(message);
+			} else {
+				PutItemRecord(dwSeed, wCI, wIndx);
+				DeltaPutItem(message, position, mutPlayer);
+				if (isSelf)
+					pfile_update(true);
 			}
-			return sizeof(message);
-		} else {
-			PutItemRecord(dwSeed, wCI, wIndx);
-			DeltaPutItem(message, position, player);
-			if (isSelf)
-				pfile_update(true);
 		}
 	}
 
@@ -1449,45 +1460,57 @@ size_t OnSyncPutItem(const TCmd *pCmd, size_t pnum)
 
 	if (gbBufferMsgs == 1)
 		SendPacket(pnum, &message, sizeof(message));
-	else if (IsPItemValid(message, player)) {
-		Player &player = Players[pnum];
+	else {
+		const bool isSelf = &player == MyPlayer;
 		const int32_t dwSeed = SDL_SwapLE32(message.def.dwSeed);
 		const uint16_t wCI = SDL_SwapLE16(message.def.wCI);
 		const _item_indexes wIndx = static_cast<_item_indexes>(SDL_SwapLE16(message.def.wIndx));
-		if (player.isOnActiveLevel()) {
-			int ii = SyncDropItem(message);
-			if (ii != -1) {
-				if (&player == MyPlayer && gbIsClosedRealm) {
-					bool wasHeroDrop = false;
-					if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii], &wasHeroDrop)) {
-						PutItemRecord(dwSeed, wCI, wIndx);
-						DeltaPutItem(message, Items[ii].position, player);
-						SetHoldItemFromStash(false);
-						if (wasHeroDrop)
-							pfile_save_hero_async();
-					} else if (GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position)) {
-						PutItemRecord(dwSeed, wCI, wIndx);
-						DeltaPutItem(message, Items[ii].position, player);
-						SetHoldItemFromStash(false);
-						pfile_update(true);
+		bool valid = IsPItemValid(message, player);
+		if (!valid && isSelf && gbIsClosedRealm
+		    && HasPreCommittedClosedRealmGroundDropByKey(static_cast<uint32_t>(dwSeed), wIndx, wCI)) {
+			RealmTraceLog("[DROP] OnSyncPutItem IsPItemValid failed for server-confirmed drop idx=%d wCI=0x%04X seed=0x%08X — honoring authoritative server drop",
+			    static_cast<int>(wIndx), static_cast<unsigned>(wCI), static_cast<unsigned>(dwSeed));
+			valid = true;
+		}
+		if (valid) {
+			Player &mutPlayer = Players[pnum];
+			if (mutPlayer.isOnActiveLevel()) {
+				int ii = SyncDropItem(message);
+				if (ii != -1) {
+					if (isSelf && gbIsClosedRealm) {
+						bool wasHeroDrop = false;
+						if (ConsumePreCommittedClosedRealmGroundDrop(Items[ii], &wasHeroDrop)) {
+							PutItemRecord(dwSeed, wCI, wIndx);
+							DeltaPutItem(message, Items[ii].position, mutPlayer);
+							SetHoldItemFromStash(false);
+							if (wasHeroDrop)
+								pfile_save_hero_async();
+						} else if (GetRealmClient().NotifyItemDrop(Items[ii], Items[ii].position)) {
+							PutItemRecord(dwSeed, wCI, wIndx);
+							DeltaPutItem(message, Items[ii].position, mutPlayer);
+							SetHoldItemFromStash(false);
+							pfile_update(true);
+						} else {
+							RollbackRejectedClosedRealmGroundDrop(ii);
+						}
 					} else {
-						RollbackRejectedClosedRealmGroundDrop(ii);
+						PutItemRecord(dwSeed, wCI, wIndx);
+						DeltaPutItem(message, Items[ii].position, mutPlayer);
+						if (isSelf)
+							pfile_update(true);
 					}
-				} else {
-					PutItemRecord(dwSeed, wCI, wIndx);
-					DeltaPutItem(message, Items[ii].position, player);
-					if (&player == MyPlayer)
-						pfile_update(true);
+				} else if (isSelf && gbIsClosedRealm) {
+					RealmTraceLog("[DROP] OnSyncPutItem failed to place pre-committed drop idx=%d seed=0x%08X ActiveItemCount=%d",
+					    static_cast<int>(wIndx), static_cast<unsigned>(dwSeed), ActiveItemCount);
+					ConsumePreCommittedClosedRealmGroundDropByKey(static_cast<uint32_t>(dwSeed), wIndx, wCI);
 				}
-			} else if (&player == MyPlayer && gbIsClosedRealm) {
-				ConsumePreCommittedClosedRealmGroundDropByKey(static_cast<uint32_t>(dwSeed), wIndx, wCI);
+				return sizeof(message);
+			} else {
+				PutItemRecord(dwSeed, wCI, wIndx);
+				DeltaPutItem(message, { message.x, message.y }, mutPlayer);
+				if (isSelf)
+					pfile_update(true);
 			}
-			return sizeof(message);
-		} else {
-			PutItemRecord(dwSeed, wCI, wIndx);
-			DeltaPutItem(message, { message.x, message.y }, player);
-			if (&player == MyPlayer)
-				pfile_update(true);
 		}
 	}
 

@@ -4706,8 +4706,8 @@ void RealmClient::PumpAsyncRealmReplies(bool allowDeferredSaveFlush)
 			    && activeGameId_ != 0
 			    && activeGameId_ == tx.gameId
 			    && currlevel == tx.identity.level;
-			const bool holdItemMatches = (MyPlayer != nullptr
-			    && !MyPlayer->HoldItem.isEmpty()
+			const bool holdItemEmpty = (MyPlayer == nullptr || MyPlayer->HoldItem.isEmpty());
+			const bool holdItemMatches = (!holdItemEmpty
 			    && MyPlayer->HoldItem.keyAttributesMatch(tx.identity.iSeed, static_cast<_item_indexes>(tx.identity.wIndx), tx.identity.wCI));
 
 			const bool transportOk = reply.ok
@@ -4729,10 +4729,12 @@ void RealmClient::PumpAsyncRealmReplies(bool allowDeferredSaveFlush)
 			    transportOk,
 			    statusIsOk,
 			    sameGameAndLevel,
-			    holdItemMatches);
+			    holdItemMatches,
+			    holdItemEmpty);
 
 			switch (outcome) {
-			case AsyncItemReplyOutcome::ApplyDrop: {
+			case AsyncItemReplyOutcome::ApplyDrop:
+			case AsyncItemReplyOutcome::ApplyDropFromSnapshot: {
 				const Point dropTile { tx.identity.tileX, tx.identity.tileY };
 				RecordGroundItemUid(resp.dropped.packed, resp.dropped.itemUid, tx.identity.level, dropTile);
 				const uint16_t reqNormCi = static_cast<uint16_t>(reply.meta.itemCreateInfo & ~static_cast<uint16_t>(CF_PREGEN));
@@ -4748,15 +4750,28 @@ void RealmClient::PumpAsyncRealmReplies(bool allowDeferredSaveFlush)
 					RecordGroundItemUid(reqIdentity, resp.dropped.itemUid, tx.identity.level, dropTile);
 				}
 
-				const Item itemToDrop = MyPlayer->HoldItem;
+				const bool fromSnapshot = (outcome == AsyncItemReplyOutcome::ApplyDropFromSnapshot);
+				const bool hasSnapshot = reply.meta.hasDropItemSnapshot && !reply.meta.dropItemSnapshot.isEmpty();
+				if (fromSnapshot && !hasSnapshot) {
+					RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_RESP OK with cleared HoldItem and missing snapshot idx=%u seed=0x%08X",
+					    static_cast<unsigned>(reply.meta.itemIdx), static_cast<unsigned>(reply.meta.itemSeed));
+					break;
+				}
+				const Item itemToDrop = fromSnapshot ? reply.meta.dropItemSnapshot : MyPlayer->HoldItem;
+				if (fromSnapshot) {
+					RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_RESP OK with cleared HoldItem — spawning authoritative ground item from snapshot (idx=%u seed=0x%08X)",
+					    static_cast<unsigned>(itemToDrop.IDidx), static_cast<unsigned>(itemToDrop._iSeed));
+				}
 				RegisterPreCommittedClosedRealmGroundDrop(itemToDrop, true);
 				// Broadcast CMD_SYNCPUTITEM ONLY after verified OK confirmation so OnSyncPutItem
 				// unpacks directly from the packet via SyncDropItem() and cannot be clobbered
 				// by an intervening ItemLimbo overwrite.
 				NetSendCmdPItem(true, CMD_SYNCPUTITEM, dropTile, itemToDrop);
-				MyPlayer->HoldItem.clear();
-				SetHoldItemFromStash(false);
-				NewCursor(CURSOR_HAND);
+				if (!fromSnapshot) {
+					MyPlayer->HoldItem.clear();
+					SetHoldItemFromStash(false);
+					NewCursor(CURSOR_HAND);
+				}
 				MyPlayer->_pGold = CalculateGold(*MyPlayer);
 				SealLocalPlayerGuardStats();
 				break;
@@ -7141,6 +7156,21 @@ bool RealmClient::RequestHeroItemDropAsync(Player &player, Point itemTile, bool 
 	}
 	if (!InDungeonBounds(itemTile))
 		return false;
+	if (ActiveItemCount >= MAXITEMS) {
+		RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_REQ blocked: ground full ActiveItemCount=%d", ActiveItemCount);
+		player.Say(HeroSpeech::WhereWouldIPutThis);
+		return false;
+	}
+	if (!CanPut(itemTile)) {
+		std::optional<Point> fallbackTile = FindAdjacentPositionForItem(player.position.tile, player._pdir);
+		if (!fallbackTile) {
+			RealmTraceLog("[DROP_ASYNC] OP_ITEM_DROP_REQ blocked: no valid ground tile around (%d,%d)",
+			    player.position.tile.x, player.position.tile.y);
+			player.Say(HeroSpeech::WhereWouldIPutThis);
+			return false;
+		}
+		itemTile = *fallbackTile;
+	}
 
 	const Item &itemToDrop = player.HoldItem;
 	if (itemToDrop._itype == ItemType::Gold && itemToDrop._ivalue <= 0)
@@ -7187,6 +7217,8 @@ bool RealmClient::RequestHeroItemDropAsync(Player &player, Point itemTile, bool 
 	meta.itemIdx = req.item.idx;
 	meta.itemCreateInfo = req.item.iCreateInfo;
 	meta.syncPutCmd = syncPutCmd;
+	meta.dropItemSnapshot = itemToDrop;
+	meta.hasDropItemSnapshot = true;
 
 	std::string err;
 	asyncItemRpcLockedAtomic_.store(true, std::memory_order_release);
