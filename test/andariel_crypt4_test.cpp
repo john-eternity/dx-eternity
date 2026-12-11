@@ -1588,6 +1588,7 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorGuard256SeedSweepAndAggroSeparation)
 	EXPECT_EQ(inSanctuaryCount, static_cast<int>(kNumSeeds));
 	EXPECT_EQ(reachableCount, static_cast<int>(kNumSeeds));
 	EXPECT_GE(minDist, 4);
+	EXPECT_LE(maxDist, 6);
 	EXPECT_EQ(pentagramOverlaps, 0);
 	EXPECT_EQ(stairOverlaps, 0);
 	EXPECT_EQ(objectOverlaps, 0);
@@ -1847,6 +1848,549 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorAndPentagramCenterMatrixAndAsciiProof)
 	gbIsHellfire = true;
 
 	EXPECT_EQ(totalMatrixPasses, totalMatrixRuns);
+}
+
+TEST_F(AndarielCrypt4Test, MalakorBodyguardCoAggroFourDirections)
+{
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+	gbIsMultiplayer = true;
+	gbActivePlayers = 1;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	auto setupArenaAndPair = [&]() -> std::pair<Monster *, Monster *> {
+		std::memset(dPiece, 0, sizeof(dPiece));
+		std::memset(dMonster, 0, sizeof(dMonster));
+		std::memset(dPlayer, 0, sizeof(dPlayer));
+		std::memset(dObject, 0, sizeof(dObject));
+		std::memset(dItem, 0, sizeof(dItem));
+		std::memset(dFlags, 0, sizeof(dFlags));
+		std::memset(dTransVal, 1, sizeof(dTransVal));
+		for (int x = 20; x <= 70; ++x) {
+			for (int y = 20; y <= 70; ++y) {
+				dPiece[x][y] = 1;
+			}
+		}
+		AndarielSanctuaryWorldCenter = { 45, 45 };
+		AndarielSanctuaryWorldBounds = Rectangle { { 35, 35 }, { 21, 21 } };
+		CryptUpStairsMegaPos = { -1, -1 };
+
+		InitQuests();
+		InitLevelMonsters();
+		GetLevelMTypes();
+		InitMonsters();
+
+		Monster *andariel = nullptr;
+		Monster *malakor = nullptr;
+		for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+			Monster &m = Monsters[ActiveMonsters[i]];
+			if (m.uniqueType == UniqueMonsterType::Andariel)
+				andariel = &m;
+			else if (m.isObsidianBalrogGuard())
+				malakor = &m;
+		}
+		return { andariel, malakor };
+	};
+
+	constexpr std::array<Displacement, 4> kDirs = { {
+	    { 0, -1 }, // N
+	    { 0, 1 },  // S
+	    { 1, 0 },  // E
+	    { -1, 0 }, // W
+	} };
+
+	int visionAndToMalPass = 0;
+	int dmgAndToMalPass = 0;
+	int visionMalToAndPass = 0;
+	int dmgMalToAndPass = 0;
+
+	for (size_t dIdx = 0; dIdx < kDirs.size(); ++dIdx) {
+		const Displacement dir = kDirs[dIdx];
+		auto [andariel, malakor] = setupArenaAndPair();
+		ASSERT_NE(andariel, nullptr);
+		ASSERT_NE(malakor, nullptr);
+
+		auto placePlayer = [&](Point pos) {
+			std::memset(dPlayer, 0, sizeof(dPlayer));
+			Players[0].plractive = true;
+			Players[0].plrlevel = 24;
+			Players[0].plrIsOnSetLevel = false;
+			Players[0]._pLvlChanging = false;
+			Players[0]._pHitPoints = 400 << 6;
+			Players[0]._pmode = PM_STAND;
+			Players[0].position.tile = pos;
+			Players[0].position.future = pos;
+			Players[0].position.old = pos;
+			dPlayer[pos.x][pos.y] = 1;
+		};
+
+		auto resetSleep = [&]() {
+			std::memset(dFlags, 0, sizeof(dFlags));
+			andariel->activeForTicks = 0;
+			andariel->mode = MonsterMode::Stand;
+			andariel->enemy = 0;
+			malakor->activeForTicks = 0;
+			malakor->mode = MonsterMode::Stand;
+			malakor->enemy = 0;
+		};
+
+		// 1. Approach Andariel (vision wake): Andariel wakes Malakor within <= 1 tick.
+		resetSleep();
+		placePlayer(andariel->position.tile + Displacement { dir.deltaX * 3, dir.deltaY * 3 });
+		dFlags[andariel->position.tile.x][andariel->position.tile.y] |= DungeonFlag::Visible;
+		ProcessMonsters();
+		EXPECT_GT(andariel->activeForTicks, 0U) << "Andariel failed to wake on dir=" << dIdx;
+		EXPECT_GT(malakor->activeForTicks, 0U) << "Malakor failed to co-aggro from Andariel vision on dir=" << dIdx;
+		EXPECT_EQ(malakor->enemy, 0);
+		if (malakor->activeForTicks > 0U && malakor->enemy == 0)
+			++visionAndToMalPass;
+
+		// 2. Damage Andariel: immediately wakes Malakor onto attacking player.
+		resetSleep();
+		placePlayer(andariel->position.tile + Displacement { dir.deltaX * 6, dir.deltaY * 6 });
+		M_StartHit(*andariel, Players[0], 20 << 6, false);
+		EXPECT_GT(andariel->activeForTicks, 0U);
+		EXPECT_GT(malakor->activeForTicks, 0U) << "Malakor failed to co-aggro from Andariel damage on dir=" << dIdx;
+		EXPECT_EQ(malakor->enemy, 0);
+		if (malakor->activeForTicks > 0U && malakor->enemy == 0)
+			++dmgAndToMalPass;
+
+		// 3. Approach Malakor (vision wake): Malakor wakes Andariel within <= 1 tick.
+		resetSleep();
+		placePlayer(malakor->position.tile + Displacement { dir.deltaX * 3, dir.deltaY * 3 });
+		dFlags[malakor->position.tile.x][malakor->position.tile.y] |= DungeonFlag::Visible;
+		ProcessMonsters();
+		EXPECT_GT(malakor->activeForTicks, 0U) << "Malakor failed to wake on dir=" << dIdx;
+		EXPECT_GT(andariel->activeForTicks, 0U) << "Andariel failed to co-aggro from Malakor vision on dir=" << dIdx;
+		EXPECT_EQ(andariel->enemy, 0);
+		if (andariel->activeForTicks > 0U && andariel->enemy == 0)
+			++visionMalToAndPass;
+
+		// 4. Damage Malakor: immediately wakes Andariel onto attacking player.
+		resetSleep();
+		placePlayer(malakor->position.tile + Displacement { dir.deltaX * 6, dir.deltaY * 6 });
+		M_StartHit(*malakor, Players[0], 20 << 6, false);
+		EXPECT_GT(malakor->activeForTicks, 0U);
+		EXPECT_GT(andariel->activeForTicks, 0U) << "Andariel failed to co-aggro from Malakor damage on dir=" << dIdx;
+		EXPECT_EQ(andariel->enemy, 0);
+		if (andariel->activeForTicks > 0U && andariel->enemy == 0)
+			++dmgMalToAndPass;
+	}
+
+	std::printf("[MALAKOR_COAGGRO_4DIR] visionAndToMal=%d/4 | dmgAndToMal=%d/4 | visionMalToAnd=%d/4 | dmgMalToAnd=%d/4\n",
+	    visionAndToMalPass, dmgAndToMalPass, visionMalToAndPass, dmgMalToAndPass);
+	EXPECT_EQ(visionAndToMalPass, 4);
+	EXPECT_EQ(dmgAndToMalPass, 4);
+	EXPECT_EQ(visionMalToAndPass, 4);
+	EXPECT_EQ(dmgMalToAndPass, 4);
+}
+
+TEST_F(AndarielCrypt4Test, MalakorMpMeleeDefensePriorityOverRangedKiter)
+{
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	gbIsMultiplayer = true;
+	gbActivePlayers = 2;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	std::memset(dPiece, 0, sizeof(dPiece));
+	std::memset(dMonster, 0, sizeof(dMonster));
+	std::memset(dPlayer, 0, sizeof(dPlayer));
+	std::memset(dObject, 0, sizeof(dObject));
+	std::memset(dItem, 0, sizeof(dItem));
+	std::memset(dFlags, 0, sizeof(dFlags));
+	std::memset(dTransVal, 1, sizeof(dTransVal));
+	for (int x = 20; x <= 70; ++x) {
+		for (int y = 20; y <= 70; ++y) {
+			dPiece[x][y] = 1;
+		}
+	}
+
+	AndarielSanctuaryWorldCenter = { 44, 44 };
+	AndarielSanctuaryWorldBounds = Rectangle { { 34, 34 }, { 21, 21 } };
+	CryptUpStairsMegaPos = { -1, -1 };
+
+	InitQuests();
+	InitLevelMonsters();
+	GetLevelMTypes();
+	InitMonsters();
+
+	Monster *andariel = nullptr;
+	Monster *malakor = nullptr;
+	int andId = -1;
+	int malId = -1;
+	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+		const int mid = ActiveMonsters[i];
+		Monster &m = Monsters[mid];
+		if (m.uniqueType == UniqueMonsterType::Andariel) {
+			andariel = &m;
+			andId = mid;
+		} else if (m.isObsidianBalrogGuard()) {
+			malakor = &m;
+			malId = mid;
+		}
+	}
+	ASSERT_NE(andariel, nullptr);
+	ASSERT_NE(malakor, nullptr);
+
+	// Isolate Andariel + Malakor in the open arena.
+	std::memset(dMonster, 0, sizeof(dMonster));
+	ActiveMonsters[0] = andId;
+	ActiveMonsters[1] = malId;
+	ActiveMonsterCount = 2;
+
+	auto moveMonster = [](Monster &m, Point pos) {
+		dMonster[m.position.tile.x][m.position.tile.y] = 0;
+		dMonster[m.position.future.x][m.position.future.y] = 0;
+		m.position.tile = pos;
+		m.position.future = pos;
+		m.position.old = pos;
+		dMonster[pos.x][pos.y] = static_cast<int16_t>(m.getId() + 1);
+	};
+
+	const Point andPos { 44, 44 };
+	const Point malPos { 49, 44 }; // dist 5 from Andariel
+	const Point p0Pos { 51, 44 };  // Player 0: ranged kiter, dist 7 from Andariel, dist 2 from Malakor
+	const Point p1Pos { 43, 44 };  // Player 1: melee attacker, dist 1 from Andariel
+
+	moveMonster(*andariel, andPos);
+	moveMonster(*malakor, malPos);
+
+	CreatePlayer(Players[1], HeroClass::Warrior);
+	for (int p = 0; p < 2; ++p) {
+		Players[p].plractive = true;
+		Players[p].plrlevel = 24;
+		Players[p].plrIsOnSetLevel = false;
+		Players[p]._pLvlChanging = false;
+		Players[p]._pLevel = 35;
+		Players[p]._pHitPoints = 400 << 6;
+		Players[p]._pMaxHP = 400 << 6;
+	}
+	Players[0].position.tile = p0Pos;
+	Players[0].position.future = p0Pos;
+	Players[0].position.old = p0Pos;
+	Players[0]._pmode = PM_STAND;
+	dPlayer[p0Pos.x][p0Pos.y] = 1;
+
+	Players[1].position.tile = p1Pos;
+	Players[1].position.future = p1Pos;
+	Players[1].position.old = p1Pos;
+	Players[1]._pmode = PM_ATTACK;
+	dPlayer[p1Pos.x][p1Pos.y] = 2;
+
+	// Mark arena visible and start Malakor focused on nearby ranged Player 0 (even after Player 0 hits Malakor).
+	for (int x = 35; x <= 55; ++x) {
+		for (int y = 35; y <= 55; ++y) {
+			dFlags[x][y] |= DungeonFlag::Visible;
+		}
+	}
+	andariel->activeForTicks = UINT8_MAX;
+	andariel->mode = MonsterMode::Stand;
+	malakor->activeForTicks = UINT8_MAX;
+	malakor->mode = MonsterMode::Stand;
+	malakor->enemy = 0;
+	malakor->enemyPosition = p0Pos;
+	malakor->position.last = p0Pos;
+	M_StartHit(*malakor, Players[0], 10 << 6, false);
+	malakor->mode = MonsterMode::Stand;
+
+	const int startDistToP1 = std::max(std::abs(malakor->position.tile.x - p1Pos.x), std::abs(malakor->position.tile.y - p1Pos.y));
+	int switchedOnTick = -1;
+	int minDistToP1 = startDistToP1;
+	int minDistToP0 = std::max(std::abs(malakor->position.tile.x - p0Pos.x), std::abs(malakor->position.tile.y - p0Pos.y));
+	bool engagedP1 = false;
+
+	for (int tick = 1; tick <= 160; ++tick) {
+		// Keep Andariel anchored at andPos and Player 1 alive and swinging in melee so we isolate Malakor's target priority.
+		moveMonster(*andariel, andPos);
+		andariel->mode = MonsterMode::Stand;
+		andariel->enemy = 1;
+		Players[1]._pHitPoints = Players[1]._pMaxHP;
+		Players[1]._pmode = PM_ATTACK;
+		ProcessMonsters();
+		if (switchedOnTick < 0 && malakor->enemy == 1) {
+			switchedOnTick = tick;
+		}
+		EXPECT_EQ(malakor->enemy, 1) << "Malakor failed to prioritize Tier 1 melee attacker Player 1 on tick=" << tick
+		                             << " malMode=" << static_cast<int>(malakor->mode)
+		                             << " malFlags=" << malakor->flags
+		                             << " and=(" << static_cast<int>(andariel->position.tile.x) << "," << static_cast<int>(andariel->position.tile.y) << ")"
+		                             << " mal=(" << static_cast<int>(malakor->position.tile.x) << "," << static_cast<int>(malakor->position.tile.y) << ")";
+		const int dP1 = std::max(std::abs(malakor->position.tile.x - p1Pos.x), std::abs(malakor->position.tile.y - p1Pos.y));
+		const int dP0 = std::max(std::abs(malakor->position.tile.x - p0Pos.x), std::abs(malakor->position.tile.y - p0Pos.y));
+		minDistToP1 = std::min(minDistToP1, dP1);
+		minDistToP0 = std::min(minDistToP0, dP0);
+		if (dP1 <= 2 || malakor->mode == MonsterMode::MeleeAttack || malakor->mode == MonsterMode::SpecialRangedAttack) {
+			if (malakor->enemy == 1 && dP1 < startDistToP1)
+				engagedP1 = true;
+		}
+	}
+
+	std::printf("[MALAKOR_MP_PRIORITY] switchedOnTick=%d | startDistP1=%d | minDistP1=%d | minDistP0=%d | engagedP1=%d\n",
+	    switchedOnTick, startDistToP1, minDistToP1, minDistToP0, engagedP1 ? 1 : 0);
+
+	EXPECT_EQ(switchedOnTick, 1);
+	EXPECT_LT(minDistToP1, startDistToP1);
+	EXPECT_LE(minDistToP1, 3);
+	EXPECT_EQ(minDistToP0, 2);
+	EXPECT_TRUE(engagedP1);
+}
+
+TEST_F(AndarielCrypt4Test, MalakorAntiKiteEscortLeashAndPostDeathRelease)
+{
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	gbIsMultiplayer = true;
+	gbActivePlayers = 1;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	std::memset(dPiece, 0, sizeof(dPiece));
+	std::memset(dMonster, 0, sizeof(dMonster));
+	std::memset(dPlayer, 0, sizeof(dPlayer));
+	std::memset(dObject, 0, sizeof(dObject));
+	std::memset(dItem, 0, sizeof(dItem));
+	std::memset(dFlags, 0, sizeof(dFlags));
+	std::memset(dTransVal, 1, sizeof(dTransVal));
+	for (int x = 20; x <= 75; ++x) {
+		for (int y = 20; y <= 75; ++y) {
+			dPiece[x][y] = 1;
+		}
+	}
+
+	AndarielSanctuaryWorldCenter = { 40, 40 };
+	AndarielSanctuaryWorldBounds = Rectangle { { 30, 30 }, { 21, 21 } };
+	CryptUpStairsMegaPos = { -1, -1 };
+
+	InitQuests();
+	InitLevelMonsters();
+	GetLevelMTypes();
+	InitMonsters();
+
+	Monster *andariel = nullptr;
+	Monster *malakor = nullptr;
+	int andId = -1;
+	int malId = -1;
+	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+		const int mid = ActiveMonsters[i];
+		Monster &m = Monsters[mid];
+		if (m.uniqueType == UniqueMonsterType::Andariel) {
+			andariel = &m;
+			andId = mid;
+		} else if (m.isObsidianBalrogGuard()) {
+			malakor = &m;
+			malId = mid;
+		}
+	}
+	ASSERT_NE(andariel, nullptr);
+	ASSERT_NE(malakor, nullptr);
+
+	// Isolate Andariel + Malakor in the open arena (remove unrelated floor scatter monsters).
+	std::memset(dMonster, 0, sizeof(dMonster));
+	ActiveMonsters[0] = andId;
+	ActiveMonsters[1] = malId;
+	ActiveMonsterCount = 2;
+
+	auto moveMonster = [](Monster &m, Point pos) {
+		dMonster[m.position.tile.x][m.position.tile.y] = 0;
+		dMonster[m.position.future.x][m.position.future.y] = 0;
+		m.position.tile = pos;
+		m.position.future = pos;
+		m.position.old = pos;
+		dMonster[pos.x][pos.y] = static_cast<int16_t>(m.getId() + 1);
+	};
+
+	// Phase 1: Anti-Kite Escort Leash.
+	// Place Andariel at (35,40), Malakor at (39,40) (dist 4), and a distant ranged player at (45,40) (dist 10).
+	moveMonster(*andariel, { 35, 40 });
+	moveMonster(*malakor, { 39, 40 });
+
+	auto placePlayer0 = [&](Point pos) {
+		std::memset(dPlayer, 0, sizeof(dPlayer));
+		Players[0].plractive = true;
+		Players[0].plrlevel = 24;
+		Players[0].plrIsOnSetLevel = false;
+		Players[0]._pLvlChanging = false;
+		Players[0]._pHitPoints = 400 << 6;
+		Players[0]._pmode = PM_STAND;
+		Players[0].position.tile = pos;
+		Players[0].position.future = pos;
+		Players[0].position.old = pos;
+		dPlayer[pos.x][pos.y] = 1;
+	};
+	placePlayer0({ 45, 40 });
+
+	for (int x = 22; x <= 72; ++x) {
+		for (int y = 22; y <= 72; ++y) {
+			dFlags[x][y] |= DungeonFlag::Visible;
+		}
+	}
+	andariel->activeForTicks = UINT8_MAX;
+	andariel->mode = MonsterMode::Stand;
+	malakor->activeForTicks = UINT8_MAX;
+	malakor->mode = MonsterMode::Stand;
+
+	int maxEscortDist = 0;
+	for (int tick = 1; tick <= 120; ++tick) {
+		// Keep Player 0 kiting at dist 10 from Andariel while Andariel advances.
+		const Point kiterPos {
+			std::min(72, andariel->position.tile.x + 10),
+			andariel->position.tile.y
+		};
+		placePlayer0(kiterPos);
+		ProcessMonsters();
+		const int dist = std::max(
+		    std::abs(malakor->position.tile.x - andariel->position.tile.x),
+		    std::abs(malakor->position.tile.y - andariel->position.tile.y));
+		maxEscortDist = std::max(maxEscortDist, dist);
+		EXPECT_LE(dist, 6) << "Malakor drifted beyond escort leash (> 6) on tick=" << tick
+		                   << " and=(" << andariel->position.tile.x << "," << andariel->position.tile.y << ")"
+		                   << " mal=(" << malakor->position.tile.x << "," << malakor->position.tile.y << ")"
+		                   << " p0=(" << Players[0].position.tile.x << "," << Players[0].position.tile.y << ")"
+		                   << " malMode=" << static_cast<int>(malakor->mode)
+		                   << " andMode=" << static_cast<int>(andariel->mode);
+	}
+
+	// Phase 2: Post-Death Release.
+	// Kill Andariel; place Player 0 at dist 12 from Andariel's corpse and assert Malakor drops the tether and pursues.
+	const Point corpsePos = andariel->position.tile;
+	const Point distantPos = corpsePos + Displacement { 12, 0 };
+	placePlayer0(distantPos);
+	andariel->hitPoints = 0;
+	andariel->mode = MonsterMode::Death;
+	dMonster[corpsePos.x][corpsePos.y] = 0;
+
+	const int preReleaseDistToPlayer = std::max(
+	    std::abs(malakor->position.tile.x - distantPos.x),
+	    std::abs(malakor->position.tile.y - distantPos.y));
+	int maxDistFromCorpse = 0;
+	int minDistToPlayerAfterDeath = preReleaseDistToPlayer;
+
+	for (int tick = 1; tick <= 160; ++tick) {
+		ProcessMonsters();
+		const int distCorpse = std::max(
+		    std::abs(malakor->position.tile.x - corpsePos.x),
+		    std::abs(malakor->position.tile.y - corpsePos.y));
+		const int distPlr = std::max(
+		    std::abs(malakor->position.tile.x - distantPos.x),
+		    std::abs(malakor->position.tile.y - distantPos.y));
+		maxDistFromCorpse = std::max(maxDistFromCorpse, distCorpse);
+		minDistToPlayerAfterDeath = std::min(minDistToPlayerAfterDeath, distPlr);
+	}
+
+	std::printf("[MALAKOR_LEASH_AND_RELEASE] maxEscortDistAlive=%d | postDeathMaxDistFromCorpse=%d | preReleaseDistPlr=%d | postDeathMinDistPlr=%d\n",
+	    maxEscortDist, maxDistFromCorpse, preReleaseDistToPlayer, minDistToPlayerAfterDeath);
+
+	EXPECT_LE(maxEscortDist, 6);
+	EXPECT_GT(maxDistFromCorpse, 6) << "Malakor remained tethered after Andariel died";
+	EXPECT_LT(minDistToPlayerAfterDeath, preReleaseDistToPlayer);
+	EXPECT_LE(minDistToPlayerAfterDeath, 4);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4NormalMpAndSp256SeedSanctuarySweep)
+{
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	auto isWalkableCryptMega = [](uint16_t id) -> bool {
+		return id == 13 || (id >= 45 && id <= 68) || (id >= 97 && id <= 101)
+		    || id == 124 || id == 141 || id == 158
+		    || (id >= 163 && id <= 166) || id == 172
+		    || (id >= 189 && id <= 191) || (id >= 193 && id <= 198)
+		    || (id >= 203 && id <= 217);
+	};
+	for (int i = 0; i < 217; ++i) {
+		const uint16_t megaId = static_cast<uint16_t>(i + 1);
+		const uint16_t sub = isWalkableCryptMega(megaId) ? 1U : 2U;
+		pMegaTiles[i] = { sub, sub, sub, sub };
+	}
+	pMegaTiles[56 - 1] = { 157, 1, 1, 1 };
+	pMegaTiles[46 - 1] = { 125, 1, 1, 1 };
+	pMegaTiles[64 - 1] = { 183, 1, 1, 1 };
+
+	constexpr uint32_t kNumSeeds = 256;
+	for (bool isMp : { true, false }) {
+		gbIsMultiplayer = isMp;
+		int passed = 0;
+		int minCheb = 999;
+		int maxCheb = 0;
+		int overlaps = 0;
+		int lockstepPass = 0;
+
+		for (uint32_t i = 0; i < kNumSeeds; ++i) {
+			const uint32_t seed = 0x13579BDFU + (24U * 10007U + i) * 0x9E3779B9U;
+
+			auto runSeed = [&](lvl_entry entry) -> std::pair<Point, Point> {
+				InitQuests();
+				std::memset(dMonster, 0, sizeof(dMonster));
+				std::memset(dPlayer, 0, sizeof(dPlayer));
+				std::memset(dObject, 0, sizeof(dObject));
+				std::memset(dItem, 0, sizeof(dItem));
+				std::memset(dFlags, 0, sizeof(dFlags));
+				CreateL5Dungeon(seed, entry);
+				InitCryptTriggers();
+				SetRndSeed(static_cast<int32_t>(seed));
+				InitObjects();
+				InitLevelMonsters();
+				GetLevelMTypes();
+				InitMonsters();
+
+				Point andPos { -1, -1 };
+				Point malPos { -1, -1 };
+				for (size_t m = 0; m < ActiveMonsterCount; ++m) {
+					const Monster &mon = Monsters[ActiveMonsters[m]];
+					if (mon.uniqueType == UniqueMonsterType::Andariel)
+						andPos = mon.position.tile;
+					else if (mon.isObsidianBalrogGuard())
+						malPos = mon.position.tile;
+				}
+				return { andPos, malPos };
+			};
+
+			const auto [andPos, malPos] = runSeed(ENTRY_MAIN);
+			ASSERT_TRUE(InDungeonBounds(andPos));
+			ASSERT_TRUE(InDungeonBounds(malPos));
+			const int cheb = std::max(std::abs(malPos.x - andPos.x), std::abs(malPos.y - andPos.y));
+			minCheb = std::min(minCheb, cheb);
+			maxCheb = std::max(maxCheb, cheb);
+
+			const bool inSanc = AndarielSanctuaryWorldBounds.contains(malPos);
+			const bool overlap = (cheb <= 3) || (dObject[malPos.x][malPos.y] != 0)
+			    || TileHasAny(dPiece[malPos.x][malPos.y], TileProperties::Solid);
+			if (overlap)
+				++overlaps;
+			if (inSanc && cheb >= 4 && cheb <= 6 && !overlap)
+				++passed;
+
+			EXPECT_TRUE(inSanc);
+			EXPECT_GE(cheb, 4);
+			EXPECT_LE(cheb, 6);
+			EXPECT_FALSE(overlap);
+
+			if (isMp && i < 32U) {
+				const auto [andPrev, malPrev] = runSeed(ENTRY_PREV);
+				const auto [andTwarp, malTwarp] = runSeed(ENTRY_TWARPDN);
+				if (andPos == andPrev && malPos == malPrev && andPos == andTwarp && malPos == malTwarp)
+					++lockstepPass;
+				EXPECT_EQ(andPos, andPrev);
+				EXPECT_EQ(malPos, malPrev);
+				EXPECT_EQ(andPos, andTwarp);
+				EXPECT_EQ(malPos, malTwarp);
+			}
+		}
+
+		std::printf("[NORMAL_%s_256_SWEEP] passed=%d/%u | cheb=%d..%d | overlaps=%d | lockstep32=%d/32\n",
+		    isMp ? "MP" : "SP", passed, kNumSeeds, minCheb, maxCheb, overlaps, isMp ? lockstepPass : 0);
+		EXPECT_EQ(passed, static_cast<int>(kNumSeeds));
+		EXPECT_EQ(overlaps, 0);
+		if (isMp) {
+			EXPECT_EQ(lockstepPass, 32);
+		}
+	}
 }
 
 } // namespace
