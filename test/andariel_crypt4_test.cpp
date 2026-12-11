@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -8,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "dead.h"
 #include "diablo.h"
 #include "effects.h"
 #include "engine/palette.h"
@@ -1847,6 +1849,869 @@ TEST_F(AndarielCrypt4Test, Crypt4MalakorAndPentagramCenterMatrixAndAsciiProof)
 	gbIsHellfire = true;
 
 	EXPECT_EQ(totalMatrixPasses, totalMatrixRuns);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4SanctuaryCleanupAndTrioSpawn256Seeds)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	auto isWalkableCryptMega = [](uint16_t id) -> bool {
+		return id == 13 || (id >= 45 && id <= 68) || (id >= 97 && id <= 101)
+		    || id == 124 || id == 141 || id == 158
+		    || (id >= 163 && id <= 166) || id == 172
+		    || (id >= 189 && id <= 191) || (id >= 193 && id <= 198)
+		    || (id >= 203 && id <= 217);
+	};
+	auto isPillarCryptMega = [](uint16_t id) -> bool {
+		return id == 15 || id == 16 || id == 17
+		    || (id >= 126 && id <= 128)
+		    || (id >= 143 && id <= 145)
+		    || (id >= 160 && id <= 162)
+		    || (id >= 167 && id <= 171)
+		    || id == 192;
+	};
+	auto isVWallCryptMega = [](uint16_t id) -> bool {
+		return id == 1 || id == 6 || id == 11 || id == 18 || id == 25 || id == 29 || id == 30
+		    || (id >= 69 && id <= 75) || (id >= 86 && id <= 89) || id == 112 || id == 129 || id == 146 || id == 176;
+	};
+	auto isHWallCryptMega = [](uint16_t id) -> bool {
+		return id == 2 || id == 7 || id == 12 || id == 19 || id == 26 || id == 31
+		    || (id >= 76 && id <= 85) || (id >= 90 && id <= 93) || id == 113 || id == 130 || id == 147 || id == 179;
+	};
+	for (int i = 0; i < 217; ++i) {
+		const uint16_t megaId = static_cast<uint16_t>(i + 1);
+		if (isWalkableCryptMega(megaId)) {
+			pMegaTiles[i] = { 1, 1, 1, 1 };
+		} else if (isPillarCryptMega(megaId)) {
+			pMegaTiles[i] = { 2, 1, 1, 1 };
+		} else if (isVWallCryptMega(megaId)) {
+			pMegaTiles[i] = { 2, 1, 2, 1 };
+		} else if (isHWallCryptMega(megaId)) {
+			pMegaTiles[i] = { 2, 2, 1, 1 };
+		} else if (megaId == 4 || megaId == 10 || megaId == 3 || megaId == 28) {
+			pMegaTiles[i] = { 2, 2, 2, 1 };
+		} else {
+			pMegaTiles[i] = { 2, 2, 2, 2 };
+		}
+	}
+	pMegaTiles[56 - 1] = { 157, 1, 1, 1 };
+	pMegaTiles[46 - 1] = { 125, 1, 1, 1 };
+	pMegaTiles[64 - 1] = { 183, 1, 1, 1 };
+
+	auto isInPaddedSanctuary = [](Point pt) -> bool {
+		constexpr int kPad = 4;
+		const int minX = AndarielSanctuaryWorldBounds.position.x - kPad;
+		const int minY = AndarielSanctuaryWorldBounds.position.y - kPad;
+		const int maxX = AndarielSanctuaryWorldBounds.position.x + AndarielSanctuaryWorldBounds.size.width + kPad;
+		const int maxY = AndarielSanctuaryWorldBounds.position.y + AndarielSanctuaryWorldBounds.size.height + kPad;
+		return pt.x >= minX && pt.x < maxX && pt.y >= minY && pt.y < maxY;
+	};
+
+	auto bfsReachable = [](Point start, Point goal) -> bool {
+		std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> visited {};
+		std::vector<Point> q;
+		q.push_back(start);
+		visited[start.x][start.y] = 1;
+		constexpr std::array<Displacement, 4> kDirs = { { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } };
+		for (size_t qi = 0; qi < q.size(); ++qi) {
+			const Point cur = q[qi];
+			if (cur == goal)
+				return true;
+			for (const Displacement &d : kDirs) {
+				const Point nxt = cur + d;
+				if (nxt.x < 16 || nxt.x >= 96 || nxt.y < 16 || nxt.y >= 96)
+					continue;
+				if (visited[nxt.x][nxt.y] != 0)
+					continue;
+				if (dPiece[nxt.x][nxt.y] == 0 || TileHasAny(dPiece[nxt.x][nxt.y], TileProperties::Solid))
+					continue;
+				visited[nxt.x][nxt.y] = 1;
+				q.push_back(nxt);
+			}
+		}
+		return false;
+	};
+
+	constexpr uint32_t kNumSeeds = 256;
+	for (bool isMp : { true, false }) {
+		gbIsMultiplayer = isMp;
+		sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+
+		int trashInPaddedSanctuaryTotal = 0;
+		int minOutsideTrash = INT_MAX;
+		int pillarIntegrityPass = 0;
+		size_t minMTypeCount = MaxLvlMTypes;
+		size_t maxMTypeCount = 0;
+		std::vector<int> malChebs;
+		std::vector<int> venChebs;
+		std::vector<int> sepChebs;
+		malChebs.reserve(kNumSeeds);
+		venChebs.reserve(kNumSeeds);
+		sepChebs.reserve(kNumSeeds);
+
+		for (uint32_t s = 0; s < kNumSeeds; ++s) {
+			const uint32_t seed = 0x2468ACE1U + s * 0x9E3779B9U;
+			InitQuests();
+			std::memset(dMonster, 0, sizeof(dMonster));
+			std::memset(dPlayer, 0, sizeof(dPlayer));
+			std::memset(dObject, 0, sizeof(dObject));
+			std::memset(dItem, 0, sizeof(dItem));
+			std::memset(dFlags, 0, sizeof(dFlags));
+			CreateL5Dungeon(seed, ENTRY_MAIN);
+			InitCryptTriggers();
+			SetRndSeed(static_cast<int32_t>(seed));
+			InitObjects();
+			InitLevelMonsters();
+			GetLevelMTypes();
+
+			ASSERT_LE(LevelMonsterTypeCount, MaxLvlMTypes);
+			minMTypeCount = std::min(minMTypeCount, LevelMonsterTypeCount);
+			maxMTypeCount = std::max(maxMTypeCount, LevelMonsterTypeCount);
+
+			bool hasAndarielType = false;
+			bool hasBalrogType = false;
+			bool hasGoatArcherType = false;
+			int scatterMeleeTypes = 0;
+			int scatterRangedTypes = 0;
+			for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+				const _monster_id mt = LevelMonsterTypes[t].type;
+				if (mt == MT_SOLBRNR)
+					hasAndarielType = true;
+				if (mt == MT_BALROG)
+					hasBalrogType = true;
+				if (mt == MT_GGOATBW)
+					hasGoatArcherType = true;
+				if ((LevelMonsterTypes[t].placeFlags & PLACE_SCATTER) != 0) {
+					if (mt == MT_HELLBAT || mt == MT_BONEDEMN || mt == MT_ARCHLICH)
+						++scatterRangedTypes;
+					else
+						++scatterMeleeTypes;
+				}
+			}
+			ASSERT_TRUE(hasAndarielType);
+			ASSERT_TRUE(hasBalrogType);
+			ASSERT_TRUE(hasGoatArcherType);
+			ASSERT_LE(scatterRangedTypes, 1);
+			ASSERT_GE(scatterMeleeTypes, 2);
+
+			InitGolems();
+			InitMonsters();
+
+			// 4-pillar integrity check
+			const Point chamberOrigin = AndarielSanctuaryMegaRect.position - Displacement { 1, 1 };
+			constexpr std::array<Displacement, 4> kFramingOffsets = { { { 3, 3 }, { 8, 3 }, { 3, 8 }, { 8, 8 } } };
+			std::array<Point, 4> solidPillars {};
+			bool allPillarsIntact = true;
+			for (size_t pIdx = 0; pIdx < 4; ++pIdx) {
+				const Point pm = chamberOrigin + kFramingOffsets[pIdx];
+				if (!isPillarCryptMega(dungeon[pm.x][pm.y]))
+					allPillarsIntact = false;
+				const Point pw = pm.megaToWorld();
+				solidPillars[pIdx] = pw;
+			}
+			if (allPillarsIntact)
+				++pillarIntegrityPass;
+
+			const Monster *andariel = nullptr;
+			const Monster *malakor = nullptr;
+			const Monster *venomfletch = nullptr;
+			size_t malakorSlot = MaxMonsters;
+			size_t venomfletchSlot = MaxMonsters;
+			int outsideTrash = 0;
+
+			for (size_t i = MAX_PLRS; i < ActiveMonsterCount; ++i) {
+				const int monId = ActiveMonsters[i];
+				const Monster &mon = Monsters[monId];
+				if (mon.uniqueType == UniqueMonsterType::Andariel) {
+					andariel = &mon;
+				} else if (mon.isObsidianBalrogGuard()) {
+					malakor = &mon;
+					malakorSlot = static_cast<size_t>(monId);
+				} else if (mon.isVenomfletchGuard()) {
+					venomfletch = &mon;
+					venomfletchSlot = static_cast<size_t>(monId);
+				} else {
+					if (isInPaddedSanctuary(mon.position.tile))
+						++trashInPaddedSanctuaryTotal;
+					else
+						++outsideTrash;
+				}
+			}
+			minOutsideTrash = std::min(minOutsideTrash, outsideTrash);
+
+			ASSERT_NE(andariel, nullptr);
+			ASSERT_NE(malakor, nullptr);
+			ASSERT_NE(venomfletch, nullptr);
+			EXPECT_LT(malakorSlot, 10U);
+			EXPECT_LT(venomfletchSlot, 10U);
+			EXPECT_EQ(malakor->uniqueType, UniqueMonsterType::None);
+			EXPECT_EQ(venomfletch->uniqueType, UniqueMonsterType::None);
+			EXPECT_NE(malakor->position.tile, venomfletch->position.tile);
+			EXPECT_TRUE(AndarielSanctuaryWorldBounds.contains(malakor->position.tile));
+			EXPECT_TRUE(AndarielSanctuaryWorldBounds.contains(venomfletch->position.tile));
+			EXPECT_EQ(dObject[malakor->position.tile.x][malakor->position.tile.y], 0);
+			EXPECT_EQ(dObject[venomfletch->position.tile.x][venomfletch->position.tile.y], 0);
+			EXPECT_FALSE(TileHasAny(dPiece[malakor->position.tile.x][malakor->position.tile.y], TileProperties::Solid));
+			EXPECT_FALSE(TileHasAny(dPiece[venomfletch->position.tile.x][venomfletch->position.tile.y], TileProperties::Solid));
+			EXPECT_TRUE(bfsReachable(andariel->position.tile, malakor->position.tile));
+			EXPECT_TRUE(bfsReachable(andariel->position.tile, venomfletch->position.tile));
+
+			for (const Point &sp : solidPillars) {
+				EXPECT_NE(malakor->position.tile, sp);
+				EXPECT_NE(venomfletch->position.tile, sp);
+			}
+
+			const int malCheb = std::max(
+			    std::abs(malakor->position.tile.x - andariel->position.tile.x),
+			    std::abs(malakor->position.tile.y - andariel->position.tile.y));
+			const int venCheb = std::max(
+			    std::abs(venomfletch->position.tile.x - andariel->position.tile.x),
+			    std::abs(venomfletch->position.tile.y - andariel->position.tile.y));
+			const int sepCheb = std::max(
+			    std::abs(venomfletch->position.tile.x - malakor->position.tile.x),
+			    std::abs(venomfletch->position.tile.y - malakor->position.tile.y));
+			EXPECT_GE(malCheb, 4);
+			EXPECT_LE(malCheb, 6);
+			EXPECT_GE(venCheb, 5);
+			EXPECT_LE(venCheb, 7);
+			malChebs.push_back(malCheb);
+			venChebs.push_back(venCheb);
+			sepChebs.push_back(sepCheb);
+		}
+
+		std::sort(malChebs.begin(), malChebs.end());
+		std::sort(venChebs.begin(), venChebs.end());
+		std::sort(sepChebs.begin(), sepChebs.end());
+
+		std::printf(
+		    "[SANCTUARY_256_SWEEP mode=%s] trashInPadded=%d minOutsideTrash=%d pillars=%d/256 "
+		    "mtypeSlots=%zu..%zu malCheb(min/med/max)=%d/%d/%d venCheb(min/med/max)=%d/%d/%d sepCheb(min/med/max)=%d/%d/%d\n",
+		    isMp ? "MP" : "SP",
+		    trashInPaddedSanctuaryTotal,
+		    minOutsideTrash,
+		    pillarIntegrityPass,
+		    minMTypeCount,
+		    maxMTypeCount,
+		    malChebs.front(), malChebs[malChebs.size() / 2], malChebs.back(),
+		    venChebs.front(), venChebs[venChebs.size() / 2], venChebs.back(),
+		    sepChebs.front(), sepChebs[sepChebs.size() / 2], sepChebs.back());
+
+		EXPECT_EQ(trashInPaddedSanctuaryTotal, 0);
+		EXPECT_GT(minOutsideTrash, 10);
+		EXPECT_EQ(pillarIntegrityPass, static_cast<int>(kNumSeeds));
+	}
+
+	// 32-seed MP entry-mode lockstep verification (ENTRY_MAIN / ENTRY_PREV / ENTRY_TWARPDN).
+	gbIsMultiplayer = true;
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+	constexpr std::array<lvl_entry, 3> kEntries = { ENTRY_MAIN, ENTRY_PREV, ENTRY_TWARPDN };
+	for (uint32_t s = 0; s < 32; ++s) {
+		const uint32_t seed = 0x77771111U + s * 0x9E3779B9U;
+		Point refAnd { -1, -1 };
+		Point refMal { -1, -1 };
+		Point refVen { -1, -1 };
+		size_t refActive = 0;
+		size_t refTypes = 0;
+
+		for (size_t ei = 0; ei < kEntries.size(); ++ei) {
+			InitQuests();
+			std::memset(dMonster, 0, sizeof(dMonster));
+			std::memset(dPlayer, 0, sizeof(dPlayer));
+			std::memset(dObject, 0, sizeof(dObject));
+			std::memset(dItem, 0, sizeof(dItem));
+			std::memset(dFlags, 0, sizeof(dFlags));
+			CreateL5Dungeon(seed, kEntries[ei]);
+			InitCryptTriggers();
+			SetRndSeed(static_cast<int32_t>(seed));
+			InitObjects();
+			InitLevelMonsters();
+			GetLevelMTypes();
+			InitGolems();
+			InitMonsters();
+
+			Point curAnd { -1, -1 };
+			Point curMal { -1, -1 };
+			Point curVen { -1, -1 };
+			for (size_t i = MAX_PLRS; i < ActiveMonsterCount; ++i) {
+				const Monster &mon = Monsters[ActiveMonsters[i]];
+				if (mon.uniqueType == UniqueMonsterType::Andariel)
+					curAnd = mon.position.tile;
+				else if (mon.isObsidianBalrogGuard())
+					curMal = mon.position.tile;
+				else if (mon.isVenomfletchGuard())
+					curVen = mon.position.tile;
+			}
+			if (ei == 0) {
+				refAnd = curAnd;
+				refMal = curMal;
+				refVen = curVen;
+				refActive = ActiveMonsterCount;
+				refTypes = LevelMonsterTypeCount;
+			} else {
+				EXPECT_EQ(curAnd, refAnd) << "Andariel lockstep drift seed=" << seed << " entry=" << ei;
+				EXPECT_EQ(curMal, refMal) << "Malakor lockstep drift seed=" << seed << " entry=" << ei;
+				EXPECT_EQ(curVen, refVen) << "Venomfletch lockstep drift seed=" << seed << " entry=" << ei;
+				EXPECT_EQ(ActiveMonsterCount, refActive) << "ActiveMonsterCount lockstep drift seed=" << seed;
+				EXPECT_EQ(LevelMonsterTypeCount, refTypes) << "LevelMonsterTypeCount lockstep drift seed=" << seed;
+			}
+		}
+	}
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4TriDirectionalCoAggroFromAllCardinalsAndDamage)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+	gbIsMultiplayer = true;
+	gbActivePlayers = 2;
+
+	AndarielSanctuaryWorldCenter = { 42, 42 };
+	AndarielSanctuaryWorldBounds = { { 32, 32 }, { 20, 20 } };
+
+	auto setupTrio = [&](Monster *&outAnd, Monster *&outMal, Monster *&outVen) {
+		InitLighting();
+		InitMissiles();
+		InitLevelMonsters();
+		GetLevelMTypes();
+		InitGolems();
+		std::memset(dMonster, 0, sizeof(dMonster));
+		std::memset(dPlayer, 0, sizeof(dPlayer));
+		std::memset(dFlags, 0, sizeof(dFlags));
+
+		const size_t andType = [&]() {
+			for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+				if (LevelMonsterTypes[t].type == MT_SOLBRNR)
+					return t;
+			}
+			return size_t { 0 };
+		}();
+		const size_t malType = [&]() {
+			for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+				if (LevelMonsterTypes[t].type == MT_BALROG)
+					return t;
+			}
+			return size_t { 0 };
+		}();
+		const size_t venType = [&]() {
+			for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+				if (LevelMonsterTypes[t].type == MT_GGOATBW)
+					return t;
+			}
+			return size_t { 0 };
+		}();
+
+		outAnd = AddMonster({ 42, 42 }, Direction::South, andType, true);
+		ASSERT_NE(outAnd, nullptr);
+		outAnd->uniqueType = UniqueMonsterType::Andariel;
+		outAnd->ai = MonsterAIID::AcidUnique;
+		outAnd->maxHitPoints = 1000 << 6;
+		outAnd->hitPoints = outAnd->maxHitPoints;
+		outAnd->activeForTicks = 0;
+
+		outMal = AddMonster({ 42, 46 }, Direction::South, malType, true);
+		ASSERT_NE(outMal, nullptr);
+		outMal->flags |= MFLAG_OBSIDIAN_GUARD;
+		outMal->ai = MonsterAIID::Mega;
+		outMal->maxHitPoints = 1000 << 6;
+		outMal->hitPoints = outMal->maxHitPoints;
+		outMal->activeForTicks = 0;
+
+		outVen = AddMonster({ 42, 36 }, Direction::South, venType, true);
+		ASSERT_NE(outVen, nullptr);
+		outVen->flags |= MFLAG_VENOMFLETCH_GUARD | MFLAG_SEARCH | MFLAG_CAN_OPEN_DOOR;
+		outVen->ai = MonsterAIID::GoatRanged;
+		outVen->maxHitPoints = 850 << 6;
+		outVen->hitPoints = outVen->maxHitPoints;
+		outVen->activeForTicks = 0;
+
+		for (size_t p = 0; p < 2; ++p) {
+			CreatePlayer(Players[p], HeroClass::Warrior);
+			Players[p].plractive = true;
+			Players[p].plrlevel = 24;
+			Players[p]._pHitPoints = 400 << 6;
+			Players[p]._pMaxHP = 400 << 6;
+		}
+	};
+
+	// 1. Visibility pull of each trio member from N, S, E, W wakes the other 2 within <= 1 tick.
+	constexpr std::array<Displacement, 4> kCardinals = { { { 0, -5 }, { 0, 5 }, { 5, 0 }, { -5, 0 } } };
+	for (int pullIdx = 0; pullIdx < 3; ++pullIdx) {
+		for (const Displacement &card : kCardinals) {
+			Monster *andariel = nullptr;
+			Monster *malakor = nullptr;
+			Monster *venomfletch = nullptr;
+			setupTrio(andariel, malakor, venomfletch);
+			std::array<Monster *, 3> trio = { andariel, malakor, venomfletch };
+
+			const Point pullerPos = trio[pullIdx]->position.tile + card;
+			Players[0].position.tile = pullerPos;
+			Players[0].position.future = pullerPos;
+			Players[0].position.old = pullerPos;
+			Players[1].plractive = false;
+			dPlayer[pullerPos.x][pullerPos.y] = 1;
+
+			// Mark ONLY the pulled member's tile as Visible so the other two are NOT in vision.
+			dFlags[trio[pullIdx]->position.tile.x][trio[pullIdx]->position.tile.y] |= DungeonFlag::Visible;
+			ProcessMonsters();
+
+			EXPECT_GE(andariel->activeForTicks, UINT8_MAX - 1) << "pullIdx=" << pullIdx;
+			EXPECT_GE(malakor->activeForTicks, UINT8_MAX - 1) << "pullIdx=" << pullIdx;
+			EXPECT_GE(venomfletch->activeForTicks, UINT8_MAX - 1) << "pullIdx=" << pullIdx;
+			EXPECT_EQ(andariel->enemy, 0);
+			EXPECT_EQ(malakor->enemy, 0);
+			EXPECT_EQ(venomfletch->enemy, 0);
+		}
+	}
+
+	// 2. Damage wake on any trio member wakes the others immediately without resetting active mid-swing animation.
+	for (int hitIdx = 0; hitIdx < 3; ++hitIdx) {
+		Monster *andariel = nullptr;
+		Monster *malakor = nullptr;
+		Monster *venomfletch = nullptr;
+		setupTrio(andariel, malakor, venomfletch);
+		std::array<Monster *, 3> trio = { andariel, malakor, venomfletch };
+
+		Players[0].position.tile = { 54, 54 };
+		Players[0].position.future = { 54, 54 };
+		Players[1].position.tile = { 35, 35 };
+		Players[1].position.future = { 35, 35 };
+
+		Monster &midSwing = *trio[(hitIdx + 1) % 3];
+		midSwing.mode = MonsterMode::MeleeAttack;
+		midSwing.animInfo.currentFrame = 3;
+
+		M_StartHit(*trio[hitIdx], Players[1], 10 << 6, false);
+
+		EXPECT_EQ(andariel->activeForTicks, UINT8_MAX);
+		EXPECT_EQ(malakor->activeForTicks, UINT8_MAX);
+		EXPECT_EQ(venomfletch->activeForTicks, UINT8_MAX);
+		EXPECT_EQ(midSwing.mode, MonsterMode::MeleeAttack) << "Co-aggro must NOT reset mid-swing mode";
+		EXPECT_EQ(midSwing.animInfo.currentFrame, 3) << "Co-aggro must NOT reset mid-swing anim frame";
+		EXPECT_EQ(trio[(hitIdx + 2) % 3]->enemy, 1);
+	}
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4MpRoleSplitTargetingMalakorAndVenomfletch)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+	gbIsMultiplayer = true;
+	gbActivePlayers = 2;
+
+	AndarielSanctuaryWorldCenter = { 42, 42 };
+	AndarielSanctuaryWorldBounds = { { 32, 32 }, { 20, 20 } };
+
+	InitLighting();
+	InitMissiles();
+	InitLevelMonsters();
+	GetLevelMTypes();
+	InitGolems();
+	std::memset(dMonster, 0, sizeof(dMonster));
+	std::memset(dPlayer, 0, sizeof(dPlayer));
+	std::memset(dFlags, 0, sizeof(dFlags));
+
+	size_t andType = 0;
+	size_t malType = 0;
+	size_t venType = 0;
+	for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+		if (LevelMonsterTypes[t].type == MT_SOLBRNR)
+			andType = t;
+		if (LevelMonsterTypes[t].type == MT_BALROG)
+			malType = t;
+		if (LevelMonsterTypes[t].type == MT_GGOATBW)
+			venType = t;
+	}
+
+	Monster *andariel = AddMonster({ 42, 42 }, Direction::South, andType, true);
+	Monster *malakor = AddMonster({ 47, 42 }, Direction::South, malType, true);
+	Monster *venomfletch = AddMonster({ 36, 42 }, Direction::South, venType, true);
+	ASSERT_NE(andariel, nullptr);
+	ASSERT_NE(malakor, nullptr);
+	ASSERT_NE(venomfletch, nullptr);
+
+	andariel->uniqueType = UniqueMonsterType::Andariel;
+	andariel->ai = MonsterAIID::AcidUnique;
+	andariel->maxHitPoints = 1000 << 6;
+	andariel->hitPoints = andariel->maxHitPoints;
+	andariel->activeForTicks = UINT8_MAX;
+
+	malakor->flags |= MFLAG_OBSIDIAN_GUARD;
+	malakor->ai = MonsterAIID::Mega;
+	malakor->maxHitPoints = 1000 << 6;
+	malakor->hitPoints = malakor->maxHitPoints;
+	malakor->activeForTicks = UINT8_MAX;
+	malakor->enemy = 0; // Initially pointing at the closer ranged kiter (Player 0)
+
+	venomfletch->flags |= MFLAG_VENOMFLETCH_GUARD | MFLAG_SEARCH | MFLAG_CAN_OPEN_DOOR;
+	venomfletch->ai = MonsterAIID::GoatRanged;
+	venomfletch->maxHitPoints = 850 << 6;
+	venomfletch->hitPoints = venomfletch->maxHitPoints;
+	venomfletch->activeForTicks = UINT8_MAX;
+	venomfletch->enemy = 1; // Initially pointing at the melee player (Player 1)
+
+	// Player 0: ranged kiter at dist 7 from Andariel, dist 2 from Malakor.
+	CreatePlayer(Players[0], HeroClass::Rogue);
+	Players[0].plractive = true;
+	Players[0].plrlevel = 24;
+	Players[0]._pHitPoints = 400 << 6;
+	Players[0]._pMaxHP = 400 << 6;
+	Players[0]._pmode = PM_STAND;
+	Players[0].position.tile = { 49, 42 };
+	Players[0].position.future = { 49, 42 };
+	Players[0].position.old = { 49, 42 };
+	dPlayer[49][42] = 1;
+
+	// Player 1: melee attacker at dist 1 from Andariel (PM_ATTACK).
+	CreatePlayer(Players[1], HeroClass::Warrior);
+	Players[1].plractive = true;
+	Players[1].plrlevel = 24;
+	Players[1]._pHitPoints = 400 << 6;
+	Players[1]._pMaxHP = 400 << 6;
+	Players[1]._pmode = PM_ATTACK;
+	Players[1].position.tile = { 41, 42 };
+	Players[1].position.future = { 41, 42 };
+	Players[1].position.old = { 41, 42 };
+	dPlayer[41][42] = 2;
+
+	SetRndSeed(424242);
+	ProcessMonsters();
+
+	// Role split verified: Malakor peels onto Tier 1 melee threat (Player 1),
+	// Venomfletch suppresses ranged backliner (Player 0)!
+	EXPECT_EQ(malakor->enemy, 1);
+	EXPECT_EQ(venomfletch->enemy, 0);
+
+	// Fallback check: when ALL living players are in melee of Andariel (cheb <= 2), Venomfletch still targets a living player.
+	dPlayer[49][42] = 0;
+	Players[0].position.tile = { 43, 42 };
+	Players[0].position.future = { 43, 42 };
+	Players[0].position.old = { 43, 42 };
+	Players[0]._pmode = PM_STAND;
+	dPlayer[43][42] = 1;
+
+	malakor->mode = MonsterMode::Stand;
+	venomfletch->mode = MonsterMode::Stand;
+	ProcessMonsters();
+
+	// Malakor prefers PM_ATTACK among Tier 1 melee threats -> still Player 1!
+	EXPECT_EQ(malakor->enemy, 1);
+	// Venomfletch falls back cleanly to closest living melee player (Player 1 at (41,42), dist 5 vs Player 0 at (43,42), dist 7).
+	EXPECT_EQ(venomfletch->enemy, 1);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4LeashesAndPostDeathRelease)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+	gbIsMultiplayer = true;
+	gbActivePlayers = 1;
+
+	AndarielSanctuaryWorldCenter = { 42, 42 };
+	AndarielSanctuaryWorldBounds = { { 32, 32 }, { 20, 20 } };
+
+	// Expand walkable floor to cover outside-Sanctuary tiles too.
+	for (int x = 20; x <= 68; ++x) {
+		for (int y = 20; y <= 68; ++y) {
+			dPiece[x][y] = 1;
+		}
+	}
+
+	InitLighting();
+	InitMissiles();
+	InitLevelMonsters();
+	GetLevelMTypes();
+	InitGolems();
+	std::memset(dMonster, 0, sizeof(dMonster));
+	std::memset(dPlayer, 0, sizeof(dPlayer));
+	std::memset(dFlags, 0, sizeof(dFlags));
+
+	size_t andType = 0;
+	size_t malType = 0;
+	size_t venType = 0;
+	for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+		if (LevelMonsterTypes[t].type == MT_SOLBRNR)
+			andType = t;
+		if (LevelMonsterTypes[t].type == MT_BALROG)
+			malType = t;
+		if (LevelMonsterTypes[t].type == MT_GGOATBW)
+			venType = t;
+	}
+
+	Monster *andariel = AddMonster({ 42, 42 }, Direction::South, andType, true);
+	Monster *malakor = AddMonster({ 46, 42 }, Direction::South, malType, true);
+	Monster *venomfletch = AddMonster({ 32, 42 }, Direction::South, venType, true); // On West inner edge of Sanctuary
+	ASSERT_NE(andariel, nullptr);
+	ASSERT_NE(malakor, nullptr);
+	ASSERT_NE(venomfletch, nullptr);
+
+	andariel->uniqueType = UniqueMonsterType::Andariel;
+	andariel->ai = MonsterAIID::AcidUnique;
+	andariel->maxHitPoints = 1000 << 6;
+	andariel->hitPoints = andariel->maxHitPoints;
+	andariel->activeForTicks = 0; // Keep Andariel stationary at (42,42) during leash measurement
+
+	malakor->flags |= MFLAG_OBSIDIAN_GUARD;
+	malakor->ai = MonsterAIID::Mega;
+	malakor->intelligence = 3;
+	malakor->maxHitPoints = 1000 << 6;
+	malakor->hitPoints = malakor->maxHitPoints;
+	malakor->activeForTicks = UINT8_MAX;
+
+	venomfletch->flags |= MFLAG_VENOMFLETCH_GUARD | MFLAG_SEARCH | MFLAG_CAN_OPEN_DOOR;
+	venomfletch->ai = MonsterAIID::GoatRanged;
+	venomfletch->intelligence = 3;
+	venomfletch->maxHitPoints = 850 << 6;
+	venomfletch->hitPoints = venomfletch->maxHitPoints;
+	venomfletch->activeForTicks = UINT8_MAX;
+
+	// Lone distant kiter at dist 12 East of Andariel -> (54, 42).
+	CreatePlayer(Players[0], HeroClass::Sorcerer);
+	Players[0].plractive = true;
+	Players[0].plrlevel = 24;
+	Players[0]._pHitPoints = 400 << 6;
+	Players[0]._pMaxHP = 400 << 6;
+	Players[0].position.tile = { 54, 42 };
+	Players[0].position.future = { 54, 42 };
+	Players[0].position.old = { 54, 42 };
+	dPlayer[54][42] = 1;
+
+	// 1. Malakor stays tethered <= 6 tiles from Andariel while Andariel is alive.
+	int maxMalDistWhileAlive = 0;
+	SetRndSeed(10101);
+	for (int tick = 0; tick < 80; ++tick) {
+		andariel->activeForTicks = 0; // Pin Andariel at (42,42)
+		andariel->mode = MonsterMode::Stand;
+		malakor->activeForTicks = UINT8_MAX;
+		ProcessMonsters();
+		const int dist = std::max(
+		    std::abs(malakor->position.tile.x - andariel->position.tile.x),
+		    std::abs(malakor->position.tile.y - andariel->position.tile.y));
+		maxMalDistWhileAlive = std::max(maxMalDistWhileAlive, dist);
+	}
+	EXPECT_LE(maxMalDistWhileAlive, 6);
+
+	// 2. If Malakor is displaced > 6 tiles from Andariel (no Tier 1 threat), escort leash pulls him back <= 6.
+	dMonster[malakor->position.tile.x][malakor->position.tile.y] = 0;
+	malakor->position.tile = { 51, 42 }; // cheb == 9 from Andariel
+	malakor->position.old = { 51, 42 };
+	malakor->position.future = { 51, 42 };
+	malakor->mode = MonsterMode::Stand;
+	dMonster[51][42] = static_cast<int>(malakor->getId()) + 1;
+	for (int tick = 0; tick < 80; ++tick) {
+		andariel->activeForTicks = 0;
+		andariel->mode = MonsterMode::Stand;
+		malakor->activeForTicks = UINT8_MAX;
+		ProcessMonsters();
+	}
+	const int pulledBackDist = std::max(
+	    std::abs(malakor->position.tile.x - andariel->position.tile.x),
+	    std::abs(malakor->position.tile.y - andariel->position.tile.y));
+	EXPECT_LE(pulledBackDist, 6);
+
+	// 3. Venomfletch Sanctuary soft-leash: while Andariel is alive, cannot step outside AndarielSanctuaryWorldBounds.
+	// Reset Venomfletch onto the West inner edge of Sanctuary after Malakor's 160 leash ticks.
+	dMonster[venomfletch->position.tile.x][venomfletch->position.tile.y] = 0;
+	venomfletch->position.tile = { 32, 42 };
+	venomfletch->position.old = { 32, 42 };
+	venomfletch->position.future = { 32, 42 };
+	venomfletch->mode = MonsterMode::Stand;
+	dMonster[32][42] = static_cast<int>(venomfletch->getId()) + 1;
+	EXPECT_FALSE(DirOK(*venomfletch, Direction::NorthWest)); // (32,42) + (-1,0) = (31,42) outside Sanctuary
+	dPlayer[54][42] = 0;
+	Players[0].position.tile = { 34, 42 }; // Close to Venomfletch to trigger retreat Westward
+	Players[0].position.future = { 34, 42 };
+	Players[0].position.old = { 34, 42 };
+	dPlayer[34][42] = 1;
+	for (int tick = 0; tick < 60; ++tick) {
+		andariel->activeForTicks = 0;
+		andariel->mode = MonsterMode::Stand;
+		venomfletch->activeForTicks = UINT8_MAX;
+		ProcessMonsters();
+		ASSERT_TRUE(AndarielSanctuaryWorldBounds.contains(venomfletch->position.tile))
+		    << "Venomfletch stepped outside Sanctuary at tick=" << tick
+		    << " pos=(" << venomfletch->position.tile.x << "," << venomfletch->position.tile.y << ")";
+	}
+
+	// 4. Post-Death Release: once Andariel dies, BOTH leashes drop immediately!
+	andariel->hitPoints = 0;
+	andariel->mode = MonsterMode::Death;
+	andariel->isInvalid = true;
+	dMonster[andariel->position.tile.x][andariel->position.tile.y] = 0;
+
+	// Venomfletch on West edge can now step outside Sanctuary.
+	dMonster[venomfletch->position.tile.x][venomfletch->position.tile.y] = 0;
+	venomfletch->position.tile = { 32, 42 };
+	venomfletch->position.old = { 32, 42 };
+	venomfletch->position.future = { 32, 42 };
+	venomfletch->mode = MonsterMode::Stand;
+	dMonster[32][42] = static_cast<int>(venomfletch->getId()) + 1;
+	EXPECT_TRUE(DirOK(*venomfletch, Direction::NorthWest));
+
+	// Malakor drops tether and crosses > 6 tiles from Andariel's former tile pursuing the distant kiter.
+	dPlayer[34][42] = 0;
+	Players[0].position.tile = { 56, 42 };
+	Players[0].position.future = { 56, 42 };
+	Players[0].position.old = { 56, 42 };
+	dPlayer[56][42] = 1;
+	malakor->mode = MonsterMode::Stand;
+	int maxMalDistAfterDeath = 0;
+	for (int tick = 0; tick < 120; ++tick) {
+		malakor->activeForTicks = UINT8_MAX;
+		ProcessMonsters();
+		const int dist = std::max(
+		    std::abs(malakor->position.tile.x - 42),
+		    std::abs(malakor->position.tile.y - 42));
+		maxMalDistAfterDeath = std::max(maxMalDistAfterDeath, dist);
+	}
+	EXPECT_GT(maxMalDistAfterDeath, 6);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt4VenomfletchPoisonArrowMagicDamageAndTrnInvariants)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+	gbIsMultiplayer = true;
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+
+	// 1. Audit Venomfletch body TRN & poison arrow TRN invariants.
+	const uint8_t *bodyTrn = GetVenomfletchTRN();
+	const uint8_t *arrowTrn = GetVenomfletchArrowTRN();
+	ASSERT_NE(bodyTrn, nullptr);
+	ASSERT_NE(arrowTrn, nullptr);
+	EXPECT_EQ(bodyTrn[0], 0);
+	EXPECT_EQ(bodyTrn[255], 0);
+	EXPECT_EQ(arrowTrn[0], 0);
+	EXPECT_EQ(arrowTrn[255], 0);
+	for (size_t i = 1; i < 128; ++i) {
+		EXPECT_EQ(bodyTrn[i], static_cast<uint8_t>(i));
+		EXPECT_EQ(arrowTrn[i], static_cast<uint8_t>(i));
+	}
+	for (size_t i = 1; i < 255; ++i) {
+		EXPECT_NE(bodyTrn[i], 0) << "Venomfletch body TRN[" << i << "] mapped to transparent 0";
+		EXPECT_NE(bodyTrn[i], 255) << "Venomfletch body TRN[" << i << "] mapped to 255";
+		EXPECT_NE(arrowTrn[i], 0) << "Venomfletch arrow TRN[" << i << "] mapped to transparent 0";
+		EXPECT_NE(arrowTrn[i], 255) << "Venomfletch arrow TRN[" << i << "] mapped to 255";
+	}
+	// Body TRN: fur/armor (PAL16_GRAY, PAL16_BEIGE) use charcoal/ashen PAL16_GRAY or non-zero floor 191;
+	// cloth/trim (PAL16_RED, PAL16_ORANGE) use muted sickly-green PAL16_YELLOW+5..15 (never neon 192..195).
+	for (size_t i = 0; i < 16; ++i) {
+		if (i < 15) { // PAL16_GRAY + 15 == 255 (transparent index 0)
+			const uint8_t grayMapped = bodyTrn[PAL16_GRAY + i];
+			EXPECT_TRUE((grayMapped >= PAL16_GRAY && grayMapped <= PAL16_GRAY + 14) || grayMapped == PAL16_BLUE + 15);
+		}
+		const uint8_t clothMapped = bodyTrn[PAL16_RED + i];
+		EXPECT_GE(clothMapped, PAL16_YELLOW + 5);
+		EXPECT_LE(clothMapped, PAL16_YELLOW + 15);
+		// Arrow TRN: fire ramps map into toxic-green PAL16_YELLOW.
+		EXPECT_GE(arrowTrn[PAL16_ORANGE + i], PAL16_YELLOW);
+		EXPECT_LE(arrowTrn[PAL16_ORANGE + i], PAL16_YELLOW + 15);
+		EXPECT_GE(arrowTrn[PAL16_RED + i], PAL16_YELLOW);
+		EXPECT_LE(arrowTrn[PAL16_RED + i], PAL16_YELLOW + 15);
+	}
+
+	// 2. Verify Venomfletch display name, gold healthbar color, corpse TRN preservation, and Magic-damage FireArrow
+	//    from a monster slot index >= MAX_PLRS (ensures zero Players[p] OOB under ASan!).
+	auto fireVenomfletchArrowAndMeasureDamage = [&](int8_t magRes, int8_t fireRes) -> int {
+		InitLighting();
+		InitMissiles();
+		InitLevelMonsters();
+		GetLevelMTypes();
+		InitGolems();
+		std::memset(dMonster, 0, sizeof(dMonster));
+		std::memset(dPlayer, 0, sizeof(dPlayer));
+		std::memset(dFlags, 0, sizeof(dFlags));
+
+		size_t venType = 0;
+		for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+			if (LevelMonsterTypes[t].type == MT_GGOATBW)
+				venType = t;
+		}
+		// Pad monster slots so Venomfletch sits at index >= 10 (strictly > MAX_PLRS to prove OOB safety).
+		for (int k = 0; k < 8; ++k) {
+			AddMonster({ 26 + k, 26 }, Direction::South, venType, true);
+		}
+		Monster *venomfletch = AddMonster({ 38, 40 }, Direction::East, venType, true);
+		EXPECT_NE(venomfletch, nullptr);
+		EXPECT_GE(venomfletch->getId(), 10U);
+		venomfletch->flags |= MFLAG_VENOMFLETCH_GUARD | MFLAG_SEARCH | MFLAG_CAN_OPEN_DOOR;
+		venomfletch->ai = MonsterAIID::GoatRanged;
+		venomfletch->minDamage = 40;
+		venomfletch->maxDamage = 40;
+		venomfletch->uniqueType = UniqueMonsterType::None;
+		{
+			auto trn = std::make_unique<uint8_t[]>(256);
+			std::copy_n(GetVenomfletchTRN(), 256, trn.get());
+			venomfletch->uniqueMonsterTRN = std::move(trn);
+		}
+		EXPECT_EQ(venomfletch->name(), "Venomfletch the Blighted");
+		EXPECT_EQ(GetMonsterHealthBarNameColor(*venomfletch), UiFlags::ColorWhitegold);
+
+		InitCorpses();
+		EXPECT_GT(venomfletch->corpseId, 0);
+		EXPECT_EQ(Corpses[venomfletch->corpseId - 1].translationPaletteIndex, static_cast<int>(venomfletch->getId()) + 1);
+
+		CreatePlayer(Players[0], HeroClass::Sorcerer);
+		MyPlayerId = 0;
+		MyPlayer = &Players[0];
+		Players[0].plractive = true;
+		Players[0].plrlevel = 24;
+		Players[0]._pLevel = 1; // Low level & AC so arrow reliably hits on deterministic seed
+		Players[0]._pArmorClass = 0;
+		Players[0]._pIAC = 0;
+		Players[0]._pIBonusAC = 0;
+		Players[0]._pBlockFlag = false;
+		Players[0]._pHitPoints = 500 << 6;
+		Players[0]._pMaxHP = 500 << 6;
+		Players[0]._pHPBase = 500 << 6;
+		Players[0]._pMaxHPBase = 500 << 6;
+		Players[0]._pMagResist = magRes;
+		Players[0]._pFireResist = fireRes;
+		Players[0]._pLghtResist = 0;
+		Players[0].position.tile = { 42, 40 };
+		Players[0].position.future = { 42, 40 };
+		Players[0].position.old = { 42, 40 };
+		dPlayer[42][40] = 1;
+
+		const int hpBefore = Players[0]._pHitPoints;
+		SetRndSeed(77777);
+		Missile *m = AddMissile(
+		    venomfletch->position.tile,
+		    Players[0].position.tile,
+		    Direction::East,
+		    MissileID::FireArrow,
+		    TARGET_PLAYERS,
+		    static_cast<int>(venomfletch->getId()),
+		    0,
+		    0);
+		EXPECT_NE(m, nullptr);
+
+		bool sawExplosionAnim = false;
+		for (int tick = 0; tick < 30 && !Missiles.empty(); ++tick) {
+			ProcessMissiles();
+			for (const Missile &active : Missiles) {
+				if (active._mitype == MissileID::FireArrow && active._miAnimType == MissileGraphicID::MagmaBallExplosion) {
+					sawExplosionAnim = true;
+				}
+			}
+		}
+		EXPECT_TRUE(sawExplosionAnim);
+		return hpBefore - Players[0]._pHitPoints;
+	};
+
+	const int dmgBase = fireVenomfletchArrowAndMeasureDamage(0, 0);
+	const int dmgFireRes = fireVenomfletchArrowAndMeasureDamage(0, 75);
+	const int dmgMagRes = fireVenomfletchArrowAndMeasureDamage(75, 0);
+
+	std::printf("[VENOMFLETCH_ARROW_DMG] base=%d fireRes75=%d magRes75=%d\n", dmgBase, dmgFireRes, dmgMagRes);
+	EXPECT_GT(dmgBase, 0);
+	EXPECT_EQ(dmgFireRes, dmgBase) << "Venomfletch FireArrow must NOT be reduced by Fire Resist";
+	EXPECT_LT(dmgMagRes, dmgBase / 2) << "Venomfletch FireArrow must be reduced by Magic Resist";
 }
 
 } // namespace

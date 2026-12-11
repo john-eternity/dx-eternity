@@ -716,10 +716,10 @@ void LoadMonster(LoadHelper *file, Monster &monster, MonsterConversionData *mons
 	monster.armorClass = file->NextLE<uint8_t>();
 	if (sgGameInitInfo.nDifficulty == DIFF_TORMENT && monsterConversionData == nullptr && !monster.isPlayerMinion()) {
 		constexpr uint16_t HellAcBonus = 80;
-		const uint16_t baseMinDmg = monster.isObsidianBalrogGuard() ? 26U : static_cast<uint16_t>(monster.data().minDamage);
-		const uint16_t baseMaxDmg = monster.isObsidianBalrogGuard() ? 44U : static_cast<uint16_t>(monster.data().maxDamage);
-		const uint16_t baseMinSpec = monster.isObsidianBalrogGuard() ? 26U : static_cast<uint16_t>(monster.data().minDamageSpecial);
-		const uint16_t baseMaxSpec = monster.isObsidianBalrogGuard() ? 44U : static_cast<uint16_t>(monster.data().maxDamageSpecial);
+		const uint16_t baseMinDmg = monster.isObsidianBalrogGuard() ? 26U : (monster.isVenomfletchGuard() ? 20U : static_cast<uint16_t>(monster.data().minDamage));
+		const uint16_t baseMaxDmg = monster.isObsidianBalrogGuard() ? 44U : (monster.isVenomfletchGuard() ? 34U : static_cast<uint16_t>(monster.data().maxDamage));
+		const uint16_t baseMinSpec = monster.isObsidianBalrogGuard() ? 26U : (monster.isVenomfletchGuard() ? 20U : static_cast<uint16_t>(monster.data().minDamageSpecial));
+		const uint16_t baseMaxSpec = monster.isObsidianBalrogGuard() ? 44U : (monster.isVenomfletchGuard() ? 34U : static_cast<uint16_t>(monster.data().maxDamageSpecial));
 		monster.minDamage = ((4 * baseMinDmg + 6) * 130) / 100;
 		monster.maxDamage = ((4 * baseMaxDmg + 6) * 130) / 100;
 		monster.minDamageSpecial = ((4 * baseMinSpec + 6) * 130) / 100;
@@ -729,6 +729,8 @@ void LoadMonster(LoadHelper *file, Monster &monster, MonsterConversionData *mons
 			baseAc = UniqueMonstersData[static_cast<size_t>(monster.uniqueType)].customArmorClass;
 		else if (monster.isObsidianBalrogGuard())
 			baseAc = 85;
+		else if (monster.isVenomfletchGuard())
+			baseAc = 75;
 		monster.armorClass = ((baseAc + HellAcBonus) * 130) / 100;
 	}
 	file->Skip(1); // Alignment
@@ -1988,7 +1990,7 @@ void LoadLevel(LevelConversionData *levelConversionData)
 			if (levelConversionData != nullptr)
 				monsterConversionData = &levelConversionData->monsterConversionData[ActiveMonsters[i]];
 			LoadMonster(&file, monster, monsterConversionData);
-			if ((monster.isUnique() || monster.isObsidianBalrogGuard()) && monster.lightId != NO_LIGHT)
+			if ((monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard()) && monster.lightId != NO_LIGHT)
 				Lights[monster.lightId].isInvalid = false;
 		}
 		if (!gbSkipSync) {

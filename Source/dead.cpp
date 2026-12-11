@@ -77,7 +77,7 @@ void InitCorpses()
 
 	for (size_t i = 0; i < ActiveMonsterCount; i++) {
 		auto &monster = Monsters[ActiveMonsters[i]];
-		if (monster.isUnique() || monster.isObsidianBalrogGuard()) {
+		if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard()) {
 			InitDeadAnimationFromMonster(Corpses[nd], monster.type());
 			Corpses[nd].translationPaletteIndex = ActiveMonsters[i] + 1;
 			nd++;
@@ -98,7 +98,7 @@ void MoveLightsToCorpses()
 {
 	for (size_t i = 0; i < ActiveMonsterCount; i++) {
 		auto &monster = Monsters[ActiveMonsters[i]];
-		if (!monster.isUnique() && !monster.isObsidianBalrogGuard())
+		if (!monster.isUnique() && !monster.isObsidianBalrogGuard() && !monster.isVenomfletchGuard())
 			continue;
 		MoveLightToCorpse(monster);
 	}
