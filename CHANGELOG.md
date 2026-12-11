@@ -2,7 +2,7 @@
 
 
 ## Beta v0.10r *(Dec 10, 2026)*
-- Added a Tristram Crypt entrance and a **Hell Level 15 <-> Crypt Level 4** connection to make double-boss runs faster
+- Added a Tristram Crypt entrance and a **Hell Level 15 <-> Crypt Level 4** connection to speed up double-boss runs and open up two routes
 - Improved **Andariel** with a custom boss arena, a new bodyguard, Fire Resistance and immunity to Stone Curse/Stone Nova
 - Upgraded **Diablo's** AI to cast Fire Bone Spirit and Guardian
 - Added **Serenity**, a unique War Staff with 40% Monk cleave damage
