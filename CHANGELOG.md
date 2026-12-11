@@ -8,9 +8,9 @@
 - Added **Serenity**, a unique War Staff with 40% Monk cleave damage
 
 Unique weapons are now split between Diablo and Andariel (Hell/Torment only):
-- **Diablo** drops weapons for vanilla classes (Kadi's Fury, Omen, Loxley)
+- **Diablo** drops weapons for vanilla classes (Kadi's Fury, Loxley, Omen)
 - **Andariel** drops weapons for Slayer and Monk (Worldbreaker, Serenity)
-- **Smart drop weighting:** If a boss's pool includes a weapon for your class, it has a **65%** chance to roll that weapon over the others
+- **Smart drop weighting:** If a boss's pool includes a weapon for the killer's class, it has a 65% chance to roll that weapon over the others
 - **Drop rate & bad-luck protection:** Base drop chance increased from 0.5% to **5.0%**, gaining **+2.5%** per eligible kill without a drop (resets account-wide upon any boss-unique drop)
 
 ## Beta v0.10j *(Dec 8, 2026)*
