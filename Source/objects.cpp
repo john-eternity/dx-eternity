@@ -701,85 +701,7 @@ void AddDiabObjs()
 {
 	LoadMapObjects("levels\\l4data\\diab1.dun", DiabloQuad1.megaToWorld(), { DiabloQuad2, { 11, 12 } }, 1);
 	LoadMapObjects("levels\\l4data\\diab2a.dun", DiabloQuad2.megaToWorld(), { DiabloQuad3, { 11, 11 } }, 2);
-	LoadMapObjects("levels\\l4data\\diab3a.dun", DiabloQuad3.megaToWorld(), { DiabloQuad4, { 9, 9 } }, 3);
-}
-
-void AddCryptObject(Object &object, int a2)
-{
-	if (a2 > 5) {
-		Player &myPlayer = *MyPlayer;
-		switch (a2) {
-		case 6:
-			switch (myPlayer._pClass) {
-			case HeroClass::Warrior:
-				object._oVar2 = TEXT_BOOKA;
-				break;
-			case HeroClass::Rogue:
-			case HeroClass::Barbarian:
-				object._oVar2 = TEXT_RBOOKA;
-				break;
-			case HeroClass::Sorcerer:
-				object._oVar2 = TEXT_MBOOKA;
-				break;
-			case HeroClass::Monk:
-				object._oVar2 = TEXT_OBOOKA;
-				break;
-			case HeroClass::Bard:
-				object._oVar2 = TEXT_BBOOKA;
-				break;
-			}
-			break;
-		case 7:
-			switch (myPlayer._pClass) {
-			case HeroClass::Warrior:
-				object._oVar2 = TEXT_BOOKB;
-				break;
-			case HeroClass::Rogue:
-			case HeroClass::Barbarian:
-				object._oVar2 = TEXT_RBOOKB;
-				break;
-			case HeroClass::Sorcerer:
-				object._oVar2 = TEXT_MBOOKB;
-				break;
-			case HeroClass::Monk:
-				object._oVar2 = TEXT_OBOOKB;
-				break;
-			case HeroClass::Bard:
-				object._oVar2 = TEXT_BBOOKB;
-				break;
-			}
-			break;
-		case 8:
-			switch (myPlayer._pClass) {
-			case HeroClass::Warrior:
-				object._oVar2 = TEXT_BOOKC;
-				break;
-			case HeroClass::Rogue:
-			case HeroClass::Barbarian:
-				object._oVar2 = TEXT_RBOOKC;
-				break;
-			case HeroClass::Sorcerer:
-				object._oVar2 = TEXT_MBOOKC;
-				break;
-			case HeroClass::Monk:
-				object._oVar2 = TEXT_OBOOKC;
-				break;
-			case HeroClass::Bard:
-				object._oVar2 = TEXT_BBOOKC;
-				break;
-			}
-			break;
-		}
-		object._oVar3 = 15;
-		object._oVar8 = a2;
-	} else {
-		object._oVar2 = a2 + TEXT_SKLJRN;
-		object._oVar3 = a2 + 9;
-		object._oVar8 = 0;
-	}
-	object._oVar1 = 1;
-	object._oAnimFrame = 5 - 2 * object._oVar1;
-	object._oVar4 = object._oAnimFrame + 1;
+	LoadMapObjects("levels\\l4data\\diab3a.dun", DiabloQuad4.megaToWorld(), { DiabloQuad4, { 9, 9 } }, 3);
 }
 
 void SetupObject(Object &object, Point position, _object_id ot)
@@ -826,35 +748,6 @@ void SetupObject(Object &object, Point position, _object_id ot)
 	object._oPreFlag = false;
 	object._oTrapFlag = false;
 	object._oDoorFlag = false;
-}
-
-void AddCryptBook(_object_id ot, int v2, Point position)
-{
-	if (ActiveObjectCount >= MAXOBJECTS)
-		return;
-
-	int oi = AvailableObjects[0];
-	AvailableObjects[0] = AvailableObjects[MAXOBJECTS - 1 - ActiveObjectCount];
-	ActiveObjects[ActiveObjectCount] = oi;
-	dObject[position.x][position.y] = oi + 1;
-	Object &object = Objects[oi];
-	SetupObject(object, position, ot);
-	AddCryptObject(object, v2);
-	ActiveObjectCount++;
-}
-
-void AddCryptStoryBook(int s)
-{
-	std::optional<Point> position = GetRandomObjectPosition({ 3, 2 });
-	if (!position)
-		return;
-	AddCryptBook(OBJ_L5BOOKS, s, *position);
-	AddObject(OBJ_L5CANDLE, *position + Displacement { -2, 1 });
-	AddObject(OBJ_L5CANDLE, *position + Displacement { -2, 0 });
-	AddObject(OBJ_L5CANDLE, *position + Displacement { -1, -1 });
-	AddObject(OBJ_L5CANDLE, *position + Displacement { 1, -1 });
-	AddObject(OBJ_L5CANDLE, *position + Displacement { 2, 0 });
-	AddObject(OBJ_L5CANDLE, *position + Displacement { 2, 1 });
 }
 
 void AddStoryBooks()
@@ -3957,15 +3850,6 @@ void InitObjects()
 
 		if (currlevel == 4 || currlevel == 8 || currlevel == 12)
 			AddStoryBooks();
-		if (currlevel == 21) {
-			AddCryptStoryBook(1);
-		} else if (currlevel == 22) {
-			AddCryptStoryBook(2);
-			AddCryptStoryBook(3);
-		} else if (currlevel == 23) {
-			AddCryptStoryBook(4);
-			AddCryptStoryBook(5);
-		}
 		if (leveltype == DTYPE_CATHEDRAL) {
 			if (Quests[Q_BUTCHER].IsAvailable())
 				AddTortures();

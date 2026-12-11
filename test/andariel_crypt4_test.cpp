@@ -270,12 +270,102 @@ TEST_F(AndarielCrypt4Test, Crypt4ProceduralGenHasNoNaKrulRoomLeverOrBooksAndQues
 		for (int i = 0; i < ActiveObjectCount; ++i) {
 			const Object &obj = Objects[ActiveObjects[i]];
 			EXPECT_NE(obj._otype, OBJ_L5LEVER) << "Na-Krul lever must not spawn on Crypt 4";
-			if (obj._otype == OBJ_L5BOOKS) {
-				EXPECT_FALSE(obj._oVar8 == 6 || obj._oVar8 == 7 || obj._oVar8 == 8)
-				    << "Na-Krul tome " << obj._oVar8 << " must not spawn on Crypt 4";
+			EXPECT_NE(obj._otype, OBJ_L5BOOKS) << "Na-Krul book must not spawn on Crypt 4";
+			EXPECT_NE(obj._otype, OBJ_L5CANDLE) << "Na-Krul book candle must not spawn on Crypt 4";
+		}
+	}
+}
+
+TEST_F(AndarielCrypt4Test, Crypt1To4Sweep256SeedsHasZeroNaKrulBooksAndDoodads)
+{
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+	InitQuests();
+
+	int naKrulBooksFound = 0;
+	int naKrulCandlesFound = 0;
+	int storyBooksFound = 0;
+	int storyCandlesFound = 0;
+	int naKrulLeversFound = 0;
+	int standardCryptObjectsFound = 0;
+
+	for (uint8_t dlvl = 21; dlvl <= 24; ++dlvl) {
+		currlevel = dlvl;
+		leveltype = DTYPE_CRYPT;
+		for (uint32_t seedIdx = 0; seedIdx < 256U; ++seedIdx) {
+			const uint32_t seed = 0x13570001U + seedIdx * 2654435761U;
+			std::memset(dObject, 0, sizeof(dObject));
+			CreateL5Dungeon(seed, ENTRY_MAIN);
+			SetRndSeed(static_cast<int32_t>(seed));
+			InitObjects();
+
+			for (int i = 0; i < ActiveObjectCount; ++i) {
+				const Object &obj = Objects[ActiveObjects[i]];
+				switch (obj._otype) {
+				case OBJ_L5BOOKS:
+					++naKrulBooksFound;
+					break;
+				case OBJ_L5CANDLE:
+					++naKrulCandlesFound;
+					break;
+				case OBJ_STORYBOOK:
+					++storyBooksFound;
+					break;
+				case OBJ_STORYCANDLE:
+					++storyCandlesFound;
+					break;
+				case OBJ_L5LEVER:
+					++naKrulLeversFound;
+					break;
+				case OBJ_L5SARC:
+				case OBJ_URN:
+				case OBJ_URNEX:
+				case OBJ_L5LDOOR:
+				case OBJ_L5RDOOR:
+				case OBJ_CHEST1:
+				case OBJ_CHEST2:
+				case OBJ_CHEST3:
+					++standardCryptObjectsFound;
+					break;
+				default:
+					break;
+				}
+			}
+		}
+
+		// Verify MP determinism across ENTRY_MAIN, ENTRY_PREV, and ENTRY_TWARPDN.
+		const uint32_t detSeed = 0xC0FFEE00U + dlvl;
+		std::vector<int> mainTypes;
+		std::vector<Point> mainPositions;
+		for (lvl_entry entry : { ENTRY_MAIN, ENTRY_PREV, ENTRY_TWARPDN }) {
+			std::memset(dObject, 0, sizeof(dObject));
+			CreateL5Dungeon(detSeed, entry);
+			SetRndSeed(static_cast<int32_t>(detSeed));
+			InitObjects();
+			std::vector<int> types;
+			std::vector<Point> positions;
+			types.reserve(static_cast<size_t>(ActiveObjectCount));
+			positions.reserve(static_cast<size_t>(ActiveObjectCount));
+			for (int i = 0; i < ActiveObjectCount; ++i) {
+				const Object &obj = Objects[ActiveObjects[i]];
+				types.push_back(static_cast<int>(obj._otype));
+				positions.push_back(obj.position);
+			}
+			if (entry == ENTRY_MAIN) {
+				mainTypes = std::move(types);
+				mainPositions = std::move(positions);
+			} else {
+				EXPECT_EQ(types, mainTypes) << "MP object type determinism mismatch on dlvl=" << static_cast<int>(dlvl);
+				EXPECT_EQ(positions, mainPositions) << "MP object position determinism mismatch on dlvl=" << static_cast<int>(dlvl);
 			}
 		}
 	}
+
+	EXPECT_EQ(naKrulBooksFound, 0);
+	EXPECT_EQ(naKrulCandlesFound, 0);
+	EXPECT_EQ(storyBooksFound, 0);
+	EXPECT_EQ(storyCandlesFound, 0);
+	EXPECT_EQ(naKrulLeversFound, 0);
+	EXPECT_GT(standardCryptObjectsFound, 0);
 }
 
 TEST_F(AndarielCrypt4Test, Crypt4BossSpawnsOnAllFourDifficultiesWithoutNaKrul)
