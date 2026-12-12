@@ -136,7 +136,8 @@ Power scales with level:
 | **Loxley** | Long War Bow | `Knocks Target Back`, `+40 to Dexterity`, `+30 to Maximum Damage`, `Steals 5% Mana (works on ranged hits)`, `-40% Light Radius`, `-50 to Maximum Life`, $\color{yellow}\text{15\\% chance to release an acid pool on hit}$ |
 
 **Andariel**
-
+| Item | Base | Stats & Mechanics |
+| :--- | :--- | :--- |
 | **Worldbreaker** | Great Axe | `+100% To Hit`, `+200% Damage`, `+25 to Vitality`, `Fast Attack`, `Resist All: -30%`, $\color{yellow}\text{360-degree adjacent cleave (50\\% dmg); 10\\% chance for a brief Stone Curse nova}$ |
 | **Serenity** | War Staff | `+100% To Hit`, `+150% Damage`, `Faster Attack`, `+20 to Dexterity`, `Steals 5% Life`, `Resist All: -30%`, $\color{yellow}\text{Monk 3-tile staff cleave deals 40\\% damage with 0 adjacent To-Hit penalty}$ |
 
