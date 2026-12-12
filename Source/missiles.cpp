@@ -5,8 +5,11 @@
  */
 #include "missiles.h"
 
+#include <algorithm>
+#include <array>
 #include <climits>
 #include <cstdint>
+#include <cstdlib>
 
 #include "control.h"
 #include "controls/plrctrls.h"
@@ -19,6 +22,7 @@
 #include "engine/load_file.hpp"
 #include "engine/points_in_rectangle_range.hpp"
 #include "engine/random.hpp"
+#include "engine/render/scrollrt.h"
 #include "init.h"
 #include "inv.h"
 #include "levels/trigs.h"
@@ -35,6 +39,13 @@ std::list<Missile> Missiles;
 bool MissilePreFlag;
 
 namespace {
+
+constexpr int kKadisFuryArcCooldownTicks = 18;
+constexpr size_t kKadisFuryArcMaxTargets = 5;
+constexpr int kKadisFuryArcRange = 3;
+constexpr std::array<int, kKadisFuryArcMaxTargets> kKadisFuryArcDecayPct = { 60, 50, 40, 30, 20 };
+
+std::array<int, MAX_PLRS> sKadisFuryArcCooldownTicks {};
 
 int AddClassHealingBonus(int hp, HeroClass heroClass)
 {
@@ -273,6 +284,9 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 	if (monster.uniqueType == UniqueMonsterType::Andariel && damageType == DamageType::Fire)
 		dam = static_cast<int>((static_cast<int64_t>(dam) * 3) / 2);
 
+	const int kadisRolledLightningHp = ignoreLightningRes ? std::max(1, dam >> 6) : 0;
+	const Point primaryPos = monster.position.tile;
+
 	if (missileData.isArrow() && damageType == DamageType::Physical) {
 		int skdam = 0;
 		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::StealLife3 | ItemSpecialEffect::StealLife5)) {
@@ -318,6 +332,9 @@ bool MonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, Miss
 	}
 
 	if (currlevel != 0 && pnum >= 0 && pnum < MAX_PLRS) {
+		if (ignoreLightningRes) {
+			TriggerKadisFuryProximityArc(pnum, monsterId, primaryPos, kadisRolledLightningHp);
+		}
 		if (missileData.isArrow() && player.acidPoolProcCooldown == 0 && HasUniqueEquipped(player, UITEM_LOXLEYSBEND)) {
 			if (GenerateRnd(100) < 15) {
 				player.acidPoolProcCooldown = 4;
@@ -872,6 +889,19 @@ void TestRotateBlockedMissile(Missile &missile)
 {
 	RotateBlockedMissile(missile);
 }
+
+bool TestMonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, MissileID t, DamageType damageType, bool shift)
+{
+	return MonsterMHit(pnum, monsterId, mindam, maxdam, dist, t, damageType, shift);
+}
+
+int TestGetKadisFuryArcCooldown(size_t playerId)
+{
+	if (playerId >= sKadisFuryArcCooldownTicks.size()) {
+		return 0;
+	}
+	return sKadisFuryArcCooldownTicks[playerId];
+}
 #endif
 
 bool IsMissileBlockedByTile(Point tile)
@@ -1261,6 +1291,8 @@ void InitMissiles()
 	myPlayer.acidPoolProcCooldown = 0;
 	myPlayer.apocProcCooldown = 0;
 	myPlayer.stoneNovaCooldown = 0;
+	ResetKadisFuryArcCooldowns();
+	ClearKadisFuryArcVisuals();
 	if (hadClassSkill) {
 		CalcPlrInv(myPlayer, false);
 	}
@@ -3116,6 +3148,143 @@ bool TriggerWorldbreakerStoneNova(int pnum)
 	}
 
 	return affectedCount > 0;
+}
+
+void TickKadisFuryArcCooldown(size_t playerId)
+{
+	if (playerId < sKadisFuryArcCooldownTicks.size() && sKadisFuryArcCooldownTicks[playerId] > 0) {
+		sKadisFuryArcCooldownTicks[playerId]--;
+	}
+}
+
+void ResetKadisFuryArcCooldown(size_t playerId)
+{
+	if (playerId < sKadisFuryArcCooldownTicks.size()) {
+		sKadisFuryArcCooldownTicks[playerId] = 0;
+	}
+}
+
+void ResetKadisFuryArcCooldowns()
+{
+	sKadisFuryArcCooldownTicks.fill(0);
+}
+
+bool TriggerKadisFuryProximityArc(int pnum, int primaryMonsterId, Point primaryPos, int rolledLightningHp)
+{
+	if (currlevel == 0 || pnum < 0 || pnum >= MAX_PLRS || rolledLightningHp <= 0) {
+		return false;
+	}
+	if (static_cast<size_t>(pnum) >= Players.size()) {
+		return false;
+	}
+	if (sKadisFuryArcCooldownTicks[static_cast<size_t>(pnum)] > 0) {
+		return false;
+	}
+	if (!InDungeonBounds(primaryPos)) {
+		return false;
+	}
+
+	const Player &player = Players[pnum];
+
+	struct ArcCandidate {
+		int monsterId;
+		int chebDist;
+	};
+	std::array<ArcCandidate, MaxMonsters> candidates {};
+	size_t candidateCount = 0;
+
+	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+		const int monsterId = ActiveMonsters[i];
+		if (monsterId < 0 || static_cast<size_t>(monsterId) >= MaxMonsters || monsterId == primaryMonsterId) {
+			continue;
+		}
+
+		const Monster &monster = Monsters[monsterId];
+		if (monster.isInvalid
+		    || (monster.hitPoints >> 6) <= 0
+		    || monster.mode == MonsterMode::Death
+		    || monster.mode == MonsterMode::Petrified
+		    || monster.mode == MonsterMode::Talk
+		    || IsAnyOf(monster.mode, MonsterMode::FadeIn, MonsterMode::FadeOut, MonsterMode::Charge)
+		    || (monster.flags & MFLAG_HIDDEN) != 0
+		    || (monster.ai == MonsterAIID::Gargoyle && (monster.flags & MFLAG_ALLOW_SPECIAL) != 0)
+		    || monster.isPlayerMinion()
+		    || CanTalkToMonst(monster)
+		    || !monster.isPossibleToHit()) {
+			continue;
+		}
+
+		const Point candPos = monster.position.tile;
+		if (!InDungeonBounds(candPos)) {
+			continue;
+		}
+		const int cheb = std::max(std::abs(candPos.x - primaryPos.x), std::abs(candPos.y - primaryPos.y));
+		if (cheb > kKadisFuryArcRange) {
+			continue;
+		}
+
+		bool losClear = LineClear(
+		    [primaryPos, candPos](Point pt) {
+			    if (pt == primaryPos || pt == candPos) {
+				    return PosOkMissile(pt);
+			    }
+			    return !IsMissileBlockedByTile(pt);
+		    },
+		    primaryPos,
+		    candPos);
+		if (losClear && std::abs(candPos.x - primaryPos.x) == 1 && std::abs(candPos.y - primaryPos.y) == 1) {
+			if (IsMissileBlockedByTile({ primaryPos.x, candPos.y }) && IsMissileBlockedByTile({ candPos.x, primaryPos.y })) {
+				losClear = false;
+			}
+		}
+		if (!losClear) {
+			continue;
+		}
+
+		if (candidateCount < candidates.size()) {
+			candidates[candidateCount++] = { monsterId, cheb };
+		}
+	}
+
+	if (candidateCount == 0) {
+		return false;
+	}
+
+	std::sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(candidateCount),
+	    [](const ArcCandidate &a, const ArcCandidate &b) {
+		    if (a.chebDist != b.chebDist) {
+			    return a.chebDist < b.chebDist;
+		    }
+		    return a.monsterId < b.monsterId;
+	    });
+
+	const size_t hitCount = std::min<size_t>(candidateCount, kKadisFuryArcMaxTargets);
+	sKadisFuryArcCooldownTicks[static_cast<size_t>(pnum)] = kKadisFuryArcCooldownTicks;
+
+	for (size_t i = 0; i < hitCount; ++i) {
+		Monster &secMonster = Monsters[candidates[i].monsterId];
+		if ((secMonster.hitPoints >> 6) <= 0 || secMonster.mode == MonsterMode::Death) {
+			continue;
+		}
+		const Point secPos = secMonster.position.tile;
+		const int arcHp = std::max(1, (rolledLightningHp * kKadisFuryArcDecayPct[i]) / 100);
+		const int scaledDam = arcHp << 6;
+
+		if (&player == MyPlayer) {
+			ApplyMonsterDamage(DamageType::Lightning, secMonster, scaledDam, true);
+			if ((secMonster.hitPoints >> 6) <= 0) {
+				M_StartKill(secMonster, player);
+			} else {
+				WakeMonsterFromNonStunHit(secMonster, player);
+			}
+		} else if ((secMonster.hitPoints >> 6) > 0) {
+			WakeMonsterFromNonStunHit(secMonster, player);
+		}
+
+		PushKadisFuryArcVisual(primaryPos, secPos);
+	}
+
+	return true;
 }
 
 void ProcessElementalArrow(Missile &missile)

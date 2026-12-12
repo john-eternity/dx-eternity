@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 
 #include "DiabloUI/ui_flags.hpp"
 #include "automap.h"
@@ -339,6 +340,133 @@ void DrawMissile(const Surface &out, Point tilePosition, Point targetBufferPosit
 	const auto range = MissilesAtRenderingTile.equal_range(tilePosition);
 	for (auto it = range.first; it != range.second; it++) {
 		DrawMissilePrivate(out, *it->second, targetBufferPosition, pre);
+	}
+}
+
+struct KadisFuryArcVisual {
+	Point sourceTile {};
+	Point targetTile {};
+	uint32_t startTimeMs = 0;
+	uint16_t durationMs = 0;
+	bool active = false;
+};
+
+constexpr size_t kKadisFuryArcVisualCapacity = 32;
+constexpr uint16_t kKadisFuryArcVisualDurationMs = 240;
+
+std::array<KadisFuryArcVisual, kKadisFuryArcVisualCapacity> sKadisFuryArcVisuals {};
+size_t sKadisFuryArcVisualCursor = 0;
+size_t sKadisFuryArcActiveCount = 0;
+
+void PlotClampedArcPixel(const Surface &out, int x, int y, uint8_t color)
+{
+	if (x >= 0 && x < out.w() && y >= 0 && y < out.h()) {
+		out.SetPixel({ x, y }, color);
+	}
+}
+
+void DrawElectricSegment(const Surface &out, Point from, Point to, uint8_t coreColor, uint8_t glowColor)
+{
+	const int dx = to.x - from.x;
+	const int dy = to.y - from.y;
+	const int steps = std::max(std::abs(dx), std::abs(dy));
+	if (steps == 0) {
+		PlotClampedArcPixel(out, from.x, from.y, coreColor);
+		return;
+	}
+	for (int s = 0; s <= steps; ++s) {
+		const int px = from.x + (dx * s) / steps;
+		const int py = from.y + (dy * s) / steps;
+		PlotClampedArcPixel(out, px, py - 1, glowColor);
+		PlotClampedArcPixel(out, px, py + 1, glowColor);
+		PlotClampedArcPixel(out, px, py, coreColor);
+	}
+}
+
+void PruneExpiredKadisFuryArcVisuals(uint32_t nowMs)
+{
+	if (sKadisFuryArcActiveCount == 0) {
+		return;
+	}
+	for (auto &slot : sKadisFuryArcVisuals) {
+		if (!slot.active) {
+			continue;
+		}
+		if ((nowMs - slot.startTimeMs) >= slot.durationMs) {
+			slot.active = false;
+			if (sKadisFuryArcActiveCount > 0) {
+				sKadisFuryArcActiveCount--;
+			}
+		}
+	}
+}
+
+void DrawKadisFuryArcEffects(const Surface &out, Point tilePosition, Point targetBufferPosition)
+{
+	if (HeadlessMode || sKadisFuryArcActiveCount == 0) {
+		return;
+	}
+
+	const uint32_t nowMs = SDL_GetTicks();
+	const MissileFileData &boltData = GetMissileSpriteData(MissileGraphicID::ChargedBolt);
+	const OptionalClxSpriteList boltSprites = boltData.spritesForDirection(0);
+	const size_t spriteFrames = boltSprites ? boltSprites->numSprites() : 0;
+
+	for (auto &slot : sKadisFuryArcVisuals) {
+		if (!slot.active) {
+			continue;
+		}
+		const uint32_t elapsed = nowMs - slot.startTimeMs;
+		if (elapsed >= slot.durationMs) {
+			slot.active = false;
+			if (sKadisFuryArcActiveCount > 0) {
+				sKadisFuryArcActiveCount--;
+			}
+			continue;
+		}
+		if (slot.targetTile != tilePosition) {
+			continue;
+		}
+
+		if (boltSprites && spriteFrames > 0) {
+			const size_t frameIdx = std::min<size_t>((elapsed * spriteFrames) / slot.durationMs, spriteFrames - 1);
+			const Point spritePos = targetBufferPosition - Displacement { boltData.animWidth2, 0 };
+			ClxDraw(out, spritePos, (*boltSprites)[frameIdx]);
+		}
+
+		const Point dstPx = targetBufferPosition + Displacement { TILE_WIDTH / 2, -TILE_HEIGHT };
+		const Displacement worldDelta = slot.sourceTile - slot.targetTile;
+		const Point srcPx = dstPx + worldDelta.worldToScreen();
+
+		const uint8_t coreColor = (elapsed < slot.durationMs / 2U)
+		    ? static_cast<uint8_t>(PAL16_BLUE + 0)
+		    : static_cast<uint8_t>(PAL16_BLUE + 2);
+		const uint8_t glowColor = (elapsed < slot.durationMs / 2U)
+		    ? static_cast<uint8_t>(PAL16_BLUE + 4)
+		    : static_cast<uint8_t>(PAL16_BLUE + 7);
+
+		constexpr int kSegments = 4;
+		const uint32_t animStep = elapsed / 40U;
+		Point prev = srcPx;
+		for (int seg = 1; seg <= kSegments; ++seg) {
+			Point next {
+				srcPx.x + ((dstPx.x - srcPx.x) * seg) / kSegments,
+				srcPx.y + ((dstPx.y - srcPx.y) * seg) / kSegments,
+			};
+			if (seg < kSegments) {
+				uint32_t h = slot.startTimeMs ^ (animStep * 2654435761U)
+				    ^ (static_cast<uint32_t>(slot.targetTile.x) * 73856093U)
+				    ^ (static_cast<uint32_t>(slot.targetTile.y) * 19349663U)
+				    ^ (static_cast<uint32_t>(seg) * 83492791U);
+				h ^= h >> 16;
+				const int jitterX = static_cast<int>(h % 9U) - 4;
+				const int jitterY = static_cast<int>((h >> 4) % 9U) - 4;
+				next.x += jitterX;
+				next.y += jitterY;
+			}
+			DrawElectricSegment(out, prev, next, coreColor, glowColor);
+			prev = next;
+		}
 	}
 }
 
@@ -852,6 +980,7 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		DrawMonsterHelper(out, tilePosition, targetBufferPosition);
 	}
 	DrawMissile(out, tilePosition, targetBufferPosition, false);
+	DrawKadisFuryArcEffects(out, tilePosition, targetBufferPosition);
 	DrawObject(out, tilePosition, targetBufferPosition, false);
 	if (leveltype == DTYPE_CATHEDRAL && dPiece[tilePosition.x][tilePosition.y] == 269) {
 		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
@@ -1115,6 +1244,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	}
 
 	UpdateMissilesRendererData();
+	PruneExpiredKadisFuryArcVisuals(SDL_GetTicks());
 
 	// Draw areas moving in and out of the screen
 	if (MyPlayer->isWalking()) {
@@ -1964,5 +2094,37 @@ void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point tar
 		}
 	}
 }
+
+void PushKadisFuryArcVisual(Point sourceTile, Point targetTile)
+{
+	if (HeadlessMode) {
+		return;
+	}
+
+	auto &slot = sKadisFuryArcVisuals[sKadisFuryArcVisualCursor];
+	if (!slot.active) {
+		sKadisFuryArcActiveCount++;
+	}
+	slot.sourceTile = sourceTile;
+	slot.targetTile = targetTile;
+	slot.startTimeMs = SDL_GetTicks();
+	slot.durationMs = kKadisFuryArcVisualDurationMs;
+	slot.active = true;
+	sKadisFuryArcVisualCursor = (sKadisFuryArcVisualCursor + 1) % kKadisFuryArcVisualCapacity;
+}
+
+void ClearKadisFuryArcVisuals()
+{
+	sKadisFuryArcVisuals.fill({});
+	sKadisFuryArcVisualCursor = 0;
+	sKadisFuryArcActiveCount = 0;
+}
+
+#ifdef BUILD_TESTING
+size_t TestGetKadisFuryArcVisualCount()
+{
+	return sKadisFuryArcActiveCount;
+}
+#endif
 
 } // namespace devilution

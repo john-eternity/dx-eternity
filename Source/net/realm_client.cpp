@@ -6635,6 +6635,25 @@ void RealmClient::RecordMonsterDamage(const Monster &monster, int rawFixedPointD
 	}
 }
 
+#ifdef BUILD_TESTING
+RealmClient::TestMonsterCombatSnapshot RealmClient::TestGetMonsterCombatSnapshot(size_t monsterId) const
+{
+	std::lock_guard<std::recursive_mutex> lock(mutex_);
+	TestMonsterCombatSnapshot snap {};
+	if (monsterId < monsterCombatTrack_.size()) {
+		const MonsterCombatTrack &track = monsterCombatTrack_[monsterId];
+		snap.firstDamageTimeMs = track.firstDamageTimeMs;
+		snap.maxSingleHitDealt = track.maxSingleHitDealt;
+		snap.localPlayerDamaged = track.localPlayerDamaged;
+	}
+	if (monsterId < sLocalMonsterDamageFixed.size() && sLocalMonsterDamageFixed[monsterId] > 0) {
+		snap.localDamageDealt = static_cast<int32_t>(
+		    std::min<int64_t>(std::max<int64_t>(sLocalMonsterDamageFixed[monsterId] >> 6, 1), INT32_MAX));
+	}
+	return snap;
+}
+#endif
+
 bool RealmClient::ShouldGrantCoopAssistXp(const Monster &monster, const Player *killer) const
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex_);

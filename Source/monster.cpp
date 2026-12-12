@@ -5176,6 +5176,23 @@ void ApplyMonsterDamage(DamageType damageType, Monster &monster, int damage, boo
 	NetSendCmdMonDmg(false, monster.getId(), damage);
 }
 
+void WakeMonsterFromNonStunHit(Monster &monster, const Player &player)
+{
+	monster.tag(player);
+
+	if (monster.activeForTicks == 0 || (monster.flags & MFLAG_NO_ENEMY) != 0) {
+		monster.activeForTicks = UINT8_MAX;
+		monster.flags &= ~(MFLAG_TARGETS_MONSTER | MFLAG_NO_ENEMY);
+		monster.enemy = static_cast<uint8_t>(player.getId());
+		monster.enemyPosition = player.position.future;
+		monster.position.last = player.position.tile;
+	}
+
+	if (IsCrypt4SanctuaryTrioMember(monster)) {
+		WakeCrypt4SanctuaryTrio(monster, static_cast<int>(player.getId()));
+	}
+}
+
 bool M_Talker(const Monster &monster)
 {
 	return IsAnyOf(monster.ai, MonsterAIID::Lazarus, MonsterAIID::Warlord, MonsterAIID::Gharbad, MonsterAIID::Zhar, MonsterAIID::Snotspill, MonsterAIID::Lachdanan, MonsterAIID::LazarusSuccubus);
