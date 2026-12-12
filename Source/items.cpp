@@ -1628,7 +1628,7 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 	else if (uper == 1)
 		item._iCreateInfo |= CF_UPER1;
 
-	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_SERENITY), static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER)))) {
+	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_SERENITY), static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER), static_cast<uint32_t>(UITEM_WINDFORCE), static_cast<uint32_t>(UITEM_MINDCRY), static_cast<uint32_t>(UITEM_MESSERREAVER)))) {
 		int iblvl = GetItemBLevel(lvl, item._iMiscId, onlygood, uper == 15);
 		if (iblvl != -1) {
 			_unique_items uid = CheckUnique(item, iblvl, uper, recreate);
@@ -3917,7 +3917,9 @@ bool BuildDefilerCuratedUnique(const Player &player, Item &outItem, _unique_item
 	constexpr bool kCuratedOnlyGood = true;
 
 	const uint32_t savedSeed = GetLCGEngineState();
-	if (AllItemsList[static_cast<size_t>(baseIdx)].iMiscId == IMISC_UNIQUE) {
+	const bool requiresDirectUniqueSpawn = (AllItemsList[static_cast<size_t>(baseIdx)].iMiscId == IMISC_UNIQUE) || IsAnyOf(uid, UITEM_WINDFORCE, UITEM_MINDCRY, UITEM_MESSERREAVER);
+	if (requiresDirectUniqueSpawn) {
+		// Direct CF_UNIQUE spawn (iseed == uid): quest-base uniques and shared-base Classic uniques that CheckUnique(recreate) would shadow.
 		// Quest-base uniques (Arkaine's Valor, Veil of Steel): iseed carries uid directly and spawns cleanly regardless of quest state.
 		outItem = {};
 		SetupAllItemsCore(player, outItem, baseIdx, static_cast<uint32_t>(uid), itemLevel, kCuratedUper, kCuratedOnlyGood, /*recreate=*/true, /*pregen=*/false, nullptr);
@@ -3935,7 +3937,7 @@ bool BuildDefilerCuratedUnique(const Player &player, Item &outItem, _unique_item
 		probeState = GetLCGEngineState();
 
 		Item candidate {};
-		SetupAllItemsCore(player, candidate, baseIdx, itemSeed, itemLevel, kCuratedUper, kCuratedOnlyGood, /*recreate=*/false, /*pregen=*/false, nullptr);
+		SetupAllItemsCore(player, candidate, baseIdx, itemSeed, itemLevel, kCuratedUper, kCuratedOnlyGood, /*recreate=*/true, /*pregen=*/false, nullptr);
 		if (!candidate.isEmpty() && candidate._iMagical == ITEM_QUALITY_UNIQUE && candidate._iUid == uid) {
 			SetRndSeed(probeState);
 			candidate.dwBuff &= ~static_cast<uint32_t>(CF_HELLFIRE);

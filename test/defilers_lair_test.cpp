@@ -1463,10 +1463,7 @@ TEST_F(DefilersLairTest, PackUnPackAndRecreateItemRoundTripParityAll16UniquesAnd
 			if (it._iMagical == ITEM_QUALITY_UNIQUE) {
 				ASSERT_TRUE(IsInExpectedCuratedPool(it._iUid));
 				if (verifiedUniques.insert(it._iUid).second) {
-					// CheckUnique() is untouched per Critical Fix #1; recreate=true collides on shared bases for these 3.
-					if (!IsAnyOf(it._iUid, UITEM_MINDCRY, UITEM_WINDFORCE, UITEM_MESSERREAVER)) {
-						shouldVerify = true;
-					}
+					shouldVerify = true;
 				}
 			} else if (it._iMagical == ITEM_QUALITY_MAGIC) {
 				if ((it.dwBuff & CF_TORMENT) != 0U && verifiedYellowSuperiors < 20) {
