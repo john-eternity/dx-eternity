@@ -149,6 +149,7 @@ set(libdevilutionx_SRCS
   qol/floatingnumbers.cpp
   qol/itemlabels.cpp
   qol/monhealthbar.cpp
+  qol/party_hud.cpp
   qol/realm_trade.cpp
   qol/stash.cpp
   qol/xpbar.cpp
