@@ -1,9 +1,9 @@
 # DX-Eternity Changelog
 
 <!--
-## Beta v0.10r *(Dec 12, 2026)*
+## Beta v0.10t *(Dec 12, 2026)*
 - Overhauled **The Hive**:
-  - Condensed into a single-level zone, **Defiler's Lair**, with reworked visuals and new abilities for the Defiler
+  - Condensed into a single-level zone, **Defiler's Lair**, with reworked visuals and new abilities for the Defiler, accessible via Caves Level 12
   - The Defiler now drops 3–4 magic items (10% **Superior** chance still applies) plus a chance for a classic endgame unique
 - Added gamepad lobby navigation
 -->
