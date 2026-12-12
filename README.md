@@ -79,7 +79,7 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 - **Andariel** (a toxic succubus) replaces Na-Krul as the Crypt boss, complete with a restored cut quest
 - **The Crypt** is accessible from both Tristram and a two-way shortcut at Hell Level 15 ↔ Crypt Level 4, giving you two routes to kill Diablo and Andariel in a single run
 - The Hive has been condensed into a single-level zone, **Defiler's Lair**, with reworked visuals and new abilities for the _Defiler_, accessible via Caves Level 12
-- Cartoonish *Hellfire* monsters have been replaced with new D1 variants for both dungeons
+- Cartoonish *Hellfire* monsters have been replaced with new D1 variants on both dungeons
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
 - Torment - unlocked after defeating Diablo on Hell difficulty and reaching level 33.
