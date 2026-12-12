@@ -1693,11 +1693,10 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 			SpawnMapOfDoom(monster.position.tile, sendmsg);
 			Quests[Q_DEFILER]._qactive = QUEST_DONE;
 			NetSendCmdQuest(true, Quests[Q_DEFILER]);
+		} else if (currlevel == 20) {
+			SpawnDefilerLairLoot(monster, monster.position.tile, sendmsg, killer);
 		} else {
 			SpawnItem(monster, monster.position.tile, sendmsg);
-		}
-		if (!gbIsClosedRealm) {
-			SpawnSpBossSuperiorDrops(monster, monster.position.tile, sendmsg, killer);
 		}
 	} else if (monster.uniqueType == UniqueMonsterType::HorkDemon) {
 		if (sgGameInitInfo.bTheoQuest != 0) {

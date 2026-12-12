@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -36,7 +37,7 @@ protected:
 		savedLevelType_ = leveltype;
 		savedLevelMonsterTypeCount_ = LevelMonsterTypeCount;
 
-		gbIsHellfire = true;
+		gbIsHellfire = false;
 		gbIsClosedRealm = false;
 		gbIsMultiplayer = false;
 		sgGameInitInfo.nDifficulty = DIFF_HELL;
@@ -62,8 +63,8 @@ protected:
 		ClearUniqueItemFlags();
 		InitItems();
 
-		// Register MT_DIABLO (slot 0), MT_SOLBRNR (slot 1), and MT_YZOMBIE (slot 2) in LevelMonsterTypes.
-		LevelMonsterTypeCount = 3;
+		// Register MT_DIABLO (slot 0), MT_SOLBRNR (slot 1), MT_YZOMBIE (slot 2), and MT_DEFILER (slot 3).
+		LevelMonsterTypeCount = 4;
 		LevelMonsterTypes[0] = {};
 		LevelMonsterTypes[0].type = MT_DIABLO;
 		LevelMonsterTypes[0].data = &MonstersData[MT_DIABLO];
@@ -73,6 +74,9 @@ protected:
 		LevelMonsterTypes[2] = {};
 		LevelMonsterTypes[2].type = MT_YZOMBIE;
 		LevelMonsterTypes[2].data = &MonstersData[MT_YZOMBIE];
+		LevelMonsterTypes[3] = {};
+		LevelMonsterTypes[3].type = MT_DEFILER;
+		LevelMonsterTypes[3].data = &MonstersData[MT_DEFILER];
 	}
 
 	void TearDown() override
@@ -112,6 +116,16 @@ protected:
 		}
 	}
 
+	static void ClearItemsOnly()
+	{
+		ActiveItemCount = 0;
+		std::memset(dItem, 0, sizeof(dItem));
+		for (int i = 0; i < MAXITEMS; ++i) {
+			ActiveItems[i] = static_cast<uint8_t>(i);
+			Items[i].clear();
+		}
+	}
+
 	Monster MakeDiablo(Point pos = { 40, 40 })
 	{
 		Monster m {};
@@ -139,6 +153,15 @@ protected:
 		return m;
 	}
 
+	Monster MakeDefiler(Point pos = { 40, 40 })
+	{
+		Monster m {};
+		m.levelType = 3; // MT_DEFILER
+		m.uniqueType = UniqueMonsterType::Defiler;
+		m.position.tile = pos;
+		return m;
+	}
+
 	Player testPlayer_ {};
 	_difficulty savedDifficulty_ = DIFF_NORMAL;
 	bool savedHellfire_ = false;
@@ -150,11 +173,10 @@ protected:
 	size_t savedLevelMonsterTypeCount_ = 0;
 };
 
-TEST_F(SpBossSuperiorDropsTest, EmpiricalDropCurve10000Trials)
+TEST_F(SpBossSuperiorDropsTest, EmpiricalDropCurve10000TrialsSpAndLanMp)
 {
 	constexpr int kTrials = 10000;
 	gbIsClosedRealm = false;
-	gbIsMultiplayer = false;
 
 	auto runTrials = [](_difficulty diff, uint32_t seed) {
 		SetRndSeed(seed);
@@ -172,77 +194,80 @@ TEST_F(SpBossSuperiorDropsTest, EmpiricalDropCurve10000Trials)
 		return std::make_pair(hist, total);
 	};
 
-	// Normal: 0% (always 0)
-	{
-		const auto [hist, total] = runTrials(DIFF_NORMAL, 0x10000001U);
-		EXPECT_EQ(hist[0], kTrials);
-		EXPECT_EQ(hist[1], 0);
-		EXPECT_EQ(hist[2], 0);
-		EXPECT_EQ(hist[3], 0);
-		EXPECT_EQ(total, 0);
-		std::printf("[SpBossSuperiorDrops] Normal (10000 trials): 0=%d (100.00%%), >=1=0 (0.00%%), mean=0.0000\n", hist[0]);
-	}
+	for (const bool isMultiplayer : { false, true }) {
+		gbIsMultiplayer = isMultiplayer;
+		const char *modeLabel = isMultiplayer ? "LAN/MP" : "SP";
 
-	// Nightmare: 50% +/- 2% for 1 item, 0% >= 2
-	{
-		const auto [hist, total] = runTrials(DIFF_NIGHTMARE, 0x20000002U);
-		const double pct1 = 100.0 * static_cast<double>(hist[1]) / kTrials;
-		const double mean = static_cast<double>(total) / kTrials;
-		EXPECT_EQ(hist[2], 0);
-		EXPECT_EQ(hist[3], 0);
-		EXPECT_GE(pct1, 48.0);
-		EXPECT_LE(pct1, 52.0);
-		std::printf("[SpBossSuperiorDrops] Nightmare (10000 trials): ==1=%d (%.2f%%), >=2=%d (0.00%%), mean=%.4f\n",
-		    hist[1], pct1, hist[2] + hist[3], mean);
-	}
+		// Normal: 0% (always 0)
+		{
+			const auto [hist, total] = runTrials(DIFF_NORMAL, 0x10000001U);
+			EXPECT_EQ(hist[0], kTrials) << modeLabel;
+			EXPECT_EQ(hist[1], 0) << modeLabel;
+			EXPECT_EQ(hist[2], 0) << modeLabel;
+			EXPECT_EQ(hist[3], 0) << modeLabel;
+			EXPECT_EQ(total, 0) << modeLabel;
+		}
 
-	// Hell: 100% >= 1, 50% +/- 2% >= 2, 25% +/- 2% == 3 (mean ~1.75)
-	{
-		const auto [hist, total] = runTrials(DIFF_HELL, 0x30000003U);
-		const int ge1 = hist[1] + hist[2] + hist[3];
-		const int ge2 = hist[2] + hist[3];
-		const int eq3 = hist[3];
-		const double pctGe1 = 100.0 * static_cast<double>(ge1) / kTrials;
-		const double pctGe2 = 100.0 * static_cast<double>(ge2) / kTrials;
-		const double pctEq3 = 100.0 * static_cast<double>(eq3) / kTrials;
-		const double mean = static_cast<double>(total) / kTrials;
-		EXPECT_EQ(hist[0], 0);
-		EXPECT_EQ(ge1, kTrials);
-		EXPECT_GE(pctGe2, 48.0);
-		EXPECT_LE(pctGe2, 52.0);
-		EXPECT_GE(pctEq3, 23.0);
-		EXPECT_LE(pctEq3, 27.0);
-		std::printf("[SpBossSuperiorDrops] Hell (10000 trials): >=1=%d (%.2f%%), >=2=%d (%.2f%%), ==3=%d (%.2f%%), mean=%.4f\n",
-		    ge1, pctGe1, ge2, pctGe2, eq3, pctEq3, mean);
-	}
+		// Nightmare: 50% +/- 2% for 1 item, 0% >= 2
+		{
+			const auto [hist, total] = runTrials(DIFF_NIGHTMARE, 0x20000002U);
+			const double pct1 = 100.0 * static_cast<double>(hist[1]) / kTrials;
+			const double mean = static_cast<double>(total) / kTrials;
+			EXPECT_EQ(hist[2], 0) << modeLabel;
+			EXPECT_EQ(hist[3], 0) << modeLabel;
+			EXPECT_GE(pct1, 48.0) << modeLabel;
+			EXPECT_LE(pct1, 52.0) << modeLabel;
+			std::printf("[SpBossSuperiorDrops %s] Nightmare (10000 trials): ==1=%d (%.2f%%), mean=%.4f\n",
+			    modeLabel, hist[1], pct1, mean);
+		}
 
-	// Torment: 100% >= 1, 50% +/- 2% >= 2, 25% +/- 2% == 3 (mean ~1.75)
-	{
-		const auto [hist, total] = runTrials(DIFF_TORMENT, 0x40000004U);
-		const int ge1 = hist[1] + hist[2] + hist[3];
-		const int ge2 = hist[2] + hist[3];
-		const int eq3 = hist[3];
-		const double pctGe1 = 100.0 * static_cast<double>(ge1) / kTrials;
-		const double pctGe2 = 100.0 * static_cast<double>(ge2) / kTrials;
-		const double pctEq3 = 100.0 * static_cast<double>(eq3) / kTrials;
-		const double mean = static_cast<double>(total) / kTrials;
-		EXPECT_EQ(hist[0], 0);
-		EXPECT_EQ(ge1, kTrials);
-		EXPECT_GE(pctGe2, 48.0);
-		EXPECT_LE(pctGe2, 52.0);
-		EXPECT_GE(pctEq3, 23.0);
-		EXPECT_LE(pctEq3, 27.0);
-		std::printf("[SpBossSuperiorDrops] Torment (10000 trials): >=1=%d (%.2f%%), >=2=%d (%.2f%%), ==3=%d (%.2f%%), mean=%.4f\n",
-		    ge1, pctGe1, ge2, pctGe2, eq3, pctEq3, mean);
+		// Hell: 100% >= 1, 50% +/- 2% >= 2, 25% +/- 2% == 3 (mean ~1.75)
+		{
+			const auto [hist, total] = runTrials(DIFF_HELL, 0x30000003U);
+			const int ge1 = hist[1] + hist[2] + hist[3];
+			const int ge2 = hist[2] + hist[3];
+			const int eq3 = hist[3];
+			const double pctGe2 = 100.0 * static_cast<double>(ge2) / kTrials;
+			const double pctEq3 = 100.0 * static_cast<double>(eq3) / kTrials;
+			const double mean = static_cast<double>(total) / kTrials;
+			EXPECT_EQ(hist[0], 0) << modeLabel;
+			EXPECT_EQ(ge1, kTrials) << modeLabel;
+			EXPECT_GE(pctGe2, 48.0) << modeLabel;
+			EXPECT_LE(pctGe2, 52.0) << modeLabel;
+			EXPECT_GE(pctEq3, 23.0) << modeLabel;
+			EXPECT_LE(pctEq3, 27.0) << modeLabel;
+			std::printf("[SpBossSuperiorDrops %s] Hell (10000 trials): >=2=%.2f%%, ==3=%.2f%%, mean=%.4f\n",
+			    modeLabel, pctGe2, pctEq3, mean);
+		}
+
+		// Torment: 100% >= 1, 50% +/- 2% >= 2, 25% +/- 2% == 3 (mean ~1.75)
+		{
+			const auto [hist, total] = runTrials(DIFF_TORMENT, 0x40000004U);
+			const int ge1 = hist[1] + hist[2] + hist[3];
+			const int ge2 = hist[2] + hist[3];
+			const int eq3 = hist[3];
+			const double pctGe2 = 100.0 * static_cast<double>(ge2) / kTrials;
+			const double pctEq3 = 100.0 * static_cast<double>(eq3) / kTrials;
+			const double mean = static_cast<double>(total) / kTrials;
+			EXPECT_EQ(hist[0], 0) << modeLabel;
+			EXPECT_EQ(ge1, kTrials) << modeLabel;
+			EXPECT_GE(pctGe2, 48.0) << modeLabel;
+			EXPECT_LE(pctGe2, 52.0) << modeLabel;
+			EXPECT_GE(pctEq3, 23.0) << modeLabel;
+			EXPECT_LE(pctEq3, 27.0) << modeLabel;
+			std::printf("[SpBossSuperiorDrops %s] Torment (10000 trials): >=2=%.2f%%, ==3=%.2f%%, mean=%.4f\n",
+			    modeLabel, pctGe2, pctEq3, mean);
+		}
 	}
 }
 
-TEST_F(SpBossSuperiorDropsTest, StrictlyBypassedOnClosedRealmAndMultiplayer)
+TEST_F(SpBossSuperiorDropsTest, StrictlyBypassedOnClosedRealmEnabledInNormalLanMp)
 {
 	Monster diablo = MakeDiablo();
 	Monster andariel = MakeAndariel();
+	Monster defiler = MakeDefiler();
 
-	// Closed Realm (gbIsClosedRealm = true, gbIsMultiplayer = true)
+	// Closed Realm (gbIsClosedRealm = true, gbIsMultiplayer = true) -> strictly 0
 	gbIsClosedRealm = true;
 	gbIsMultiplayer = true;
 	sgGameInitInfo.nDifficulty = DIFF_TORMENT;
@@ -258,83 +283,106 @@ TEST_F(SpBossSuperiorDropsTest, StrictlyBypassedOnClosedRealmAndMultiplayer)
 	currlevel = 24;
 	EXPECT_FALSE(IsSpBossSuperiorDropEligible(andariel, 24));
 	EXPECT_EQ(SpawnSpBossSuperiorDrops(andariel, andariel.position.tile), 0);
+	currlevel = 20;
+	EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 20));
+	EXPECT_EQ(SpawnSpBossSuperiorDrops(defiler, defiler.position.tile), 0);
 	EXPECT_EQ(ActiveItemCount, 0);
 
-	// Closed Realm flag alone (defense-in-depth even if gbIsMultiplayer were false)
+	// Closed Realm flag alone (defense-in-depth even if gbIsMultiplayer were false) -> strictly 0
 	gbIsClosedRealm = true;
 	gbIsMultiplayer = false;
 	currlevel = 16;
 	EXPECT_EQ(RollSpBossSuperiorDropCount(DIFF_HELL), 0);
 	EXPECT_FALSE(IsSpBossSuperiorDropEligible(diablo, 16));
 	EXPECT_EQ(SpawnSpBossSuperiorDrops(diablo, diablo.position.tile), 0);
+	currlevel = 24;
+	EXPECT_FALSE(IsSpBossSuperiorDropEligible(andariel, 24));
+	EXPECT_EQ(SpawnSpBossSuperiorDrops(andariel, andariel.position.tile), 0);
 	EXPECT_EQ(ActiveItemCount, 0);
 
-	// Standard LAN/MP (gbIsMultiplayer = true, gbIsClosedRealm = false): enabled with SP parity
+	// Normal LAN/MP (gbIsClosedRealm = false, gbIsMultiplayer = true) -> Diablo & Andariel enabled, Defiler still excluded
 	gbIsClosedRealm = false;
 	gbIsMultiplayer = true;
 	sgGameInitInfo.nDifficulty = DIFF_HELL;
+
 	currlevel = 16;
-	EXPECT_GE(RollSpBossSuperiorDropCount(DIFF_HELL), 1);
 	EXPECT_TRUE(IsSpBossSuperiorDropEligible(diablo, 16));
+	ClearItemsOnly();
+	SetRndSeed(0x13572468U);
+	const int diabloMpDrops = SpawnSpBossSuperiorDrops(diablo, diablo.position.tile, /*sendmsg=*/false, &testPlayer_);
+	EXPECT_GE(diabloMpDrops, 1);
+	EXPECT_LE(diabloMpDrops, 3);
+	EXPECT_EQ(ActiveItemCount, diabloMpDrops);
+
 	currlevel = 24;
 	EXPECT_TRUE(IsSpBossSuperiorDropEligible(andariel, 24));
+	ClearItemsOnly();
+	SetRndSeed(0x24681357U);
+	const int andarielMpDrops = SpawnSpBossSuperiorDrops(andariel, andariel.position.tile, /*sendmsg=*/false, &testPlayer_);
+	EXPECT_GE(andarielMpDrops, 1);
+	EXPECT_LE(andarielMpDrops, 3);
+	EXPECT_EQ(ActiveItemCount, andarielMpDrops);
+
+	currlevel = 20;
+	EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 20));
+	ClearItemsOnly();
+	EXPECT_EQ(SpawnSpBossSuperiorDrops(defiler, defiler.position.tile, /*sendmsg=*/false, &testPlayer_), 0);
+	EXPECT_EQ(ActiveItemCount, 0);
 }
 
-TEST_F(SpBossSuperiorDropsTest, BossAndFloorEligibility)
+TEST_F(SpBossSuperiorDropsTest, BossAndFloorEligibilityExcludesDefiler)
 {
 	gbIsClosedRealm = false;
-	gbIsMultiplayer = false;
 
 	Monster diablo = MakeDiablo();
 	Monster andariel = MakeAndariel();
+	Monster defiler = MakeDefiler();
 	Monster zombie = MakeRegularMonster();
 
-	EXPECT_TRUE(IsSpBossSuperiorDropEligible(diablo, 16));
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(diablo, 15));
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(diablo, 24));
+	for (const bool isMultiplayer : { false, true }) {
+		gbIsMultiplayer = isMultiplayer;
 
-	EXPECT_TRUE(IsSpBossSuperiorDropEligible(andariel, 24));
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(andariel, 23));
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(andariel, 16));
+		EXPECT_TRUE(IsSpBossSuperiorDropEligible(diablo, 16));
+		EXPECT_FALSE(IsSpBossSuperiorDropEligible(diablo, 15));
+		EXPECT_FALSE(IsSpBossSuperiorDropEligible(diablo, 24));
 
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(zombie, 16));
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(zombie, 24));
+		EXPECT_TRUE(IsSpBossSuperiorDropEligible(andariel, 24));
+		EXPECT_FALSE(IsSpBossSuperiorDropEligible(andariel, 23));
+		EXPECT_FALSE(IsSpBossSuperiorDropEligible(andariel, 16));
 
-	// Player minion must never be eligible
-	diablo.flags |= MFLAG_GOLEM;
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(diablo, 16));
+		// Defiler must NEVER receive guaranteed Boss Superior bonus on any floor.
+		for (const uint8_t dlvl : { static_cast<uint8_t>(16), static_cast<uint8_t>(17), static_cast<uint8_t>(20), static_cast<uint8_t>(21), static_cast<uint8_t>(24) }) {
+			currlevel = dlvl;
+			EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, dlvl)) << "dlvl=" << static_cast<int>(dlvl);
+			EXPECT_EQ(SpawnSpBossSuperiorDrops(defiler, defiler.position.tile), 0);
+		}
+
+		EXPECT_FALSE(IsSpBossSuperiorDropEligible(zombie, 16));
+		EXPECT_FALSE(IsSpBossSuperiorDropEligible(zombie, 24));
+
+		// Player minion must never be eligible.
+		Monster minionDiablo = MakeDiablo();
+		minionDiablo.flags |= MFLAG_GOLEM;
+		EXPECT_FALSE(IsSpBossSuperiorDropEligible(minionDiablo, 16));
+	}
 }
 
-TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAndariel)
+TEST_F(SpBossSuperiorDropsTest, TileSafetyAndFullSuperiorCurveForDiabloAndAndarielSpAndLanMp)
 {
 	gbIsClosedRealm = false;
 
-	const auto clearItemsOnly = []() {
-		ActiveItemCount = 0;
-		for (int i = 0; i < MAXITEMS; ++i) {
-			ActiveItems[i] = static_cast<int8_t>(i);
-			Items[i].clear();
-		}
-	};
-
-	const auto verifyBossDrops = [&](Monster boss, uint8_t dlvl, _difficulty diff, bool isAndariel, bool isMp) {
-		gbIsMultiplayer = isMp;
+	const auto verifyBossDrops = [&](Monster boss, uint8_t dlvl, _difficulty diff, bool isMultiplayer) {
+		gbIsMultiplayer = isMultiplayer;
 		currlevel = dlvl;
 		sgGameInitInfo.nDifficulty = diff;
 		const Point center = boss.position.tile;
 
-		// Expected count: Andariel 0/0/1/1; Diablo 0 (Normal), 1 (NM), 3 (Hell/Torment, via seed search).
-		int expectedCount = 0;
-		if (isAndariel) {
-			expectedCount = (diff == DIFF_HELL || diff == DIFF_TORMENT) ? 1 : 0;
-		} else {
-			expectedCount = (diff == DIFF_NORMAL) ? 0 : ((diff == DIFF_NIGHTMARE) ? 1 : 3);
-		}
-
+		// Find a seed that drops 3 items on Hell/Torment (proving Andariel is NOT capped to 1),
+		// 1 on Nightmare, or 0 on Normal.
 		int spawned = 0;
-		for (uint32_t seed = 0x55550001U; seed < 0x55550100U; ++seed) {
+		for (uint32_t seed = 0x55550001U; seed < 0x55550200U; ++seed) {
 			ResetFloorGrid();
-			clearItemsOnly();
+			ClearItemsOnly();
 			ClearUniqueItemFlags();
 			// Put solid walls on 4 adjacent tiles around the boss to verify wall avoidance.
 			dPiece[center.x - 1][center.y] = 2;
@@ -349,16 +397,29 @@ TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAnda
 
 			SetRndSeed(seed);
 			spawned = SpawnSpBossSuperiorDrops(boss, center, /*sendmsg=*/false, &testPlayer_);
-			if (spawned == expectedCount) {
+			if (diff == DIFF_NORMAL) {
+				EXPECT_EQ(spawned, 0);
+				break;
+			}
+			if (diff == DIFF_NIGHTMARE && spawned == 1) {
+				break;
+			}
+			if ((diff == DIFF_HELL || diff == DIFF_TORMENT) && spawned == 3) {
 				break;
 			}
 		}
 
-		ASSERT_EQ(spawned, expectedCount);
-		EXPECT_EQ(ActiveItemCount, 1 + spawned);
-		if (expectedCount == 0) {
+		if (diff == DIFF_NORMAL) {
+			EXPECT_EQ(ActiveItemCount, 1);
 			return;
 		}
+		if (diff == DIFF_NIGHTMARE) {
+			ASSERT_EQ(spawned, 1);
+		} else {
+			ASSERT_EQ(spawned, 3);
+		}
+
+		EXPECT_EQ(ActiveItemCount, 1 + spawned);
 
 		// Verify base loot was not overwritten and every Superior item is on a distinct, non-solid tile.
 		std::set<std::pair<int, int>> occupiedTiles;
@@ -393,7 +454,8 @@ TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAnda
 			EXPECT_EQ(unpacked.dwBuff & CF_HELLFIRE, 0U);
 			EXPECT_EQ(unpacked._iMagical, ITEM_QUALITY_MAGIC);
 			EXPECT_EQ(unpacked._iAC, it._iAC);
-			EXPECT_EQ(unpacked._iDurability, it._iDurability);
+			const int expectedDur = (it._iMaxDur > 255) ? std::min(it._iDurability, 254) : it._iDurability;
+			EXPECT_EQ(unpacked._iDurability, expectedDur);
 			EXPECT_EQ(unpacked._iPLDam, it._iPLDam);
 			EXPECT_EQ(unpacked._iPLToHit, it._iPLToHit);
 			EXPECT_EQ(unpacked._iPLAC, it._iPLAC);
@@ -411,49 +473,104 @@ TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAnda
 		}
 	};
 
-	for (bool isMp : { false, true }) {
-		verifyBossDrops(MakeDiablo(), 16, DIFF_NORMAL, false, isMp);
-		verifyBossDrops(MakeDiablo(), 16, DIFF_NIGHTMARE, false, isMp);
-		verifyBossDrops(MakeDiablo(), 16, DIFF_HELL, false, isMp);
-		verifyBossDrops(MakeDiablo(), 16, DIFF_TORMENT, false, isMp);
+	for (const bool isMultiplayer : { false, true }) {
+		for (const _difficulty diff : { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT }) {
+			verifyBossDrops(MakeDiablo(), 16, diff, isMultiplayer);
+			verifyBossDrops(MakeAndariel(), 24, diff, isMultiplayer);
+		}
+	}
+}
 
-		verifyBossDrops(MakeAndariel(), 24, DIFF_NORMAL, true, isMp);
-		verifyBossDrops(MakeAndariel(), 24, DIFF_NIGHTMARE, true, isMp);
-		verifyBossDrops(MakeAndariel(), 24, DIFF_HELL, true, isMp);
-		verifyBossDrops(MakeAndariel(), 24, DIFF_TORMENT, true, isMp);
+TEST_F(SpBossSuperiorDropsTest, EmpiricalAndarielAndDiabloDistributionParity)
+{
+	constexpr int kTrials = 400;
+	gbIsClosedRealm = false;
+
+	const auto verifyEmpiricalBoss = [&](Monster boss, uint8_t dlvl, bool isMultiplayer) {
+		gbIsMultiplayer = isMultiplayer;
+		currlevel = dlvl;
+
+		// Nightmare: ~50% chance of 1, 0% of >=2
+		{
+			sgGameInitInfo.nDifficulty = DIFF_NIGHTMARE;
+			int countOne = 0;
+			for (int t = 0; t < kTrials; ++t) {
+				ClearItemsOnly();
+				SetRndSeed(0x61000001U + static_cast<uint32_t>(t) * 97U);
+				const int dropped = SpawnSpBossSuperiorDrops(boss, boss.position.tile, /*sendmsg=*/false, &testPlayer_);
+				EXPECT_GE(dropped, 0);
+				EXPECT_LE(dropped, 1);
+				if (dropped == 1)
+					++countOne;
+			}
+			const double pct = 100.0 * static_cast<double>(countOne) / kTrials;
+			EXPECT_GE(pct, 40.0);
+			EXPECT_LE(pct, 60.0);
+		}
+
+		// Hell & Torment: 1..3 with mean ~1.75 (all of 1, 2, 3 occur)
+		for (const _difficulty diff : { DIFF_HELL, DIFF_TORMENT }) {
+			sgGameInitInfo.nDifficulty = diff;
+			std::array<int, 4> hist {};
+			int total = 0;
+			for (int t = 0; t < kTrials; ++t) {
+				ClearItemsOnly();
+				SetRndSeed((diff == DIFF_HELL ? 0x71000001U : 0x81000001U) + static_cast<uint32_t>(t) * 131U);
+				const int dropped = SpawnSpBossSuperiorDrops(boss, boss.position.tile, /*sendmsg=*/false, &testPlayer_);
+				EXPECT_GE(dropped, 1);
+				EXPECT_LE(dropped, 3);
+				if (dropped >= 1 && dropped <= 3)
+					hist[static_cast<size_t>(dropped)]++;
+				total += dropped;
+			}
+			const double mean = static_cast<double>(total) / kTrials;
+			EXPECT_GT(hist[1], 0);
+			EXPECT_GT(hist[2], 0);
+			EXPECT_GT(hist[3], 0);
+			EXPECT_GE(mean, 1.55);
+			EXPECT_LE(mean, 1.95);
+		}
+	};
+
+	for (const bool isMultiplayer : { false, true }) {
+		verifyEmpiricalBoss(MakeDiablo(), 16, isMultiplayer);
+		verifyEmpiricalBoss(MakeAndariel(), 24, isMultiplayer);
 	}
 }
 
 TEST_F(SpBossSuperiorDropsTest, MaxItemsBoundarySafety)
 {
 	gbIsClosedRealm = false;
-	gbIsMultiplayer = false;
 	sgGameInitInfo.nDifficulty = DIFF_HELL;
 	currlevel = 16;
 
 	Monster diablo = MakeDiablo({ 40, 40 });
 
-	// Fill ActiveItemCount up to MAXITEMS - 1.
-	ResetFloorGrid();
-	InitItems();
-	for (int i = 0; i < MAXITEMS - 1; ++i) {
-		const int ii = AllocateItem();
-		InitializeItem(Items[ii], IDI_GOLD);
-		const Point pt { 21 + (i % 35), 21 + (i / 35) };
-		Items[ii].position = pt;
-		dItem[pt.x][pt.y] = static_cast<int8_t>(ii + 1);
+	for (const bool isMultiplayer : { false, true }) {
+		gbIsMultiplayer = isMultiplayer;
+
+		// Fill ActiveItemCount up to MAXITEMS - 1.
+		ResetFloorGrid();
+		InitItems();
+		for (int i = 0; i < MAXITEMS - 1; ++i) {
+			const int ii = AllocateItem();
+			InitializeItem(Items[ii], IDI_GOLD);
+			const Point pt { 21 + (i % 35), 21 + (i / 35) };
+			Items[ii].position = pt;
+			dItem[pt.x][pt.y] = static_cast<int8_t>(ii + 1);
+		}
+		ASSERT_EQ(ActiveItemCount, MAXITEMS - 1);
+
+		SetRndSeed(0x77777777U);
+		const int spawnedAtCapMinusOne = SpawnSpBossSuperiorDrops(diablo, diablo.position.tile, /*sendmsg=*/false, &testPlayer_);
+		EXPECT_EQ(spawnedAtCapMinusOne, 1);
+		EXPECT_EQ(ActiveItemCount, MAXITEMS);
+
+		// At MAXITEMS, spawning must cleanly return 0 with zero overflow.
+		const int spawnedAtCap = SpawnSpBossSuperiorDrops(diablo, diablo.position.tile, /*sendmsg=*/false, &testPlayer_);
+		EXPECT_EQ(spawnedAtCap, 0);
+		EXPECT_EQ(ActiveItemCount, MAXITEMS);
 	}
-	ASSERT_EQ(ActiveItemCount, MAXITEMS - 1);
-
-	SetRndSeed(0x77777777U);
-	const int spawnedAtCapMinusOne = SpawnSpBossSuperiorDrops(diablo, diablo.position.tile);
-	EXPECT_EQ(spawnedAtCapMinusOne, 1);
-	EXPECT_EQ(ActiveItemCount, MAXITEMS);
-
-	// At MAXITEMS, spawning must cleanly return 0 with zero overflow.
-	const int spawnedAtCap = SpawnSpBossSuperiorDrops(diablo, diablo.position.tile);
-	EXPECT_EQ(spawnedAtCap, 0);
-	EXPECT_EQ(ActiveItemCount, MAXITEMS);
 }
 
 } // namespace

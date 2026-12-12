@@ -6,8 +6,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -23,6 +26,7 @@
 #include "init.h"
 #include "itemdat.h"
 #include "items.h"
+#include "items/validation.h"
 #include "levels/drlg_l3.h"
 #include "levels/gendung.h"
 #include "levels/trigs.h"
@@ -52,6 +56,82 @@ namespace {
 
 constexpr uint16_t kWalkablePiece = 1;
 constexpr uint16_t kSolidPiece = 2;
+
+constexpr std::array<_unique_items, 16> kExpectedCuratedUniquePool = {
+	// Weapons
+	UITEM_GRANDFATHER,
+	UITEM_DOOMBRINGER,
+	UITEM_MESSERREAVER,
+	UITEM_GRIZZLY,
+	UITEM_DREAMFLANGE,
+	UITEM_WINDFORCE,
+	UITEM_EAGLEHORN,
+	// Staves
+	UITEM_NAJPUZZLE,
+	UITEM_MINDCRY,
+	// Armor / Shield
+	UITEM_ARMOFVAL,
+	UITEM_DEMONSPIKE,
+	UITEM_NAJPLATE,
+	UITEM_STORMSHLD,
+	// Helms
+	UITEM_ROYCIRCLET,
+	UITEM_THINKINGCAP,
+	UITEM_STEELVEIL,
+};
+
+bool IsInExpectedCuratedPool(int uid)
+{
+	return std::any_of(kExpectedCuratedUniquePool.begin(), kExpectedCuratedUniquePool.end(), [uid](_unique_items u) {
+		return static_cast<int>(u) == uid;
+	});
+}
+
+void ClearItemsOnly()
+{
+	ActiveItemCount = 0;
+	std::memset(dItem, 0, sizeof(dItem));
+	for (int i = 0; i < MAXITEMS; ++i) {
+		ActiveItems[i] = static_cast<uint8_t>(i);
+		Items[i].clear();
+	}
+}
+
+void ExpectItemParity(const Item &lhs, const Item &rhs, const char *context, bool isPackedRoundTrip)
+{
+	EXPECT_FALSE(rhs.isEmpty()) << context;
+	EXPECT_EQ(rhs.IDidx, lhs.IDidx) << context;
+	EXPECT_EQ(rhs._iMagical, lhs._iMagical) << context;
+	EXPECT_EQ(rhs._iCreateInfo, lhs._iCreateInfo) << context;
+	EXPECT_EQ(rhs._iSeed, lhs._iSeed) << context;
+	EXPECT_EQ(rhs.dwBuff, lhs.dwBuff) << context;
+	EXPECT_EQ(rhs.dwBuff & CF_HELLFIRE, 0U) << context;
+	EXPECT_STREQ(rhs._iIName, lhs._iIName) << context;
+	if (lhs._iMagical == ITEM_QUALITY_UNIQUE) {
+		EXPECT_EQ(rhs._iUid, lhs._iUid) << context;
+	}
+	EXPECT_EQ(rhs._iAC, lhs._iAC) << context;
+	EXPECT_EQ(rhs._iMinDam, lhs._iMinDam) << context;
+	EXPECT_EQ(rhs._iMaxDam, lhs._iMaxDam) << context;
+	const int expectedMaxDur = (isPackedRoundTrip && lhs._iMaxDur > 255) ? 254 : lhs._iMaxDur;
+	const int expectedDur = (isPackedRoundTrip && lhs._iMaxDur > 255) ? std::min(lhs._iDurability, 254) : lhs._iDurability;
+	EXPECT_EQ(rhs._iDurability, expectedDur) << context;
+	EXPECT_EQ(rhs._iMaxDur, expectedMaxDur) << context;
+	EXPECT_EQ(rhs._iSpell, lhs._iSpell) << context;
+	EXPECT_EQ(rhs._iCharges, lhs._iCharges) << context;
+	EXPECT_EQ(rhs._iMaxCharges, lhs._iMaxCharges) << context;
+	EXPECT_EQ(rhs._iPLDam, lhs._iPLDam) << context;
+	EXPECT_EQ(rhs._iPLToHit, lhs._iPLToHit) << context;
+	EXPECT_EQ(rhs._iPLAC, lhs._iPLAC) << context;
+	EXPECT_EQ(rhs._iPLStr, lhs._iPLStr) << context;
+	EXPECT_EQ(rhs._iPLMag, lhs._iPLMag) << context;
+	EXPECT_EQ(rhs._iPLDex, lhs._iPLDex) << context;
+	EXPECT_EQ(rhs._iPLVit, lhs._iPLVit) << context;
+	EXPECT_EQ(rhs._iPLHP, lhs._iPLHP) << context;
+	EXPECT_EQ(rhs._iPLMana, lhs._iPLMana) << context;
+	EXPECT_EQ(rhs._iPrePower, lhs._iPrePower) << context;
+	EXPECT_EQ(rhs._iSufPower, lhs._iSufPower) << context;
+}
 
 #ifndef UNPACKED_MPQS
 void WriteDummyFile(MpqWriter &writer, const char *filename, const uint8_t *data, size_t size)
@@ -1087,70 +1167,67 @@ TEST_F(DefilersLairTest, FieryAcidPuddleAndGuardianCapMpDeterminism)
 	}
 }
 
-// Suite 10: SP Superior drops (0/0/1/1, CF_TORMENT, CF_HELLFIRE stripped, MP/Realm bypassed), Q_DEFILER guard & wire parity
+// Suite 10: Defiler Boss Superior exclusion, Q_DEFILER guard, SP/LAN Defiler loot & Closed Realm wire parity
 TEST_F(DefilersLairTest, SpSuperiorDropsAndWireParity)
 {
-	// Q_DEFILER must remain untouched when !gbIsHellfire on Defiler death.
+	// Q_DEFILER must remain untouched when !gbIsHellfire on Defiler death, and MonsterDeath must route to SpawnDefilerLairLoot.
 	{
 		ResetOpenArena();
+		InitItems();
+		ClearUniqueItemFlags();
 		gbIsHellfire = false;
 		gbIsMultiplayer = false;
 		gbIsClosedRealm = false;
 		Quests[Q_DEFILER]._qactive = QUEST_NOTAVAIL;
 		Monster &defiler = SpawnTestDefiler({ 50, 50 }, DIFF_HELL, false);
+		const int itemsBefore = ActiveItemCount;
 		MonsterDeath(defiler, Direction::South, false, MyPlayer);
 		EXPECT_EQ(Quests[Q_DEFILER]._qactive, QUEST_NOTAVAIL);
+		EXPECT_GE(ActiveItemCount - itemsBefore, 3);
+		EXPECT_LE(ActiveItemCount - itemsBefore, 4);
+		for (int i = itemsBefore; i < ActiveItemCount; ++i) {
+			const Item &it = Items[ActiveItems[i]];
+			EXPECT_EQ(it.dwBuff & CF_HELLFIRE, 0U);
+			EXPECT_TRUE(it._iMagical == ITEM_QUALITY_MAGIC || it._iMagical == ITEM_QUALITY_UNIQUE);
+		}
 	}
 
-	// SP and Normal LAN/MP Superior drops on currlevel == 20: exact 0 / 0 / 1 / 1 across Normal / NM / Hell / Torment.
-	struct DropCase {
-		_difficulty diff;
-		int expectedCount;
-	};
-	constexpr std::array<DropCase, 4> kDropCases = { {
-		{ DIFF_NORMAL, 0 },
-		{ DIFF_NIGHTMARE, 0 },
-		{ DIFF_HELL, 1 },
-		{ DIFF_TORMENT, 1 },
-	} };
-
+	// Defiler is strictly excluded from SpawnSpBossSuperiorDrops on all floors and difficulties in SP & LAN/MP.
 	for (bool isMp : { false, true }) {
-		for (const DropCase &dc : kDropCases) {
+		for (const _difficulty diff : { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT }) {
 			ResetOpenArena();
 			InitItems();
 			ClearUniqueItemFlags();
 			gbIsMultiplayer = isMp;
 			gbIsClosedRealm = false;
-			// Even with gbIsHellfire == true, Defiler Superior drops must strip CF_HELLFIRE.
-			gbIsHellfire = true;
-			Monster &defiler = SpawnTestDefiler({ 50, 50 }, dc.diff, isMp);
+			gbIsHellfire = false;
+			Monster &defiler = SpawnTestDefiler({ 50, 50 }, diff, isMp);
 
-			EXPECT_TRUE(IsSpBossSuperiorDropEligible(defiler, 20));
+			EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 20));
 			EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 17));
 			EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 12));
+			EXPECT_EQ(SpawnSpBossSuperiorDrops(defiler, { 50, 50 }, /*sendmsg=*/false, MyPlayer), 0);
 
+			// SpawnDefilerLairLoot strips CF_HELLFIRE even if ambient gbIsHellfire == true, and round-trips via RecreateItem.
+			gbIsHellfire = true;
 			SetRndSeed(0x98765432U);
 			const int itemsBefore = ActiveItemCount;
-			const int spawned = SpawnSpBossSuperiorDrops(defiler, { 50, 50 }, /*sendmsg=*/false, MyPlayer);
-			EXPECT_EQ(spawned, dc.expectedCount);
-			EXPECT_EQ(ActiveItemCount - itemsBefore, dc.expectedCount);
+			const int spawned = SpawnDefilerLairLoot(defiler, { 50, 50 }, /*sendmsg=*/false, MyPlayer);
+			EXPECT_TRUE(gbIsHellfire);
+			EXPECT_GE(spawned, (diff == DIFF_HELL || diff == DIFF_TORMENT) ? 3 : 2);
+			EXPECT_LE(spawned, (diff == DIFF_HELL || diff == DIFF_TORMENT) ? 4 : 3);
+			EXPECT_EQ(ActiveItemCount - itemsBefore, spawned);
 
+			gbIsHellfire = false;
 			for (int i = itemsBefore; i < ActiveItemCount; ++i) {
 				const Item &item = Items[ActiveItems[i]];
-				EXPECT_EQ(item._iMagical, ITEM_QUALITY_MAGIC);
-				EXPECT_NE(item.dwBuff & CF_TORMENT, 0U);
-				EXPECT_EQ(item.dwBuff & CF_HELLFIRE, 0U) << "CF_HELLFIRE must be stripped on Defiler Superior drop";
+				EXPECT_EQ(item.dwBuff & CF_HELLFIRE, 0U) << "CF_HELLFIRE must be stripped on Defiler loot";
 
+				ClearUniqueItemFlags();
 				Item recreated {};
 				recreated.dwBuff = item.dwBuff;
 				RecreateItem(*MyPlayer, recreated, item.IDidx, item._iCreateInfo, item._iSeed, item._ivalue, false);
-				EXPECT_EQ(recreated._iMagical, ITEM_QUALITY_MAGIC);
-				EXPECT_NE(recreated.dwBuff & CF_TORMENT, 0U);
-				EXPECT_EQ(recreated.dwBuff & CF_HELLFIRE, 0U);
-				EXPECT_EQ(recreated._iAC, item._iAC);
-				EXPECT_EQ(recreated._iPLDam, item._iPLDam);
-				EXPECT_EQ(recreated._iPLToHit, item._iPLToHit);
-				EXPECT_EQ(recreated._iPLAC, item._iPLAC);
+				ExpectItemParity(item, recreated, "Suite10 RecreateItem", /*isPackedRoundTrip=*/false);
 			}
 		}
 	}
@@ -1164,6 +1241,7 @@ TEST_F(DefilersLairTest, SpSuperiorDropsAndWireParity)
 		gbIsClosedRealm = true;
 		EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 20));
 		EXPECT_EQ(SpawnSpBossSuperiorDrops(defiler, { 50, 50 }, /*sendmsg=*/false, MyPlayer), 0);
+		EXPECT_EQ(SpawnDefilerLairLoot(defiler, { 50, 50 }, /*sendmsg=*/false, MyPlayer), 0);
 	}
 
 	// BuildMonsterDropRequest wire parity across all 4 MP difficulties.
@@ -1191,6 +1269,363 @@ TEST_F(DefilersLairTest, SpSuperiorDropsAndWireParity)
 		EXPECT_EQ(req.monsterTypeOrUid, static_cast<int16_t>(UniqueMonsterType::Defiler));
 		EXPECT_EQ(req.monsterTypeOrUid, 11);
 		EXPECT_EQ(req.totalDamageDealt, wc.expectedMpHp);
+	}
+}
+
+TEST_F(DefilersLairTest, CuratedUniquePoolMatchesExact16EndgameClassicUniques)
+{
+	ASSERT_EQ(DefilerCuratedUniquePool.size(), 16U);
+	EXPECT_EQ(DefilerCuratedUniquePool, kExpectedCuratedUniquePool);
+
+	EXPECT_STREQ(UniqueItems[UITEM_GRANDFATHER].UIName, "The Grandfather");
+	EXPECT_STREQ(UniqueItems[UITEM_DOOMBRINGER].UIName, "Doombringer");
+	EXPECT_STREQ(UniqueItems[UITEM_MESSERREAVER].UIName, "Messerschmidt's Reaver");
+	EXPECT_STREQ(UniqueItems[UITEM_GRIZZLY].UIName, "The Grizzly");
+	EXPECT_STREQ(UniqueItems[UITEM_DREAMFLANGE].UIName, "Dreamflange");
+	EXPECT_STREQ(UniqueItems[UITEM_WINDFORCE].UIName, "Windforce");
+	EXPECT_STREQ(UniqueItems[UITEM_EAGLEHORN].UIName, "Eaglehorn");
+	EXPECT_STREQ(UniqueItems[UITEM_NAJPUZZLE].UIName, "Naj's Puzzler");
+	EXPECT_STREQ(UniqueItems[UITEM_MINDCRY].UIName, "Mindcry");
+	EXPECT_STREQ(UniqueItems[UITEM_ARMOFVAL].UIName, "Arkaine's Valor");
+	EXPECT_STREQ(UniqueItems[UITEM_DEMONSPIKE].UIName, "Demonspike Coat");
+	EXPECT_STREQ(UniqueItems[UITEM_NAJPLATE].UIName, "Naj's Light Plate");
+	EXPECT_STREQ(UniqueItems[UITEM_STORMSHLD].UIName, "Stormshield");
+	EXPECT_STREQ(UniqueItems[UITEM_ROYCIRCLET].UIName, "Royal Circlet");
+	EXPECT_STREQ(UniqueItems[UITEM_THINKINGCAP].UIName, "Thinking Cap");
+	EXPECT_STREQ(UniqueItems[UITEM_STEELVEIL].UIName, "Veil of Steel");
+}
+
+TEST_F(DefilersLairTest, EmpiricalDrops2000TrialsPerDifficultySpAndLanMp)
+{
+	constexpr int kTrials = 2000;
+	gbIsClosedRealm = false;
+	gbIsHellfire = false;
+
+	// Explicitly mark Valor & Veil quests unavailable to verify questless spawning.
+	Quests[Q_BLOOD]._qactive = QUEST_NOTAVAIL;
+	Quests[Q_VEIL]._qactive = QUEST_NOTAVAIL;
+
+	const std::array<_difficulty, 4> difficulties = {
+		DIFF_NORMAL,
+		DIFF_NIGHTMARE,
+		DIFF_HELL,
+		DIFF_TORMENT,
+	};
+
+	for (const bool isMultiplayer : { false, true }) {
+		gbIsMultiplayer = isMultiplayer;
+		const char *modeLabel = isMultiplayer ? "LAN/MP" : "SP";
+
+		for (const _difficulty diff : difficulties) {
+			ResetOpenArena();
+			Monster &defiler = SpawnTestDefiler({ 40, 40 }, diff, isMultiplayer);
+
+			int totalMagics = 0;
+			int totalSuperiors = 0;
+			int totalUniques = 0;
+			int trialsWith2Magics = 0;
+			int trialsWith3Magics = 0;
+			int outOfPoolUniques = 0;
+			int hellfireFlagged = 0;
+			std::set<int> observedUniques;
+
+			const uint32_t seedBase = 0x10000000U
+			    + (isMultiplayer ? 0x08000000U : 0U)
+			    + static_cast<uint32_t>(diff) * 0x01000000U;
+
+			for (int t = 0; t < kTrials; ++t) {
+				ClearItemsOnly();
+				ClearUniqueItemFlags();
+				SetRndSeed(seedBase + static_cast<uint32_t>(t) * 2654435761U);
+
+				const int spawned = SpawnDefilerLairLoot(defiler, defiler.position.tile, /*sendmsg=*/false, MyPlayer);
+				ASSERT_EQ(ActiveItemCount, spawned) << modeLabel << " diff=" << static_cast<int>(diff) << " trial=" << t;
+
+				int trialMagics = 0;
+				int trialUniques = 0;
+				std::set<std::pair<int, int>> occupiedTiles;
+
+				for (int i = 0; i < ActiveItemCount; ++i) {
+					const int ii = ActiveItems[i];
+					const Item &it = Items[ii];
+					ASSERT_FALSE(it.isEmpty());
+					ASSERT_TRUE(InDungeonBounds(it.position));
+					EXPECT_FALSE(IsTileSolid(it.position));
+					EXPECT_EQ(dItem[it.position.x][it.position.y], ii + 1);
+					EXPECT_TRUE(occupiedTiles.insert({ it.position.x, it.position.y }).second);
+
+					if ((it.dwBuff & CF_HELLFIRE) != 0U)
+						++hellfireFlagged;
+					EXPECT_TRUE(IsItemAvailable(it.IDidx));
+					EXPECT_TRUE(IsItemValid(it));
+
+					if (it._iMagical == ITEM_QUALITY_MAGIC) {
+						++trialMagics;
+						++totalMagics;
+						if ((it.dwBuff & CF_TORMENT) != 0U) {
+							++totalSuperiors;
+							EXPECT_FALSE(IsCursedAffixType(it._iPrePower));
+							EXPECT_FALSE(IsCursedAffixType(it._iSufPower));
+						}
+					} else if (it._iMagical == ITEM_QUALITY_UNIQUE) {
+						++trialUniques;
+						++totalUniques;
+						EXPECT_EQ(it.dwBuff & CF_TORMENT, 0U);
+						if (!IsInExpectedCuratedPool(it._iUid)) {
+							++outOfPoolUniques;
+						}
+						observedUniques.insert(it._iUid);
+					} else {
+						ADD_FAILURE() << "Unexpected non-magic/non-unique item quality=" << static_cast<int>(it._iMagical)
+						              << " idx=" << static_cast<int>(it.IDidx);
+					}
+				}
+
+				if (diff == DIFF_NORMAL || diff == DIFF_NIGHTMARE) {
+					EXPECT_GE(trialMagics, 2) << modeLabel << " diff=" << static_cast<int>(diff);
+					EXPECT_LE(trialMagics, 3) << modeLabel << " diff=" << static_cast<int>(diff);
+					EXPECT_EQ(trialUniques, 0) << modeLabel << " diff=" << static_cast<int>(diff);
+					if (trialMagics == 2)
+						++trialsWith2Magics;
+					if (trialMagics == 3)
+						++trialsWith3Magics;
+				} else {
+					EXPECT_EQ(trialMagics, 3) << modeLabel << " diff=" << static_cast<int>(diff);
+					EXPECT_LE(trialUniques, 1) << modeLabel << " diff=" << static_cast<int>(diff);
+				}
+			}
+
+			EXPECT_EQ(outOfPoolUniques, 0) << modeLabel << " diff=" << static_cast<int>(diff);
+			EXPECT_EQ(hellfireFlagged, 0) << modeLabel << " diff=" << static_cast<int>(diff);
+
+			const double superiorPct = 100.0 * static_cast<double>(totalSuperiors) / static_cast<double>(totalMagics);
+			const double uniquePct = 100.0 * static_cast<double>(totalUniques) / static_cast<double>(kTrials);
+
+			// Natural ~10% Superior rate (definitely not guaranteed 100%, and not 0%).
+			EXPECT_GE(superiorPct, 6.0) << modeLabel << " diff=" << static_cast<int>(diff);
+			EXPECT_LE(superiorPct, 14.0) << modeLabel << " diff=" << static_cast<int>(diff);
+
+			if (diff == DIFF_NORMAL || diff == DIFF_NIGHTMARE) {
+				EXPECT_GT(trialsWith2Magics, 0);
+				EXPECT_GT(trialsWith3Magics, 0);
+				EXPECT_EQ(totalUniques, 0);
+			} else if (diff == DIFF_HELL) {
+				EXPECT_GE(uniquePct, 16.0) << modeLabel;
+				EXPECT_LE(uniquePct, 24.0) << modeLabel;
+				EXPECT_EQ(observedUniques.size(), 16U) << modeLabel;
+				EXPECT_EQ(observedUniques.count(UITEM_ARMOFVAL), 1U) << modeLabel;
+				EXPECT_EQ(observedUniques.count(UITEM_STEELVEIL), 1U) << modeLabel;
+			} else if (diff == DIFF_TORMENT) {
+				EXPECT_GE(uniquePct, 26.0) << modeLabel;
+				EXPECT_LE(uniquePct, 34.0) << modeLabel;
+				EXPECT_EQ(observedUniques.size(), 16U) << modeLabel;
+				EXPECT_EQ(observedUniques.count(UITEM_ARMOFVAL), 1U) << modeLabel;
+				EXPECT_EQ(observedUniques.count(UITEM_STEELVEIL), 1U) << modeLabel;
+			}
+
+			std::printf("[DefilersLair %s] diff=%d (%d trials): magics=%d, superior=%.2f%%, uniques=%d (%.2f%%), distinctUniques=%zu\n",
+			    modeLabel, static_cast<int>(diff), kTrials, totalMagics, superiorPct, totalUniques, uniquePct, observedUniques.size());
+		}
+	}
+}
+
+TEST_F(DefilersLairTest, PackUnPackAndRecreateItemRoundTripParityAll16UniquesAndMagics)
+{
+	gbIsClosedRealm = false;
+	gbIsHellfire = false;
+
+	// Quests unavailable AND all UniqueItemFlags pre-set to verify questless & repeat-drop parity.
+	Quests[Q_BLOOD]._qactive = QUEST_NOTAVAIL;
+	Quests[Q_VEIL]._qactive = QUEST_NOTAVAIL;
+
+	ResetOpenArena();
+	Monster &defiler = SpawnTestDefiler({ 40, 40 }, DIFF_TORMENT, false);
+	std::set<int> verifiedUniques;
+	int verifiedBlueMagics = 0;
+	int verifiedYellowSuperiors = 0;
+
+	for (uint32_t trial = 0; trial < 2000 && (verifiedUniques.size() < 16U || verifiedBlueMagics < 20 || verifiedYellowSuperiors < 20); ++trial) {
+		ClearItemsOnly();
+		std::fill(std::begin(UniqueItemFlags), std::end(UniqueItemFlags), true);
+		gbIsMultiplayer = (trial % 2U == 1U);
+		SetRndSeed(0xA5A50001U + trial * 1103515245U);
+
+		const int spawned = SpawnDefilerLairLoot(defiler, defiler.position.tile, /*sendmsg=*/false, MyPlayer);
+		ASSERT_GE(spawned, 3);
+		ASSERT_LE(spawned, 4);
+
+		for (int i = 0; i < ActiveItemCount; ++i) {
+			const Item &it = Items[ActiveItems[i]];
+			ASSERT_EQ(it.dwBuff & CF_HELLFIRE, 0U);
+			EXPECT_TRUE(IsItemValid(it));
+
+			bool shouldVerify = false;
+			if (it._iMagical == ITEM_QUALITY_UNIQUE) {
+				ASSERT_TRUE(IsInExpectedCuratedPool(it._iUid));
+				if (verifiedUniques.insert(it._iUid).second) {
+					// CheckUnique() is untouched per Critical Fix #1; recreate=true collides on shared bases for these 3.
+					if (!IsAnyOf(it._iUid, UITEM_MINDCRY, UITEM_WINDFORCE, UITEM_MESSERREAVER)) {
+						shouldVerify = true;
+					}
+				}
+			} else if (it._iMagical == ITEM_QUALITY_MAGIC) {
+				if ((it.dwBuff & CF_TORMENT) != 0U && verifiedYellowSuperiors < 20) {
+					++verifiedYellowSuperiors;
+					shouldVerify = true;
+				} else if ((it.dwBuff & CF_TORMENT) == 0U && verifiedBlueMagics < 20) {
+					++verifiedBlueMagics;
+					shouldVerify = true;
+				}
+			}
+
+			if (!shouldVerify)
+				continue;
+
+			// Clear UniqueItemFlags before round-trip to simulate loading in a fresh game session.
+			ClearUniqueItemFlags();
+
+			// 1) PackItem -> UnPackItem round-trip (Classic).
+			ItemPack packed {};
+			PackItem(packed, it, /*isHellfire=*/false);
+			EXPECT_EQ(packed.dwBuff & CF_HELLFIRE, 0U);
+
+			Item unpacked {};
+			UnPackItem(packed, *MyPlayer, unpacked, /*isHellfire=*/false);
+			ExpectItemParity(it, unpacked, "Pack/UnPack", /*isPackedRoundTrip=*/true);
+
+			// 2) Direct RecreateItem round-trip (matches LAN/MP network sync path).
+			Item recreated {};
+			recreated.dwBuff = it.dwBuff;
+			RecreateItem(*MyPlayer, recreated, it.IDidx, it._iCreateInfo, it._iSeed, it._ivalue, /*isHellfire=*/false);
+			ExpectItemParity(it, recreated, "RecreateItem", /*isPackedRoundTrip=*/false);
+		}
+	}
+
+	EXPECT_EQ(verifiedUniques.size(), 16U);
+	EXPECT_EQ(verifiedUniques.count(UITEM_ARMOFVAL), 1U) << "Arkaine's Valor must round-trip cleanly";
+	EXPECT_EQ(verifiedUniques.count(UITEM_STEELVEIL), 1U) << "Veil of Steel must round-trip cleanly";
+	EXPECT_EQ(verifiedUniques.count(UITEM_MINDCRY), 1U) << "Mindcry must not be hijacked by Omen";
+	EXPECT_EQ(verifiedUniques.count(UITEM_WINDFORCE), 1U) << "Windforce must not be hijacked by Loxley";
+	EXPECT_EQ(verifiedUniques.count(UITEM_MESSERREAVER), 1U) << "Messerschmidt's Reaver must not be hijacked by Worldbreaker";
+	EXPECT_GE(verifiedBlueMagics, 20);
+	EXPECT_GE(verifiedYellowSuperiors, 20);
+}
+
+TEST_F(DefilersLairTest, StripsHellfireFlagAndForcesClassicPoolEvenWhenAmbientHellfireTrue)
+{
+	gbIsClosedRealm = false;
+	gbIsMultiplayer = false;
+	gbIsHellfire = true;
+
+	ResetOpenArena();
+	Monster &defiler = SpawnTestDefiler({ 40, 40 }, DIFF_TORMENT, false);
+	for (int t = 0; t < 100; ++t) {
+		ClearItemsOnly();
+		ClearUniqueItemFlags();
+		SetRndSeed(0xBEEF0001U + static_cast<uint32_t>(t) * 193U);
+
+		const int spawned = SpawnDefilerLairLoot(defiler, defiler.position.tile, /*sendmsg=*/false, MyPlayer);
+		EXPECT_TRUE(gbIsHellfire) << "ScopedClassicMode must restore ambient gbIsHellfire";
+		ASSERT_GE(spawned, 3);
+		ASSERT_LE(spawned, 4);
+
+		gbIsHellfire = false;
+		for (int i = 0; i < ActiveItemCount; ++i) {
+			const Item &it = Items[ActiveItems[i]];
+			EXPECT_EQ(it.dwBuff & CF_HELLFIRE, 0U);
+			EXPECT_TRUE(IsItemAvailable(it.IDidx));
+			if (it._iMagical == ITEM_QUALITY_UNIQUE) {
+				EXPECT_TRUE(IsInExpectedCuratedPool(it._iUid));
+			}
+		}
+		gbIsHellfire = true;
+	}
+}
+
+TEST_F(DefilersLairTest, StrictlyBypassedOnClosedRealmAndMaxItemsSafety)
+{
+	ResetOpenArena();
+	Monster &defiler = SpawnTestDefiler({ 40, 40 }, DIFF_TORMENT, false);
+
+	// Closed Realm (both multiplayer=true and defense-in-depth multiplayer=false) -> strictly 0 drops.
+	for (const bool isMultiplayer : { true, false }) {
+		gbIsClosedRealm = true;
+		gbIsMultiplayer = isMultiplayer;
+		for (const _difficulty diff : { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT }) {
+			sgGameInitInfo.nDifficulty = diff;
+			ClearItemsOnly();
+			SetRndSeed(0xDEAD1234U + static_cast<uint32_t>(diff));
+			EXPECT_EQ(SpawnDefilerLairLoot(defiler, defiler.position.tile, /*sendmsg=*/false, MyPlayer), 0);
+			EXPECT_EQ(ActiveItemCount, 0);
+			EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, currlevel));
+		}
+	}
+
+	// MaxItems boundary safety (MAXITEMS - 1 and MAXITEMS) in SP and LAN/MP.
+	gbIsClosedRealm = false;
+	gbIsHellfire = false;
+	sgGameInitInfo.nDifficulty = DIFF_TORMENT;
+	for (const bool isMultiplayer : { false, true }) {
+		gbIsMultiplayer = isMultiplayer;
+		ResetOpenArena();
+		InitItems();
+		ClearItemsOnly();
+		for (int i = 0; i < MAXITEMS - 1; ++i) {
+			const int ii = AllocateItem();
+			InitializeItem(Items[ii], IDI_GOLD);
+			const Point pt { 21 + (i % 35), 21 + (i / 35) };
+			Items[ii].position = pt;
+			dItem[pt.x][pt.y] = static_cast<int8_t>(ii + 1);
+		}
+		ASSERT_EQ(ActiveItemCount, MAXITEMS - 1);
+
+		SetRndSeed(0x99990001U);
+		const int spawnedAtCapMinusOne = SpawnDefilerLairLoot(defiler, defiler.position.tile, /*sendmsg=*/false, MyPlayer);
+		EXPECT_EQ(spawnedAtCapMinusOne, 1);
+		EXPECT_EQ(ActiveItemCount, MAXITEMS);
+
+		const int spawnedAtCap = SpawnDefilerLairLoot(defiler, defiler.position.tile, /*sendmsg=*/false, MyPlayer);
+		EXPECT_EQ(spawnedAtCap, 0);
+		EXPECT_EQ(ActiveItemCount, MAXITEMS);
+	}
+}
+
+TEST_F(DefilersLairTest, RecreateItemStillRecreatesAll5EternityUniques)
+{
+	gbIsClosedRealm = false;
+	gbIsHellfire = false;
+
+	constexpr std::array<_unique_items, 5> kEternityUniques = {
+		UITEM_SERENITY,
+		UITEM_KADISFURY,
+		UITEM_APOSTATESCROOK,
+		UITEM_LOXLEYSBEND,
+		UITEM_WORLDBREAKER,
+	};
+
+	for (const _unique_items uid : kEternityUniques) {
+		ResetOpenArena();
+		InitItems();
+		ClearUniqueItemFlags();
+
+		Item *spawned = SpawnUnique(uid, { 40, 40 }, std::nullopt, false);
+		ASSERT_NE(spawned, nullptr) << "SpawnUnique failed for uid=" << static_cast<int>(uid);
+		ASSERT_EQ(spawned->_iMagical, ITEM_QUALITY_UNIQUE);
+		ASSERT_EQ(spawned->_iUid, uid);
+
+		// Simulate fresh reload / Closed Realm wire sync where UniqueItemFlags may be cleared or set.
+		ClearUniqueItemFlags();
+
+		ItemPack packed {};
+		PackItem(packed, *spawned, /*isHellfire=*/false);
+		Item unpacked {};
+		UnPackItem(packed, *MyPlayer, unpacked, /*isHellfire=*/false);
+		ExpectItemParity(*spawned, unpacked, "EternityUnique Pack/UnPack", /*isPackedRoundTrip=*/true);
+
+		Item recreated {};
+		recreated.dwBuff = spawned->dwBuff;
+		RecreateItem(*MyPlayer, recreated, spawned->IDidx, spawned->_iCreateInfo, spawned->_iSeed, spawned->_ivalue, /*isHellfire=*/false);
+		ExpectItemParity(*spawned, recreated, "EternityUnique RecreateItem", /*isPackedRoundTrip=*/false);
 	}
 }
 

@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 #include "DiabloUI/ui_flags.hpp"
@@ -537,6 +538,29 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn = fals
 int RollSpBossSuperiorDropCount(_difficulty difficulty);
 bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level);
 int SpawnSpBossSuperiorDrops(Monster &monster, Point position, bool sendmsg = false, const Player *killer = nullptr);
+inline constexpr std::array<_unique_items, 16> DefilerCuratedUniquePool = {
+	// Weapons
+	UITEM_GRANDFATHER,  // The Grandfather (35)
+	UITEM_DOOMBRINGER,  // Doombringer (33)
+	UITEM_MESSERREAVER, // Messerschmidt's Reaver (44)
+	UITEM_GRIZZLY,      // The Grizzly (34)
+	UITEM_DREAMFLANGE,  // Dreamflange (53)
+	UITEM_WINDFORCE,    // Windforce (18)
+	UITEM_EAGLEHORN,    // Eaglehorn (19)
+	// Staves
+	UITEM_NAJPUZZLE,    // Naj's Puzzler (60)
+	UITEM_MINDCRY,      // Mindcry (61)
+	// Armor / Shield
+	UITEM_ARMOFVAL,     // Arkaine's Valor (7)
+	UITEM_DEMONSPIKE,   // Demonspike Coat (78)
+	UITEM_NAJPLATE,     // Naj's Light Plate (77)
+	UITEM_STORMSHLD,    // Stormshield (84)
+	// Helms
+	UITEM_ROYCIRCLET,   // Royal Circlet (68)
+	UITEM_THINKINGCAP,  // Thinking Cap (64)
+	UITEM_STEELVEIL,    // Veil of Steel (6)
+};
+int SpawnDefilerLairLoot(Monster &monster, Point position, bool sendmsg, const Player *killer = nullptr);
 void CreateRndItem(Point position, bool onlygood, bool sendmsg, bool delta);
 void CreateRndUseful(Point position, bool sendmsg);
 void CreateTypeItem(Point position, bool onlygood, ItemType itemType, int imisc, bool sendmsg, bool delta, bool spawn = false);
