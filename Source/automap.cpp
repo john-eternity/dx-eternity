@@ -760,7 +760,10 @@ void DrawAutomapText(const Surface &out)
 	std::string description;
 	switch (leveltype) {
 	case DTYPE_NEST:
-		description = fmt::format(fmt::runtime(_("Level: Nest {:d}")), currlevel - 16);
+		if (currlevel == 20 && !gbIsHellfire)
+			description = std::string(_("Defiler's Lair"));
+		else
+			description = fmt::format(fmt::runtime(_("Level: Nest {:d}")), currlevel - 16);
 		break;
 	case DTYPE_CRYPT:
 		description = fmt::format(fmt::runtime(_("Level: Crypt {:d}")), currlevel - 20);

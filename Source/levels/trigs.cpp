@@ -264,9 +264,10 @@ void InitL3Triggers()
 
 			if (dPiece[i][j] == 167) {
 				trigs[numtrigs].position = { i, j };
-				if (currlevel == 12 && WorldTileRectangle { L3AltStairsPos.megaToWorld(), { 6, 6 } }.contains(i, j)) {
+				if (currlevel == 12 && L3AltStairsPos.x >= 0 && L3AltStairsPos.y >= 0
+				    && WorldTileRectangle { L3AltStairsPos.megaToWorld(), { 6, 6 } }.contains(i, j)) {
 					trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-					trigs[numtrigs]._tlvl = 17;
+					trigs[numtrigs]._tlvl = 20;
 				} else {
 					trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
 				}
@@ -347,13 +348,13 @@ void InitHiveTriggers()
 	numtrigs = 0;
 	for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
 		for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
-			if (dPiece[i][j] == 65) {
+			if (currlevel != 20 && dPiece[i][j] == 65) {
 				trigs[numtrigs].position = { i, j };
 				trigs[numtrigs]._tmsg = WM_DIABPREVLVL;
 				numtrigs++;
 			}
 
-			if (dPiece[i][j] == 62) {
+			if (currlevel != 20 && dPiece[i][j] == 62) {
 				trigs[numtrigs].position = { i, j };
 				trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
 				numtrigs++;
@@ -605,7 +606,7 @@ bool ForceL3Trig()
 					int dy = abs(trigs[j].position.y - cursPosition.y);
 					if (dx < 4 && dy < 4) {
 						if (trigs[j]._tmsg == WM_DIABTOWNWARP)
-							InfoString = _("Down to Hive");
+							InfoString = _("Down to Defiler's Lair");
 						else
 							InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
 						cursPosition = trigs[j].position;
@@ -716,32 +717,34 @@ bool ForceL4Trig()
 
 bool ForceHiveTrig()
 {
-	for (const uint16_t tileId : L6UpList) {
-		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-			for (int j = 0; j < numtrigs; j++) {
-				if (trigs[j]._tmsg == WM_DIABPREVLVL) {
-					InfoString = fmt::format(fmt::runtime(_("Up to Nest level {:d}")), currlevel - 17);
-					cursPosition = trigs[j].position;
-					return true;
+	if (currlevel != 20) {
+		for (const uint16_t tileId : L6UpList) {
+			if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
+				for (int j = 0; j < numtrigs; j++) {
+					if (trigs[j]._tmsg == WM_DIABPREVLVL) {
+						InfoString = fmt::format(fmt::runtime(_("Up to Nest level {:d}")), currlevel - 17);
+						cursPosition = trigs[j].position;
+						return true;
+					}
 				}
 			}
 		}
-	}
-	for (const uint16_t tileId : L6DownList) {
-		if (dPiece[cursPosition.x][cursPosition.y] == tileId
-		    || dPiece[cursPosition.x + 1][cursPosition.y] == tileId
-		    || dPiece[cursPosition.x + 2][cursPosition.y] == tileId) {
-			for (int j = 0; j < numtrigs; j++) {
-				if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
-					InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel - 15);
-					cursPosition = trigs[j].position;
-					return true;
+		for (const uint16_t tileId : L6DownList) {
+			if (dPiece[cursPosition.x][cursPosition.y] == tileId
+			    || dPiece[cursPosition.x + 1][cursPosition.y] == tileId
+			    || dPiece[cursPosition.x + 2][cursPosition.y] == tileId) {
+				for (int j = 0; j < numtrigs; j++) {
+					if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
+						InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel - 15);
+						cursPosition = trigs[j].position;
+						return true;
+					}
 				}
 			}
 		}
 	}
 
-	if (currlevel == 17) {
+	if (IsAnyOf(currlevel, 17, 20)) {
 		for (const uint16_t tileId : L6TWarpUpList) {
 			if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
 				for (int j = 0; j < numtrigs; j++) {
@@ -749,7 +752,10 @@ bool ForceHiveTrig()
 						int dx = abs(trigs[j].position.x - cursPosition.x);
 						int dy = abs(trigs[j].position.y - cursPosition.y);
 						if (dx < 4 && dy < 4) {
-							InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), 12);
+							if (currlevel == 20)
+								InfoString = _("Back to Caves");
+							else
+								InfoString = fmt::format(fmt::runtime(_("Up to level {:d}")), 12);
 							cursPosition = trigs[j].position;
 							return true;
 						}
@@ -1011,7 +1017,7 @@ void CheckTriggers()
 		case WM_DIABTOWNWARP:
 			if (!HasCryptHiveAssets(trigs[i]._tlvl)) {
 				auto position = myPlayer.position.tile;
-				if (trigs[i]._tlvl == 17)
+				if (IsAnyOf(trigs[i]._tlvl, 17, 20))
 					position.x += 1;
 				else
 					position.y += 1;
