@@ -676,6 +676,15 @@ TEST_F(KadisFuryArcTest, ClosedRealmAttributionLocalVsRemotePlayer)
 	CreatePlayer(Players[1], HeroClass::Warrior);
 	Players[1].plractive = true;
 	Players[1].plrlevel = currlevel;
+	Players[1]._pLevel = 50;
+	Players[1]._pStrength = 250;
+	Players[1]._pBaseStr = 250;
+	Players[1]._pDexterity = 250;
+	Players[1]._pBaseDex = 250;
+	Players[1]._pVitality = 250;
+	Players[1]._pBaseVit = 250;
+	Players[1]._pMagic = 250;
+	Players[1]._pBaseMag = 250;
 	Players[1].position.tile = { 39, 41 };
 	Players[1].position.future = { 39, 41 };
 	Players[1].position.old = { 39, 41 };
