@@ -1,5 +1,12 @@
 # DX-Eternity Changelog
 
+<!--
+## Beta v0.10r *(Dec 12, 2026)*
+- Overhauled **The Hive**:
+  - Condensed into a single-level zone, **Defiler's Lair**, with reworked visuals and new abilities for the Defiler
+  - The Defiler now drops 3–4 magic items (10% **Superior** chance still applies) plus a chance for a classic endgame unique
+- Added gamepad lobby navigation
+-->
 
 ## Beta v0.10r *(Dec 10, 2026)*
 - Added a Tristram Crypt entrance and a **Hell Level 15 <-> Crypt Level 4** connection to speed up double-boss runs and open up two routes
