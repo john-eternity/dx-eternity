@@ -269,17 +269,15 @@ TEST_F(SpBossSuperiorDropsTest, StrictlyBypassedOnClosedRealmAndMultiplayer)
 	EXPECT_EQ(SpawnSpBossSuperiorDrops(diablo, diablo.position.tile), 0);
 	EXPECT_EQ(ActiveItemCount, 0);
 
-	// Standard Multiplayer (gbIsMultiplayer = true, gbIsClosedRealm = false)
+	// Standard LAN/MP (gbIsMultiplayer = true, gbIsClosedRealm = false): enabled with SP parity
 	gbIsClosedRealm = false;
 	gbIsMultiplayer = true;
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
 	currlevel = 16;
-	EXPECT_EQ(RollSpBossSuperiorDropCount(DIFF_HELL), 0);
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(diablo, 16));
-	EXPECT_EQ(SpawnSpBossSuperiorDrops(diablo, diablo.position.tile), 0);
+	EXPECT_GE(RollSpBossSuperiorDropCount(DIFF_HELL), 1);
+	EXPECT_TRUE(IsSpBossSuperiorDropEligible(diablo, 16));
 	currlevel = 24;
-	EXPECT_FALSE(IsSpBossSuperiorDropEligible(andariel, 24));
-	EXPECT_EQ(SpawnSpBossSuperiorDrops(andariel, andariel.position.tile), 0);
-	EXPECT_EQ(ActiveItemCount, 0);
+	EXPECT_TRUE(IsSpBossSuperiorDropEligible(andariel, 24));
 }
 
 TEST_F(SpBossSuperiorDropsTest, BossAndFloorEligibility)
@@ -310,7 +308,6 @@ TEST_F(SpBossSuperiorDropsTest, BossAndFloorEligibility)
 TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAndariel)
 {
 	gbIsClosedRealm = false;
-	gbIsMultiplayer = false;
 
 	const auto clearItemsOnly = []() {
 		ActiveItemCount = 0;
@@ -320,12 +317,20 @@ TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAnda
 		}
 	};
 
-	const auto verifyBossDrops = [&](Monster boss, uint8_t dlvl, _difficulty diff) {
+	const auto verifyBossDrops = [&](Monster boss, uint8_t dlvl, _difficulty diff, bool isAndariel, bool isMp) {
+		gbIsMultiplayer = isMp;
 		currlevel = dlvl;
 		sgGameInitInfo.nDifficulty = diff;
 		const Point center = boss.position.tile;
 
-		// Find a seed that drops 3 items on Hell/Torment, or 1 on Nightmare, or 0 on Normal.
+		// Expected count: Andariel 0/0/1/1; Diablo 0 (Normal), 1 (NM), 3 (Hell/Torment, via seed search).
+		int expectedCount = 0;
+		if (isAndariel) {
+			expectedCount = (diff == DIFF_HELL || diff == DIFF_TORMENT) ? 1 : 0;
+		} else {
+			expectedCount = (diff == DIFF_NORMAL) ? 0 : ((diff == DIFF_NIGHTMARE) ? 1 : 3);
+		}
+
 		int spawned = 0;
 		for (uint32_t seed = 0x55550001U; seed < 0x55550100U; ++seed) {
 			ResetFloorGrid();
@@ -343,30 +348,17 @@ TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAnda
 			dItem[center.x][center.y] = static_cast<int8_t>(bIdx + 1);
 
 			SetRndSeed(seed);
-			spawned = SpawnSpBossSuperiorDrops(boss, center);
-			if (diff == DIFF_NORMAL) {
-				EXPECT_EQ(spawned, 0);
-				break;
-			}
-			if (diff == DIFF_NIGHTMARE && spawned == 1) {
-				break;
-			}
-			if ((diff == DIFF_HELL || diff == DIFF_TORMENT) && spawned == 3) {
+			spawned = SpawnSpBossSuperiorDrops(boss, center, /*sendmsg=*/false, &testPlayer_);
+			if (spawned == expectedCount) {
 				break;
 			}
 		}
 
-		if (diff == DIFF_NORMAL) {
-			EXPECT_EQ(ActiveItemCount, 1);
+		ASSERT_EQ(spawned, expectedCount);
+		EXPECT_EQ(ActiveItemCount, 1 + spawned);
+		if (expectedCount == 0) {
 			return;
 		}
-		if (diff == DIFF_NIGHTMARE) {
-			ASSERT_EQ(spawned, 1);
-		} else {
-			ASSERT_EQ(spawned, 3);
-		}
-
-		EXPECT_EQ(ActiveItemCount, 1 + spawned);
 
 		// Verify base loot was not overwritten and every Superior item is on a distinct, non-solid tile.
 		std::set<std::pair<int, int>> occupiedTiles;
@@ -380,6 +372,7 @@ TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAnda
 			EXPECT_FALSE(it.isEmpty());
 			EXPECT_EQ(it._iMagical, ITEM_QUALITY_MAGIC);
 			EXPECT_NE(it.dwBuff & CF_TORMENT, 0U);
+			EXPECT_EQ(it.dwBuff & CF_HELLFIRE, 0U);
 			EXPECT_FALSE(IsCursedAffixType(it._iPrePower));
 			EXPECT_FALSE(IsCursedAffixType(it._iSufPower));
 
@@ -389,31 +382,46 @@ TEST_F(SpBossSuperiorDropsTest, TileSafetyAndSuperiorItemQualityForDiabloAndAnda
 			EXPECT_EQ(dItem[it.position.x][it.position.y], ii + 1);
 			EXPECT_TRUE(occupiedTiles.insert({ it.position.x, it.position.y }).second);
 
-			// Pack/UnPack round-trip preserves CF_TORMENT and maxed stats.
+			// Pack/UnPack & RecreateItem round-trip preserves CF_TORMENT, CF_HELLFIRE==0, and maxed stats.
 			ItemPack packed {};
-			PackItem(packed, it, gbIsHellfire);
+			PackItem(packed, it, false);
 			EXPECT_NE(packed.dwBuff & CF_TORMENT, 0U);
+			EXPECT_EQ(packed.dwBuff & CF_HELLFIRE, 0U);
 			Item unpacked {};
-			UnPackItem(packed, testPlayer_, unpacked, gbIsHellfire);
+			UnPackItem(packed, testPlayer_, unpacked, false);
 			EXPECT_NE(unpacked.dwBuff & CF_TORMENT, 0U);
+			EXPECT_EQ(unpacked.dwBuff & CF_HELLFIRE, 0U);
 			EXPECT_EQ(unpacked._iMagical, ITEM_QUALITY_MAGIC);
 			EXPECT_EQ(unpacked._iAC, it._iAC);
 			EXPECT_EQ(unpacked._iDurability, it._iDurability);
 			EXPECT_EQ(unpacked._iPLDam, it._iPLDam);
 			EXPECT_EQ(unpacked._iPLToHit, it._iPLToHit);
 			EXPECT_EQ(unpacked._iPLAC, it._iPLAC);
+
+			Item recreated {};
+			recreated.dwBuff = it.dwBuff;
+			RecreateItem(testPlayer_, recreated, it.IDidx, it._iCreateInfo, it._iSeed, it._ivalue, false);
+			EXPECT_EQ(recreated._iMagical, ITEM_QUALITY_MAGIC);
+			EXPECT_NE(recreated.dwBuff & CF_TORMENT, 0U);
+			EXPECT_EQ(recreated.dwBuff & CF_HELLFIRE, 0U);
+			EXPECT_EQ(recreated._iAC, it._iAC);
+			EXPECT_EQ(recreated._iPLDam, it._iPLDam);
+			EXPECT_EQ(recreated._iPLToHit, it._iPLToHit);
+			EXPECT_EQ(recreated._iPLAC, it._iPLAC);
 		}
 	};
 
-	verifyBossDrops(MakeDiablo(), 16, DIFF_NORMAL);
-	verifyBossDrops(MakeDiablo(), 16, DIFF_NIGHTMARE);
-	verifyBossDrops(MakeDiablo(), 16, DIFF_HELL);
-	verifyBossDrops(MakeDiablo(), 16, DIFF_TORMENT);
+	for (bool isMp : { false, true }) {
+		verifyBossDrops(MakeDiablo(), 16, DIFF_NORMAL, false, isMp);
+		verifyBossDrops(MakeDiablo(), 16, DIFF_NIGHTMARE, false, isMp);
+		verifyBossDrops(MakeDiablo(), 16, DIFF_HELL, false, isMp);
+		verifyBossDrops(MakeDiablo(), 16, DIFF_TORMENT, false, isMp);
 
-	verifyBossDrops(MakeAndariel(), 24, DIFF_NORMAL);
-	verifyBossDrops(MakeAndariel(), 24, DIFF_NIGHTMARE);
-	verifyBossDrops(MakeAndariel(), 24, DIFF_HELL);
-	verifyBossDrops(MakeAndariel(), 24, DIFF_TORMENT);
+		verifyBossDrops(MakeAndariel(), 24, DIFF_NORMAL, true, isMp);
+		verifyBossDrops(MakeAndariel(), 24, DIFF_NIGHTMARE, true, isMp);
+		verifyBossDrops(MakeAndariel(), 24, DIFF_HELL, true, isMp);
+		verifyBossDrops(MakeAndariel(), 24, DIFF_TORMENT, true, isMp);
+	}
 }
 
 TEST_F(SpBossSuperiorDropsTest, MaxItemsBoundarySafety)

@@ -856,6 +856,7 @@ TEST_F(DefilersLairTest, PositivePostAggroLockedPursuitApproachAndResistedFire)
 		ProcessMonsters();
 		EXPECT_TRUE(defiler.defilerAwakened);
 		EXPECT_EQ(defiler.activeForTicks, UINT8_MAX);
+		EXPECT_FALSE(effect_is_playing(USFX_DEFILER8)) << "Defiler aggro speech must remain muted on wake";
 
 		// Move player > 25 tiles away behind the barrier wall (no LOS, !IsTileVisible).
 		dPlayer[42][50] = 0;
@@ -1101,7 +1102,7 @@ TEST_F(DefilersLairTest, SpSuperiorDropsAndWireParity)
 		EXPECT_EQ(Quests[Q_DEFILER]._qactive, QUEST_NOTAVAIL);
 	}
 
-	// SP Superior drops on currlevel == 20: exact 0 / 0 / 1 / 1 across Normal / NM / Hell / Torment.
+	// SP and Normal LAN/MP Superior drops on currlevel == 20: exact 0 / 0 / 1 / 1 across Normal / NM / Hell / Torment.
 	struct DropCase {
 		_difficulty diff;
 		int expectedCount;
@@ -1113,47 +1114,56 @@ TEST_F(DefilersLairTest, SpSuperiorDropsAndWireParity)
 		{ DIFF_TORMENT, 1 },
 	} };
 
-	for (const DropCase &dc : kDropCases) {
-		ResetOpenArena();
-		InitItems();
-		ClearUniqueItemFlags();
-		gbIsMultiplayer = false;
-		gbIsClosedRealm = false;
-		// Even with gbIsHellfire == true, Defiler SP Superior drops must strip CF_HELLFIRE.
-		gbIsHellfire = true;
-		Monster &defiler = SpawnTestDefiler({ 50, 50 }, dc.diff, false);
+	for (bool isMp : { false, true }) {
+		for (const DropCase &dc : kDropCases) {
+			ResetOpenArena();
+			InitItems();
+			ClearUniqueItemFlags();
+			gbIsMultiplayer = isMp;
+			gbIsClosedRealm = false;
+			// Even with gbIsHellfire == true, Defiler Superior drops must strip CF_HELLFIRE.
+			gbIsHellfire = true;
+			Monster &defiler = SpawnTestDefiler({ 50, 50 }, dc.diff, isMp);
 
-		EXPECT_TRUE(IsSpBossSuperiorDropEligible(defiler, 20));
-		EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 17));
-		EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 12));
+			EXPECT_TRUE(IsSpBossSuperiorDropEligible(defiler, 20));
+			EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 17));
+			EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 12));
 
-		SetRndSeed(0x98765432U);
-		const int itemsBefore = ActiveItemCount;
-		const int spawned = SpawnSpBossSuperiorDrops(defiler, { 50, 50 });
-		EXPECT_EQ(spawned, dc.expectedCount);
-		EXPECT_EQ(ActiveItemCount - itemsBefore, dc.expectedCount);
+			SetRndSeed(0x98765432U);
+			const int itemsBefore = ActiveItemCount;
+			const int spawned = SpawnSpBossSuperiorDrops(defiler, { 50, 50 }, /*sendmsg=*/false, MyPlayer);
+			EXPECT_EQ(spawned, dc.expectedCount);
+			EXPECT_EQ(ActiveItemCount - itemsBefore, dc.expectedCount);
 
-		for (int i = itemsBefore; i < ActiveItemCount; ++i) {
-			const Item &item = Items[ActiveItems[i]];
-			EXPECT_EQ(item._iMagical, ITEM_QUALITY_MAGIC);
-			EXPECT_NE(item.dwBuff & CF_TORMENT, 0U);
-			EXPECT_EQ(item.dwBuff & CF_HELLFIRE, 0U) << "CF_HELLFIRE must be stripped on Defiler SP Superior drop";
+			for (int i = itemsBefore; i < ActiveItemCount; ++i) {
+				const Item &item = Items[ActiveItems[i]];
+				EXPECT_EQ(item._iMagical, ITEM_QUALITY_MAGIC);
+				EXPECT_NE(item.dwBuff & CF_TORMENT, 0U);
+				EXPECT_EQ(item.dwBuff & CF_HELLFIRE, 0U) << "CF_HELLFIRE must be stripped on Defiler Superior drop";
+
+				Item recreated {};
+				recreated.dwBuff = item.dwBuff;
+				RecreateItem(*MyPlayer, recreated, item.IDidx, item._iCreateInfo, item._iSeed, item._ivalue, false);
+				EXPECT_EQ(recreated._iMagical, ITEM_QUALITY_MAGIC);
+				EXPECT_NE(recreated.dwBuff & CF_TORMENT, 0U);
+				EXPECT_EQ(recreated.dwBuff & CF_HELLFIRE, 0U);
+				EXPECT_EQ(recreated._iAC, item._iAC);
+				EXPECT_EQ(recreated._iPLDam, item._iPLDam);
+				EXPECT_EQ(recreated._iPLToHit, item._iPLToHit);
+				EXPECT_EQ(recreated._iPLAC, item._iPLAC);
+			}
 		}
 	}
 
-	// Bypassed in MP and Closed Realm.
-	{
+	// Strictly bypassed on Closed Realm (both gbIsMultiplayer true and false).
+	for (bool isMp : { true, false }) {
 		ResetOpenArena();
 		InitItems();
-		Monster &defiler = SpawnTestDefiler({ 50, 50 }, DIFF_TORMENT, true);
-		gbIsMultiplayer = true;
-		gbIsClosedRealm = false;
-		EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 20));
-		EXPECT_EQ(SpawnSpBossSuperiorDrops(defiler, { 50, 50 }), 0);
-
+		Monster &defiler = SpawnTestDefiler({ 50, 50 }, DIFF_TORMENT, isMp);
+		gbIsMultiplayer = isMp;
 		gbIsClosedRealm = true;
 		EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 20));
-		EXPECT_EQ(SpawnSpBossSuperiorDrops(defiler, { 50, 50 }), 0);
+		EXPECT_EQ(SpawnSpBossSuperiorDrops(defiler, { 50, 50 }, /*sendmsg=*/false, MyPlayer), 0);
 	}
 
 	// BuildMonsterDropRequest wire parity across all 4 MP difficulties.

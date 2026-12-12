@@ -3768,7 +3768,7 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn /*= fa
 
 int RollSpBossSuperiorDropCount(_difficulty difficulty)
 {
-	if (gbIsClosedRealm || gbIsMultiplayer)
+	if (gbIsClosedRealm)
 		return 0;
 
 	switch (difficulty) {
@@ -3793,7 +3793,7 @@ int RollSpBossSuperiorDropCount(_difficulty difficulty)
 
 bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level)
 {
-	if (gbIsClosedRealm || gbIsMultiplayer || monster.isPlayerMinion())
+	if (gbIsClosedRealm || monster.isPlayerMinion())
 		return false;
 
 	const bool isAndarielOnL24 = (monster.uniqueType == UniqueMonsterType::Andariel && level == 24);
@@ -3802,17 +3802,19 @@ bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level)
 	return isDiabloOnL16 || isAndarielOnL24 || isDefilerOnL20;
 }
 
-int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
+int SpawnSpBossSuperiorDrops(Monster &monster, Point position, bool sendmsg, const Player *killer)
 {
-	if (gbIsClosedRealm || gbIsMultiplayer)
+	if (gbIsClosedRealm)
 		return 0;
 	if (!IsSpBossSuperiorDropEligible(monster, currlevel))
 		return 0;
-	if (MyPlayer == nullptr)
+	const Player *targetPlayer = (killer != nullptr) ? killer : MyPlayer;
+	if (targetPlayer == nullptr)
 		return 0;
 
-	const bool isDefilerOnL20 = (monster.uniqueType == UniqueMonsterType::Defiler && currlevel == 20);
-	const int dropCount = isDefilerOnL20
+	const bool isSingleGuaranteedBoss = (monster.uniqueType == UniqueMonsterType::Defiler && currlevel == 20)
+	    || (monster.uniqueType == UniqueMonsterType::Andariel && currlevel == 24);
+	const int dropCount = isSingleGuaranteedBoss
 	    ? (IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT) ? 1 : 0)
 	    : RollSpBossSuperiorDropCount(sgGameInitInfo.nDifficulty);
 	if (dropCount <= 0)
@@ -3840,17 +3842,15 @@ int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
 
 			Item candidate {};
 			TormentAffixTrace trace {};
-			SetupAllItemsCore(*MyPlayer, candidate, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false, false, &trace);
+			SetupAllItemsCore(*targetPlayer, candidate, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false, false, &trace);
 			if (!IsEligibleForTormentPerfectRoll(candidate, trace)) {
 				SetRndSeed(nextSeed);
 				continue;
 			}
 
 			superiorItem = {};
-			ApplyTormentPerfectRoll(*MyPlayer, superiorItem, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false);
-			if (isDefilerOnL20) {
-				superiorItem.dwBuff &= ~CF_HELLFIRE;
-			}
+			ApplyTormentPerfectRoll(*targetPlayer, superiorItem, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false);
+			superiorItem.dwBuff &= ~CF_HELLFIRE;
 			SetRndSeed(nextSeed);
 
 			if (!superiorItem.isEmpty()
@@ -3873,6 +3873,9 @@ int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
 		if (!InDungeonBounds(placed) || dItem[placed.x][placed.y] != ii + 1) {
 			DeleteItem(ii);
 			break;
+		}
+		if (sendmsg) {
+			NetSendCmdPItem(false, CMD_DROPITEM, Items[ii].position, Items[ii]);
 		}
 		++spawned;
 	}

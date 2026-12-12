@@ -536,7 +536,7 @@ Item *SpawnUnique(_unique_items uid, Point position, std::optional<int> level = 
 void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn = false);
 int RollSpBossSuperiorDropCount(_difficulty difficulty);
 bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level);
-int SpawnSpBossSuperiorDrops(Monster &monster, Point position);
+int SpawnSpBossSuperiorDrops(Monster &monster, Point position, bool sendmsg = false, const Player *killer = nullptr);
 void CreateRndItem(Point position, bool onlygood, bool sendmsg, bool delta);
 void CreateRndUseful(Point position, bool sendmsg);
 void CreateTypeItem(Point position, bool onlygood, ItemType itemType, int imisc, bool sendmsg, bool delta, bool spawn = false);

@@ -1696,8 +1696,8 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 		} else {
 			SpawnItem(monster, monster.position.tile, sendmsg);
 		}
-		if (!gbIsClosedRealm && !gbIsMultiplayer) {
-			SpawnSpBossSuperiorDrops(monster, monster.position.tile);
+		if (!gbIsClosedRealm) {
+			SpawnSpBossSuperiorDrops(monster, monster.position.tile, sendmsg, killer);
 		}
 	} else if (monster.uniqueType == UniqueMonsterType::HorkDemon) {
 		if (sgGameInitInfo.bTheoQuest != 0) {
@@ -1721,8 +1721,8 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 			SpawnItem(monster, monster.position.tile, sendmsg);
 	} else if (!monster.isPlayerMinion()) {
 		SpawnItem(monster, monster.position.tile, sendmsg);
-		if (!gbIsClosedRealm && !gbIsMultiplayer) {
-			SpawnSpBossSuperiorDrops(monster, monster.position.tile);
+		if (!gbIsClosedRealm) {
+			SpawnSpBossSuperiorDrops(monster, monster.position.tile, sendmsg, killer);
 		}
 		if (!gbIsClosedRealm && monster.type().type == MT_DIABLO && IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT)) {
 			if (GenerateRnd(50) == 0)
@@ -3683,15 +3683,11 @@ bool RetargetDefilerToClosestLivingPlayer(Monster &monster)
 	return true;
 }
 
-void WakeDefiler(Monster &monster, bool playSfx)
+void WakeDefiler(Monster &monster)
 {
-	const bool wasAwakened = monster.defilerAwakened;
 	monster.defilerAwakened = true;
 	monster.activeForTicks = UINT8_MAX;
 	RetargetDefilerToClosestLivingPlayer(monster);
-	if (!wasAwakened && playSfx) {
-		PlaySfxLoc(USFX_DEFILER8, monster.position.tile);
-	}
 }
 
 void UpdateDefilerAwareness(Monster &monster)
@@ -3713,7 +3709,7 @@ void UpdateDefilerAwareness(Monster &monster)
 			monster.activeForTicks = 0;
 			return;
 		}
-		WakeDefiler(monster, true);
+		WakeDefiler(monster);
 		return;
 	}
 
@@ -5544,7 +5540,7 @@ void ApplyMonsterDamage(DamageType damageType, Monster &monster, int damage, boo
 		WakeCrypt4SanctuaryTrio(monster, -1);
 	}
 	if (damage > 0 && monster.uniqueType == UniqueMonsterType::Defiler) {
-		WakeDefiler(monster, true);
+		WakeDefiler(monster);
 	}
 
 	if (monster.hitPoints >> 6 <= 0) {
@@ -5606,7 +5602,7 @@ void M_StartHit(Monster &monster, int dam, bool playSound)
 		WakeCrypt4SanctuaryTrio(monster, -1);
 	}
 	if (dam > 0 && monster.uniqueType == UniqueMonsterType::Defiler) {
-		WakeDefiler(monster, true);
+		WakeDefiler(monster);
 	}
 
 	if (playSound)
@@ -5636,7 +5632,7 @@ void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound)
 		WakeCrypt4SanctuaryTrio(monster, static_cast<int>(player.getId()));
 	}
 	if (dam > 0 && monster.uniqueType == UniqueMonsterType::Defiler) {
-		WakeDefiler(monster, true);
+		WakeDefiler(monster);
 	}
 	if (IsHardHit(monster, dam)) {
 		monster.enemy = player.getId();
@@ -5977,8 +5973,6 @@ void ProcessMonsters()
 						PlaySfxLoc(USFX_NAKRUL5, monster.position.tile);
 				}
 			}
-			if (monster.type().type == MT_DEFILER)
-				PlaySfxLoc(USFX_DEFILER8, monster.position.tile);
 			UpdateEnemy(monster);
 		}
 
