@@ -452,14 +452,27 @@ std::optional<Point> GetAndarielSpawnPosition()
 		return AndarielSanctuaryWorldCenter;
 	}
 
-	// Strictly prefer any valid 7x7-clear, 0-object anchor inside the designated Sanctuary chamber
-	// closest to AndarielSanctuaryWorldCenter before ever scanning map-wide 9x9/11x11 fallback tiers.
-	if (AndarielSanctuaryWorldBounds.size.width > 0 && AndarielSanctuaryWorldBounds.size.height > 0
-	    && AndarielSanctuaryWorldCenter.x >= 0 && AndarielSanctuaryWorldCenter.y >= 0) {
+	// Strictly exhaust ALL valid anchor tiers INSIDE the designated Sanctuary chamber (ignoring stair
+	// trigger DoVision via CanPlaceAndarielInSanctuary) before ever scanning map-wide 9x9/11x11 fallback
+	// tiers. Because the 4 Sanctuary framing pillars sit at +/-5 tiles from center (leaving a 9x9 core,
+	// not 11x11), falling through to map-wide 11x11 tiers would boot Andariel + pentagram + guards out
+	// into an outside room while leaving the carved 4-pillar Sanctuary arena completely empty.
+	if (AndarielSanctuaryWorldBounds.size.width > 0 && AndarielSanctuaryWorldBounds.size.height > 0) {
+		const Point targetCenter = (AndarielSanctuaryWorldCenter.x >= 0 && AndarielSanctuaryWorldCenter.y >= 0)
+		    ? AndarielSanctuaryWorldCenter
+		    : Point {
+			      AndarielSanctuaryWorldBounds.position.x + AndarielSanctuaryWorldBounds.size.width / 2,
+			      AndarielSanctuaryWorldBounds.position.y + AndarielSanctuaryWorldBounds.size.height / 2,
+			  };
 		bool foundInSanctuary = false;
 		Point bestInSanctuary { -1, -1 };
+		int bestTier = INT_MAX;
+		int bestOct37 = -1;
+		int bestObjCount = INT_MAX;
+		bool bestHasCorpses = false;
 		int bestCheb = INT_MAX;
 		int bestDistSq = INT_MAX;
+
 		const int minX = std::max(16, AndarielSanctuaryWorldBounds.position.x);
 		const int maxX = std::min(96, AndarielSanctuaryWorldBounds.position.x + AndarielSanctuaryWorldBounds.size.width);
 		const int minY = std::max(16, AndarielSanctuaryWorldBounds.position.y);
@@ -467,15 +480,76 @@ std::optional<Point> GetAndarielSpawnPosition()
 		for (int y = minY; y < maxY; ++y) {
 			for (int x = minX; x < maxX; ++x) {
 				const Point pt { x, y };
-				if (!IsAndarielSanctuaryAnchorValid(pt))
+				if (!CanPlaceAndarielInSanctuary(pt))
 					continue;
-				const int dx = std::abs(pt.x - AndarielSanctuaryWorldCenter.x);
-				const int dy = std::abs(pt.y - AndarielSanctuaryWorldCenter.y);
+
+				int oct37Open = 0;
+				bool hasStairIn7x7 = false;
+				bool box7Clear = true;
+				int pentagramObjects = 0;
+				int corpseRingFree = 0;
+
+				for (int dy = -3; dy <= 3; ++dy) {
+					for (int dx = -3; dx <= 3; ++dx) {
+						const Point nb = pt + Displacement { dx, dy };
+						if (IsCryptStairWorldTile(nb))
+							hasStairIn7x7 = true;
+						const bool clear = IsAndarielClearTile(nb);
+						if (!clear)
+							box7Clear = false;
+						if (std::abs(dx) + std::abs(dy) <= 4 && clear)
+							++oct37Open;
+						if (InDungeonBounds(nb) && dObject[nb.x][nb.y] != 0)
+							++pentagramObjects;
+						const int cheb = std::max(std::abs(dx), std::abs(dy));
+						if (cheb >= 2 && clear
+						    && dMonster[nb.x][nb.y] == 0
+						    && dObject[nb.x][nb.y] == 0
+						    && dPlayer[nb.x][nb.y] == 0
+						    && dItem[nb.x][nb.y] == 0) {
+							++corpseRingFree;
+						}
+					}
+				}
+
+				const bool hasCorpses = corpseRingFree >= 3;
+				int tier = 4;
+				if (box7Clear && !hasStairIn7x7 && pentagramObjects == 0 && hasCorpses) {
+					tier = 0;
+				} else if ((box7Clear || oct37Open == 37) && !hasStairIn7x7 && pentagramObjects == 0) {
+					tier = 1;
+				} else if ((box7Clear || oct37Open == 37) && !hasStairIn7x7) {
+					tier = 2;
+				} else if (!hasStairIn7x7) {
+					tier = 3;
+				}
+
+				const int dx = std::abs(pt.x - targetCenter.x);
+				const int dy = std::abs(pt.y - targetCenter.y);
 				const int cheb = std::max(dx, dy);
 				const int distSq = dx * dx + dy * dy;
-				if (!foundInSanctuary || cheb < bestCheb || (cheb == bestCheb && distSq < bestDistSq)) {
+
+				bool better = !foundInSanctuary;
+				if (!better && tier != bestTier)
+					better = tier < bestTier;
+				else if (!better && tier >= 3 && oct37Open != bestOct37)
+					better = oct37Open > bestOct37;
+				else if (!better && pentagramObjects != bestObjCount)
+					better = pentagramObjects < bestObjCount;
+				else if (!better && hasCorpses != bestHasCorpses)
+					better = hasCorpses;
+				else if (!better && cheb != bestCheb)
+					better = cheb < bestCheb;
+				else if (!better && distSq != bestDistSq)
+					better = distSq < bestDistSq;
+
+				if (better) {
 					foundInSanctuary = true;
 					bestInSanctuary = pt;
+					bestTier = tier;
+					bestOct37 = oct37Open;
+					bestObjCount = pentagramObjects;
+					bestHasCorpses = hasCorpses;
 					bestCheb = cheb;
 					bestDistSq = distSq;
 				}
