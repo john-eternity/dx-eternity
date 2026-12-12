@@ -173,6 +173,8 @@ void InitMonster(Monster &monster, Direction rd, size_t typeIndex, Point positio
 	monster.acidWallCooldown = 0;
 	monster.boneSpiritCooldown = 0;
 	monster.guardianCooldown = 0;
+	monster.defilerFirePuddleCooldown = 0;
+	monster.defilerAwakened = false;
 	monster.activeForTicks = 0;
 	monster.lightId = NO_LIGHT;
 	monster.rndItemSeed = AdvanceRndSeed();
@@ -1103,6 +1105,8 @@ void PlaceCrypt4Venomfletch(Point andarielPos, std::optional<Point> malakorPos)
 	monster.mode = MonsterMode::Stand;
 }
 
+std::optional<Point> GetDefilerSpawnPosition();
+
 Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 {
 	if (setlevel) {
@@ -1150,6 +1154,11 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 	case UniqueMonsterType::Andariel:
 		if (std::optional<Point> andarielPos = GetAndarielSpawnPosition()) {
 			return *andarielPos;
+		}
+		break;
+	case UniqueMonsterType::Defiler:
+		if (std::optional<Point> defilerPos = GetDefilerSpawnPosition()) {
+			return *defilerPos;
 		}
 		break;
 	default:
@@ -1241,6 +1250,8 @@ void ClrAllMonsters()
 		monster.acidWallCooldown = 0;
 		monster.boneSpiritCooldown = 0;
 		monster.guardianCooldown = 0;
+		monster.defilerFirePuddleCooldown = 0;
+		monster.defilerAwakened = false;
 		monster.enemy = GenerateRnd(gbActivePlayers);
 		monster.enemyPosition = Players[monster.enemy].position.future;
 	}
@@ -1399,6 +1410,8 @@ void StartMonsterGotHit(Monster &monster)
 		int8_t numSkippedFrames = (gbIsHellfire && monster.type().type == MT_DIABLO) ? 4 : 0;
 		if (monster.uniqueType == UniqueMonsterType::Andariel)
 			numSkippedFrames = 5; // 2-frame (100ms @ 20Hz) fastest hit recovery on 7-frame GotHit anim
+		else if (monster.uniqueType == UniqueMonsterType::Defiler)
+			numSkippedFrames = 4; // 2-frame (100ms @ 20Hz) fastest hit recovery on 6-frame GotHit anim
 		NewMonsterAnim(monster, MonsterGraphic::GotHit, monster.direction, animationFlags, numSkippedFrames);
 		monster.mode = MonsterMode::HitRecovery;
 	}
@@ -1676,12 +1689,16 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 	} else if (monster.uniqueType == UniqueMonsterType::Defiler) {
 		if (effect_is_playing(USFX_DEFILER8))
 			stream_stop();
-		if (gbIsHellfire)
+		if (gbIsHellfire) {
 			SpawnMapOfDoom(monster.position.tile, sendmsg);
-		else
+			Quests[Q_DEFILER]._qactive = QUEST_DONE;
+			NetSendCmdQuest(true, Quests[Q_DEFILER]);
+		} else {
 			SpawnItem(monster, monster.position.tile, sendmsg);
-		Quests[Q_DEFILER]._qactive = QUEST_DONE;
-		NetSendCmdQuest(true, Quests[Q_DEFILER]);
+		}
+		if (!gbIsClosedRealm && !gbIsMultiplayer) {
+			SpawnSpBossSuperiorDrops(monster, monster.position.tile);
+		}
 	} else if (monster.uniqueType == UniqueMonsterType::HorkDemon) {
 		if (sgGameInitInfo.bTheoQuest != 0) {
 			SpawnTheodore(monster.position.tile, sendmsg);
@@ -3482,8 +3499,342 @@ void OverlordAi(Monster &monster)
 	monster.checkStandAnimationIsLoaded(md);
 }
 
+// --- Defiler's Lair (B6) isolated helpers ---
+
+constexpr int kDefilerMinStairSpawnDistance = 21;
+constexpr int kDefilerWakeProximityTiles = 17;
+
+int FindClosestLivingPlayerForDefiler(Point from, int &outDist)
+{
+	int bestPlayer = -1;
+	int bestDist = INT_MAX;
+	for (size_t pnum = 0; pnum < Players.size() && pnum < MAX_PLRS; ++pnum) {
+		const Player &player = Players[pnum];
+		if (!player.plractive || !player.isOnActiveLevel() || player._pLvlChanging || (player._pHitPoints >> 6) <= 0) {
+			continue;
+		}
+		const int dist = from.WalkingDistance(player.position.tile);
+		if (dist < bestDist) {
+			bestDist = dist;
+			bestPlayer = static_cast<int>(pnum);
+		}
+	}
+	outDist = bestDist;
+	return bestPlayer;
+}
+
+void ApplyDefilerBossStats(Monster &monster)
+{
+	int spHp = 1000;
+	uint16_t ac = 80;
+	uint16_t minDmg = 28;
+	uint16_t maxDmg = 45;
+
+	switch (sgGameInitInfo.nDifficulty) {
+	case DIFF_NORMAL:
+		spHp = 1000;
+		ac = 80;
+		minDmg = 28;
+		maxDmg = 45;
+		break;
+	case DIFF_NIGHTMARE:
+		spHp = 3000;
+		ac = 125;
+		minDmg = 60;
+		maxDmg = 92;
+		break;
+	case DIFF_HELL:
+		spHp = 4200;
+		ac = 155;
+		minDmg = 120;
+		maxDmg = 185;
+		break;
+	case DIFF_TORMENT:
+		spHp = 5400;
+		ac = 200;
+		minDmg = 155;
+		maxDmg = 240;
+		break;
+	}
+
+	const int hp = gbIsMultiplayer ? (spHp * 2) : spHp;
+	monster.maxHitPoints = hp << 6;
+	monster.hitPoints = monster.maxHitPoints;
+	monster.armorClass = ac;
+	monster.minDamage = minDmg;
+	monster.maxDamage = maxDmg;
+	monster.minDamageSpecial = minDmg;
+	monster.maxDamageSpecial = maxDmg;
+	monster.resistance = RESIST_FIRE;
+	monster.flags |= MFLAG_SEARCH;
+	monster.defilerFirePuddleCooldown = 0;
+	monster.guardianCooldown = 0;
+	monster.defilerAwakened = false;
+	monster.activeForTicks = 0;
+}
+
+std::optional<Point> GetDefilerSpawnPosition()
+{
+	Point stairsPos { -1, -1 };
+	bool hasStairs = false;
+
+	for (int i = 0; i < numtrigs; ++i) {
+		if (trigs[i]._tmsg == WM_DIABTWARPUP) {
+			stairsPos = trigs[i].position;
+			hasStairs = true;
+			break;
+		}
+	}
+	if (!hasStairs) {
+		for (int y = 16; y < 96 && !hasStairs; ++y) {
+			for (int x = 16; x < 96; ++x) {
+				if (dPiece[x][y] == 79) {
+					stairsPos = { x, y };
+					hasStairs = true;
+					break;
+				}
+			}
+		}
+	}
+	if (!hasStairs && InDungeonBounds(ViewPosition)) {
+		stairsPos = ViewPosition;
+		hasStairs = true;
+	}
+
+	const auto isFarFromStairs = [&](Point pt) {
+		return !hasStairs || pt.WalkingDistance(stairsPos) >= kDefilerMinStairSpawnDistance;
+	};
+	const auto countOpenNeighbors = [](Point pt) {
+		int open = 0;
+		for (int x = pt.x - 3; x < pt.x + 3; ++x) {
+			for (int y = pt.y - 3; y < pt.y + 3; ++y) {
+				if (InDungeonBounds({ x, y }) && CanPlaceMonster({ x, y })) {
+					++open;
+				}
+			}
+		}
+		return open;
+	};
+
+	for (int attempt = 0; attempt < 1000; ++attempt) {
+		const Point candidate = Point { GenerateRnd(80), GenerateRnd(80) } + Displacement { 16, 16 };
+		if (!CanPlaceMonster(candidate) || !isFarFromStairs(candidate)) {
+			continue;
+		}
+		if (countOpenNeighbors(candidate) >= 9) {
+			return candidate;
+		}
+	}
+
+	std::optional<Point> bestOpenFar;
+	int bestOpenDist = -1;
+	std::optional<Point> bestAnyFar;
+	int bestAnyFarDist = -1;
+	std::optional<Point> bestFarthest;
+	int bestFarthestDist = -1;
+
+	for (int y = 16; y < 96; ++y) {
+		for (int x = 16; x < 96; ++x) {
+			const Point pt { x, y };
+			if (!CanPlaceMonster(pt)) {
+				continue;
+			}
+			const int dist = hasStairs ? pt.WalkingDistance(stairsPos) : 0;
+			if (dist > bestFarthestDist) {
+				bestFarthestDist = dist;
+				bestFarthest = pt;
+			}
+			if (!isFarFromStairs(pt)) {
+				continue;
+			}
+			if (dist > bestAnyFarDist) {
+				bestAnyFarDist = dist;
+				bestAnyFar = pt;
+			}
+			if (countOpenNeighbors(pt) >= 9 && dist > bestOpenDist) {
+				bestOpenDist = dist;
+				bestOpenFar = pt;
+			}
+		}
+	}
+
+	if (bestOpenFar)
+		return bestOpenFar;
+	if (bestAnyFar)
+		return bestAnyFar;
+	return bestFarthest;
+}
+
+bool RetargetDefilerToClosestLivingPlayer(Monster &monster)
+{
+	if ((monster.flags & MFLAG_BERSERK) != 0) {
+		return false;
+	}
+	int dist = INT_MAX;
+	const int pnum = FindClosestLivingPlayerForDefiler(monster.position.tile, dist);
+	if (pnum < 0) {
+		return false;
+	}
+	const Player &player = Players[static_cast<size_t>(pnum)];
+	monster.flags &= ~(MFLAG_TARGETS_MONSTER | MFLAG_NO_ENEMY);
+	monster.enemy = static_cast<uint8_t>(pnum);
+	monster.enemyPosition = player.position.future;
+	monster.position.last = player.position.future;
+	return true;
+}
+
+void WakeDefiler(Monster &monster, bool playSfx)
+{
+	const bool wasAwakened = monster.defilerAwakened;
+	monster.defilerAwakened = true;
+	monster.activeForTicks = UINT8_MAX;
+	RetargetDefilerToClosestLivingPlayer(monster);
+	if (!wasAwakened && playSfx) {
+		PlaySfxLoc(USFX_DEFILER8, monster.position.tile);
+	}
+}
+
+void UpdateDefilerAwareness(Monster &monster)
+{
+	if ((monster.hitPoints >> 6) <= 0) {
+		return;
+	}
+
+	if (!monster.defilerAwakened) {
+		bool shouldWake = (monster.hitPoints < monster.maxHitPoints) || (monster.activeForTicks != 0);
+		if (!shouldWake) {
+			int closestDist = INT_MAX;
+			if (FindClosestLivingPlayerForDefiler(monster.position.tile, closestDist) >= 0
+			    && closestDist <= kDefilerWakeProximityTiles) {
+				shouldWake = true;
+			}
+		}
+		if (!shouldWake) {
+			monster.activeForTicks = 0;
+			return;
+		}
+		WakeDefiler(monster, !IsTileVisible(monster.position.tile));
+		return;
+	}
+
+	monster.activeForTicks = UINT8_MAX;
+	RetargetDefilerToClosestLivingPlayer(monster);
+}
+
+int RollDefilerGuardianFireboltDamage()
+{
+	switch (sgGameInitInfo.nDifficulty) {
+	case DIFF_NORMAL:
+		return 12 + GenerateRnd(7); // 12..18
+	case DIFF_NIGHTMARE:
+		return 20 + GenerateRnd(11); // 20..30
+	case DIFF_HELL:
+		return 30 + GenerateRnd(15); // 30..44
+	case DIFF_TORMENT:
+		return 40 + GenerateRnd(19); // 40..58
+	default:
+		return 12 + GenerateRnd(7);
+	}
+}
+
+void AiDefiler(Monster &monster)
+{
+	if (monster.defilerFirePuddleCooldown > 0)
+		monster.defilerFirePuddleCooldown--;
+	if (monster.guardianCooldown > 0)
+		monster.guardianCooldown--;
+
+	if (!monster.defilerAwakened || monster.mode != MonsterMode::Stand || monster.activeForTicks == 0) {
+		return;
+	}
+
+	RetargetDefilerToClosestLivingPlayer(monster);
+
+	const Direction md = GetMonsterDirection(monster);
+	monster.direction = md;
+	const unsigned dist = monster.distanceToEnemy();
+	const bool hasLine = LineClearMissile(monster.position.tile, monster.enemyPosition);
+
+	// Aggressive melee when adjacent.
+	if (dist <= 1) {
+		StartAttack(monster);
+		return;
+	}
+
+	// Anti-ranged Guardian casting (reuses PR #24 CountActiveMonsterGuardiansExcluding hard cap <= 2).
+	if (dist >= 3
+	    && monster.guardianCooldown == 0
+	    && CountActiveMonsterGuardians() < 2
+	    && hasLine) {
+		const Point guardDst {
+			(monster.position.tile.x + monster.enemyPosition.x * 2) / 3,
+			(monster.position.tile.y + monster.enemyPosition.y * 2) / 3,
+		};
+		const int boltDam = RollDefilerGuardianFireboltDamage();
+		Missile *guardian = AddMissile(
+		    monster.position.tile,
+		    guardDst,
+		    md,
+		    MissileID::Guardian,
+		    TARGET_PLAYERS,
+		    static_cast<int>(monster.getId()),
+		    boltDam,
+		    0);
+		if (guardian != nullptr) {
+			StartRangedAttack(monster, MissileID::Null, 0);
+			monster.guardianCooldown = static_cast<uint16_t>(180 + GenerateRnd(60));
+			return;
+		}
+	}
+
+	// Fiery Acid -> AcidSplat -> AcidPuddle pressure on deterministic cooldown.
+	if (dist >= 2
+	    && dist <= 12
+	    && monster.defilerFirePuddleCooldown == 0
+	    && hasLine) {
+		Missile *fieryAcid = AddMissile(
+		    monster.position.tile,
+		    monster.enemyPosition,
+		    md,
+		    MissileID::Acid,
+		    TARGET_PLAYERS,
+		    static_cast<int>(monster.getId()),
+		    0,
+		    0);
+		if (fieryAcid != nullptr) {
+			fieryAcid->isDefilerFirePuddle = true;
+			StartRangedAttack(monster, MissileID::Null, 0);
+			monster.defilerFirePuddleCooldown = static_cast<uint16_t>(70 + GenerateRnd(35));
+			return;
+		}
+	}
+
+	// Relentless pursuit around walls/corners without LOS aggro drop.
+	if (!hasLine) {
+		MonstCheckDoors(monster);
+		if (AiPlanWalk(monster)) {
+			return;
+		}
+	}
+	if (RandomWalk(monster, md)) {
+		return;
+	}
+	if (AiPlanWalk(monster)) {
+		return;
+	}
+
+	monster.checkStandAnimationIsLoaded(md);
+}
+
+// --- End Defiler's Lair (B6) isolated helpers ---
+
 void SkeletonAi(Monster &monster)
 {
+	if (monster.uniqueType == UniqueMonsterType::Defiler) {
+		AiDefiler(monster);
+		return;
+	}
+
 	if (monster.mode != MonsterMode::Stand || monster.activeForTicks == 0) {
 		return;
 	}
@@ -4619,6 +4970,12 @@ void InitTRNForUniqueMonster(Monster &monster)
 		monster.uniqueMonsterTRN = std::move(trn);
 		return;
 	}
+	if (monster.uniqueType == UniqueMonsterType::Defiler) {
+		auto trn = std::make_unique<uint8_t[]>(256);
+		std::copy_n(GetDefilerFireTRN(), 256, trn.get());
+		monster.uniqueMonsterTRN = std::move(trn);
+		return;
+	}
 	if (monster.isObsidianBalrogGuard()) {
 		auto trn = std::make_unique<uint8_t[]>(256);
 		std::copy_n(GetObsidianBalrogTRN(), 256, trn.get());
@@ -4643,6 +5000,8 @@ void PrepareUniqueMonst(Monster &monster, UniqueMonsterType monsterType, size_t 
 	monster.acidWallCooldown = 0;
 	monster.boneSpiritCooldown = 0;
 	monster.guardianCooldown = 0;
+	monster.defilerFirePuddleCooldown = 0;
+	monster.defilerAwakened = false;
 	monster.maxHitPoints = uniqueMonsterData.mmaxhp << 6;
 
 	if (!gbIsMultiplayer)
@@ -4725,6 +5084,10 @@ void PrepareUniqueMonst(Monster &monster, UniqueMonsterType monsterType, size_t 
 		}
 	}
 
+	if (monsterType == UniqueMonsterType::Defiler) {
+		ApplyDefilerBossStats(monster);
+	}
+
 	if (uniqueMonsterData.monsterPack != UniqueMonsterPack::None) {
 		PlaceGroup(minionType, bosspacksize, &monster, uniqueMonsterData.monsterPack == UniqueMonsterPack::Leashed);
 	}
@@ -4773,8 +5136,16 @@ void GetLevelMTypes()
 		AddMonsterType(MT_HORKSPWN, PLACE_SCATTER);
 		AddMonsterType(MT_HORKDMN, PLACE_UNIQUE);
 	}
-	if (currlevel == 20)
+	if (currlevel == 20) {
 		AddMonsterType(MT_DEFILER, PLACE_UNIQUE);
+		if (!HeadlessMode) {
+			GetMissileSpriteData(MissileGraphicID::Acid).LoadGFX();
+			GetMissileSpriteData(MissileGraphicID::AcidSplat).LoadGFX();
+			GetMissileSpriteData(MissileGraphicID::AcidPuddle).LoadGFX();
+			GetMissileSpriteData(MissileGraphicID::Guardian).LoadGFX();
+			GetMissileSpriteData(MissileGraphicID::Fireball).LoadGFX();
+		}
+	}
 	if (currlevel == 24) {
 		AddMonsterType(UniqueMonsterType::Andariel, PLACE_UNIQUE);
 		AddMonsterType(MT_BALROG, PLACE_UNIQUE);
@@ -5012,6 +5383,13 @@ void InitMonsterGFX(CMonster &monsterType)
 		GetMissileSpriteData(MissileGraphicID::Guardian).LoadGFX();
 		GetMissileSpriteData(MissileGraphicID::Fireball).LoadGFX();
 	}
+	if (mtype == MT_DEFILER) {
+		GetMissileSpriteData(MissileGraphicID::Acid).LoadGFX();
+		GetMissileSpriteData(MissileGraphicID::AcidSplat).LoadGFX();
+		GetMissileSpriteData(MissileGraphicID::AcidPuddle).LoadGFX();
+		GetMissileSpriteData(MissileGraphicID::Guardian).LoadGFX();
+		GetMissileSpriteData(MissileGraphicID::Fireball).LoadGFX();
+	}
 }
 
 void WeakenNaKrul()
@@ -5165,6 +5543,9 @@ void ApplyMonsterDamage(DamageType damageType, Monster &monster, int damage, boo
 	if (damage > 0 && IsCrypt4SanctuaryTrioMember(monster)) {
 		WakeCrypt4SanctuaryTrio(monster, -1);
 	}
+	if (damage > 0 && monster.uniqueType == UniqueMonsterType::Defiler) {
+		WakeDefiler(monster, true);
+	}
 
 	if (monster.hitPoints >> 6 <= 0) {
 		delta_kill_monster(monster, monster.position.tile, *MyPlayer);
@@ -5224,6 +5605,9 @@ void M_StartHit(Monster &monster, int dam, bool playSound)
 	if (dam > 0 && IsCrypt4SanctuaryTrioMember(monster)) {
 		WakeCrypt4SanctuaryTrio(monster, -1);
 	}
+	if (dam > 0 && monster.uniqueType == UniqueMonsterType::Defiler) {
+		WakeDefiler(monster, true);
+	}
 
 	if (playSound)
 		PlayEffect(monster, MonsterSound::Hit);
@@ -5250,6 +5634,9 @@ void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound)
 	monster.tag(player);
 	if (dam > 0 && IsCrypt4SanctuaryTrioMember(monster)) {
 		WakeCrypt4SanctuaryTrio(monster, static_cast<int>(player.getId()));
+	}
+	if (dam > 0 && monster.uniqueType == UniqueMonsterType::Defiler) {
+		WakeDefiler(monster, true);
 	}
 	if (IsHardHit(monster, dam)) {
 		monster.enemy = player.getId();
@@ -5607,9 +5994,12 @@ void ProcessMonsters()
 			if (IsTileVisible(monster.position.tile)) {
 				monster.activeForTicks = UINT8_MAX;
 				monster.position.last = player.position.future;
-			} else if (monster.activeForTicks != 0 && monster.type().type != MT_DIABLO) {
+			} else if (monster.activeForTicks != 0 && monster.type().type != MT_DIABLO && !monster.defilerAwakened) {
 				monster.activeForTicks--;
 			}
+		}
+		if (monster.uniqueType == UniqueMonsterType::Defiler) {
+			UpdateDefilerAwareness(monster);
 		}
 		if (IsCrypt4SanctuaryTrioMember(monster) && monster.activeForTicks == UINT8_MAX) {
 			const int preferredPlayerId = ((monster.flags & MFLAG_TARGETS_MONSTER) == 0 && monster.enemy < Players.size())

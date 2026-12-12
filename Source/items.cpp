@@ -3798,7 +3798,8 @@ bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level)
 
 	const bool isAndarielOnL24 = (monster.uniqueType == UniqueMonsterType::Andariel && level == 24);
 	const bool isDiabloOnL16 = (monster.type().type == MT_DIABLO && level == 16);
-	return isDiabloOnL16 || isAndarielOnL24;
+	const bool isDefilerOnL20 = (monster.uniqueType == UniqueMonsterType::Defiler && level == 20);
+	return isDiabloOnL16 || isAndarielOnL24 || isDefilerOnL20;
 }
 
 int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
@@ -3810,7 +3811,10 @@ int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
 	if (MyPlayer == nullptr)
 		return 0;
 
-	const int dropCount = RollSpBossSuperiorDropCount(sgGameInitInfo.nDifficulty);
+	const bool isDefilerOnL20 = (monster.uniqueType == UniqueMonsterType::Defiler && currlevel == 20);
+	const int dropCount = isDefilerOnL20
+	    ? (IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT) ? 1 : 0)
+	    : RollSpBossSuperiorDropCount(sgGameInitInfo.nDifficulty);
 	if (dropCount <= 0)
 		return 0;
 
@@ -3844,6 +3848,9 @@ int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
 
 			superiorItem = {};
 			ApplyTormentPerfectRoll(*MyPlayer, superiorItem, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false);
+			if (isDefilerOnL20) {
+				superiorItem.dwBuff &= ~CF_HELLFIRE;
+			}
 			SetRndSeed(nextSeed);
 
 			if (!superiorItem.isEmpty()
