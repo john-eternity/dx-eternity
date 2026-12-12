@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <list>
 
@@ -396,6 +397,10 @@ Missile *AddMissile(Point src, Point dst, Direction midir, MissileID mitype,
     Missile *parent = nullptr, std::optional<_sfx_id> lSFX = std::nullopt);
 bool TriggerOmenApocalypse(int pnum, Point targetTile);
 bool TriggerWorldbreakerStoneNova(int pnum);
+bool TriggerKadisFuryProximityArc(int pnum, int primaryMonsterId, Point primaryPos, int rolledLightningHp);
+void TickKadisFuryArcCooldown(size_t playerId);
+void ResetKadisFuryArcCooldown(size_t playerId);
+void ResetKadisFuryArcCooldowns();
 void ProcessElementalArrow(Missile &missile);
 void ProcessArrow(Missile &missile);
 void ProcessGenericProjectile(Missile &missile);
@@ -449,6 +454,8 @@ void RedoMissileFlags();
 
 #ifdef BUILD_TESTING
 void TestRotateBlockedMissile(Missile &missile);
+bool TestMonsterMHit(int pnum, int monsterId, int mindam, int maxdam, int dist, MissileID t, DamageType damageType, bool shift);
+int TestGetKadisFuryArcCooldown(size_t playerId);
 #endif
 
 } // namespace devilution

@@ -126,6 +126,15 @@ public:
 	void ResetMonsterCombatTracking(bool resetFloorEnteredTime = false);
 	void ResetMonsterCombatSlot(size_t monsterId);
 	void RecordMonsterDamage(const Monster &monster, int rawFixedPointDamage, bool recordMaxHit = true);
+#ifdef BUILD_TESTING
+	struct TestMonsterCombatSnapshot {
+		uint64_t firstDamageTimeMs = 0;
+		int32_t maxSingleHitDealt = 0;
+		int32_t localDamageDealt = 0;
+		bool localPlayerDamaged = false;
+	};
+	TestMonsterCombatSnapshot TestGetMonsterCombatSnapshot(size_t monsterId) const;
+#endif
 	bool ShouldGrantCoopAssistXp(const Monster &monster, const Player *killer) const;
 	static realm::MonsterDropRequestPayload BuildMonsterDropRequest(
 	    const Monster &monster,

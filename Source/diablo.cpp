@@ -37,6 +37,7 @@
 #include "engine/random.hpp"
 #include "engine/render/day_night.h"
 #include "engine/render/ground_fog.h"
+#include "engine/render/scrollrt.h"
 #include "engine/render/weather.h"
 #include "engine/sound.h"
 #include "error.h"
@@ -2978,6 +2979,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 		    static_cast<int>(leveltype), MyPlayerId);
 	_music_id neededTrack = GetLevelMusic(leveltype);
 	ClearFloatingNumbers();
+	ResetKadisFuryArcCooldowns();
+	ClearKadisFuryArcVisuals();
 	OnWeatherLevelLoad(firstflag, leveltype);
 	OnDayNightLevelEnter(firstflag, leveltype);
 	if (gbIsClosedRealm)
