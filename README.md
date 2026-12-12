@@ -129,7 +129,7 @@ Power scales with level:
 
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
-| $\mathbf{\color{#C69B6D}\text{Kadi's Fury}}$ | Broad Sword | `+100% To Hit`, `+175% Damage`, `Fastest Attack`, `+25–50 Unresistable Lightning Damage`, `Indestructible`, `Resist All: -30%`, $\color{yellow}\text{Fastest Walk}$ |
+| $\mathbf{\color{#C69B6D}\text{Kadi’s Fury}}$ | Broad Sword | `+100% To Hit`, `+175% Damage`, `Fastest Attack`, `+25–50 Unresistable Lightning Damage`, `Indestructible`, `Resist All: -30%`, $\color{yellow}\text{Fastest Walk}$ |
 | $\mathbf{\color{#3FC7EB}\text{Omen}}$ | Composite Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`, $\color{yellow}\text{10\\% chance on melee or spell hit to unleash an apocalypse}$ |
 | $\mathbf{\color{#FFF468}\text{Loxley}}$ | Long War Bow | `Knocks Target Back`, `+40 to Dexterity`, `+30 to Maximum Damage`, `Steals 5% Mana (works on ranged hits)`, `-40% Light Radius`, `-50 to Maximum Life`, $\color{yellow}\text{15\\% chance to release an acid pool on hit}$ |
 
