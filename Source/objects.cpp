@@ -317,8 +317,8 @@ bool IsInsideCrypt4AndarielPentagramBox(Point pos)
 		return false;
 	if (AndarielSanctuaryWorldCenter.x < 0 || AndarielSanctuaryWorldCenter.y < 0)
 		return false;
-	return std::abs(pos.x - AndarielSanctuaryWorldCenter.x) <= 3
-	    && std::abs(pos.y - AndarielSanctuaryWorldCenter.y) <= 3;
+	return std::abs(pos.x - AndarielSanctuaryWorldCenter.x) <= 4
+	    && std::abs(pos.y - AndarielSanctuaryWorldCenter.y) <= 4;
 }
 
 bool RndLocOk(int xp, int yp)
@@ -343,6 +343,8 @@ bool CanPlaceWallTrap(int xp, int yp)
 	if (dObject[xp][yp] != 0)
 		return false;
 	if (TileContainsSetPiece({ xp, yp }))
+		return false;
+	if (IsInsideCrypt4AndarielPentagramBox({ xp, yp }))
 		return false;
 
 	return TileHasAny(dPiece[xp][yp], TileProperties::Trap);

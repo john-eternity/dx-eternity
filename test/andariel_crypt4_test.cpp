@@ -2884,5 +2884,126 @@ TEST_F(AndarielCrypt4Test, VenomfletchClosedRealmKillReportingMirrorsMalakor)
 	}
 }
 
+TEST_F(AndarielCrypt4Test, Crypt4SanctuaryEmptyArenaFix512SeedsFullLoadGameLevelPipeline)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+
+	// Hypothetical-solid variant tables for CryptStar (172) and lava floor (101, 196..198) mega-tiles.
+	enum class Variant { Baseline, SolidStar, SolidLava, ObstructedCenter };
+	constexpr uint32_t kNumSeeds = 512;
+	constexpr std::array<Variant, 4> kVariants = { Variant::Baseline, Variant::SolidStar, Variant::SolidLava, Variant::ObstructedCenter };
+	constexpr std::array<_difficulty, 4> kDiffs = { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT };
+
+	int total = 0;
+	int inSanctuary = 0;
+	int emptyArena = 0;
+	int malInSanctuary = 0;
+	int venInSanctuary = 0;
+	int lockstepDrift = 0;
+	int baselineExact = 0;
+	int baselineTotal = 0;
+
+	for (const Variant variant : kVariants) {
+		for (int i = 0; i < 217; ++i) {
+			const uint16_t id = static_cast<uint16_t>(i + 1);
+			const bool walkable = id == 13 || (id >= 45 && id <= 68) || (id >= 97 && id <= 101)
+			    || id == 124 || id == 141 || id == 158 || (id >= 163 && id <= 166) || id == 172
+			    || (id >= 189 && id <= 191) || (id >= 193 && id <= 198) || (id >= 203 && id <= 217);
+			uint16_t sub = walkable ? 1U : 2U;
+			if (variant == Variant::SolidStar && id == 172)
+				sub = 2U;
+			if (variant == Variant::SolidLava && (id == 101 || (id >= 196 && id <= 198)))
+				sub = 2U;
+			pMegaTiles[i] = { sub, sub, sub, sub };
+		}
+		pMegaTiles[56 - 1] = { 157, 1, 1, 1 };
+		pMegaTiles[46 - 1] = { 125, 1, 1, 1 };
+		pMegaTiles[64 - 1] = { 183, 1, 1, 1 };
+		for (const bool mp : { false, true }) {
+			for (const _difficulty diff : kDiffs) {
+				sgGameInitInfo.nDifficulty = diff;
+				gbIsMultiplayer = mp;
+				for (uint32_t s = 0; s < kNumSeeds; ++s) {
+					const uint32_t seed = 0x13579BDFU + (24U * 10007U + s) * 0x9E3779B9U;
+					struct Out {
+						Point andariel { -1, -1 };
+						Point malakor { -1, -1 };
+						Point venomfletch { -1, -1 };
+						Point center { -1, -1 };
+						Rectangle bounds {};
+						int objectsIn7x7 = 0;
+					};
+					auto run = [&](lvl_entry entry) -> Out {
+						InitQuests();
+						std::memset(dMonster, 0, sizeof(dMonster));
+						std::memset(dPlayer, 0, sizeof(dPlayer));
+						std::memset(dObject, 0, sizeof(dObject));
+						std::memset(dItem, 0, sizeof(dItem));
+						std::memset(dFlags, 0, sizeof(dFlags));
+						CreateL5Dungeon(seed, entry);
+						InitCryptTriggers();
+						SetRndSeed(static_cast<int32_t>(seed));
+						InitObjects();
+						if (variant == Variant::ObstructedCenter && AndarielSanctuaryWorldCenter.x >= 0)
+							AddObject(OBJ_URN, AndarielSanctuaryWorldCenter);
+						InitLevelMonsters();
+						GetLevelMTypes();
+						InitMonsters();
+						Out o;
+						o.center = AndarielSanctuaryWorldCenter;
+						o.bounds = AndarielSanctuaryWorldBounds;
+						for (size_t m = 0; m < ActiveMonsterCount; ++m) {
+							const Monster &mon = Monsters[ActiveMonsters[m]];
+							if (mon.uniqueType == UniqueMonsterType::Andariel)
+								o.andariel = mon.position.tile;
+							else if (mon.isObsidianBalrogGuard())
+								o.malakor = mon.position.tile;
+							else if (mon.isVenomfletchGuard())
+								o.venomfletch = mon.position.tile;
+						}
+						return o;
+					};
+					const Out main = run(ENTRY_MAIN);
+					const auto inside = [&](Point p) {
+						return p.x >= main.bounds.position.x && p.y >= main.bounds.position.y
+						    && p.x < main.bounds.position.x + main.bounds.size.width
+						    && p.y < main.bounds.position.y + main.bounds.size.height;
+					};
+					++total;
+					const bool andInside = inside(main.andariel);
+					inSanctuary += andInside ? 1 : 0;
+					malInSanctuary += inside(main.malakor) ? 1 : 0;
+					venInSanctuary += inside(main.venomfletch) ? 1 : 0;
+					if (!andInside)
+						++emptyArena;
+					if (variant == Variant::Baseline) {
+						++baselineTotal;
+						baselineExact += (main.andariel == main.center) ? 1 : 0;
+					}
+					if (s % 16 == 0) {
+						for (const lvl_entry entry : { ENTRY_PREV, ENTRY_TWARPDN }) {
+							const Out other = run(entry);
+							if (other.andariel != main.andariel || other.malakor != main.malakor || other.venomfletch != main.venomfletch)
+								++lockstepDrift;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	std::printf("[CRYPT4_FIX2_512] variants=4 runs=%d inSanctuary=%d/%d exactCenterBaseline=%d/%d emptyArena=%d malakorInside=%d/%d venomfletchInside=%d/%d lockstepDrift=%d\n",
+	    total, inSanctuary, total, baselineExact, baselineTotal, emptyArena, malInSanctuary, total, venInSanctuary, total, lockstepDrift);
+	EXPECT_EQ(inSanctuary, total);
+	EXPECT_EQ(emptyArena, 0);
+	EXPECT_EQ(malInSanctuary, total);
+	EXPECT_EQ(venInSanctuary, total);
+	EXPECT_EQ(baselineExact, baselineTotal);
+	EXPECT_EQ(lockstepDrift, 0);
+}
+
+
 } // namespace
 } // namespace devilution
