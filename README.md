@@ -122,7 +122,7 @@ Power scales with level:
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Uniques
-**Diablo** & **Andariel** on Hell & Torment difficulties drop these new ~~legendary~~ unique weapons (to be balanced):
+**Diablo** & **Andariel** on Hell & Torment difficulties drop these new ~~legendary~~ unique weapons:
 
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
