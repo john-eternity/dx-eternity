@@ -122,9 +122,11 @@ enum class LobbyKbFocus : uint8_t {
 	RailChannels,
 	RailCreate,
 	RailJoin,
+	RailPoll,
 	RailFeedback,
 	RailSettings,
 	RailQuit,
+	RosterList,
 	// Channels drawer
 	ChCustomInput,
 	ChJoinBtn,
@@ -452,11 +454,91 @@ struct LobbyState {
 	uint32_t lastRosterClickTick = 0;
 	std::string lastRosterClickName;
 
-	// A61 Keyboard menu navigation (TAB / Shift+TAB focus cycling)
+	// A61 Keyboard & Gamepad menu navigation (TAB / Shift+TAB / D-Pad / Left Stick)
 	LobbyKbFocus kbFocus = LobbyKbFocus::None;
 	int kbPresetIdx = 0;
 	int kbFriendIdx = 0;
+	int kbRosterIdx = 0;
+	int kbPollIdx = 0;
+	LobbyKbFocus preDrawerKbFocus = LobbyKbFocus::None;
+	bool gamepadNavActive = false;
+	bool gamepadTextEdit = false;
 };
+
+struct LobbyPortraitCandidate {
+	std::string mpqPath;
+	std::string slashPath;
+};
+
+enum class LobbyGamepadAction : uint8_t {
+	None,
+	NavUp,
+	NavDown,
+	NavLeft,
+	NavRight,
+	ConfirmA,     // A (South): activate button / join game / enter text-edit on text box
+	CancelB,      // B (East): exit text-edit / close drawer & restore focus / back out of Lobby
+	ActionX,      // X (West): refresh game list (or open Join + refresh from Main Lobby)
+	ActionY,      // Y (North): open Create Game (or Random name inside Create drawer)
+	ShoulderLB,   // LB: cycle channel tabs / cycle difficulty / cycle category / page-up list
+	ShoulderRB,   // RB: cycle channel tabs / cycle difficulty / cycle category / page-down list
+	StartConfirm, // Start: confirm active modal or join selected game
+	BackShortcut, // Back/Select: focus ChatInput on Main Lobby or close active modal
+};
+
+struct LobbyGamepadStickRepeater {
+	static constexpr float kMinNavThreshold = 0.45f;
+	static constexpr uint32_t kInitialRepeatDelayMs = 360u;
+	static constexpr uint32_t kRepeatIntervalMs = 110u;
+
+	float rawX = 0.0f; // [-1..1], +right
+	float rawY = 0.0f; // [-1..1], +down
+	LobbyGamepadAction heldDir = LobbyGamepadAction::None;
+	uint32_t nextRepeatTickMs = 0u;
+
+	void Reset() noexcept;
+	LobbyGamepadAction UpdateAxis(float normX, float normY, float deadzone, uint32_t nowMs) noexcept;
+	LobbyGamepadAction PollRepeat(uint32_t nowMs) noexcept;
+};
+
+struct LobbyListViewportMetrics {
+	int joinRowHeight = 44;
+	int joinViewHeight = 200;
+	int joinContentHeight = 0;
+	int presetRowStride = 62;
+	int presetViewHeight = 200;
+	int presetContentHeight = 0;
+	int friendsRowStride = 64;
+	int friendsViewHeight = 200;
+	int friendsContentHeight = 0;
+	int rosterRowStride = 40;
+	int rosterViewHeight = 200;
+	int rosterContentHeight = 0;
+};
+
+struct LobbyGamepadDispatchResult {
+	bool handled = false;
+	bool startTextInput = false;
+	bool stopTextInput = false;
+};
+
+// Returns ordered high-color PNG override candidates for a hero class in the Lobby.
+// HeroClass::Monk maps to ui_art\monk.png (matching Hero Select), never Sorcerer.
+std::vector<LobbyPortraitCandidate> GetLobbyHeroPortraitPngCandidates(std::string_view heroCls);
+
+// Resolves the highest-priority available Lobby hero portrait asset path with safe fallback.
+std::string ResolveLobbyHeroPortraitAssetPath(
+    std::string_view heroCls,
+    const std::function<bool(std::string_view)> &assetExists);
+
+bool IsLobbyTextInputKbFocus(LobbyKbFocus focus) noexcept;
+LobbyFocusField TextFieldForLobbyKbFocus(LobbyKbFocus focus) noexcept;
+int EnsureLobbyListRowVisible(int rowIndex, int rowStride, int viewHeight, int contentHeight, int currentScrollOffset) noexcept;
+LobbyGamepadDispatchResult HandleLobbyGamepadAction(
+    LobbyGamepadAction action,
+    LobbyState &state,
+    const LobbyCallbacks &callbacks,
+    const LobbyListViewportMetrics &metrics = {});
 
 LobbyLayout ComputeLobbyLayout(int viewportW, int viewportH);
 void ResetLobbyClearedChatState();
