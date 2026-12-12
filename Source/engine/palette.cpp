@@ -495,6 +495,14 @@ uint32_t SelectUniformRandomPaletteIndex(const std::vector<uint32_t> &validIndic
 	return validIndices[hash % static_cast<uint32_t>(validIndices.size())];
 }
 
+const char *GetLockedLevelPalettePath(uint8_t level, dungeon_type dungeonType)
+{
+	if (level == 20 && dungeonType == DTYPE_NEST) {
+		return "palette\\l6data\\l6_14.pal";
+	}
+	return nullptr;
+}
+
 void LoadRndLvlPal(dungeon_type l)
 {
 	if (HeadlessMode)
@@ -510,6 +518,16 @@ void LoadRndLvlPal(dungeon_type l)
 	// Preserve exact vanilla GenerateRnd(4) call count for dungeon levels
 	// so dungeon generation seeds and multiplayer sync remain 100% identical.
 	int rv = GenerateRnd(4) + 1;
+
+	if (const char *lockedPalPath = GetLockedLevelPalettePath(currlevel, l); lockedPalPath != nullptr) {
+		if (AssetPaletteExists(lockedPalPath)) {
+			LoadPalette(lockedPalPath);
+		} else {
+			LoadPalette("nlevels\\l6data\\l6base2.pal");
+		}
+		return;
+	}
+
 	const bool allowRandomPalette = *sgOptions.Graphics.randomizePalette && currlevel != 24;
 
 	if (allowRandomPalette) {

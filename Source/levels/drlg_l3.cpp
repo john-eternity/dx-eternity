@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 
 #include "engine/load_file.hpp"
 #include "engine/points_in_rectangle_range.hpp"
@@ -16,7 +17,7 @@
 
 namespace devilution {
 
-Point L3AltStairsPos;
+Point L3AltStairsPos { -1, -1 };
 
 namespace {
 
@@ -1931,6 +1932,40 @@ bool Lockout()
 	return t == lockoutcnt;
 }
 
+std::optional<Point> PlaceAltCaveDownStairs(const Miniset &miniset, Point upPos, Point downPos)
+{
+	const int sw = miniset.size.width;
+	const int sh = miniset.size.height;
+	Point position { GenerateRnd(DMAXX - sw), GenerateRnd(DMAXY - sh) };
+
+	const auto isSeparated = [](Point a, Point b) {
+		return std::abs(a.x - b.x) >= 5 || std::abs(a.y - b.y) >= 5;
+	};
+
+	const int maxTries = (DMAXX - sw) * (DMAXY - sh);
+	for (int i = 0; i < maxTries; i++, position.x++) {
+		if (position.x == DMAXX - sw) {
+			position.x = 0;
+			position.y++;
+			if (position.y == DMAXY - sh) {
+				position.y = 0;
+			}
+		}
+
+		if (SetPieceRoom.contains(position))
+			continue;
+		if (!isSeparated(position, upPos) || !isSeparated(position, downPos))
+			continue;
+		if (!miniset.matches(position))
+			continue;
+
+		miniset.place(position);
+		return position;
+	}
+
+	return {};
+}
+
 bool PlaceCaveStairs(lvl_entry entry)
 {
 	std::optional<Point> position;
@@ -1939,6 +1974,7 @@ bool PlaceCaveStairs(lvl_entry entry)
 	position = PlaceMiniSet(L3UP);
 	if (!position)
 		return false;
+	const Point upStairsPos = *position;
 	if (entry == ENTRY_MAIN)
 		ViewPosition = position->megaToWorld() + Displacement { 1, 3 };
 
@@ -1946,10 +1982,11 @@ bool PlaceCaveStairs(lvl_entry entry)
 	position = PlaceMiniSet(L3DOWN);
 	if (!position)
 		return false;
+	const Point downStairsPos = *position;
 	if (entry == ENTRY_PREV)
 		ViewPosition = position->megaToWorld() + Displacement { 3, 1 };
 
-	// Place town warp stairs (or Nest transition stairs down on Level 12)
+	// Place town warp stairs (or Defiler's Lair transition stairs down on Level 12)
 	if (currlevel == 9) {
 		position = PlaceMiniSet(L3HOLDWARP);
 		if (!position)
@@ -1957,7 +1994,7 @@ bool PlaceCaveStairs(lvl_entry entry)
 		if (entry == ENTRY_TWARPDN)
 			ViewPosition = position->megaToWorld() + Displacement { 1, 3 };
 	} else if (currlevel == 12) {
-		position = PlaceMiniSet(L3DOWN);
+		position = PlaceAltCaveDownStairs(L3DOWN, upStairsPos, downStairsPos);
 		if (!position)
 			return false;
 		L3AltStairsPos = *position;
@@ -1972,14 +2009,14 @@ bool PlaceNestStairs(lvl_entry entry)
 {
 	std::optional<Point> position;
 
-	// Place stairs up
-	position = PlaceMiniSet(currlevel != 17 ? L6UP : L6HOLDWARP);
+	// Place stairs up (dlvl 17 and dlvl 20 both return directly to Caves 12 via L6HOLDWARP)
+	position = PlaceMiniSet(IsAnyOf(currlevel, 17, 20) ? L6HOLDWARP : L6UP);
 	if (!position)
 		return false;
 	if (entry == ENTRY_MAIN || entry == ENTRY_TWARPDN)
 		ViewPosition = position->megaToWorld() + Displacement { 1, 3 };
 
-	// Place stairs down
+	// Place stairs down (suppressed on dlvl 20 so Defiler's Lair has only return stairs to Caves 12)
 	if (currlevel != 20) {
 		position = PlaceMiniSet(L6DOWN);
 		if (!position)
@@ -1993,6 +2030,8 @@ bool PlaceNestStairs(lvl_entry entry)
 
 bool PlaceStairs(lvl_entry entry)
 {
+	L3AltStairsPos = { -1, -1 };
+
 	if (leveltype == DTYPE_NEST) {
 		return PlaceNestStairs(entry);
 	}
@@ -2209,6 +2248,7 @@ void CreateL3Dungeon(uint32_t rseed, lvl_entry entry)
 
 void LoadPreL3Dungeon(const char *path)
 {
+	L3AltStairsPos = { -1, -1 };
 	memset(dungeon, 8, sizeof(dungeon));
 
 	auto dunData = LoadFileInMem<uint16_t>(path);
@@ -2219,6 +2259,7 @@ void LoadPreL3Dungeon(const char *path)
 
 void LoadL3Dungeon(const char *path, Point spawn)
 {
+	L3AltStairsPos = { -1, -1 };
 	LoadDungeonBase(path, spawn, 7, 8);
 
 	Pass3();
