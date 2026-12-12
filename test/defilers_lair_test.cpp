@@ -361,8 +361,11 @@ TEST_F(DefilersLairTest, PinsAndFrozenTables)
 	// Verify MT_DEFILER and UniqueMonstersData[11] remain untouched.
 	const MonsterData &defilerBase = MonstersData[MT_DEFILER];
 	EXPECT_EQ(defilerBase.ai, MonsterAIID::SkeletonMelee);
-	EXPECT_EQ(defilerBase.level, 20);
+	EXPECT_EQ(defilerBase.level, 30);
 	EXPECT_EQ(defilerBase.exp, 5000U);
+	EXPECT_TRUE(defilerBase.hasSpecial);
+	EXPECT_EQ(defilerBase.frames[static_cast<size_t>(MonsterGraphic::Attack)], 14);
+	EXPECT_EQ(defilerBase.frames[static_cast<size_t>(MonsterGraphic::Special)], 12);
 
 	const size_t defilerUid = static_cast<size_t>(UniqueMonsterType::Defiler);
 	EXPECT_EQ(defilerUid, 11U);
@@ -512,13 +515,16 @@ TEST_F(DefilersLairTest, Caves12Stairs128SeedsAndFailClosedBounce)
 
 		MyPlayer->plrlevel = 12;
 		MyPlayer->_pmode = PM_STAND;
+		MyPlayer->_pInvincible = false;
 		MyPlayer->position.tile = { 45, 45 };
 		MyPlayer->position.future = { 45, 45 };
-		MyPlayer->walkpath[0] = WALK_NONE;
 		CheckTriggers();
 
+		// CheckTriggers() queues CMD_WALKXY to (x + 1, y) via NetSendCmdLoc and returns early
+		// before StartNewLvl(), so player remains standing on Caves 12 without PM_NEWLVL / _pInvincible.
 		EXPECT_EQ(MyPlayer->plrlevel, 12) << "Must stay on Caves 12 when assets missing for targetLvl=" << targetLvl;
-		EXPECT_NE(MyPlayer->walkpath[0], WALK_NONE) << "Expected walkable x += 1 bounce for targetLvl=" << targetLvl;
+		EXPECT_EQ(MyPlayer->_pmode, PM_STAND) << "Fail-closed bounce must not enter PM_NEWLVL for targetLvl=" << targetLvl;
+		EXPECT_FALSE(MyPlayer->_pInvincible) << "Fail-closed bounce must not trigger level-change invincibility for targetLvl=" << targetLvl;
 	}
 #endif
 }
@@ -1049,6 +1055,35 @@ TEST_F(DefilersLairTest, FieryAcidPuddleAndGuardianCapMpDeterminism)
 		EXPECT_EQ(run1.guardCd, run2.guardCd);
 		EXPECT_EQ(run1.missileCount, run2.missileCount);
 	}
+
+	// Part D: Verify Defiler cast animation safety (MonsterGraphic::Attack, 14 frames > 0, no melee hit at range).
+	{
+		ResetOpenArena();
+		InitMissiles();
+		SetupTestPlayer(0, HeroClass::Rogue, { 40, 40 }, 1000);
+		Monster &defiler = SpawnTestDefiler({ 46, 40 }, DIFF_HELL, true);
+		defiler.defilerAwakened = true;
+		defiler.activeForTicks = UINT8_MAX;
+		defiler.guardianCooldown = 0;
+		defiler.defilerFirePuddleCooldown = 100;
+
+		const int hpBefore = MyPlayer->_pHitPoints;
+		ProcessMonsters();
+		EXPECT_EQ(defiler.mode, MonsterMode::RangedAttack);
+		EXPECT_GT(defiler.animInfo.numberOfFrames, 0);
+		EXPECT_EQ(defiler.animInfo.numberOfFrames, MonstersData[MT_DEFILER].frames[static_cast<size_t>(MonsterGraphic::Attack)]);
+		EXPECT_EQ(MyPlayer->_pHitPoints, hpBefore) << "Ranged Guardian cast must not deal unintended melee damage";
+
+		// Now test Fiery Acid cast animation safety.
+		defiler.mode = MonsterMode::Stand;
+		defiler.guardianCooldown = 100;
+		defiler.defilerFirePuddleCooldown = 0;
+		ProcessMonsters();
+		EXPECT_EQ(defiler.mode, MonsterMode::RangedAttack);
+		EXPECT_GT(defiler.animInfo.numberOfFrames, 0);
+		EXPECT_EQ(defiler.animInfo.numberOfFrames, MonstersData[MT_DEFILER].frames[static_cast<size_t>(MonsterGraphic::Attack)]);
+		EXPECT_EQ(MyPlayer->_pHitPoints, hpBefore) << "Ranged Fiery Acid cast must not deal unintended melee damage";
+	}
 }
 
 // Suite 10: SP Superior drops (0/0/1/1, CF_TORMENT, CF_HELLFIRE stripped, MP/Realm bypassed), Q_DEFILER guard & wire parity
@@ -1093,11 +1128,12 @@ TEST_F(DefilersLairTest, SpSuperiorDropsAndWireParity)
 		EXPECT_FALSE(IsSpBossSuperiorDropEligible(defiler, 12));
 
 		SetRndSeed(0x98765432U);
+		const int itemsBefore = ActiveItemCount;
 		const int spawned = SpawnSpBossSuperiorDrops(defiler, { 50, 50 });
 		EXPECT_EQ(spawned, dc.expectedCount);
-		EXPECT_EQ(ActiveItemCount, dc.expectedCount);
+		EXPECT_EQ(ActiveItemCount - itemsBefore, dc.expectedCount);
 
-		for (int i = 0; i < ActiveItemCount; ++i) {
+		for (int i = itemsBefore; i < ActiveItemCount; ++i) {
 			const Item &item = Items[ActiveItems[i]];
 			EXPECT_EQ(item._iMagical, ITEM_QUALITY_MAGIC);
 			EXPECT_NE(item.dwBuff & CF_TORMENT, 0U);

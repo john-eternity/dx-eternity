@@ -3713,7 +3713,7 @@ void UpdateDefilerAwareness(Monster &monster)
 			monster.activeForTicks = 0;
 			return;
 		}
-		WakeDefiler(monster, !IsTileVisible(monster.position.tile));
+		WakeDefiler(monster, true);
 		return;
 	}
 
