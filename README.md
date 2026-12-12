@@ -69,7 +69,6 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 
 <p align="center">
 <img src="assets/ss-pal-hell.png" width="18%" alt="Hell">
-<img src="assets/ss-pal-hive.png" width="18%" alt="Hive">
 <img src="assets/ss-pal-cave.png" width="18%" alt="Cave">
 <img src="assets/ss-pal-cath.png" width="18%" alt="Cathedral">
 <img src="assets/ss-pal-crypt.png" width="18%" alt="Crypt">
