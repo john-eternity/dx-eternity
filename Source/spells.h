@@ -7,6 +7,7 @@
 
 #include <cstdint>
 
+#include "effects.h"
 #include "player.h"
 
 namespace devilution {
@@ -44,6 +45,22 @@ void DoResurrect(size_t pnum, Player &target);
 void DoHealOther(const Player &caster, Player &target);
 int GetSpellBookLevel(SpellID s);
 int GetSpellStaffLevel(SpellID s);
+
+/**
+ * @brief Resolves the cast sound effect for a spell activation at runtime.
+ *
+ * All five active class skills (Warrior Bulwark / ItemRepair, Rogue Deadeye / TrapDisarm,
+ * Sorcerer Arcane Surge / StaffRecharge, Monk Inner Focus / Search, and Slayer Adrenaline / Rage)
+ * share IS_CAST5 (sfx/misc/cast5.wav) without modifying the Warden-hashed SpellsData table.
+ * Non-class spells (including Search cast as a scroll or spell) keep GetSpellData(spellId).sSFX.
+ */
+inline _sfx_id ResolveSpellCastSfx(const Player &player, SpellID spellId, SpellType spellType)
+{
+	if (player.IsReworkedClassSkill(spellId, spellType)) {
+		return IS_CAST5;
+	}
+	return GetSpellData(spellId).sSFX;
+}
 
 /**
  * @brief Gets a value that represents the specified spellID in 64bit bitmask format.
