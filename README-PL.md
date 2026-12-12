@@ -13,7 +13,7 @@ Zbudowany na silniku [DevilutionX](https://github.com/diasurgical/devilutionX).
 
 1. Utwórz folder `Eternity` i skopiuj do niego [legalnie zdobyte](https://www.gog.com/pl/game/diablo) pliki `DIABDAT.MPQ`, `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` oraz `hfvoice.mpq`.
 2. Pobierz i wypakuj zawartość [najnowszej wersji Eternity (ZIP)](https://github.com/john-eternity/dx-eternity/releases/latest) do tego folderu i uruchom `dx-eternity.exe`.
-3. **IP/adres serwera:** _dxeternity.net_ lub *89.144.32.160*
+3. **IP/adres serwera:** _realm.dxeternity.net_ lub *89.144.32.160*
 4. (opcjonalnie) Używaj launcher.exe do wygodnych aktualizacji i uruchamiania gry.
 <details> <summary><b>Ostrzeżenia Windowsa</b></summary>
 Windows oznacza ten plik .exe jako podejrzany ponieważ nie ma podpisu cyfrowego, a nie dlatego, że wykrył wirusa. Usunięcie tych 
