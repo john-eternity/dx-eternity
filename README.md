@@ -108,7 +108,6 @@ Power scales with level:
 
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
-| **Diablo** | | | |
 | $\mathbf{\color{#C69B6D}\text{Warrior}}$ | **Bulwark** *(Repair)* | 10s / 25s | +35% Armor Class, +20% All Resistances (max 85%), -25% damage taken, Hit-recovery immunity |
 | $\mathbf{\color{#FFF468}\text{Rogue}}$ | **Deadeye** *(Disarm)* | 10s / 25s | +40 Ranged To-Hit, Faster Attack, 20% critical strike chance, Piercing arrows, Passive trap disarming |
 | $\mathbf{\color{#3FC7EB}\text{Sorcerer}}$ | **Arcane Surge** *(Recharge)* | 8s / 25s | +2 to all spell levels, Faster cast speed, reduces immunities to 75% resistance |
