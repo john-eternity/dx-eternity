@@ -127,10 +127,10 @@ Power scales with level:
 | Item | Base | Stats & Mechanics |
 | :--- | :--- | :--- |
 | $\mathbf{\color{#C69B6D}\text{Kadi's Fury}}$ | Broad Sword | `+100% To Hit`, `+175% Damage`, `Fastest Attack`, `+25–50 Unresistable Lightning Damage`, `Indestructible`, `Resist All: -30%`, $\color{yellow}\text{Fastest Walk}$ |
-| **Omen** | Composite Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`, $\color{yellow}\text{10\\% chance on melee or spell hit to unleash an apocalypse}$ |
-| **Loxley** | Long War Bow | `Knocks Target Back`, `+40 to Dexterity`, `+30 to Maximum Damage`, `Steals 5% Mana (works on ranged hits)`, `-40% Light Radius`, `-50 to Maximum Life`, $\color{yellow}\text{15\\% chance to release an acid pool on hit}$ |
-| **Worldbreaker** | Great Axe | `+100% To Hit`, `+200% Damage`, `+25 to Vitality`, `Fast Attack`, `Resist All: -30%`, $\color{yellow}\text{360-degree adjacent cleave (50\\% dmg); 10\\% chance for a brief Stone Curse nova}$ |
-| **Serenity** | War Staff | `+100% To Hit`, `+150% Damage`, `Faster Attack`, `+20 to Dexterity`, `Steals 5% Life`, `Resist All: -30%`, $\color{yellow}\text{Monk 3-tile staff cleave deals 40\\% damage with 0 adjacent To-Hit penalty}$ |
+| $\mathbf{\color{#3FC7EB}\text{Omen}}$ | Composite Staff | `+2 to All Spell Levels`, `+40 to Magic`, `+80 to Maximum Mana`, `Damage Reduced by 8`, `-50 to Armor Class`, `Resist All: -30%`, $\color{yellow}\text{10\\% chance on melee or spell hit to unleash an apocalypse}$ |
+| $\mathbf{\color{#FFF468}\text{Loxley}}$ | Long War Bow | `Knocks Target Back`, `+40 to Dexterity`, `+30 to Maximum Damage`, `Steals 5% Mana (works on ranged hits)`, `-40% Light Radius`, `-50 to Maximum Life`, $\color{yellow}\text{15\\% chance to release an acid pool on hit}$ |
+| $\mathbf{\color{#C41E3A}\text{Worldbreaker}}$ | Great Axe | `+100% To Hit`, `+200% Damage`, `+25 to Vitality`, `Fast Attack`, `Resist All: -30%`, $\color{yellow}\text{360-degree adjacent cleave (50\\% dmg); 10\\% chance for a brief Stone Curse nova}$ |
+| $\mathbf{\color{#00FF98}\text{Serenity}}$ | War Staff | `+100% To Hit`, `+150% Damage`, `Faster Attack`, `+20 to Dexterity`, `Steals 5% Life`, `Resist All: -30%`, $\color{yellow}\text{Monk 3-tile staff cleave deals 40\\% damage with 0 adjacent To-Hit penalty}$ |
 
 - Diablo drops weapons for vanilla classes (Kadi's Fury, Loxley, Omen)
 - Andariel drops weapons for Slayer and Monk (Worldbreaker, Serenity)
