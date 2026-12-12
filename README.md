@@ -144,10 +144,6 @@ Power scales with level:
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills
 Power scales with level:
-
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Reworked Class Skills
-Power scales with level:
-
 | Class | Skill | Duration / CD | Effects |
 | :--- | :--- | :--- | :--- |
 | $\mathbf{\color{#C69B6D}\text{Warrior}}$ | **Bulwark** *(Repair)* | 10s / 25s | +35% Armor Class, +20% All Resistances (max 85%), -25% damage taken, Hit-recovery immunity |
