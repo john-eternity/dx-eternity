@@ -1,5 +1,3 @@
-# DX-Eternity Changelog
-
 <!--
 ## Beta v0.10t *(Dec 12, 2026)*
 - Overhauled **The Hive**:
