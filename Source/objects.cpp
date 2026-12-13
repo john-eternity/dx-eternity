@@ -53,6 +53,7 @@ int ActiveObjects[MAXOBJECTS];
 int ActiveObjectCount;
 bool LoadingMapObjects;
 extern Point AndarielSanctuaryWorldCenter;
+extern Rectangle AndarielSanctuaryWorldBounds;
 
 namespace {
 
@@ -4958,12 +4959,16 @@ Point GetAndarielPentagramCenter()
 	}
 
 	// Recover center after SP save reload or level re-entry from the centroid of the Crypt 4 corpse decals.
+	const bool hasSanctuaryBounds = AndarielSanctuaryWorldBounds.size.width > 0 && AndarielSanctuaryWorldBounds.size.height > 0;
 	int sumX = 0;
 	int sumY = 0;
 	int count = 0;
 	for (int i = 0; i < ActiveObjectCount; ++i) {
 		const Object &obj = Objects[ActiveObjects[i]];
 		if (IsAnyOf(obj._otype, OBJ_TNUDEM1, OBJ_TNUDEM2, OBJ_TNUDEM3, OBJ_TNUDEM4)) {
+			if (hasSanctuaryBounds && !AndarielSanctuaryWorldBounds.contains(obj.position)) {
+				continue;
+			}
 			sumX += obj.position.x;
 			sumY += obj.position.y;
 			++count;
@@ -4971,6 +4976,8 @@ Point GetAndarielPentagramCenter()
 	}
 	if (count > 0) {
 		AndarielPentagramCenter = { (sumX + count / 2) / count, (sumY + count / 2) / count };
+	} else if (AndarielSanctuaryWorldCenter.x >= 0 && AndarielSanctuaryWorldCenter.y >= 0) {
+		AndarielPentagramCenter = AndarielSanctuaryWorldCenter;
 	}
 	return AndarielPentagramCenter;
 }

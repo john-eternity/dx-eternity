@@ -1463,7 +1463,7 @@ void UpdateCrypt4AndarielSanctuaryCenter()
 			}
 		}
 
-		if (solidCount > 0 && solidCount < 4) {
+		if (solidCount > 0) {
 			sumX2 += (solidSumX * 2) / solidCount;
 			sumY2 += (solidSumY * 2) / solidCount;
 		} else {
@@ -1474,7 +1474,7 @@ void UpdateCrypt4AndarielSanctuaryCenter()
 	}
 
 	if (pillarCount == 4) {
-		AndarielSanctuaryWorldCenter = { sumX2 / 8, sumY2 / 8 };
+		AndarielSanctuaryWorldCenter = { (sumX2 + 4) / 8, (sumY2 + 4) / 8 };
 	}
 }
 

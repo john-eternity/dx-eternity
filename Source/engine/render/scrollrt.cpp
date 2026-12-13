@@ -347,15 +347,18 @@ void DrawMissile(const Surface &out, Point tilePosition, Point targetBufferPosit
 }
 
 struct KadisFuryArcVisual {
-	Point sourceTile {};
-	Point targetTile {};
+	int sourceMonsterId = -1;
+	Point fallbackSourceTile {};
+	int targetMonsterId = -1;
+	Point fallbackTargetTile {};
 	uint32_t startTimeMs = 0;
 	uint16_t durationMs = 0;
 	bool active = false;
 };
 
 constexpr size_t kKadisFuryArcVisualCapacity = 32;
-constexpr uint16_t kKadisFuryArcVisualDurationMs = 240;
+constexpr uint16_t kKadisFuryArcVisualDurationMs = 160;
+constexpr uint16_t kKadisFuryArcSparkDurationMs = 120;
 
 std::array<KadisFuryArcVisual, kKadisFuryArcVisualCapacity> sKadisFuryArcVisuals {};
 size_t sKadisFuryArcVisualCursor = 0;
@@ -404,7 +407,19 @@ void PruneExpiredKadisFuryArcVisuals(uint32_t nowMs)
 	}
 }
 
-void DrawKadisFuryArcEffects(const Surface &out, Point tilePosition, Point targetBufferPosition)
+const Monster *ResolveLivingArcMonster(int monsterId)
+{
+	if (monsterId < 0 || static_cast<size_t>(monsterId) >= MaxMonsters) {
+		return nullptr;
+	}
+	const Monster &monster = Monsters[monsterId];
+	if (monster.isInvalid || (monster.hitPoints >> 6) <= 0 || monster.mode == MonsterMode::Death) {
+		return nullptr;
+	}
+	return &monster;
+}
+
+void DrawKadisFuryArcEffects(const Surface &out, Point cameraTile, Displacement cameraOffset)
 {
 	if (HeadlessMode || sKadisFuryArcActiveCount == 0) {
 		return;
@@ -427,19 +442,25 @@ void DrawKadisFuryArcEffects(const Surface &out, Point tilePosition, Point targe
 			}
 			continue;
 		}
-		if (slot.targetTile != tilePosition) {
+
+		const Monster *srcMonster = ResolveLivingArcMonster(slot.sourceMonsterId);
+		if (srcMonster != nullptr) {
+			slot.fallbackSourceTile = srcMonster->position.tile;
+		}
+		const Monster *dstMonster = ResolveLivingArcMonster(slot.targetMonsterId);
+		if (dstMonster != nullptr) {
+			slot.fallbackTargetTile = dstMonster->position.tile;
+		}
+
+		const Point srcPx = ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, Point {}, srcMonster, slot.fallbackSourceTile);
+		const Point dstPx = ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, Point {}, dstMonster, slot.fallbackTargetTile);
+
+		if (std::max(srcPx.x, dstPx.x) < -TILE_WIDTH * 2
+		    || std::min(srcPx.x, dstPx.x) >= out.w() + TILE_WIDTH * 2
+		    || std::max(srcPx.y, dstPx.y) < -TILE_HEIGHT * 4
+		    || std::min(srcPx.y, dstPx.y) >= out.h() + TILE_HEIGHT * 4) {
 			continue;
 		}
-
-		if (boltSprites && spriteFrames > 0) {
-			const size_t frameIdx = std::min<size_t>((elapsed * spriteFrames) / slot.durationMs, spriteFrames - 1);
-			const Point spritePos = targetBufferPosition - Displacement { boltData.animWidth2, 0 };
-			ClxDraw(out, spritePos, (*boltSprites)[frameIdx]);
-		}
-
-		const Point dstPx = targetBufferPosition + Displacement { TILE_WIDTH / 2, -TILE_HEIGHT };
-		const Displacement worldDelta = slot.sourceTile - slot.targetTile;
-		const Point srcPx = dstPx + worldDelta.worldToScreen();
 
 		const uint8_t coreColor = (elapsed < slot.durationMs / 2U)
 		    ? static_cast<uint8_t>(PAL16_BLUE + 0)
@@ -458,8 +479,8 @@ void DrawKadisFuryArcEffects(const Surface &out, Point tilePosition, Point targe
 			};
 			if (seg < kSegments) {
 				uint32_t h = slot.startTimeMs ^ (animStep * 2654435761U)
-				    ^ (static_cast<uint32_t>(slot.targetTile.x) * 73856093U)
-				    ^ (static_cast<uint32_t>(slot.targetTile.y) * 19349663U)
+				    ^ (static_cast<uint32_t>(slot.fallbackTargetTile.x) * 73856093U)
+				    ^ (static_cast<uint32_t>(slot.fallbackTargetTile.y) * 19349663U)
 				    ^ (static_cast<uint32_t>(seg) * 83492791U);
 				h ^= h >> 16;
 				const int jitterX = static_cast<int>(h % 9U) - 4;
@@ -469,6 +490,16 @@ void DrawKadisFuryArcEffects(const Surface &out, Point tilePosition, Point targe
 			}
 			DrawElectricSegment(out, prev, next, coreColor, glowColor);
 			prev = next;
+		}
+
+		if (elapsed < kKadisFuryArcSparkDurationMs && boltSprites && spriteFrames > 0) {
+			const size_t frameIdx = std::min<size_t>((elapsed * spriteFrames) / kKadisFuryArcSparkDurationMs, spriteFrames - 1);
+			const ClxSprite sparkSprite = (*boltSprites)[frameIdx];
+			const Point spritePos {
+				dstPx.x - sparkSprite.width() / 2,
+				dstPx.y + sparkSprite.height() / 2,
+			};
+			ClxDraw(out, spritePos, sparkSprite);
 		}
 	}
 }
@@ -983,7 +1014,6 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		DrawMonsterHelper(out, tilePosition, targetBufferPosition);
 	}
 	DrawMissile(out, tilePosition, targetBufferPosition, false);
-	DrawKadisFuryArcEffects(out, tilePosition, targetBufferPosition);
 	DrawObject(out, tilePosition, targetBufferPosition, false);
 	if (leveltype == DTYPE_CATHEDRAL && dPiece[tilePosition.x][tilePosition.y] == 269) {
 		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
@@ -1285,6 +1315,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	DrawFloor(out, position, Point {} + offset, rows, columns);
 	DrawWeatherBackground(out, position, offset);
 	DrawTileContent(out, position, Point {} + offset, rows, columns);
+	DrawKadisFuryArcEffects(out, position, offset);
 	DrawWeatherAir(out, position, offset);
 
 	if (*sgOptions.Graphics.zoom) {
@@ -2099,7 +2130,39 @@ void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point tar
 	}
 }
 
-void PushKadisFuryArcVisual(Point sourceTile, Point targetTile)
+Point ResolveMonsterTorsoScreenPos(Point cameraTile, Displacement cameraOffset, Point viewOriginPx, const Monster *monster, Point fallbackTile)
+{
+	Point anchorTile = fallbackTile;
+	Displacement subTileOffset {};
+
+	if (monster != nullptr
+	    && !monster->isInvalid
+	    && (monster->hitPoints >> 6) > 0
+	    && monster->mode != MonsterMode::Death) {
+		anchorTile = monster->position.tile;
+		if (monster->isWalking()) {
+			const bool isSideWalkingToLeft = monster->mode == MonsterMode::MoveSideways && monster->direction == Direction::West;
+			const bool isSideWalkingToRight = monster->mode == MonsterMode::MoveSideways && monster->direction == Direction::East;
+			if (isSideWalkingToRight) {
+				anchorTile = monster->position.future;
+			}
+			subTileOffset = GetOffsetForWalking(monster->animInfo, monster->direction);
+			if (isSideWalkingToLeft) {
+				subTileOffset -= Displacement { TILE_WIDTH, 0 };
+			}
+		}
+	}
+
+	const Displacement tileDelta = anchorTile - cameraTile;
+	const Displacement screenFromCamera {
+		(tileDelta.deltaX - tileDelta.deltaY) * (TILE_WIDTH / 2),
+		(tileDelta.deltaX + tileDelta.deltaY) * (TILE_HEIGHT / 2),
+	};
+	const Point tileBufferPos = viewOriginPx + cameraOffset + screenFromCamera;
+	return tileBufferPos + subTileOffset + Displacement { TILE_WIDTH / 2, -TILE_HEIGHT };
+}
+
+void PushKadisFuryArcVisual(int sourceMonsterId, Point fallbackSourceTile, int targetMonsterId, Point fallbackTargetTile)
 {
 	if (HeadlessMode) {
 		return;
@@ -2109,8 +2172,10 @@ void PushKadisFuryArcVisual(Point sourceTile, Point targetTile)
 	if (!slot.active) {
 		sKadisFuryArcActiveCount++;
 	}
-	slot.sourceTile = sourceTile;
-	slot.targetTile = targetTile;
+	slot.sourceMonsterId = sourceMonsterId;
+	slot.fallbackSourceTile = fallbackSourceTile;
+	slot.targetMonsterId = targetMonsterId;
+	slot.fallbackTargetTile = fallbackTargetTile;
 	slot.startTimeMs = SDL_GetTicks();
 	slot.durationMs = kKadisFuryArcVisualDurationMs;
 	slot.active = true;

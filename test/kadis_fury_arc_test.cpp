@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -710,6 +711,135 @@ TEST_F(KadisFuryArcTest, ClosedRealmAttributionLocalVsRemotePlayer)
 	EXPECT_EQ(localSnap.maxSingleHitDealt, 30);
 	EXPECT_EQ(secondary.hitPoints, (500 - 30) << 6);
 	EXPECT_EQ(Missiles.size(), 0U);
+}
+
+// (l) Screen-coordinate projection is exact (0 px error) across all 8 cardinal/diagonal directions and distances 1..3.
+TEST_F(KadisFuryArcTest, ScreenProjectionExactAcrossAllEightDirections)
+{
+	const Point cameraTile { 36, 36 };
+	const Displacement cameraOffset { 12, -8 };
+	const Point viewOriginPx { 320, 240 };
+	const Point sourceTile { 42, 42 };
+
+	auto expectedTorsoScreen = [&](Point tile) -> Point {
+		const Displacement d = tile - cameraTile;
+		const Displacement screenDelta {
+			(d.deltaX - d.deltaY) * (TILE_WIDTH / 2),
+			(d.deltaX + d.deltaY) * (TILE_HEIGHT / 2),
+		};
+		return viewOriginPx + cameraOffset + screenDelta + Displacement { TILE_WIDTH / 2, -TILE_HEIGHT };
+	};
+
+	Monster &primary = SpawnMonster(MT_WSKELSD, sourceTile, 500, 0);
+	const Point srcPx = ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, viewOriginPx, &primary, sourceTile);
+	EXPECT_EQ(srcPx, expectedTorsoScreen(sourceTile));
+
+	struct DirCase {
+		const char *name;
+		Displacement step;
+		Displacement expectedUnitScreenDelta;
+	};
+	constexpr std::array<DirCase, 8> kDirs = { {
+	    { "N", { -1, -1 }, { 0, -TILE_HEIGHT } },
+	    { "NE", { 0, -1 }, { TILE_WIDTH / 2, -TILE_HEIGHT / 2 } },
+	    { "E", { 1, -1 }, { TILE_WIDTH, 0 } },
+	    { "SE", { 1, 0 }, { TILE_WIDTH / 2, TILE_HEIGHT / 2 } },
+	    { "S", { 1, 1 }, { 0, TILE_HEIGHT } },
+	    { "SW", { 0, 1 }, { -TILE_WIDTH / 2, TILE_HEIGHT / 2 } },
+	    { "W", { -1, 1 }, { -TILE_WIDTH, 0 } },
+	    { "NW", { -1, 0 }, { -TILE_WIDTH / 2, -TILE_HEIGHT / 2 } },
+	} };
+
+	for (const DirCase &dc : kDirs) {
+		for (int dist = 1; dist <= 3; ++dist) {
+			const Point targetTile = sourceTile + dc.step * dist;
+			Monster &target = SpawnMonster(MT_WSKELSD, targetTile, 500, 0);
+
+			const Point dstPx = ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, viewOriginPx, &target, targetTile);
+			const Point expectedDst = expectedTorsoScreen(targetTile);
+			EXPECT_EQ(dstPx, expectedDst) << "dir=" << dc.name << " dist=" << dist;
+			EXPECT_EQ(dstPx - srcPx, dc.expectedUnitScreenDelta * dist) << "dir=" << dc.name << " dist=" << dist;
+
+			// Guard against the old inverted worldToScreen() sign bug: srcPx - dstPx must NOT equal +(sourceTile - targetTile).worldToScreen().
+			const Displacement oldBuggySrcDelta = (sourceTile - targetTile).worldToScreen();
+			EXPECT_NE(srcPx - dstPx, oldBuggySrcDelta) << "dir=" << dc.name << " dist=" << dist;
+
+			// Clean up monster slot for next direction.
+			dMonster[targetTile.x][targetTile.y] = 0;
+			target.isInvalid = true;
+			target.hitPoints = 0;
+		}
+	}
+}
+
+// (m) Live monster tracking follows moved tiles + walking sub-tile offsets and falls back cleanly on death.
+TEST_F(KadisFuryArcTest, LiveMonsterTrackingFollowsWalkTileOffsetAndFallsBackOnDeath)
+{
+	const Point cameraTile { 36, 36 };
+	const Displacement cameraOffset { 0, 0 };
+	const Point viewOriginPx { 320, 240 };
+
+	const Point initialTile { 42, 40 };
+	Monster &target = SpawnMonster(MT_WSKELSD, initialTile, 500, 0);
+
+	const Point initialPx = ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, viewOriginPx, &target, initialTile);
+	const Point expectedInitialPx = viewOriginPx
+	    + Displacement { ((initialTile.x - cameraTile.x) - (initialTile.y - cameraTile.y)) * (TILE_WIDTH / 2),
+		      ((initialTile.x - cameraTile.x) + (initialTile.y - cameraTile.y)) * (TILE_HEIGHT / 2) }
+	    + Displacement { TILE_WIDTH / 2, -TILE_HEIGHT };
+	EXPECT_EQ(initialPx, expectedInitialPx);
+
+	// Mid-effect: mob steps to a new tile with an active walking animation producing a non-zero sub-tile offset.
+	const Point movedTile { 43, 41 };
+	target.position.old = initialTile;
+	target.position.tile = movedTile;
+	target.position.future = movedTile;
+	target.mode = MonsterMode::MoveSouthwards;
+	target.direction = Direction::SouthEast;
+	target.animInfo.setNewAnimation(std::nullopt, 8, 2);
+	target.animInfo.currentFrame = 2;
+	target.animInfo.tickCounterOfCurrentFrame = 1;
+
+	const Displacement expectedWalkOffset = GetOffsetForWalking(target.animInfo, target.direction);
+	ASSERT_NE(expectedWalkOffset, (Displacement { 0, 0 }));
+
+	const Point liveWalkingPx = ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, viewOriginPx, &target, initialTile);
+	const Point expectedMovedBasePx = viewOriginPx
+	    + Displacement { ((movedTile.x - cameraTile.x) - (movedTile.y - cameraTile.y)) * (TILE_WIDTH / 2),
+		      ((movedTile.x - cameraTile.x) + (movedTile.y - cameraTile.y)) * (TILE_HEIGHT / 2) }
+	    + Displacement { TILE_WIDTH / 2, -TILE_HEIGHT };
+	EXPECT_EQ(liveWalkingPx, expectedMovedBasePx + expectedWalkOffset);
+	EXPECT_NE(liveWalkingPx, initialPx);
+
+	// Sideways East walk anchors to position.future + GetOffsetForWalking (matching DrawMonsterHelper).
+	const Point eastOldTile { 43, 41 };
+	const Point eastFutureTile { 44, 40 };
+	target.position.tile = eastOldTile;
+	target.position.future = eastFutureTile;
+	target.mode = MonsterMode::MoveSideways;
+	target.direction = Direction::East;
+	const Displacement eastWalkOffset = GetOffsetForWalking(target.animInfo, Direction::East);
+	const Point expectedEastBasePx = viewOriginPx
+	    + Displacement { ((eastFutureTile.x - cameraTile.x) - (eastFutureTile.y - cameraTile.y)) * (TILE_WIDTH / 2),
+		      ((eastFutureTile.x - cameraTile.x) + (eastFutureTile.y - cameraTile.y)) * (TILE_HEIGHT / 2) }
+	    + Displacement { TILE_WIDTH / 2, -TILE_HEIGHT };
+	EXPECT_EQ(ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, viewOriginPx, &target, initialTile),
+	    expectedEastBasePx + eastWalkOffset);
+
+	// Sideways West walk anchors to position.tile + GetOffsetForWalking - {TILE_WIDTH, 0} (matching DrawMonsterHelper).
+	target.position.tile = eastFutureTile;
+	target.position.future = eastOldTile;
+	target.direction = Direction::West;
+	const Displacement westWalkOffset = GetOffsetForWalking(target.animInfo, Direction::West) - Displacement { TILE_WIDTH, 0 };
+	EXPECT_EQ(ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, viewOriginPx, &target, initialTile),
+	    expectedEastBasePx + westWalkOffset);
+
+	// If the monster dies mid-arc, anchor cleanly at the fallback/death tile with zero walking offset.
+	target.hitPoints = 0;
+	target.mode = MonsterMode::Death;
+	const Point deathFallbackTile = movedTile;
+	const Point deadPx = ResolveMonsterTorsoScreenPos(cameraTile, cameraOffset, viewOriginPx, &target, deathFallbackTile);
+	EXPECT_EQ(deadPx, expectedMovedBasePx);
 }
 
 } // namespace

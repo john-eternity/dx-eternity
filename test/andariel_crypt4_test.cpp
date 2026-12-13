@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -47,6 +48,7 @@ extern Point CryptDownStairsMegaPos;
 extern Rectangle AndarielSanctuaryMegaRect;
 extern Point AndarielSanctuaryWorldCenter;
 extern Rectangle AndarielSanctuaryWorldBounds;
+extern void UpdateCrypt4AndarielSanctuaryCenter();
 
 namespace {
 
@@ -97,6 +99,9 @@ protected:
 		InitLighting();
 		InitMissiles();
 		InitLevelMonsters();
+		AndarielSanctuaryMegaRect = {};
+		AndarielSanctuaryWorldCenter = { -1, -1 };
+		AndarielSanctuaryWorldBounds = {};
 		std::memset(dPiece, 0, sizeof(dPiece));
 		std::memset(dMonster, 0, sizeof(dMonster));
 		std::memset(dPlayer, 0, sizeof(dPlayer));
@@ -3324,7 +3329,7 @@ TEST_F(AndarielCrypt4Test, Crypt4SanctuaryEmptyArenaFix512SeedsFullLoadGameLevel
 					venInSanctuary += inside(main.venomfletch) ? 1 : 0;
 					if (!andInside)
 						++emptyArena;
-					if (variant == Variant::Baseline) {
+					if (variant == Variant::Baseline || variant == Variant::SolidLava) {
 						++baselineTotal;
 						baselineExact += (main.andariel == main.center) ? 1 : 0;
 					}
@@ -3340,7 +3345,7 @@ TEST_F(AndarielCrypt4Test, Crypt4SanctuaryEmptyArenaFix512SeedsFullLoadGameLevel
 		}
 	}
 
-	std::printf("[CRYPT4_FIX2_512] variants=4 runs=%d inSanctuary=%d/%d exactCenterBaseline=%d/%d emptyArena=%d malakorInside=%d/%d venomfletchInside=%d/%d lockstepDrift=%d\n",
+	std::printf("[CRYPT4_FIX2_512] variants=4 runs=%d inSanctuary=%d/%d exactCenterBaselineAndLava=%d/%d emptyArena=%d malakorInside=%d/%d venomfletchInside=%d/%d lockstepDrift=%d\n",
 	    total, inSanctuary, total, baselineExact, baselineTotal, emptyArena, malInSanctuary, total, venInSanctuary, total, lockstepDrift);
 	EXPECT_EQ(inSanctuary, total);
 	EXPECT_EQ(emptyArena, 0);
@@ -3350,6 +3355,218 @@ TEST_F(AndarielCrypt4Test, Crypt4SanctuaryEmptyArenaFix512SeedsFullLoadGameLevel
 	EXPECT_EQ(lockstepDrift, 0);
 }
 
+TEST_F(AndarielCrypt4Test, AndarielPentagramRenderedPixelCentroidMatchesFourPillarMidpoint)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+	gbIsHellfire = true;
+	gbVanilla = false;
+	gbIsSpawn = false;
+	sgGameInitInfo.nDifficulty = DIFF_HELL;
+
+	// Identity light and transparency tables so drawn pentagram pixels are deterministically detectable.
+	for (size_t l = 0; l < 15; ++l) {
+		for (size_t c = 0; c < 256; ++c) {
+			LightTables[l][c] = static_cast<uint8_t>(c);
+		}
+	}
+	for (size_t a = 0; a < 256; ++a) {
+		for (size_t b = 0; b < 256; ++b) {
+			paletteTransparencyLookup[a][b] = static_cast<uint8_t>(b);
+		}
+	}
+
+	// Enable solid lava (101, 196..198) + solid CryptStar (172) to match real Hellfire l5.til/l5.sol.
+	pMegaTiles = std::make_unique<MegaTile[]>(256);
+	SOLData.fill(TileProperties::None);
+	SOLData[0] = TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile;
+	SOLData[2] = TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile;
+	SOLData[157] = TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile;
+	SOLData[125] = TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile;
+	SOLData[183] = TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile;
+
+	auto isWalkableCryptMega = [](uint16_t id) -> bool {
+		if (id == 13 || (id >= 97 && id <= 100) || id == 124 || id == 141 || id == 158
+		    || (id >= 163 && id <= 166) || (id >= 189 && id <= 191) || (id >= 193 && id <= 195)
+		    || (id >= 203 && id <= 217))
+			return true;
+		return false;
+	};
+	auto isPillarCryptMega = [](uint16_t id) -> bool {
+		return id == 15 || id == 16 || id == 17 || id == 126 || id == 127 || id == 128
+		    || id == 143 || id == 144 || id == 145 || id == 160 || id == 161 || id == 162 || id == 192;
+	};
+
+	for (uint16_t i = 0; i < 256; ++i) {
+		const uint16_t id = i + 1;
+		if (isPillarCryptMega(id)) {
+			pMegaTiles[i] = { 2U, 1U, 1U, 1U };
+			continue;
+		}
+		const uint16_t sub = isWalkableCryptMega(id) ? 1U : 2U;
+		pMegaTiles[i] = { sub, sub, sub, sub };
+	}
+	pMegaTiles[56 - 1] = { 157, 1, 1, 1 };
+	pMegaTiles[46 - 1] = { 125, 1, 1, 1 };
+	pMegaTiles[64 - 1] = { 183, 1, 1, 1 };
+
+	constexpr uint8_t kBgColor = 10;
+	constexpr int kSurfW = 640;
+	constexpr int kSurfH = 480;
+	OwnedSurface surface(kSurfW, kSurfH);
+	OwnedSurface tileSurface(TILE_WIDTH, TILE_HEIGHT);
+
+	constexpr uint32_t kSeeds = 64;
+	constexpr std::array<lvl_entry, 3> kEntries = { ENTRY_MAIN, ENTRY_PREV, ENTRY_TWARPDN };
+
+	int checkedRuns = 0;
+	double maxAbsErrX = 0.0;
+	double maxAbsErrY = 0.0;
+
+	for (const bool isMp : { false, true }) {
+		gbIsMultiplayer = isMp;
+		for (uint32_t s = 0; s < kSeeds; ++s) {
+			const uint32_t seed = 0x2468ACE1U + s * 0x9E3779B9U;
+			Point mainCenter { -1, -1 };
+
+			for (const lvl_entry entry : kEntries) {
+				// Check all 3 entry modes on every 4th seed (and ENTRY_MAIN on all 64 seeds) for both SP and MP.
+				if (entry != ENTRY_MAIN && (s % 4) != 0)
+					continue;
+
+				InitQuests();
+				std::memset(dMonster, 0, sizeof(dMonster));
+				std::memset(dPlayer, 0, sizeof(dPlayer));
+				std::memset(dObject, 0, sizeof(dObject));
+				std::memset(dItem, 0, sizeof(dItem));
+				std::memset(dFlags, 0, sizeof(dFlags));
+
+				CreateL5Dungeon(seed, entry);
+				UpdateCrypt4AndarielSanctuaryCenter();
+				InitCryptTriggers();
+				SetRndSeed(static_cast<int32_t>(seed));
+				InitObjects();
+				InitLevelMonsters();
+				GetLevelMTypes();
+				InitMonsters();
+
+				ASSERT_GT(AndarielSanctuaryMegaRect.size.width, 0);
+				ASSERT_GT(AndarielSanctuaryMegaRect.size.height, 0);
+
+				const Point chamberOrigin = AndarielSanctuaryMegaRect.position - Displacement { 1, 1 };
+				constexpr std::array<Displacement, 4> kFramingOffsets = { { { 3, 3 }, { 8, 3 }, { 3, 8 }, { 8, 8 } } };
+				int sumPX = 0;
+				int sumPY = 0;
+				for (const Displacement &off : kFramingOffsets) {
+					const Point pm = chamberOrigin + off;
+					ASSERT_TRUE(isPillarCryptMega(dungeon[pm.x][pm.y])) << "mp=" << isMp << " seed=" << seed;
+					const Point pw = pm.megaToWorld();
+					int foundSolid = 0;
+					Point solidPt {};
+					for (int dy = 0; dy < 2; ++dy) {
+						for (int dx = 0; dx < 2; ++dx) {
+							const Point pt = pw + Displacement { dx, dy };
+							if (TileHasAny(dPiece[pt.x][pt.y], TileProperties::Solid)) {
+								solidPt = pt;
+								++foundSolid;
+							}
+						}
+					}
+					ASSERT_EQ(foundSolid, 1);
+					sumPX += solidPt.x;
+					sumPY += solidPt.y;
+				}
+				const Point pillarMidpoint { sumPX / 4, sumPY / 4 };
+				const Point pentCenter = GetAndarielPentagramCenter();
+				ASSERT_EQ(AndarielSanctuaryWorldCenter, pillarMidpoint) << "mp=" << isMp << " seed=" << seed;
+				ASSERT_EQ(pentCenter, pillarMidpoint) << "mp=" << isMp << " seed=" << seed;
+
+				if (entry == ENTRY_MAIN) {
+					mainCenter = pentCenter;
+				} else {
+					EXPECT_EQ(pentCenter, mainCenter) << "Entry parity drift mp=" << isMp << " seed=" << seed;
+				}
+
+				// Render DrawAndarielPentagramTile across the entire Sanctuary + perimeter walls onto a real Surface.
+				std::memset(surface.begin(), kBgColor, static_cast<size_t>(kSurfW * kSurfH));
+				const Point cameraTile = pillarMidpoint;
+				const Point cameraOriginPx { kSurfW / 2 - TILE_WIDTH / 2, kSurfH / 2 + TILE_HEIGHT / 2 };
+
+				auto projectTilePos = [&](Point tile) -> Point {
+					const Displacement d = tile - cameraTile;
+					return cameraOriginPx + Displacement {
+						(d.deltaX - d.deltaY) * (TILE_WIDTH / 2),
+						(d.deltaX + d.deltaY) * (TILE_HEIGHT / 2),
+					};
+				};
+
+				const int minX = AndarielSanctuaryWorldBounds.position.x - 2;
+				const int maxX = AndarielSanctuaryWorldBounds.position.x + AndarielSanctuaryWorldBounds.size.width + 1;
+				const int minY = AndarielSanctuaryWorldBounds.position.y - 2;
+				const int maxY = AndarielSanctuaryWorldBounds.position.y + AndarielSanctuaryWorldBounds.size.height + 1;
+
+				int solidWallPixelsDrawn = 0;
+				for (int y = minY; y <= maxY; ++y) {
+					for (int x = minX; x <= maxX; ++x) {
+						const Point tile { x, y };
+						const Point drawPos = projectTilePos(tile);
+						DrawAndarielPentagramTile(surface, tile, drawPos, 0);
+
+						if (InDungeonBounds(tile) && !IsTileNotSolid(tile)) {
+							std::memset(tileSurface.begin(), kBgColor, TILE_WIDTH * TILE_HEIGHT);
+							DrawAndarielPentagramTile(tileSurface, tile, { 0, TILE_HEIGHT }, 0);
+							for (int ty = 0; ty < TILE_HEIGHT; ++ty) {
+								for (int tx = 0; tx < TILE_WIDTH; ++tx) {
+									if (tileSurface[{ tx, ty }] != kBgColor) {
+										++solidWallPixelsDrawn;
+									}
+								}
+							}
+						}
+					}
+				}
+				EXPECT_EQ(solidWallPixelsDrawn, 0) << "Pentagram drew pixels on solid wall tile mp=" << isMp << " seed=" << seed;
+
+				// Compute actual rendered pixel centroid (meanX, meanY).
+				int64_t sumX = 0;
+				int64_t sumY = 0;
+				int64_t pixelCount = 0;
+				for (int py = 0; py < kSurfH; ++py) {
+					for (int px = 0; px < kSurfW; ++px) {
+						if (surface[{ px, py }] != kBgColor) {
+							sumX += px;
+							sumY += py;
+							++pixelCount;
+						}
+					}
+				}
+				ASSERT_GT(pixelCount, 100) << "Expected non-trivial pentagram render mp=" << isMp << " seed=" << seed;
+
+				const double meanX = static_cast<double>(sumX) / static_cast<double>(pixelCount);
+				const double meanY = static_cast<double>(sumY) / static_cast<double>(pixelCount);
+
+				// Exact screen projection of the 4-pillar midpoint diamond center.
+				const Point expectedMidTilePos = projectTilePos(pillarMidpoint);
+				const double expectedCenterX = static_cast<double>(expectedMidTilePos.x + TILE_WIDTH / 2);
+				const double expectedCenterY = static_cast<double>(expectedMidTilePos.y - TILE_HEIGHT / 2);
+
+				const double errX = std::abs(meanX - expectedCenterX);
+				const double errY = std::abs(meanY - expectedCenterY);
+				maxAbsErrX = std::max(maxAbsErrX, errX);
+				maxAbsErrY = std::max(maxAbsErrY, errY);
+
+				EXPECT_LE(errX, 2.0) << "Pentagram centroid X drift mp=" << isMp << " seed=" << seed;
+				EXPECT_LE(errY, 2.0) << "Pentagram centroid Y drift mp=" << isMp << " seed=" << seed;
+
+				++checkedRuns;
+			}
+		}
+	}
+
+	std::printf("[PENTAGRAM_PIXEL_CENTROID] runs=%d maxAbsErrX=%.3f maxAbsErrY=%.3f\n", checkedRuns, maxAbsErrX, maxAbsErrY);
+	EXPECT_GE(checkedRuns, 128);
+}
 
 } // namespace
 } // namespace devilution
