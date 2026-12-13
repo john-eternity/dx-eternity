@@ -232,8 +232,9 @@ void PlaceClosedRealmPurchasedItem(Item &purchased)
 int stextsmax;
 /** Remember currently selected text line from stext while displaying a dialog */
 int stextlhold;
-/** Currently selected text line from stext */
-int stextsel;
+
+constexpr int SmithSellItemsLine = 16;
+constexpr int SmithRepairEquippedLine = 20;
 
 struct STextStruct {
 	enum Type : uint8_t {
@@ -1540,6 +1541,14 @@ void StartDrunk()
 	storenumh = 20;
 }
 
+void ReturnToSmithSellItems()
+{
+	StartStore(TalkID::Smith);
+	if (stext[SmithSellItemsLine].isSelectable()) {
+		stextsel = SmithSellItemsLine;
+	}
+}
+
 void ExecuteSmithRepairEquipped()
 {
 	Player &myPlayer = *MyPlayer;
@@ -1548,12 +1557,12 @@ void ExecuteSmithRepairEquipped()
 		totalCost += CalcSingleItemRepairCost(myPlayer.InvBody[slot]);
 	}
 	if (totalCost <= 0) {
-		StartStore(TalkID::Smith);
+		ReturnToSmithSellItems();
 		return;
 	}
 
 	stextshold = TalkID::Smith;
-	stextlhold = 20;
+	stextlhold = SmithRepairEquippedLine;
 	stextvhold = 0;
 
 	if (!PlayerCanAfford(totalCost)) {
@@ -1579,8 +1588,10 @@ void ExecuteSmithRepairEquipped()
 					pfile_write_hero_sync(false);
 					sfile_write_stash_sync(true);
 				}
-				if (anyRepaired)
+				if (anyRepaired) {
 					CalcPlrInv(myPlayer, false);
+					stextlhold = SmithSellItemsLine;
+				}
 				SetRealmShopErrorMessage(statusCode, errMsg, false, true);
 				StartStore(TalkID::RealmError);
 				return;
@@ -1602,7 +1613,7 @@ void ExecuteSmithRepairEquipped()
 			PlaySFX(IS_REPAIR);
 			CalcPlrInv(myPlayer, false);
 		}
-		StartStore(TalkID::Smith);
+		ReturnToSmithSellItems();
 		return;
 	}
 
@@ -1615,7 +1626,7 @@ void ExecuteSmithRepairEquipped()
 	TakePlrsMoney(totalCost);
 	PlaySFX(IS_REPAIR);
 	CalcPlrInv(myPlayer, false);
-	StartStore(TalkID::Smith);
+	ReturnToSmithSellItems();
 }
 
 void SmithEnter()
@@ -2574,6 +2585,14 @@ void DrawSelector(const Surface &out, const Rectangle &rect, string_view text, U
 
 } // namespace
 
+/** Currently selected text line from stext */
+int stextsel;
+
+bool IsStoreLineSelectable(int line)
+{
+	return line >= 0 && line < STORE_LINES && stext[line].isSelectable();
+}
+
 bool IsSmithRepairableItem(const Item &item)
 {
 	if (item.isEmpty())
@@ -2899,10 +2918,25 @@ void StartStore(TalkID s)
 	}
 
 	stextsel = -1;
-	for (int i = 0; i < STORE_LINES; i++) {
-		if (stext[i].isSelectable()) {
-			stextsel = i;
-			break;
+	if (s == TalkID::Smith) {
+		if (stext[SmithRepairEquippedLine].isSelectable()) {
+			stextsel = SmithRepairEquippedLine;
+		} else if (stext[SmithSellItemsLine].isSelectable()) {
+			stextsel = SmithSellItemsLine;
+		} else {
+			for (int i = 0; i < STORE_LINES; i++) {
+				if (stext[i].isSelectable()) {
+					stextsel = i;
+					break;
+				}
+			}
+		}
+	} else {
+		for (int i = 0; i < STORE_LINES; i++) {
+			if (stext[i].isSelectable()) {
+				stextsel = i;
+				break;
+			}
 		}
 	}
 

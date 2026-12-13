@@ -52,6 +52,9 @@ enum class TalkID : uint8_t {
 /** Currently active store */
 extern TalkID stextflag;
 
+/** Currently selected text line from stext */
+extern DVL_API_FOR_TEST int stextsel;
+
 /** Current index into storehidx/storehold */
 extern DVL_API_FOR_TEST int storenumh;
 /** Map of inventory items being presented in the store */
@@ -82,6 +85,7 @@ extern Item boyitem;
 void AddStoreHoldRepair(Item *itm, int8_t i);
 DVL_API_FOR_TEST bool IsSmithRepairableItem(const Item &item);
 DVL_API_FOR_TEST bool IsWitchRechargeableItem(const Item &item);
+DVL_API_FOR_TEST bool IsStoreLineSelectable(int line);
 
 /** Clears premium items sold by Griswold and Wirt. */
 void InitStores();
