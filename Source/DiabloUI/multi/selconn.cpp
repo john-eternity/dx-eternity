@@ -49,7 +49,7 @@ namespace {
 
 char selconn_MaxPlayers[64];
 char selconn_Description[256];
-char selconn_Gateway[129];
+char selconn_Gateway[136];
 bool selconn_ReturnValue = false;
 bool selconn_EndMenu = false;
 GameData *selconn_GameData;
@@ -453,7 +453,7 @@ bool PointInSdlRect(int x, int y, const SDL_Rect &rect)
 	return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
 }
 
-bool RunTextPromptDialog(const char *heading, const char *prompt, const char *descText, char *buffer, std::size_t maxLen, bool allowEmpty, bool isPassword = false, bool *ioMaskPassword = nullptr)
+bool RunTextPromptDialog(const char *heading, const char *prompt, const char *descText, char *buffer, std::size_t maxLen, bool allowEmpty, bool isPassword = false, bool *ioMaskPassword = nullptr, bool compactWideInput = false)
 {
 	std::vector<std::unique_ptr<UiItemBase>> dlg;
 	bool accepted = false;
@@ -482,8 +482,13 @@ bool RunTextPromptDialog(const char *heading, const char *prompt, const char *de
 	SDL_Rect rectPrompt = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 211), 285, 33 };
 	dlg.push_back(std::make_unique<UiArtText>(prompt, rectPrompt, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
-	SDL_Rect rectEdit = { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 314), 285, 33 };
-	auto editItem = std::make_unique<UiEdit>(prompt, buffer, maxLen, allowEmpty, rectEdit, UiFlags::FontSize24 | UiFlags::ColorUiGold, isPassword && *maskState);
+	const SDL_Rect rectEdit = compactWideInput
+	    ? SDL_Rect { (Sint16)(uiPosition.x + 275), (Sint16)(uiPosition.y + 314), 335, 33 }
+	    : SDL_Rect { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 314), 285, 33 };
+	const UiFlags editFlags = compactWideInput
+	    ? (UiFlags::FontSize12 | UiFlags::VerticalCenter | UiFlags::ColorUiGold)
+	    : (UiFlags::FontSize24 | UiFlags::ColorUiGold);
+	auto editItem = std::make_unique<UiEdit>(prompt, buffer, maxLen, allowEmpty, rectEdit, editFlags, isPassword && *maskState);
 	UiEdit *editPtr = editItem.get();
 	dlg.push_back(std::move(editItem));
 
@@ -1432,15 +1437,19 @@ bool RunClosedRealmAccountDialog()
 		}
 
 		if (chosenAction == 2) {
-			char hostBuf[129] {};
+			static_assert(RealmClient::kMaxRealmHostInputLength <= sizeof(sgOptions.Network.szRealmHost) - 1, "Realm host prompt exceeds szRealmHost buffer");
+			char hostBuf[RealmClient::kMaxRealmHostInputLength + 1] {};
 			CopyUtf8(hostBuf, sgOptions.Network.szRealmHost[0] != '\0' ? sgOptions.Network.szRealmHost : kDefaultClosedRealmHost, sizeof(hostBuf));
 			if (RunTextPromptDialog(
 			        _("Closed Realm Server").data(),
 			        _("Enter Server IP").data(),
 			        _("Enter the IPv4 address or hostname (optional :port) of the Closed Realm server (also saved in diablo.ini under [Network] Realm Host).").data(),
 			        hostBuf,
-			        128,
-			        false)) {
+			        RealmClient::kMaxRealmHostInputLength,
+			        false,
+			        false,
+			        nullptr,
+			        true)) {
 				const uint16_t currentPort = *sgOptions.Network.realmPort != 0 ? *sgOptions.Network.realmPort : 6112;
 				std::string cleanHost;
 				uint16_t cleanPort = currentPort;

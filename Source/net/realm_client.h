@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -45,6 +46,7 @@ public:
 	RealmClient(const RealmClient &) = delete;
 	RealmClient &operator=(const RealmClient &) = delete;
 
+	static constexpr std::size_t kMaxRealmHostInputLength = 128;
 	static bool ParseRealmHostPort(const std::string &input, uint16_t defaultPort, std::string &outHost, uint16_t &outPort);
 	void SetServerEndpoint(std::string host, uint16_t port = realm::DefaultRealmPort);
 	const std::string &GetHost() const { return serverHost_; }
