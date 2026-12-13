@@ -2123,6 +2123,9 @@ void AddMissileExplosion(Missile &missile, AddMissileParameter &parameter)
 	missile.position.tile = parent.position.tile;
 	missile.position.start = parent.position.start;
 	missile.position.offset = parent.position.offset;
+	if (parent.isDefilerFirePuddle) {
+		missile.isDefilerFirePuddle = true;
+	}
 	missile.position.traveled = parent.position.traveled;
 	missile._mirange = missile._miAnimLen;
 }
@@ -2427,6 +2430,11 @@ void AddAcid(Missile &missile, AddMissileParameter &parameter)
 	missile._mlid = NO_LIGHT;
 	missile.var1 = missile.position.start.x;
 	missile.var2 = missile.position.start.y;
+	if (missile._micaster == TARGET_PLAYERS && !missile.IsTrap() && missile._misource >= 0
+	    && static_cast<size_t>(missile._misource) < MaxMonsters
+	    && Monsters[missile._misource].uniqueType == UniqueMonsterType::Defiler) {
+		missile.isDefilerFirePuddle = true;
+	}
 	if (missile._midam == 0) {
 		switch (missile.sourceType()) {
 		case MissileSource::Player:
@@ -2443,9 +2451,15 @@ void AddAcid(Missile &missile, AddMissileParameter &parameter)
 	PutMissile(missile);
 }
 
-void AddAcidPuddle(Missile &missile, AddMissileParameter & /*parameter*/)
+void AddAcidPuddle(Missile &missile, AddMissileParameter &parameter)
 {
 	missile._miLightFlag = true;
+	if ((parameter.pParent != nullptr && parameter.pParent->isDefilerFirePuddle)
+	    || (missile._micaster == TARGET_PLAYERS && !missile.IsTrap() && missile._misource >= 0
+	        && static_cast<size_t>(missile._misource) < MaxMonsters
+	        && Monsters[missile._misource].uniqueType == UniqueMonsterType::Defiler)) {
+		missile.isDefilerFirePuddle = true;
+	}
 	if (missile._micaster == TARGET_MONSTERS) {
 		missile._mirange = GenerateRnd(15) + 120;
 		if (missile._misource >= 0 && missile._misource < MAX_PLRS) {
@@ -2475,7 +2489,8 @@ void AddStoneCurse(Missile &missile, AddMissileParameter &parameter)
 
 		    auto &monster = Monsters[monsterId];
 
-		    if (IsAnyOf(monster.type().type, MT_GOLEM, MT_DIABLO, MT_NAKRUL) || monster.uniqueType == UniqueMonsterType::Andariel) {
+		    if (IsAnyOf(monster.type().type, MT_GOLEM, MT_DIABLO, MT_NAKRUL, MT_DEFILER)
+		        || IsAnyOf(monster.uniqueType, UniqueMonsterType::Andariel, UniqueMonsterType::Defiler)) {
 			    return false;
 		    }
 		    if (IsAnyOf(monster.mode, MonsterMode::FadeIn, MonsterMode::FadeOut, MonsterMode::Charge)) {
@@ -3257,7 +3272,8 @@ void ProcessGenericProjectile(Missile &missile)
 {
 	missile._mirange--;
 
-	MoveMissileAndCheckMissileCol(missile, GetMissileData(missile._mitype).damageType(), missile._midam, missile._midam, true, true);
+	const DamageType damageType = missile.isDefilerFirePuddle ? DamageType::Fire : GetMissileData(missile._mitype).damageType();
+	MoveMissileAndCheckMissileCol(missile, damageType, missile._midam, missile._midam, true, true);
 	if (missile._mirange == 0) {
 		missile._miDelFlag = true;
 		Point dst = { 0, 0 };
@@ -3370,7 +3386,8 @@ void ProcessAcidPuddle(Missile &missile)
 			}
 		}
 	} else {
-		CheckMissileCol(missile, GetMissileData(missile._mitype).damageType(), missile._midam, missile._midam, true, missile.position.tile, false);
+		const DamageType damageType = missile.isDefilerFirePuddle ? DamageType::Fire : GetMissileData(missile._mitype).damageType();
+		CheckMissileCol(missile, damageType, missile._midam, missile._midam, true, missile.position.tile, false);
 	}
 	missile._mirange = range;
 	if (range == 0) {
@@ -4035,10 +4052,28 @@ void ProcessAcidSplate(Missile &missile)
 	if (missile._mirange == 0) {
 		missile._miDelFlag = true;
 		int monst = missile._misource;
-		int dam = (Monsters[monst].data().level >= 2 ? 2 : 1);
-		if (sgGameInitInfo.nDifficulty == DIFF_TORMENT)
-			dam = (dam * 130 + 50) / 100;
-		AddMissile(missile.position.tile, { 0, 0 }, Direction::South, MissileID::AcidPuddle, TARGET_PLAYERS, monst, dam, missile._mispllvl);
+		int dam = 0;
+		if (missile.isDefilerFirePuddle) {
+			switch (sgGameInitInfo.nDifficulty) {
+			case DIFF_NORMAL:
+				dam = 2;
+				break;
+			case DIFF_NIGHTMARE:
+				dam = 3;
+				break;
+			case DIFF_HELL:
+				dam = 4;
+				break;
+			case DIFF_TORMENT:
+				dam = 5;
+				break;
+			}
+		} else {
+			dam = (Monsters[monst].data().level >= 2 ? 2 : 1);
+			if (sgGameInitInfo.nDifficulty == DIFF_TORMENT)
+				dam = (dam * 130 + 50) / 100;
+		}
+		AddMissile(missile.position.tile, { 0, 0 }, Direction::South, MissileID::AcidPuddle, TARGET_PLAYERS, monst, dam, missile._mispllvl, &missile);
 	} else {
 		PutMissile(missile);
 	}

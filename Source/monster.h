@@ -279,6 +279,9 @@ struct Monster { // note: missing field _mAFNum
 	/** Transient deterministic tick cooldowns for Diablo boss AI (not serialized). */
 	uint16_t boneSpiritCooldown = 0;
 	uint16_t guardianCooldown = 0;
+	/** Transient deterministic tick state for Defiler boss AI (not serialized). */
+	uint16_t defilerFirePuddleCooldown = 0;
+	bool defilerAwakened = false;
 
 	static constexpr uint8_t NoLeader = -1;
 
@@ -341,6 +344,19 @@ struct Monster { // note: missing field _mAFNum
 	 */
 	unsigned int exp(_difficulty difficulty) const
 	{
+		if (uniqueType == UniqueMonsterType::Defiler) {
+			switch (difficulty) {
+			case DIFF_NORMAL:
+				return 7500;
+			case DIFF_NIGHTMARE:
+				return 18500;
+			case DIFF_HELL:
+				return 37000;
+			case DIFF_TORMENT:
+				return 48000;
+			}
+		}
+
 		unsigned int monsterExp = data().exp;
 
 		if (difficulty == DIFF_NIGHTMARE) {
@@ -382,6 +398,19 @@ struct Monster { // note: missing field _mAFNum
 	 */
 	unsigned int level(_difficulty difficulty) const
 	{
+		if (uniqueType == UniqueMonsterType::Defiler) {
+			switch (difficulty) {
+			case DIFF_NORMAL:
+				return 32;
+			case DIFF_NIGHTMARE:
+				return 46;
+			case DIFF_HELL:
+				return 60;
+			case DIFF_TORMENT:
+				return 78;
+			}
+		}
+
 		unsigned int baseLevel = data().level;
 		if (isUnique()) {
 			baseLevel = UniqueMonstersData[static_cast<int8_t>(uniqueType)].mlevel;

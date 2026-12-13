@@ -1083,4 +1083,46 @@ const uint8_t *GetDiabloFireBoneSpiritTRN()
 	return Table.data();
 }
 
+const uint8_t *GetDefilerFireTRN()
+{
+	// In-memory 256-byte fire-themed palette swap for The Defiler (MT_DEFILER):
+	// charred obsidian-crimson carapace, molten lava core/spines, and blazing yellow-orange-crimson fire orb.
+	// Preserves trn[0] == trn[255] == 0, 1..127 identity, and strictly monotonic per-ramp luminance.
+	static constexpr MonsterRampSpec kDefilerFireRampSpec = {
+		Ramp16(PAL16_RED, 1),    // PAL8_BLUE    -> charred crimson carapace shadows (225,227,...,239)
+		Ramp8(PAL8_RED, 0),      // PAL8_RED     -> molten crimson core/veins
+		Ramp8(PAL8_ORANGE, 0),   // PAL8_YELLOW  -> blazing yellow-orange fire orb highlights
+		Ramp8(PAL8_ORANGE, 0),   // PAL8_ORANGE  -> molten lava spines
+		Ramp16(PAL16_RED, 0),    // PAL16_BEIGE  -> charred obsidian-crimson carapace plates
+		Ramp16(PAL16_RED, 0),    // PAL16_BLUE   -> deep obsidian-crimson under-carapace
+		Ramp16(PAL16_ORANGE, 0), // PAL16_YELLOW -> blazing yellow-orange-crimson fire orb
+		Ramp16(PAL16_ORANGE, 0), // PAL16_ORANGE -> incandescent molten lava core/spines
+		Ramp16(PAL16_RED, 0),    // PAL16_RED    -> molten crimson lava fissures
+		Ramp16(PAL16_GRAY, 0),   // PAL16_GRAY   -> charred obsidian armor/chitin edges (240..254, 255->0)
+	};
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kDefilerFireRampSpec);
+	return Table.data();
+}
+
+const uint8_t *GetDefilerFirePuddleTRN()
+{
+	// In-memory 256-byte molten fire/lava remap for Defiler's fiery Acid/AcidSplat/AcidPuddle:
+	// remaps green/yellow acid ramps into vivid molten yellow-orange-crimson fire/lava while preserving
+	// trn[0] == trn[255] == 0, 1..127 identity, and strictly monotonic per-ramp luminance.
+	static constexpr MonsterRampSpec kDefilerFirePuddleRampSpec = {
+		Ramp16(PAL16_RED, 1),    // PAL8_BLUE    -> deep crimson ember edge (225,227,...,239)
+		Ramp8(PAL8_RED, 0),      // PAL8_RED     -> vivid crimson flame
+		Ramp8(PAL8_ORANGE, 0),   // PAL8_YELLOW  -> vivid molten yellow-orange core
+		Ramp8(PAL8_RED, 0),      // PAL8_ORANGE  -> blazing crimson-lava ring
+		Ramp16(PAL16_ORANGE, 0), // PAL16_BEIGE  -> incandescent molten amber-orange
+		Ramp16(PAL16_RED, 0),    // PAL16_BLUE   -> deep crimson lava shadow
+		Ramp16(PAL16_ORANGE, 0), // PAL16_YELLOW -> vivid molten yellow-orange fire core
+		Ramp16(PAL16_RED, 0),    // PAL16_ORANGE -> blazing crimson lava body
+		Ramp16(PAL16_RED, 0),    // PAL16_RED    -> intense inferno crimson
+		Ramp16(PAL16_ORANGE, 0), // PAL16_GRAY   -> bright molten yellow-orange sparks (208..222, 255->0)
+	};
+	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kDefilerFirePuddleRampSpec);
+	return Table.data();
+}
+
 } // namespace devilution

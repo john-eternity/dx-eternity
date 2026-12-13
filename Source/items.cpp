@@ -6,12 +6,14 @@
 #include "items.h"
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #if defined(_DEBUG) || defined(DX_DEV_CHEATS)
 #include <random>
 #endif
 #include <climits>
 #include <cstdint>
+#include <iterator>
 
 #include <fmt/core.h>
 #include <fmt/format.h>
@@ -1626,7 +1628,7 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 	else if (uper == 1)
 		item._iCreateInfo |= CF_UPER1;
 
-	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_SERENITY), static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER)))) {
+	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_SERENITY), static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER), static_cast<uint32_t>(UITEM_WINDFORCE), static_cast<uint32_t>(UITEM_MINDCRY), static_cast<uint32_t>(UITEM_MESSERREAVER)))) {
 		int iblvl = GetItemBLevel(lvl, item._iMiscId, onlygood, uper == 15);
 		if (iblvl != -1) {
 			_unique_items uid = CheckUnique(item, iblvl, uper, recreate);
@@ -3768,7 +3770,7 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn /*= fa
 
 int RollSpBossSuperiorDropCount(_difficulty difficulty)
 {
-	if (gbIsClosedRealm || gbIsMultiplayer)
+	if (gbIsClosedRealm)
 		return 0;
 
 	switch (difficulty) {
@@ -3793,7 +3795,7 @@ int RollSpBossSuperiorDropCount(_difficulty difficulty)
 
 bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level)
 {
-	if (gbIsClosedRealm || gbIsMultiplayer || monster.isPlayerMinion())
+	if (gbIsClosedRealm || monster.isPlayerMinion())
 		return false;
 
 	const bool isAndarielOnL24 = (monster.uniqueType == UniqueMonsterType::Andariel && level == 24);
@@ -3801,13 +3803,14 @@ bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level)
 	return isDiabloOnL16 || isAndarielOnL24;
 }
 
-int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
+int SpawnSpBossSuperiorDrops(Monster &monster, Point position, bool sendmsg, const Player *killer)
 {
-	if (gbIsClosedRealm || gbIsMultiplayer)
+	if (gbIsClosedRealm)
 		return 0;
 	if (!IsSpBossSuperiorDropEligible(monster, currlevel))
 		return 0;
-	if (MyPlayer == nullptr)
+	const Player *targetPlayer = (killer != nullptr) ? killer : MyPlayer;
+	if (targetPlayer == nullptr)
 		return 0;
 
 	const int dropCount = RollSpBossSuperiorDropCount(sgGameInitInfo.nDifficulty);
@@ -3836,14 +3839,15 @@ int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
 
 			Item candidate {};
 			TormentAffixTrace trace {};
-			SetupAllItemsCore(*MyPlayer, candidate, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false, false, &trace);
+			SetupAllItemsCore(*targetPlayer, candidate, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false, false, &trace);
 			if (!IsEligibleForTormentPerfectRoll(candidate, trace)) {
 				SetRndSeed(nextSeed);
 				continue;
 			}
 
 			superiorItem = {};
-			ApplyTormentPerfectRoll(*MyPlayer, superiorItem, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false);
+			ApplyTormentPerfectRoll(*targetPlayer, superiorItem, idx, itemSeed, mLevel, kBossUper, kBossOnlyGood, false);
+			superiorItem.dwBuff &= ~CF_HELLFIRE;
 			SetRndSeed(nextSeed);
 
 			if (!superiorItem.isEmpty()
@@ -3867,7 +3871,208 @@ int SpawnSpBossSuperiorDrops(Monster &monster, Point position)
 			DeleteItem(ii);
 			break;
 		}
+		if (sendmsg) {
+			NetSendCmdPItem(false, CMD_DROPITEM, Items[ii].position, Items[ii]);
+		}
 		++spawned;
+	}
+
+	return spawned;
+}
+
+namespace {
+
+struct ScopedUniqueFlagsReset {
+	std::array<bool, 128> saved {};
+	ScopedUniqueFlagsReset()
+	{
+		std::copy(std::begin(UniqueItemFlags), std::end(UniqueItemFlags), saved.begin());
+		std::fill(std::begin(UniqueItemFlags), std::end(UniqueItemFlags), false);
+	}
+	~ScopedUniqueFlagsReset()
+	{
+		std::copy(saved.begin(), saved.end(), std::begin(UniqueItemFlags));
+	}
+};
+
+bool BuildDefilerCuratedUnique(const Player &player, Item &outItem, _unique_items uid, int8_t mLevel)
+{
+	if (uid < 0 || uid > UITEM_WORLDBREAKER || UniqueItems[uid].UIName == nullptr || UniqueItems[uid].UIItemId == UITYPE_INVALID)
+		return false;
+
+	_item_indexes baseIdx = IDI_NONE;
+	for (std::underlying_type_t<_item_indexes> i = IDI_GOLD; i <= IDI_LAST; ++i) {
+		if (!IsItemAvailable(i))
+			continue;
+		if (AllItemsList[static_cast<size_t>(i)].iItemId == UniqueItems[uid].UIItemId) {
+			baseIdx = static_cast<_item_indexes>(i);
+			break;
+		}
+	}
+	if (baseIdx == IDI_NONE)
+		return false;
+
+	const int itemLevel = std::min<int>(std::max<int>(mLevel, static_cast<int>(MonstersData[MT_DEFILER].level)), CF_LEVEL);
+	constexpr int kCuratedUper = 15;
+	constexpr bool kCuratedOnlyGood = true;
+
+	const uint32_t savedSeed = GetLCGEngineState();
+	const bool requiresDirectUniqueSpawn = (AllItemsList[static_cast<size_t>(baseIdx)].iMiscId == IMISC_UNIQUE) || IsAnyOf(uid, UITEM_WINDFORCE, UITEM_MINDCRY, UITEM_MESSERREAVER);
+	if (requiresDirectUniqueSpawn) {
+		// Direct CF_UNIQUE spawn (iseed == uid): quest-base uniques and shared-base Classic uniques that CheckUnique(recreate) would shadow.
+		// Quest-base uniques (Arkaine's Valor, Veil of Steel): iseed carries uid directly and spawns cleanly regardless of quest state.
+		outItem = {};
+		SetupAllItemsCore(player, outItem, baseIdx, static_cast<uint32_t>(uid), itemLevel, kCuratedUper, kCuratedOnlyGood, /*recreate=*/true, /*pregen=*/false, nullptr);
+		SetRndSeed(savedSeed);
+		outItem.dwBuff &= ~static_cast<uint32_t>(CF_HELLFIRE);
+		return !outItem.isEmpty() && outItem._iMagical == ITEM_QUALITY_UNIQUE && outItem._iUid == uid;
+	}
+
+	ScopedUniqueFlagsReset uniqueFlagsGuard;
+	constexpr int kMaxSeedAttempts = 512;
+	uint32_t probeState = savedSeed;
+	for (int attempt = 0; attempt < kMaxSeedAttempts; ++attempt) {
+		SetRndSeed(probeState);
+		const uint32_t itemSeed = AdvanceRndSeed();
+		probeState = GetLCGEngineState();
+
+		Item candidate {};
+		SetupAllItemsCore(player, candidate, baseIdx, itemSeed, itemLevel, kCuratedUper, kCuratedOnlyGood, /*recreate=*/true, /*pregen=*/false, nullptr);
+		if (!candidate.isEmpty() && candidate._iMagical == ITEM_QUALITY_UNIQUE && candidate._iUid == uid) {
+			SetRndSeed(probeState);
+			candidate.dwBuff &= ~static_cast<uint32_t>(CF_HELLFIRE);
+			outItem = candidate;
+			return true;
+		}
+	}
+
+	SetRndSeed(probeState);
+	return false;
+}
+
+} // namespace
+
+int SpawnDefilerLairLoot(Monster &monster, Point position, bool sendmsg, const Player *killer)
+{
+	if (gbIsClosedRealm)
+		return 0;
+	if (monster.isPlayerMinion())
+		return 0;
+
+	const Player *lootPlayer = (killer != nullptr) ? killer : MyPlayer;
+	if (lootPlayer == nullptr)
+		return 0;
+
+	struct ScopedClassicMode {
+		bool saved;
+		ScopedClassicMode()
+		    : saved(gbIsHellfire)
+		{
+			gbIsHellfire = false;
+		}
+		~ScopedClassicMode()
+		{
+			gbIsHellfire = saved;
+		}
+	} classicGuard;
+
+	const _difficulty diff = sgGameInitInfo.nDifficulty;
+	int magicCount = 0;
+	int curatedUniqueChancePercent = 0;
+	switch (diff) {
+	case DIFF_NORMAL:
+	case DIFF_NIGHTMARE:
+		magicCount = 2 + GenerateRnd(2); // 2..3 Classic magic items
+		curatedUniqueChancePercent = 0;
+		break;
+	case DIFF_HELL:
+		magicCount = 3;
+		curatedUniqueChancePercent = 20;
+		break;
+	case DIFF_TORMENT:
+		magicCount = 3;
+		curatedUniqueChancePercent = 30;
+		break;
+	}
+
+	const int8_t mLevel = monster.data().level;
+	const int itemMaxLevel = std::max<int>(static_cast<int>(monster.level(diff)), static_cast<int>(MonstersData[MT_DEFILER].level));
+	constexpr int kDefilerUper = 15;
+	constexpr bool kDefilerOnlyGood = true;
+	constexpr int kMaxAttemptsPerDrop = 256;
+
+	int spawned = 0;
+	{
+		ScopedUniqueFlagsReset uniqueFlagsGuard;
+
+		for (int dropIdx = 0; dropIdx < magicCount; ++dropIdx) {
+			if (ActiveItemCount >= MAXITEMS)
+				break;
+
+			Item magicItem {};
+			bool rolled = false;
+			for (int attempt = 0; attempt < kMaxAttemptsPerDrop; ++attempt) {
+				const _item_indexes idx = GetItemIndexForDroppableItem(false, [itemMaxLevel](const ItemData &item) {
+					if (itemMaxLevel < item.iMinMLvl)
+						return false;
+					if (IsAnyOf(item.itype, ItemType::Gold, ItemType::Misc, ItemType::None))
+						return false;
+					return true;
+				});
+				if (idx == IDI_NONE)
+					continue;
+
+				const uint32_t itemSeed = AdvanceRndSeed();
+				const uint32_t nextSeed = GetLCGEngineState();
+
+				Item candidate {};
+				SetupAllItems(*lootPlayer, candidate, idx, itemSeed, mLevel, kDefilerUper, kDefilerOnlyGood, /*recreate=*/false, /*pregen=*/false, /*allowTormentPerfectRoll=*/true);
+				SetRndSeed(nextSeed);
+
+				if (!candidate.isEmpty() && candidate._iMagical == ITEM_QUALITY_MAGIC) {
+					candidate.dwBuff &= ~static_cast<uint32_t>(CF_HELLFIRE);
+					magicItem = candidate;
+					rolled = true;
+					break;
+				}
+			}
+
+			if (!rolled)
+				continue;
+			if (ActiveItemCount >= MAXITEMS)
+				break;
+
+			const int ii = AllocateItem();
+			Items[ii] = magicItem;
+			GetSuperItemSpace(position, static_cast<int8_t>(ii));
+			const Point placed = Items[ii].position;
+			if (!InDungeonBounds(placed) || dItem[placed.x][placed.y] != ii + 1) {
+				DeleteItem(ii);
+				break;
+			}
+			if (sendmsg)
+				NetSendCmdPItem(false, CMD_DROPITEM, Items[ii].position, Items[ii]);
+			++spawned;
+		}
+	}
+
+	if (curatedUniqueChancePercent > 0 && ActiveItemCount < MAXITEMS && GenerateRnd(100) < curatedUniqueChancePercent) {
+		const _unique_items uid = DefilerCuratedUniquePool[static_cast<size_t>(GenerateRnd(static_cast<int>(DefilerCuratedUniquePool.size())))];
+		Item uniqueItem {};
+		if (BuildDefilerCuratedUnique(*lootPlayer, uniqueItem, uid, mLevel) && ActiveItemCount < MAXITEMS) {
+			uniqueItem.dwBuff &= ~static_cast<uint32_t>(CF_HELLFIRE);
+			const int ii = AllocateItem();
+			Items[ii] = uniqueItem;
+			GetSuperItemSpace(position, static_cast<int8_t>(ii));
+			const Point placed = Items[ii].position;
+			if (!InDungeonBounds(placed) || dItem[placed.x][placed.y] != ii + 1) {
+				DeleteItem(ii);
+			} else {
+				if (sendmsg)
+					NetSendCmdPItem(false, CMD_DROPITEM, Items[ii].position, Items[ii]);
+				++spawned;
+			}
+		}
 	}
 
 	return spawned;
