@@ -18,6 +18,7 @@
 #ifndef USE_SDL1
 #include "DiabloUI/eternity_lobby.hpp"
 #include "controls/touch/renderers.h"
+#include "qol/party_hud.hpp"
 #endif
 
 #ifdef __3DS__
@@ -114,6 +115,7 @@ void dx_cleanup()
 	Palette = nullptr;
 	RendererTextureSurface = nullptr;
 #ifndef USE_SDL1
+	ShutdownPartyHudSdl();
 	texture = nullptr;
 	if (*sgOptions.Graphics.upscale)
 		SDL_DestroyRenderer(renderer);
@@ -250,6 +252,7 @@ void RenderPresent()
 		if (ControlMode == ControlTypes::VirtualGamepad) {
 			RenderVirtualGamepad(renderer);
 		}
+		DrawPartyHudSdl(renderer);
 		RenderRealmTransitionFadeOutOverlay(renderer);
 		SDL_RenderPresent(renderer);
 

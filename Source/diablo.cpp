@@ -75,6 +75,7 @@
 #include "qol/floatingnumbers.h"
 #include "qol/itemlabels.h"
 #include "qol/monhealthbar.h"
+#include "qol/party_hud.hpp"
 #include "qol/realm_trade.h"
 #include "qol/stash.h"
 #include "qol/xpbar.h"
@@ -1004,6 +1005,11 @@ void RunGameLoop(interface_mode uMsg)
 				gbRunGame = false;
 				break;
 			}
+#ifndef USE_SDL1
+			if (event.type == SDL_RENDER_TARGETS_RESET || event.type == SDL_RENDER_DEVICE_RESET) {
+				ShutdownPartyHudSdl();
+			}
+#endif
 			HandleMessage(event, modState);
 		}
 		if (!gbRunGame)
