@@ -87,8 +87,10 @@ CSimpleIni &GetIni()
 {
 	static CSimpleIni ini;
 	static bool isIniLoaded = false;
-	if (!isIniLoaded) {
-		auto path = GetIniPath();
+	static std::string loadedIniPath;
+	auto path = GetIniPath();
+	if (!isIniLoaded || loadedIniPath != path) {
+		ini.Reset();
 		FILE *file = OpenFile(path.c_str(), "rb");
 		ini.SetSpaces(false);
 		ini.SetMultiKey();
@@ -96,6 +98,7 @@ CSimpleIni &GetIni()
 			ini.LoadFile(file);
 			std::fclose(file);
 		}
+		loadedIniPath = std::move(path);
 		isIniLoaded = true;
 	}
 	return ini;
@@ -493,7 +496,23 @@ void LoadOptions()
 	GetIniValue("Network", "Bind Address", sgOptions.Network.szBindAddress, sizeof(sgOptions.Network.szBindAddress), "0.0.0.0");
 	GetIniValue("Network", "Previous Game ID", sgOptions.Network.szPreviousZTGame, sizeof(sgOptions.Network.szPreviousZTGame), "");
 	GetIniValue("Network", "Previous Host", sgOptions.Network.szPreviousHost, sizeof(sgOptions.Network.szPreviousHost), "");
-	GetIniValue("Network", "Realm Host", sgOptions.Network.szRealmHost, sizeof(sgOptions.Network.szRealmHost), "127.0.0.1");
+	{
+		const char *existingRealmHost = GetIni().GetValue("Network", "Realm Host");
+#ifdef DX_DEV_CHEATS
+		constexpr bool kIsDevCheatsBuild = true;
+#else
+		constexpr bool kIsDevCheatsBuild = false;
+#endif
+		const bool needsPersist = ResolveRealmHostOnLoad(
+		    existingRealmHost,
+		    kIsDevCheatsBuild,
+		    sgOptions.Network.szRealmHost,
+		    sizeof(sgOptions.Network.szRealmHost));
+		if (needsPersist && !demo::IsRunning()) {
+			SetIniValue("Network", "Realm Host", sgOptions.Network.szRealmHost);
+			SaveIni();
+		}
+	}
 	GetIniValue("Network", "Realm Username", sgOptions.Network.szRealmUsername, sizeof(sgOptions.Network.szRealmUsername), "");
 	sgOptions.Network.lastCreateGameDifficulty = std::clamp(GetIniInt("Eternity", "create_game_difficulty", 0), 0, 3);
 	sgOptions.Network.lastCreateGameMaxPlayers = std::clamp(GetIniInt("Eternity", "create_game_max_players", 4), 2, 4);
@@ -1453,12 +1472,30 @@ std::vector<OptionEntryBase *> ControllerOptions::GetEntries()
 	return {};
 }
 
+bool ResolveRealmHostOnLoad(const char *iniValue, bool isDevCheatsBuild, char *outHost, size_t outHostSize)
+{
+	if (outHost == nullptr || outHostSize == 0)
+		return false;
+
+	if (!isDevCheatsBuild) {
+		CopyUtf8(outHost, kProdClosedRealmHost, outHostSize);
+		return (iniValue == nullptr) || (std::strcmp(iniValue, kProdClosedRealmHost) != 0);
+	}
+
+	if (iniValue != nullptr && iniValue[0] != '\0') {
+		CopyUtf8(outHost, iniValue, outHostSize);
+	} else {
+		CopyUtf8(outHost, kDevClosedRealmHost, outHostSize);
+	}
+	return false;
+}
+
 NetworkOptions::NetworkOptions()
     : OptionCategoryBase("Network", N_("Network"), N_("Network Settings"))
     , port("Port", OptionEntryFlags::Invisible, "Port", "What network port to use.", 6112)
     , realmPort("Realm Port", OptionEntryFlags::Invisible, "Realm Port", "What Closed Realm port to use.", 6112)
 {
-	std::snprintf(szRealmHost, sizeof(szRealmHost), "%s", "127.0.0.1");
+	std::snprintf(szRealmHost, sizeof(szRealmHost), "%s", kDefaultClosedRealmHost);
 	szRealmUsername[0] = '\0';
 }
 std::vector<OptionEntryBase *> NetworkOptions::GetEntries()

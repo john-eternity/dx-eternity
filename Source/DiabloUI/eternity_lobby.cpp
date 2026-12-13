@@ -22,6 +22,10 @@
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/lobby_text_utils.hpp"
 #include "DiabloUI/settingsmenu.h"
+#include "controls/controller.h"
+#include "controls/controller_motion.h"
+#include "controls/game_controls.h"
+#include "controls/plrctrls.h"
 #include "diablo.h"
 #include "effects.h"
 #include "engine/assets.hpp"
@@ -2261,19 +2265,26 @@ struct LobbyAssets {
 			}
 			SDL_Surface *surf = IMG_LoadPNG_RW(rw);
 			SDL_RWclose(rw);
-			if (surf == nullptr)
+			if (surf == nullptr || surf->w <= 0 || surf->h <= 0) {
+				if (surf != nullptr)
+					SDL_FreeSurface(surf);
 				return false;
+			}
 			out.tex = SDL_CreateTextureFromSurface(r, surf);
-			out.w = surf->w;
-			out.h = surf->h;
+			const int surfW = surf->w;
+			const int surfH = surf->h;
 			SDL_FreeSurface(surf);
 			if (out.tex != nullptr) {
+				out.w = surfW;
+				out.h = surfH;
 				SDL_SetTextureBlendMode(out.tex, SDL_BLENDMODE_BLEND);
 #if SDL_VERSION_ATLEAST(2, 0, 12)
 				SDL_SetTextureScaleMode(out.tex, SDL_ScaleModeLinear);
 #endif
 				return true;
 			}
+			out.w = 0;
+			out.h = 0;
 			return false;
 		};
 
@@ -2334,10 +2345,10 @@ struct LobbyAssets {
 			SDL_UnlockSurface(rgbaSurf);
 
 		out.tex = SDL_CreateTextureFromSurface(r, rgbaSurf);
-		out.w = w;
-		out.h = h;
 		SDL_FreeSurface(rgbaSurf);
 		if (out.tex != nullptr) {
+			out.w = w;
+			out.h = h;
 			SDL_SetTextureBlendMode(out.tex, SDL_BLENDMODE_BLEND);
 #if SDL_VERSION_ATLEAST(2, 0, 12)
 			SDL_SetTextureScaleMode(out.tex, SDL_ScaleModeLinear);
@@ -2354,24 +2365,10 @@ struct LobbyAssets {
 
 		const size_t classIdx = HeroClassIndexFromName(heroCls);
 
-		// 1. Prefer high-color PNG overrides from dx-eternity.mpq (matches diabloui.cpp:LoadHeros)
-		if (classIdx == 5) {
-			out = LoadPngFromMpqOrDisk(r, "ui_art\\slayer.png", "ui_art/slayer.png");
-			if (out.tex != nullptr)
-				return out;
-			out = LoadPngFromMpqOrDisk(r, "ui_art\\vanguard.png", "ui_art/vanguard.png");
-			if (out.tex != nullptr)
-				return out;
-			out = LoadPngFromMpqOrDisk(r, "ui_art\\hero5.png", "ui_art/hero5.png");
-			if (out.tex != nullptr)
-				return out;
-		}
-		{
-			char bsPath[32];
-			char slPath[32];
-			std::snprintf(bsPath, sizeof(bsPath), "ui_art\\hero%u.png", static_cast<unsigned>(classIdx));
-			std::snprintf(slPath, sizeof(slPath), "ui_art/hero%u.png", static_cast<unsigned>(classIdx));
-			out = LoadPngFromMpqOrDisk(r, bsPath, slPath);
+		// 1. Prefer high-color PNG overrides from dx-eternity.mpq (matches diabloui.cpp:LoadHeros,
+		//    including ui_art\monk.png for HeroClass::Monk and ui_art\slayer.png for Slayer/Barbarian).
+		for (const LobbyPortraitCandidate &cand : GetLobbyHeroPortraitPngCandidates(heroCls)) {
+			out = LoadPngFromMpqOrDisk(r, cand.mpqPath.c_str(), cand.slashPath.c_str());
 			if (out.tex != nullptr)
 				return out;
 		}
@@ -2605,6 +2602,7 @@ struct LobbyHitRegions {
 	std::vector<RosterRowHit> rosterRows;
 	int rosterContentHeight = 0;
 	int rosterViewHeight = 0;
+	int rosterRowStride = 40;
 
 	// Drawer dynamic rects (valid when drawerSlideProgress > 0.05)
 	SDL_Rect drawerRect {};
@@ -2617,6 +2615,7 @@ struct LobbyHitRegions {
 	std::vector<PresetChannelHit> presetItems;
 	int presetContentHeight = 0;
 	int presetViewHeight = 0;
+	int presetRowStride = 62;
 
 	// Create drawer
 	SDL_Rect cgNameInputRect {};
@@ -2638,6 +2637,7 @@ struct LobbyHitRegions {
 	std::vector<GameRowHit> gameRows;
 	int joinContentHeight = 0;
 	int joinViewHeight = 0;
+	int joinRowHeight = 44;
 	SDL_Rect joinPassInputRect {};
 	SDL_Rect joinSubmitBtnRect {};
 
@@ -2656,6 +2656,7 @@ struct LobbyHitRegions {
 	std::vector<FriendRowHit> friendsRows;
 	int friendsContentHeight = 0;
 	int friendsViewHeight = 0;
+	int friendsRowStride = 64;
 
 	void Reset()
 	{
@@ -3630,11 +3631,57 @@ void RefreshLobbyGames(LobbyState &state, const LobbyCallbacks &callbacks)
 	}
 }
 
+bool IsMainLobbyKbFocus(LobbyKbFocus focus) noexcept
+{
+	switch (focus) {
+	case LobbyKbFocus::ChatInput:
+	case LobbyKbFocus::BtnSend:
+	case LobbyKbFocus::BtnFriends:
+	case LobbyKbFocus::RailChannels:
+	case LobbyKbFocus::RailCreate:
+	case LobbyKbFocus::RailJoin:
+	case LobbyKbFocus::RailPoll:
+	case LobbyKbFocus::RailFeedback:
+	case LobbyKbFocus::RailSettings:
+	case LobbyKbFocus::RailQuit:
+	case LobbyKbFocus::RosterList:
+		return true;
+	default:
+		return false;
+	}
+}
+
+LobbyKbFocus DefaultMainFocusForDrawer(LobbyDrawerType drawer) noexcept
+{
+	switch (drawer) {
+	case LobbyDrawerType::Channels:
+		return LobbyKbFocus::RailChannels;
+	case LobbyDrawerType::Create:
+		return LobbyKbFocus::RailCreate;
+	case LobbyDrawerType::Join:
+		return LobbyKbFocus::RailJoin;
+	case LobbyDrawerType::Feedback:
+		return LobbyKbFocus::RailFeedback;
+	case LobbyDrawerType::Friends:
+		return LobbyKbFocus::BtnFriends;
+	case LobbyDrawerType::None:
+	default:
+		return LobbyKbFocus::RailJoin;
+	}
+}
+
 void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &callbacks)
 {
+	const LobbyDrawerType prev = state.activeDrawer;
 	const LobbyDrawerType next = (state.activeDrawer == drawer) ? LobbyDrawerType::None : drawer;
+	if (prev == LobbyDrawerType::None && next != LobbyDrawerType::None) {
+		state.preDrawerKbFocus = IsMainLobbyKbFocus(state.kbFocus)
+		    ? state.kbFocus
+		    : DefaultMainFocusForDrawer(next);
+	}
 	state.activeDrawer = next;
 	state.draggingInputSel = false;
+	state.gamepadTextEdit = false;
 	ClearChatSelection(state);
 	state.kbPresetIdx = 0;
 	state.kbFriendIdx = 0;
@@ -3644,58 +3691,98 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 
 	if (next == LobbyDrawerType::Channels) {
 		state.channelError.clear();
-		state.focus = LobbyFocusField::ChannelsCustomInput;
-		state.kbFocus = LobbyKbFocus::ChCustomInput;
-		state.inputCaret = state.customChannelInputText.size();
-		state.inputSelAnchor = state.inputCaret;
-		state.inputAllSelected = false;
-		state.caretResetTick = SDL_GetTicks();
+		if (state.gamepadNavActive) {
+			state.focus = LobbyFocusField::None;
+			state.kbFocus = !state.presetChannels.empty() ? LobbyKbFocus::ChPresetList : LobbyKbFocus::ChCustomInput;
+		} else {
+			state.focus = LobbyFocusField::ChannelsCustomInput;
+			state.kbFocus = LobbyKbFocus::ChCustomInput;
+			state.inputCaret = state.customChannelInputText.size();
+			state.inputSelAnchor = state.inputCaret;
+			state.inputAllSelected = false;
+			state.caretResetTick = SDL_GetTicks();
+		}
 	} else if (next == LobbyDrawerType::Create) {
 		state.createError.clear();
 		if (TrimAscii(state.createNameText).empty()) {
 			state.createNameText = GenerateRandomLobbyGameName(state.games);
 		}
-		state.focus = LobbyFocusField::CreateNameInput;
-		state.kbFocus = LobbyKbFocus::CgNameInput;
-		// Select the default game name immediately so typing replaces it right away
-		state.inputSelAnchor = 0;
-		state.inputCaret = state.createNameText.size();
-		state.inputAllSelected = !state.createNameText.empty();
-		state.caretResetTick = SDL_GetTicks();
+		if (state.gamepadNavActive) {
+			state.focus = LobbyFocusField::None;
+			state.kbFocus = LobbyKbFocus::CgNameInput;
+		} else {
+			state.focus = LobbyFocusField::CreateNameInput;
+			state.kbFocus = LobbyKbFocus::CgNameInput;
+			// Select the default game name immediately so typing replaces it right away
+			state.inputSelAnchor = 0;
+			state.inputCaret = state.createNameText.size();
+			state.inputAllSelected = !state.createNameText.empty();
+			state.caretResetTick = SDL_GetTicks();
+		}
 	} else if (next == LobbyDrawerType::Join) {
 		state.joinError.clear();
 		RefreshLobbyGames(state, callbacks);
-		state.focus = LobbyFocusField::JoinFilterInput;
-		state.kbFocus = LobbyKbFocus::JoinFilterInput;
-		state.inputCaret = state.joinFilterText.size();
-		state.inputSelAnchor = state.inputCaret;
-		state.inputAllSelected = false;
-		state.caretResetTick = SDL_GetTicks();
+		if (state.gamepadNavActive) {
+			state.focus = LobbyFocusField::None;
+			const auto filtered = GetFilteredJoinGames(state);
+			state.kbFocus = !filtered.empty() ? LobbyKbFocus::JoinGameList : LobbyKbFocus::JoinRefreshBtn;
+		} else {
+			state.focus = LobbyFocusField::JoinFilterInput;
+			state.kbFocus = LobbyKbFocus::JoinFilterInput;
+			state.inputCaret = state.joinFilterText.size();
+			state.inputSelAnchor = state.inputCaret;
+			state.inputAllSelected = false;
+			state.caretResetTick = SDL_GetTicks();
+		}
 	} else if (next == LobbyDrawerType::Feedback) {
 		state.feedbackError.clear();
-		state.focus = LobbyFocusField::FeedbackInput;
-		state.kbFocus = LobbyKbFocus::FbTextInput;
-		state.inputCaret = state.feedbackText.size();
-		state.inputSelAnchor = state.inputCaret;
-		state.inputAllSelected = false;
-		state.caretResetTick = SDL_GetTicks();
+		if (state.gamepadNavActive) {
+			state.focus = LobbyFocusField::None;
+			if (state.feedbackCategory == "Suggestion")
+				state.kbFocus = LobbyKbFocus::FbCat1;
+			else if (state.feedbackCategory == "Balance")
+				state.kbFocus = LobbyKbFocus::FbCat2;
+			else if (state.feedbackCategory == "Other")
+				state.kbFocus = LobbyKbFocus::FbCat3;
+			else
+				state.kbFocus = LobbyKbFocus::FbCat0;
+		} else {
+			state.focus = LobbyFocusField::FeedbackInput;
+			state.kbFocus = LobbyKbFocus::FbTextInput;
+			state.inputCaret = state.feedbackText.size();
+			state.inputSelAnchor = state.inputCaret;
+			state.inputAllSelected = false;
+			state.caretResetTick = SDL_GetTicks();
+		}
 	} else if (next == LobbyDrawerType::Friends) {
 		state.friendsStatusMsg.clear();
 		state.friendsStatusIsError = false;
-		state.focus = LobbyFocusField::FriendsAddInput;
-		state.kbFocus = LobbyKbFocus::FriendsAddInput;
-		state.inputCaret = state.friendsAddInputText.size();
-		state.inputSelAnchor = state.inputCaret;
-		state.inputAllSelected = false;
-		state.caretResetTick = SDL_GetTicks();
 		PollLiveFriendsList(state);
+		if (state.gamepadNavActive) {
+			state.focus = LobbyFocusField::None;
+			state.kbFocus = !state.friends.empty() ? LobbyKbFocus::FriendsList : LobbyKbFocus::FriendsAddInput;
+		} else {
+			state.focus = LobbyFocusField::FriendsAddInput;
+			state.kbFocus = LobbyKbFocus::FriendsAddInput;
+			state.inputCaret = state.friendsAddInputText.size();
+			state.inputSelAnchor = state.inputCaret;
+			state.inputAllSelected = false;
+			state.caretResetTick = SDL_GetTicks();
+		}
 	} else {
-		state.focus = LobbyFocusField::ChatInput;
-		state.kbFocus = LobbyKbFocus::None;
-		state.inputCaret = state.chatInputText.size();
-		state.inputSelAnchor = state.inputCaret;
-		state.inputAllSelected = false;
-		state.caretResetTick = SDL_GetTicks();
+		if (state.gamepadNavActive) {
+			state.focus = LobbyFocusField::None;
+			state.kbFocus = IsMainLobbyKbFocus(state.preDrawerKbFocus)
+			    ? state.preDrawerKbFocus
+			    : DefaultMainFocusForDrawer(prev);
+		} else {
+			state.focus = LobbyFocusField::ChatInput;
+			state.kbFocus = LobbyKbFocus::None;
+			state.inputCaret = state.chatInputText.size();
+			state.inputSelAnchor = state.inputCaret;
+			state.inputAllSelected = false;
+			state.caretResetTick = SDL_GetTicks();
+		}
 	}
 }
 
@@ -5451,6 +5538,9 @@ void RenderLeftRailPollBox(
 			fonts.DrawTextVertCentered(pm.optFs, statX, optRect, statText,
 			    isChosen ? LobbyPalette::TextGold : (hoverOther ? LobbyPalette::TextPrimary : LobbyPalette::TextMuted), isChosen);
 		}
+		if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RailPoll && state.kbPollIdx == i) {
+			DrawKeyboardFocusRing(r, optRect);
+		}
 		hit.pollOptionBtns.push_back(PollOptionHit { static_cast<uint8_t>(i), optRect });
 		curY += pm.optH + pm.optGap;
 	}
@@ -6116,8 +6206,9 @@ void RenderRosterPanel(
     int mouseY,
     bool inputBlocked)
 {
+	const bool rosterFocused = (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RosterList);
 	FillRect(r, layout.rosterPanelRect, LobbyPalette::BgWell);
-	DrawRectBorder(r, layout.rosterPanelRect, LobbyPalette::BorderIron, 2);
+	DrawRectBorder(r, layout.rosterPanelRect, rosterFocused ? LobbyPalette::BorderGoldHi : LobbyPalette::BorderIron, 2);
 
 	const auto chIt = state.channels.find(state.activeChannel);
 	const size_t listedCount = (chIt != state.channels.end()) ? chIt->second.players.size() : 0;
@@ -6144,6 +6235,7 @@ void RenderRosterPanel(
 		const int viewH = layout.rosterListRect.h;
 		hit.rosterContentHeight = totalH;
 		hit.rosterViewHeight = viewH;
+		hit.rosterRowStride = rowH + rowGap;
 
 		const int maxScroll = std::max(0, totalH - viewH);
 		state.rosterScrollOffset = ClampInt(state.rosterScrollOffset, 0, maxScroll);
@@ -6155,20 +6247,24 @@ void RenderRosterPanel(
 		SDL_RenderSetClipRect(r, &listClip);
 
 		int curY = layout.rosterListRect.y + 4 - state.rosterScrollOffset;
-		for (const LobbyPlayer &p : players) {
+		for (size_t pi = 0; pi < players.size(); ++pi) {
+			const LobbyPlayer &p = players[pi];
 			SDL_Rect rowRect { layout.rosterListRect.x + 4, curY, std::max(20, listW - 8), rowH };
 			const bool visible = (rowRect.y + rowRect.h >= listClip.y) && (rowRect.y <= listClip.y + listClip.h);
 			if (visible) {
 				const bool isSelected = (state.selectedPlayer == p.name);
+				const bool kbRowSel = rosterFocused && (state.kbRosterIdx == static_cast<int>(pi));
 				const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, rowRect) && PointInRect(mouseX, mouseY, listClip);
 
-				if (isSelected) {
+				if (isSelected || kbRowSel) {
 					FillRect(r, rowRect, LobbyPalette::BgSurfaceActive);
-					DrawRectBorder(r, rowRect, LobbyPalette::BorderGold, 1);
+					DrawRectBorder(r, rowRect, LobbyPalette::BorderGold, kbRowSel ? 2 : 1);
 				} else if (hovered) {
 					FillRect(r, rowRect, LobbyPalette::BgChrome);
 					DrawRectBorder(r, rowRect, LobbyPalette::BorderBevelLo, 1);
 				}
+				if (kbRowSel)
+					DrawKeyboardFocusRing(r, rowRect);
 
 				const SDL_Color clsColor = ClassBadgeColor(p.cls);
 
@@ -6243,6 +6339,8 @@ void RenderBottomBar(
 	    layout.fsChat, state.focus == LobbyFocusField::ChatInput, false, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor, chatInputColor,
 	    whisperPrefix, LobbyPalette::ChatWhisper);
+	if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::ChatInput)
+		DrawKeyboardFocusRing(r, layout.chatInputRect);
 
 	const bool hoverSend = !inputBlocked && PointInRect(mouseX, mouseY, layout.btnSendRect);
 	const bool hoverFriends = PointInRect(mouseX, mouseY, layout.btnWhisperRect);
@@ -6291,6 +6389,8 @@ void RenderDrawerChannels(
 	    state.isClosedRealmLive ? "General, Trade, LFG, or Torment" : "Channel name (e.g. Guild-Ashen)",
 	    layout.fsUi, state.focus == LobbyFocusField::ChannelsCustomInput, false, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+	if (state.kbFocus == LobbyKbFocus::ChCustomInput)
+		DrawKeyboardFocusRing(r, hit.chCustomInputRect);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.chJoinBtnRect, "Join", layout.fsHeader, FlatBtnStyle::Gold,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.chJoinBtnRect), false, true);
 	if (state.kbFocus == LobbyKbFocus::ChJoinBtn)
@@ -6321,6 +6421,7 @@ void RenderDrawerChannels(
 	const int viewH = std::max(20, boxH - 4);
 	hit.presetContentHeight = totalH;
 	hit.presetViewHeight = viewH;
+	hit.presetRowStride = itemH + itemGap;
 
 	const int maxScroll = std::max(0, totalH - viewH);
 	state.presetListScrollOffset = ClampInt(state.presetListScrollOffset, 0, maxScroll);
@@ -6422,6 +6523,8 @@ void RenderDrawerCreate(
 	RenderTextInputBox(r, fonts, hit.cgNameInputRect, state.createNameText,
 	    "e.g. Infernal Torment 42", layout.fsUi, state.focus == LobbyFocusField::CreateNameInput, false, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+	if (state.kbFocus == LobbyKbFocus::CgNameInput)
+		DrawKeyboardFocusRing(r, hit.cgNameInputRect);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.cgRandomBtnRect, "Random", layout.fsSmall, FlatBtnStyle::Standard,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.cgRandomBtnRect), false, true, &assets.stoneBtnTex);
 	if (state.kbFocus == LobbyKbFocus::CgRandomBtn)
@@ -6435,6 +6538,8 @@ void RenderDrawerCreate(
 	RenderTextInputBox(r, fonts, hit.cgPassInputRect, state.createPassText,
 	    "Leave blank for public", layout.fsUi, state.focus == LobbyFocusField::CreatePassInput, true, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+	if (state.kbFocus == LobbyKbFocus::CgPassInput)
+		DrawKeyboardFocusRing(r, hit.cgPassInputRect);
 	curY += inputH + gapY;
 
 	// Difficulty Selector
@@ -6591,6 +6696,8 @@ void RenderDrawerCreate(
 		RenderTextInputBox(r, fonts, hit.cgLevelDiffInputRect, state.createLevelDiffText,
 		    "1-49", layout.fsUi, state.focus == LobbyFocusField::CreateLevelDiffInput, false, state.caretResetTick,
 		    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+		if (state.kbFocus == LobbyKbFocus::CgLevelDiffInput)
+			DrawKeyboardFocusRing(r, hit.cgLevelDiffInputRect);
 	} else {
 		FillRect(r, hit.cgLevelDiffInputRect, LobbyPalette::BgApp);
 		DrawRectBorder(r, hit.cgLevelDiffInputRect, LobbyPalette::BorderIron, 1);
@@ -6686,6 +6793,8 @@ void RenderDrawerJoin(
 	RenderTextInputBox(r, fonts, hit.joinFilterInputRect, state.joinFilterText,
 	    "Filter by game name or difficulty...", layout.fsUi, state.focus == LobbyFocusField::JoinFilterInput, false, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+	if (state.kbFocus == LobbyKbFocus::JoinFilterInput)
+		DrawKeyboardFocusRing(r, hit.joinFilterInputRect);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.joinRefreshBtnRect, "Refresh", layout.fsSmall, FlatBtnStyle::Standard,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.joinRefreshBtnRect), false, true, &assets.stoneBtnTex);
 	if (state.kbFocus == LobbyKbFocus::JoinRefreshBtn)
@@ -6707,6 +6816,8 @@ void RenderDrawerJoin(
 	RenderTextInputBox(r, fonts, hit.joinPassInputRect, state.joinPassText,
 	    "Optional password...", layout.fsUi, state.focus == LobbyFocusField::JoinPassInput, true, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+	if (state.kbFocus == LobbyKbFocus::JoinPassInput)
+		DrawKeyboardFocusRing(r, hit.joinPassInputRect);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.joinSubmitBtnRect, "Join Selected", layout.fsHeader, FlatBtnStyle::Gold,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.joinSubmitBtnRect), false, true);
 	if (state.kbFocus == LobbyKbFocus::JoinSubmitBtn)
@@ -6751,6 +6862,7 @@ void RenderDrawerJoin(
 	const int totalH = static_cast<int>(filtered.size()) * rowH;
 	hit.joinContentHeight = totalH;
 	hit.joinViewHeight = bodyH;
+	hit.joinRowHeight = rowH;
 
 	const int maxScroll = std::max(0, totalH - bodyH);
 	state.joinTableScrollOffset = ClampInt(state.joinTableScrollOffset, 0, maxScroll);
@@ -6796,6 +6908,8 @@ void RenderDrawerJoin(
 				const bool hovered = !inputBlocked && PointInRect(mouseX, mouseY, rowRect) && PointInRect(mouseX, mouseY, hit.joinTableBodyRect);
 				if (selected) {
 					FillRect(r, rowRect, LobbyPalette::BgSurfaceActive);
+					if (state.kbFocus == LobbyKbFocus::JoinGameList)
+						DrawKeyboardFocusRing(r, rowRect);
 				} else if (hovered) {
 					FillRect(r, rowRect, LobbyPalette::BgChrome);
 				}
@@ -6928,6 +7042,8 @@ void RenderDrawerFeedback(
 	} else {
 		DrawBevelIn(r, hit.fbInputRect);
 	}
+	if (state.kbFocus == LobbyKbFocus::FbTextInput)
+		DrawKeyboardFocusRing(r, hit.fbInputRect);
 
 	SDL_Rect inner { hit.fbInputRect.x + 12, hit.fbInputRect.y + 10, std::max(20, hit.fbInputRect.w - 24), std::max(20, hit.fbInputRect.h - 20) };
 	const int lineH = static_cast<int>(std::ceil(static_cast<float>(fonts.GetLineHeight(layout.fsUi)) * 1.2f));
@@ -7044,6 +7160,8 @@ void RenderDrawerFriends(
 	    "Hero name or account username",
 	    layout.fsUi, state.focus == LobbyFocusField::FriendsAddInput, false, state.caretResetTick,
 	    state.inputAllSelected, state.inputCaret, state.inputSelAnchor);
+	if (state.kbFocus == LobbyKbFocus::FriendsAddInput)
+		DrawKeyboardFocusRing(r, hit.friendsAddInputRect);
 	RenderFlatButton(r, fonts, &diabloFonts, hit.friendsAddBtnRect, "Add", layout.fsHeader, FlatBtnStyle::Gold,
 	    !inputBlocked && PointInRect(mouseX, mouseY, hit.friendsAddBtnRect), false, true);
 	if (state.kbFocus == LobbyKbFocus::FriendsAddBtn)
@@ -7084,6 +7202,7 @@ void RenderDrawerFriends(
 	    : (static_cast<int>(state.friends.size()) * (rowH + rowGap) - rowGap);
 	hit.friendsContentHeight = totalH;
 	hit.friendsViewHeight = viewH;
+	hit.friendsRowStride = rowH + rowGap;
 
 	const int maxScroll = std::max(0, totalH - viewH);
 	state.friendsScrollOffset = ClampInt(state.friendsScrollOffset, 0, maxScroll);
@@ -7624,6 +7743,8 @@ void HandleMouseClick(
 	const LobbyFocusField prevFocus = state.focus;
 	state.inputAllSelected = false;
 	state.kbFocus = LobbyKbFocus::None;
+	state.gamepadNavActive = false;
+	state.gamepadTextEdit = false;
 	if (state.activeDrawer != LobbyDrawerType::None || !PointInRect(mx, my, layout.chatLogRect)) {
 		ClearChatSelection(state);
 	}
@@ -8127,6 +8248,7 @@ void ApplyLobbyKbFocus(LobbyState &state, LobbyKbFocus target)
 	state.kbFocus = target;
 	state.draggingInputSel = false;
 	state.inputAllSelected = false;
+	state.gamepadTextEdit = false;
 
 	auto focusText = [&](LobbyFocusField field, const std::string &buf, bool selectAll = false) {
 		state.focus = field;
@@ -8140,6 +8262,7 @@ void ApplyLobbyKbFocus(LobbyState &state, LobbyKbFocus target)
 			state.inputAllSelected = false;
 		}
 		state.caretResetTick = SDL_GetTicks();
+		SDL_StartTextInput();
 	};
 
 	switch (target) {
@@ -8238,18 +8361,27 @@ std::vector<LobbyKbFocus> GetLobbyTabOrder(const LobbyState &state)
 			LobbyKbFocus::DrawerCloseBtn,
 		};
 	case LobbyDrawerType::None:
-	default:
-		return {
+	default: {
+		std::vector<LobbyKbFocus> order = {
 			LobbyKbFocus::ChatInput,
 			LobbyKbFocus::BtnSend,
 			LobbyKbFocus::BtnFriends,
-			LobbyKbFocus::RailChannels,
-			LobbyKbFocus::RailCreate,
-			LobbyKbFocus::RailJoin,
-			LobbyKbFocus::RailFeedback,
-			LobbyKbFocus::RailSettings,
-			LobbyKbFocus::RailQuit,
 		};
+		const auto chIt = state.channels.find(state.activeChannel);
+		if (chIt != state.channels.end() && !chIt->second.players.empty()) {
+			order.push_back(LobbyKbFocus::RosterList);
+		}
+		order.push_back(LobbyKbFocus::RailChannels);
+		order.push_back(LobbyKbFocus::RailCreate);
+		order.push_back(LobbyKbFocus::RailJoin);
+		if (state.activePoll.active && state.activePoll.optionCount >= 2) {
+			order.push_back(LobbyKbFocus::RailPoll);
+		}
+		order.push_back(LobbyKbFocus::RailFeedback);
+		order.push_back(LobbyKbFocus::RailSettings);
+		order.push_back(LobbyKbFocus::RailQuit);
+		return order;
+	}
 	}
 }
 
@@ -8303,6 +8435,14 @@ void CycleLobbyKbFocus(LobbyState &state, bool reverse)
 		state.kbPresetIdx = ClampInt(state.kbPresetIdx, 0, static_cast<int>(state.presetChannels.size()) - 1);
 	} else if (order[nextIdx] == LobbyKbFocus::FriendsList && !state.friends.empty()) {
 		state.kbFriendIdx = ClampInt(state.kbFriendIdx, 0, static_cast<int>(state.friends.size()) - 1);
+	} else if (order[nextIdx] == LobbyKbFocus::RosterList) {
+		const auto chIt = state.channels.find(state.activeChannel);
+		if (chIt != state.channels.end() && !chIt->second.players.empty()) {
+			state.kbRosterIdx = ClampInt(state.kbRosterIdx, 0, static_cast<int>(chIt->second.players.size()) - 1);
+			state.selectedPlayer = chIt->second.players[static_cast<size_t>(state.kbRosterIdx)].name;
+		}
+	} else if (order[nextIdx] == LobbyKbFocus::RailPoll && state.activePoll.optionCount > 0) {
+		state.kbPollIdx = ClampInt(state.kbPollIdx, 0, static_cast<int>(state.activePoll.optionCount) - 1);
 	}
 	PlayLobbySfx(IS_TITLEMOV);
 }
@@ -8337,6 +8477,16 @@ void ActivateFocusedLobbyControl(
 		PlayLobbySfx(IS_TITLSLCT);
 		SetDrawer(state, LobbyDrawerType::Join, callbacks);
 		break;
+	case LobbyKbFocus::RailPoll:
+		if (state.activePoll.active && state.activePoll.optionCount >= 2) {
+			const int idx = ClampInt(state.kbPollIdx, 0, static_cast<int>(state.activePoll.optionCount) - 1);
+			const bool isSameChosen = state.activePoll.hasVoted && state.activePoll.votedOption == static_cast<uint8_t>(idx);
+			if (!isSameChosen) {
+				PlayLobbySfx(IS_TITLSLCT);
+				VoteOnActivePoll(state, static_cast<uint8_t>(idx));
+			}
+		}
+		break;
 	case LobbyKbFocus::RailFeedback:
 		PlayLobbySfx(IS_TITLSLCT);
 		SetDrawer(state, LobbyDrawerType::Feedback, callbacks);
@@ -8352,6 +8502,20 @@ void ActivateFocusedLobbyControl(
 		if (callbacks.OnQuitLobby)
 			callbacks.OnQuitLobby();
 		break;
+	case LobbyKbFocus::RosterList: {
+		const auto chIt = state.channels.find(state.activeChannel);
+		if (chIt != state.channels.end() && !chIt->second.players.empty()) {
+			const int idx = ClampInt(state.kbRosterIdx, 0, static_cast<int>(chIt->second.players.size()) - 1);
+			const LobbyPlayer &p = chIt->second.players[static_cast<size_t>(idx)];
+			state.selectedPlayer = p.name;
+			if (!p.isSelf && !p.name.empty()) {
+				PlayLobbySfx(IS_TITLSLCT);
+				PrefillWhisper(state, p.name);
+				state.kbFocus = LobbyKbFocus::ChatInput;
+			}
+		}
+		break;
+	}
 	case LobbyKbFocus::ChJoinBtn:
 		PlayLobbySfx(IS_TITLSLCT);
 		SubmitCustomChannel(state, callbacks);
@@ -8452,12 +8616,585 @@ void ActivateFocusedLobbyControl(
 				PlayLobbySfx(IS_TITLSLCT);
 				SetDrawer(state, LobbyDrawerType::None, callbacks);
 				PrefillWhisper(state, f.displayName);
+				state.kbFocus = LobbyKbFocus::ChatInput;
 			}
 		}
 		break;
 	default:
 		break;
 	}
+}
+
+LobbyListViewportMetrics BuildLobbyListViewportMetrics(const LobbyHitRegions &hit) noexcept
+{
+	LobbyListViewportMetrics m;
+	if (hit.joinRowHeight > 0)
+		m.joinRowHeight = hit.joinRowHeight;
+	if (hit.joinViewHeight > 0)
+		m.joinViewHeight = hit.joinViewHeight;
+	m.joinContentHeight = hit.joinContentHeight;
+	if (hit.presetRowStride > 0)
+		m.presetRowStride = hit.presetRowStride;
+	if (hit.presetViewHeight > 0)
+		m.presetViewHeight = hit.presetViewHeight;
+	m.presetContentHeight = hit.presetContentHeight;
+	if (hit.friendsRowStride > 0)
+		m.friendsRowStride = hit.friendsRowStride;
+	if (hit.friendsViewHeight > 0)
+		m.friendsViewHeight = hit.friendsViewHeight;
+	m.friendsContentHeight = hit.friendsContentHeight;
+	if (hit.rosterRowStride > 0)
+		m.rosterRowStride = hit.rosterRowStride;
+	if (hit.rosterViewHeight > 0)
+		m.rosterViewHeight = hit.rosterViewHeight;
+	m.rosterContentHeight = hit.rosterContentHeight;
+	return m;
+}
+
+bool IsLeftRailKbFocus(LobbyKbFocus focus) noexcept
+{
+	switch (focus) {
+	case LobbyKbFocus::RailChannels:
+	case LobbyKbFocus::RailCreate:
+	case LobbyKbFocus::RailJoin:
+	case LobbyKbFocus::RailPoll:
+	case LobbyKbFocus::RailFeedback:
+	case LobbyKbFocus::RailSettings:
+	case LobbyKbFocus::RailQuit:
+		return true;
+	default:
+		return false;
+	}
+}
+
+LobbyGamepadDispatchResult HandleLobbyGamepadActionInternal(
+    LobbyGamepadAction action,
+    LobbyState &state,
+    const LobbyCallbacks &callbacks,
+    const LobbyListViewportMetrics &metrics,
+    const LobbyTransitionRunner &runTransition)
+{
+	LobbyGamepadDispatchResult res;
+	if (action == LobbyGamepadAction::None)
+		return res;
+
+	state.gamepadNavActive = true;
+	state.lastEscTick = 0;
+	state.draggingInputSel = false;
+
+	auto enterTextEdit = [&](LobbyKbFocus kbTarget) {
+		const LobbyFocusField field = TextFieldForLobbyKbFocus(kbTarget);
+		if (field == LobbyFocusField::None)
+			return;
+		state.kbFocus = kbTarget;
+		state.focus = field;
+		state.gamepadTextEdit = true;
+		state.inputAllSelected = false;
+		if (std::string *buf = GetActiveInputBuffer(state, nullptr)) {
+			state.inputCaret = buf->size();
+			state.inputSelAnchor = state.inputCaret;
+		} else {
+			state.inputCaret = 0;
+			state.inputSelAnchor = 0;
+		}
+		state.caretResetTick = SDL_GetTicks();
+		res.startTextInput = true;
+	};
+
+	auto exitTextEdit = [&]() {
+		if (state.gamepadTextEdit || state.focus != LobbyFocusField::None) {
+			state.gamepadTextEdit = false;
+			state.focus = LobbyFocusField::None;
+			state.inputAllSelected = false;
+			res.stopTextInput = true;
+		}
+	};
+
+	auto syncListScrollForFocus = [&](LobbyKbFocus f, bool enteringFromBelow) {
+		if (f == LobbyKbFocus::JoinGameList) {
+			const auto filtered = GetFilteredJoinGames(state);
+			if (!filtered.empty()) {
+				const int n = static_cast<int>(filtered.size());
+				int idx = -1;
+				for (int i = 0; i < n; ++i) {
+					if (filtered[static_cast<size_t>(i)]->id == state.selectedGameId) {
+						idx = i;
+						break;
+					}
+				}
+				if (idx < 0) {
+					idx = enteringFromBelow ? (n - 1) : 0;
+					state.selectedGameId = filtered[static_cast<size_t>(idx)]->id;
+				}
+				const int contentH = (metrics.joinContentHeight > 0)
+				    ? metrics.joinContentHeight
+				    : (n * std::max(1, metrics.joinRowHeight));
+				state.joinTableScrollOffset = EnsureLobbyListRowVisible(
+				    idx, metrics.joinRowHeight, metrics.joinViewHeight, contentH, state.joinTableScrollOffset);
+			}
+		} else if (f == LobbyKbFocus::ChPresetList && !state.presetChannels.empty()) {
+			const int n = static_cast<int>(state.presetChannels.size());
+			state.kbPresetIdx = enteringFromBelow ? (n - 1) : ClampInt(state.kbPresetIdx, 0, n - 1);
+			const int contentH = (metrics.presetContentHeight > 0)
+			    ? metrics.presetContentHeight
+			    : (n * std::max(1, metrics.presetRowStride));
+			state.presetListScrollOffset = EnsureLobbyListRowVisible(
+			    state.kbPresetIdx, metrics.presetRowStride, metrics.presetViewHeight, contentH, state.presetListScrollOffset);
+		} else if (f == LobbyKbFocus::FriendsList && !state.friends.empty()) {
+			const int n = static_cast<int>(state.friends.size());
+			state.kbFriendIdx = enteringFromBelow ? (n - 1) : ClampInt(state.kbFriendIdx, 0, n - 1);
+			const int contentH = (metrics.friendsContentHeight > 0)
+			    ? metrics.friendsContentHeight
+			    : (n * std::max(1, metrics.friendsRowStride));
+			state.friendsScrollOffset = EnsureLobbyListRowVisible(
+			    state.kbFriendIdx, metrics.friendsRowStride, metrics.friendsViewHeight, contentH, state.friendsScrollOffset);
+		} else if (f == LobbyKbFocus::RosterList) {
+			const auto chIt = state.channels.find(state.activeChannel);
+			if (chIt != state.channels.end() && !chIt->second.players.empty()) {
+				const int n = static_cast<int>(chIt->second.players.size());
+				state.kbRosterIdx = enteringFromBelow ? (n - 1) : ClampInt(state.kbRosterIdx, 0, n - 1);
+				state.selectedPlayer = chIt->second.players[static_cast<size_t>(state.kbRosterIdx)].name;
+				const int contentH = (metrics.rosterContentHeight > 0)
+				    ? metrics.rosterContentHeight
+				    : (n * std::max(1, metrics.rosterRowStride));
+				state.rosterScrollOffset = EnsureLobbyListRowVisible(
+				    state.kbRosterIdx, metrics.rosterRowStride, metrics.rosterViewHeight, contentH, state.rosterScrollOffset);
+			}
+		} else if (f == LobbyKbFocus::RailPoll && state.activePoll.active && state.activePoll.optionCount > 0) {
+			const int n = static_cast<int>(state.activePoll.optionCount);
+			state.kbPollIdx = enteringFromBelow ? (n - 1) : ClampInt(state.kbPollIdx, 0, n - 1);
+		}
+	};
+
+	// 1. Text-edit mode handling: B exits cleanly without closing modal or trapping focus;
+	//    Left/Right moves caret; Up/Down exits text-edit and moves focus; Start exits & confirms.
+	if (state.gamepadTextEdit) {
+		if (action == LobbyGamepadAction::CancelB || action == LobbyGamepadAction::BackShortcut) {
+			exitTextEdit();
+			PlayLobbySfx(IS_TITLEMOV);
+			res.handled = true;
+			return res;
+		}
+		if (action == LobbyGamepadAction::ConfirmA) {
+			// Re-affirm text input (allows re-opening Steam Deck OSK without trapping focus)
+			res.startTextInput = true;
+			res.handled = true;
+			return res;
+		}
+		if (action == LobbyGamepadAction::NavLeft || action == LobbyGamepadAction::NavRight) {
+			if (std::string *buf = GetActiveInputBuffer(state, nullptr)) {
+				const size_t len = buf->size();
+				const size_t cur = std::min(state.inputCaret, len);
+				const size_t next = (action == LobbyGamepadAction::NavLeft)
+				    ? ((cur > 0) ? (cur - 1) : 0)
+				    : ((cur < len) ? (cur + 1) : len);
+				SetInputCaret(state, next, false);
+			}
+			res.handled = true;
+			return res;
+		}
+		// Any other navigation/shortcut exits text-edit mode cleanly so focus is never trapped.
+		exitTextEdit();
+	}
+
+	// Ensure kbFocus belongs to the active screen/drawer order
+	const std::vector<LobbyKbFocus> order = GetLobbyTabOrder(state);
+	if (!order.empty() && std::find(order.begin(), order.end(), state.kbFocus) == order.end()) {
+		if (state.activeDrawer == LobbyDrawerType::None) {
+			state.kbFocus = LobbyKbFocus::RailJoin;
+		} else if (state.activeDrawer == LobbyDrawerType::Join && !GetFilteredJoinGames(state).empty()) {
+			state.kbFocus = LobbyKbFocus::JoinGameList;
+		} else {
+			state.kbFocus = order.front();
+		}
+		state.focus = LobbyFocusField::None;
+	}
+
+	switch (action) {
+	case LobbyGamepadAction::CancelB: {
+		if (state.activeDrawer != LobbyDrawerType::None) {
+			PlayLobbySfx(IS_TITLSLCT);
+			SetDrawer(state, LobbyDrawerType::None, callbacks);
+			res.stopTextInput = true;
+		} else if (state.chatSelActive) {
+			ClearChatSelection(state);
+		} else if (!state.activeWhisperTarget.empty()) {
+			state.activeWhisperTarget.clear();
+		} else {
+			PlayLobbySfx(IS_TITLSLCT);
+			state.exitReason = LobbyExitReason::CharacterSelect;
+			state.shouldExit = true;
+			if (callbacks.OnQuitLobby)
+				callbacks.OnQuitLobby();
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::BackShortcut: {
+		if (state.activeDrawer != LobbyDrawerType::None) {
+			PlayLobbySfx(IS_TITLSLCT);
+			SetDrawer(state, LobbyDrawerType::None, callbacks);
+			res.stopTextInput = true;
+		} else {
+			state.kbFocus = LobbyKbFocus::ChatInput;
+			state.focus = LobbyFocusField::None;
+			PlayLobbySfx(IS_TITLEMOV);
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::ActionX: {
+		PlayLobbySfx(IS_TITLSLCT);
+		if (state.activeDrawer == LobbyDrawerType::Join) {
+			RefreshLobbyGames(state, callbacks);
+			syncListScrollForFocus(LobbyKbFocus::JoinGameList, false);
+		} else if (state.activeDrawer == LobbyDrawerType::None) {
+			SetDrawer(state, LobbyDrawerType::Join, callbacks);
+			syncListScrollForFocus(LobbyKbFocus::JoinGameList, false);
+		} else if (state.activeDrawer == LobbyDrawerType::Create) {
+			state.createNameText = GenerateRandomLobbyGameName(state.games);
+			state.createError.clear();
+		} else if (state.activeDrawer == LobbyDrawerType::Friends) {
+			PollLiveFriendsList(state);
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::ActionY: {
+		PlayLobbySfx(IS_TITLSLCT);
+		if (state.activeDrawer == LobbyDrawerType::None || state.activeDrawer == LobbyDrawerType::Join) {
+			SetDrawer(state, LobbyDrawerType::Create, callbacks);
+		} else if (state.activeDrawer == LobbyDrawerType::Create) {
+			state.createNameText = GenerateRandomLobbyGameName(state.games);
+			state.createError.clear();
+		} else if (state.activeDrawer == LobbyDrawerType::Friends) {
+			enterTextEdit(LobbyKbFocus::FriendsAddInput);
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::ShoulderLB:
+	case LobbyGamepadAction::ShoulderRB: {
+		const int step = (action == LobbyGamepadAction::ShoulderRB) ? 1 : -1;
+		if (state.activeDrawer == LobbyDrawerType::None) {
+			if (state.openTabs.size() > 1) {
+				auto it = std::find(state.openTabs.begin(), state.openTabs.end(), state.activeChannel);
+				const int n = static_cast<int>(state.openTabs.size());
+				const int cur = (it != state.openTabs.end()) ? static_cast<int>(it - state.openTabs.begin()) : 0;
+				const int next = (cur + step + n) % n;
+				SwitchChannel(state, state.openTabs[static_cast<size_t>(next)]);
+				PlayLobbySfx(IS_TITLEMOV);
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::Create) {
+			static constexpr std::array<const char *, 4> kDiffs = { "Normal", "Nightmare", "Hell", "Torment" };
+			int cur = 0;
+			for (int i = 0; i < 4; ++i) {
+				if (state.createDifficulty == kDiffs[static_cast<size_t>(i)]) {
+					cur = i;
+					break;
+				}
+			}
+			const int next = (cur + step + 4) % 4;
+			state.createDifficulty = kDiffs[static_cast<size_t>(next)];
+			PersistCreateGameSettings(state);
+			PlayLobbySfx(IS_TITLSLCT);
+		} else if (state.activeDrawer == LobbyDrawerType::Feedback) {
+			static constexpr std::array<const char *, 4> kCats = { "Bug", "Suggestion", "Balance", "Other" };
+			int cur = 0;
+			for (int i = 0; i < 4; ++i) {
+				if (state.feedbackCategory == kCats[static_cast<size_t>(i)]) {
+					cur = i;
+					break;
+				}
+			}
+			const int next = (cur + step + 4) % 4;
+			state.feedbackCategory = kCats[static_cast<size_t>(next)];
+			PlayLobbySfx(IS_TITLSLCT);
+		} else if (state.activeDrawer == LobbyDrawerType::Join) {
+			const auto filtered = GetFilteredJoinGames(state);
+			if (!filtered.empty()) {
+				const int n = static_cast<int>(filtered.size());
+				int cur = 0;
+				for (int i = 0; i < n; ++i) {
+					if (filtered[static_cast<size_t>(i)]->id == state.selectedGameId) {
+						cur = i;
+						break;
+					}
+				}
+				const int next = ClampInt(cur + step * 5, 0, n - 1);
+				state.selectedGameId = filtered[static_cast<size_t>(next)]->id;
+				state.kbFocus = LobbyKbFocus::JoinGameList;
+				state.joinError.clear();
+				const int contentH = (metrics.joinContentHeight > 0)
+				    ? metrics.joinContentHeight
+				    : (n * std::max(1, metrics.joinRowHeight));
+				state.joinTableScrollOffset = EnsureLobbyListRowVisible(
+				    next, metrics.joinRowHeight, metrics.joinViewHeight, contentH, state.joinTableScrollOffset);
+				PlayLobbySfx(IS_TITLEMOV);
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::Channels && !state.presetChannels.empty()) {
+			const int n = static_cast<int>(state.presetChannels.size());
+			state.kbPresetIdx = (state.kbPresetIdx + step + n) % n;
+			state.kbFocus = LobbyKbFocus::ChPresetList;
+			const int contentH = (metrics.presetContentHeight > 0)
+			    ? metrics.presetContentHeight
+			    : (n * std::max(1, metrics.presetRowStride));
+			state.presetListScrollOffset = EnsureLobbyListRowVisible(
+			    state.kbPresetIdx, metrics.presetRowStride, metrics.presetViewHeight, contentH, state.presetListScrollOffset);
+			PlayLobbySfx(IS_TITLEMOV);
+		} else if (state.activeDrawer == LobbyDrawerType::Friends && !state.friends.empty()) {
+			const int n = static_cast<int>(state.friends.size());
+			state.kbFriendIdx = (state.kbFriendIdx + step + n) % n;
+			state.kbFocus = LobbyKbFocus::FriendsList;
+			const int contentH = (metrics.friendsContentHeight > 0)
+			    ? metrics.friendsContentHeight
+			    : (n * std::max(1, metrics.friendsRowStride));
+			state.friendsScrollOffset = EnsureLobbyListRowVisible(
+			    state.kbFriendIdx, metrics.friendsRowStride, metrics.friendsViewHeight, contentH, state.friendsScrollOffset);
+			PlayLobbySfx(IS_TITLEMOV);
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::StartConfirm: {
+		PlayLobbySfx(IS_TITLSLCT);
+		if (state.activeDrawer == LobbyDrawerType::Join) {
+			const auto filtered = GetFilteredJoinGames(state);
+			if (!filtered.empty()) {
+				const bool valid = std::any_of(filtered.begin(), filtered.end(), [&](const LobbyGame *g) {
+					return g->id == state.selectedGameId;
+				});
+				if (!valid)
+					state.selectedGameId = filtered.front()->id;
+			}
+			SubmitJoinGame(state, callbacks, runTransition);
+			if (state.focus != LobbyFocusField::None && IsLobbyTextInputKbFocus(state.kbFocus)) {
+				state.gamepadTextEdit = true;
+				res.startTextInput = true;
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::Create) {
+			SubmitCreateGame(state, callbacks, runTransition);
+			if (state.focus != LobbyFocusField::None && IsLobbyTextInputKbFocus(state.kbFocus)) {
+				state.gamepadTextEdit = true;
+				res.startTextInput = true;
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::Feedback) {
+			SubmitFeedback(state, callbacks);
+			if (state.focus != LobbyFocusField::None && IsLobbyTextInputKbFocus(state.kbFocus)) {
+				state.gamepadTextEdit = true;
+				res.startTextInput = true;
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::Channels) {
+			if (!TrimAscii(state.customChannelInputText).empty()) {
+				SubmitCustomChannel(state, callbacks);
+			} else if (!state.presetChannels.empty()) {
+				const int idx = ClampInt(state.kbPresetIdx, 0, static_cast<int>(state.presetChannels.size()) - 1);
+				JoinOrCreateChannel(state, state.presetChannels[static_cast<size_t>(idx)].id);
+				SetDrawer(state, LobbyDrawerType::None, callbacks);
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::Friends) {
+			if (!TrimAscii(state.friendsAddInputText).empty()) {
+				SubmitAddFriend(state);
+			} else {
+				const LobbyKbFocus prevFocus = state.kbFocus;
+				state.kbFocus = LobbyKbFocus::FriendsList;
+				ActivateFocusedLobbyControl(state, callbacks, runTransition);
+				if (state.activeDrawer == LobbyDrawerType::Friends)
+					state.kbFocus = prevFocus;
+			}
+		} else {
+			if (!TrimAscii(state.chatInputText).empty()) {
+				SubmitChatInput(state, callbacks);
+			} else if (state.kbFocus != LobbyKbFocus::None && !IsLobbyTextInputKbFocus(state.kbFocus)) {
+				ActivateFocusedLobbyControl(state, callbacks, runTransition);
+			} else {
+				SetDrawer(state, LobbyDrawerType::Join, callbacks);
+			}
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::ConfirmA: {
+		if (IsLobbyTextInputKbFocus(state.kbFocus)) {
+			PlayLobbySfx(IS_TITLSLCT);
+			enterTextEdit(state.kbFocus);
+			res.handled = true;
+			return res;
+		}
+		ActivateFocusedLobbyControl(state, callbacks, runTransition);
+		// If activation moved focus into a text box (e.g., locked game password prompt or whisper prefill),
+		// enter text-edit mode cleanly and signal OSK start.
+		if (state.focus != LobbyFocusField::None && IsLobbyTextInputKbFocus(state.kbFocus)) {
+			state.gamepadTextEdit = true;
+			res.startTextInput = true;
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::NavUp:
+	case LobbyGamepadAction::NavDown: {
+		const bool up = (action == LobbyGamepadAction::NavUp);
+		// Step inside active list controls first; exit smoothly to adjacent control at top/bottom bounds.
+		if (state.activeDrawer == LobbyDrawerType::Join && state.kbFocus == LobbyKbFocus::JoinGameList) {
+			const auto filtered = GetFilteredJoinGames(state);
+			const int n = static_cast<int>(filtered.size());
+			if (n > 0) {
+				int curIdx = -1;
+				for (int i = 0; i < n; ++i) {
+					if (filtered[static_cast<size_t>(i)]->id == state.selectedGameId) {
+						curIdx = i;
+						break;
+					}
+				}
+				if (curIdx < 0)
+					curIdx = up ? (n - 1) : 0;
+				const int nextIdx = up ? (curIdx - 1) : (curIdx + 1);
+				if (nextIdx >= 0 && nextIdx < n) {
+					state.selectedGameId = filtered[static_cast<size_t>(nextIdx)]->id;
+					state.joinError.clear();
+					const int contentH = (metrics.joinContentHeight > 0)
+					    ? metrics.joinContentHeight
+					    : (n * std::max(1, metrics.joinRowHeight));
+					state.joinTableScrollOffset = EnsureLobbyListRowVisible(
+					    nextIdx, metrics.joinRowHeight, metrics.joinViewHeight, contentH, state.joinTableScrollOffset);
+					PlayLobbySfx(IS_TITLEMOV);
+					res.handled = true;
+					return res;
+				}
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::Channels && state.kbFocus == LobbyKbFocus::ChPresetList && !state.presetChannels.empty()) {
+			const int n = static_cast<int>(state.presetChannels.size());
+			const int curIdx = ClampInt(state.kbPresetIdx, 0, n - 1);
+			const int nextIdx = up ? (curIdx - 1) : (curIdx + 1);
+			if (nextIdx >= 0 && nextIdx < n) {
+				state.kbPresetIdx = nextIdx;
+				const int contentH = (metrics.presetContentHeight > 0)
+				    ? metrics.presetContentHeight
+				    : (n * std::max(1, metrics.presetRowStride));
+				state.presetListScrollOffset = EnsureLobbyListRowVisible(
+				    nextIdx, metrics.presetRowStride, metrics.presetViewHeight, contentH, state.presetListScrollOffset);
+				PlayLobbySfx(IS_TITLEMOV);
+				res.handled = true;
+				return res;
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::Friends && state.kbFocus == LobbyKbFocus::FriendsList && !state.friends.empty()) {
+			const int n = static_cast<int>(state.friends.size());
+			const int curIdx = ClampInt(state.kbFriendIdx, 0, n - 1);
+			const int nextIdx = up ? (curIdx - 1) : (curIdx + 1);
+			if (nextIdx >= 0 && nextIdx < n) {
+				state.kbFriendIdx = nextIdx;
+				const int contentH = (metrics.friendsContentHeight > 0)
+				    ? metrics.friendsContentHeight
+				    : (n * std::max(1, metrics.friendsRowStride));
+				state.friendsScrollOffset = EnsureLobbyListRowVisible(
+				    nextIdx, metrics.friendsRowStride, metrics.friendsViewHeight, contentH, state.friendsScrollOffset);
+				PlayLobbySfx(IS_TITLEMOV);
+				res.handled = true;
+				return res;
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RosterList) {
+			const auto chIt = state.channels.find(state.activeChannel);
+			if (chIt != state.channels.end() && !chIt->second.players.empty()) {
+				const int n = static_cast<int>(chIt->second.players.size());
+				const int curIdx = ClampInt(state.kbRosterIdx, 0, n - 1);
+				const int nextIdx = up ? (curIdx - 1) : (curIdx + 1);
+				if (nextIdx >= 0 && nextIdx < n) {
+					state.kbRosterIdx = nextIdx;
+					state.selectedPlayer = chIt->second.players[static_cast<size_t>(nextIdx)].name;
+					const int contentH = (metrics.rosterContentHeight > 0)
+					    ? metrics.rosterContentHeight
+					    : (n * std::max(1, metrics.rosterRowStride));
+					state.rosterScrollOffset = EnsureLobbyListRowVisible(
+					    nextIdx, metrics.rosterRowStride, metrics.rosterViewHeight, contentH, state.rosterScrollOffset);
+					PlayLobbySfx(IS_TITLEMOV);
+					res.handled = true;
+					return res;
+				}
+			}
+		} else if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RailPoll
+		    && state.activePoll.active && state.activePoll.optionCount >= 2) {
+			const int n = static_cast<int>(state.activePoll.optionCount);
+			const int curIdx = ClampInt(state.kbPollIdx, 0, n - 1);
+			const int nextIdx = up ? (curIdx - 1) : (curIdx + 1);
+			if (nextIdx >= 0 && nextIdx < n) {
+				state.kbPollIdx = nextIdx;
+				PlayLobbySfx(IS_TITLEMOV);
+				res.handled = true;
+				return res;
+			}
+		}
+
+		if (!order.empty()) {
+			auto it = std::find(order.begin(), order.end(), state.kbFocus);
+			size_t nextPos = 0;
+			if (it == order.end()) {
+				nextPos = up ? (order.size() - 1) : 0;
+			} else {
+				const size_t curPos = static_cast<size_t>(it - order.begin());
+				nextPos = up ? ((curPos + order.size() - 1) % order.size()) : ((curPos + 1) % order.size());
+			}
+			state.kbFocus = order[nextPos];
+			state.focus = LobbyFocusField::None;
+			syncListScrollForFocus(state.kbFocus, up);
+			PlayLobbySfx(IS_TITLEMOV);
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::NavLeft:
+	case LobbyGamepadAction::NavRight: {
+		const bool left = (action == LobbyGamepadAction::NavLeft);
+		if (state.activeDrawer == LobbyDrawerType::None) {
+			const auto chIt = state.channels.find(state.activeChannel);
+			const bool hasRoster = (chIt != state.channels.end() && !chIt->second.players.empty());
+			if (IsLeftRailKbFocus(state.kbFocus)) {
+				state.kbFocus = left
+				    ? (hasRoster ? LobbyKbFocus::RosterList : LobbyKbFocus::BtnFriends)
+				    : LobbyKbFocus::ChatInput;
+			} else if (state.kbFocus == LobbyKbFocus::ChatInput) {
+				state.kbFocus = left ? LobbyKbFocus::RailJoin : LobbyKbFocus::BtnSend;
+			} else if (state.kbFocus == LobbyKbFocus::BtnSend) {
+				state.kbFocus = left ? LobbyKbFocus::ChatInput : LobbyKbFocus::BtnFriends;
+			} else if (state.kbFocus == LobbyKbFocus::BtnFriends) {
+				state.kbFocus = left ? LobbyKbFocus::BtnSend : (hasRoster ? LobbyKbFocus::RosterList : LobbyKbFocus::RailJoin);
+			} else if (state.kbFocus == LobbyKbFocus::RosterList) {
+				state.kbFocus = left ? LobbyKbFocus::ChatInput : LobbyKbFocus::RailJoin;
+			}
+			state.focus = LobbyFocusField::None;
+			syncListScrollForFocus(state.kbFocus, false);
+			PlayLobbySfx(IS_TITLEMOV);
+		} else if (!order.empty()) {
+			auto it = std::find(order.begin(), order.end(), state.kbFocus);
+			size_t nextPos = 0;
+			if (it == order.end()) {
+				nextPos = left ? (order.size() - 1) : 0;
+			} else {
+				const size_t curPos = static_cast<size_t>(it - order.begin());
+				nextPos = left ? ((curPos + order.size() - 1) % order.size()) : ((curPos + 1) % order.size());
+			}
+			state.kbFocus = order[nextPos];
+			state.focus = LobbyFocusField::None;
+			syncListScrollForFocus(state.kbFocus, false);
+			PlayLobbySfx(IS_TITLEMOV);
+		}
+		res.handled = true;
+		return res;
+	}
+
+	case LobbyGamepadAction::None:
+	default:
+		break;
+	}
+
+	return res;
 }
 
 void HandleKeyDown(
@@ -8475,6 +9212,7 @@ void HandleKeyDown(
 		if (key.repeat != 0)
 			return;
 		state.inputAllSelected = false;
+		state.gamepadTextEdit = false;
 		if (state.activeDrawer != LobbyDrawerType::None) {
 			state.lastEscTick = 0;
 			SetDrawer(state, LobbyDrawerType::None, callbacks);
@@ -8509,12 +9247,15 @@ void HandleKeyDown(
 
 	// A61: Full TAB / Shift+TAB keyboard focus cycling across Lobby & open Drawers
 	if (sym == SDLK_TAB) {
+		state.gamepadNavActive = false;
+		state.gamepadTextEdit = false;
 		CycleLobbyKbFocus(state, shiftHeld);
 		return;
 	}
 
-	// A61: Up/Down arrow navigation in Join Game list, Preset Channels list, and Friends list
+	// A61: Up/Down arrow navigation in Join Game list, Preset Channels list, Friends list, Roster, and Poll
 	if (sym == SDLK_UP || sym == SDLK_DOWN) {
+		const LobbyListViewportMetrics metrics = BuildLobbyListViewportMetrics(hit);
 		if (state.activeDrawer == LobbyDrawerType::Join) {
 			const auto filtered = GetFilteredJoinGames(state);
 			if (!filtered.empty()) {
@@ -8534,6 +9275,10 @@ void HandleKeyDown(
 				}
 				state.selectedGameId = filtered[static_cast<size_t>(nextIdx)]->id;
 				state.joinError.clear();
+				state.joinTableScrollOffset = EnsureLobbyListRowVisible(
+				    nextIdx, metrics.joinRowHeight, metrics.joinViewHeight,
+				    metrics.joinContentHeight > 0 ? metrics.joinContentHeight : n * metrics.joinRowHeight,
+				    state.joinTableScrollOffset);
 				PlayLobbySfx(IS_TITLEMOV);
 			}
 			return;
@@ -8541,12 +9286,41 @@ void HandleKeyDown(
 		if (state.activeDrawer == LobbyDrawerType::Channels && state.kbFocus == LobbyKbFocus::ChPresetList && !state.presetChannels.empty()) {
 			const int n = static_cast<int>(state.presetChannels.size());
 			state.kbPresetIdx = (sym == SDLK_UP) ? ((state.kbPresetIdx + n - 1) % n) : ((state.kbPresetIdx + 1) % n);
+			state.presetListScrollOffset = EnsureLobbyListRowVisible(
+			    state.kbPresetIdx, metrics.presetRowStride, metrics.presetViewHeight,
+			    metrics.presetContentHeight > 0 ? metrics.presetContentHeight : n * metrics.presetRowStride,
+			    state.presetListScrollOffset);
 			PlayLobbySfx(IS_TITLEMOV);
 			return;
 		}
 		if (state.activeDrawer == LobbyDrawerType::Friends && state.kbFocus == LobbyKbFocus::FriendsList && !state.friends.empty()) {
 			const int n = static_cast<int>(state.friends.size());
 			state.kbFriendIdx = (sym == SDLK_UP) ? ((state.kbFriendIdx + n - 1) % n) : ((state.kbFriendIdx + 1) % n);
+			state.friendsScrollOffset = EnsureLobbyListRowVisible(
+			    state.kbFriendIdx, metrics.friendsRowStride, metrics.friendsViewHeight,
+			    metrics.friendsContentHeight > 0 ? metrics.friendsContentHeight : n * metrics.friendsRowStride,
+			    state.friendsScrollOffset);
+			PlayLobbySfx(IS_TITLEMOV);
+			return;
+		}
+		if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RosterList) {
+			const auto chIt = state.channels.find(state.activeChannel);
+			if (chIt != state.channels.end() && !chIt->second.players.empty()) {
+				const int n = static_cast<int>(chIt->second.players.size());
+				state.kbRosterIdx = (sym == SDLK_UP) ? ((state.kbRosterIdx + n - 1) % n) : ((state.kbRosterIdx + 1) % n);
+				state.selectedPlayer = chIt->second.players[static_cast<size_t>(state.kbRosterIdx)].name;
+				state.rosterScrollOffset = EnsureLobbyListRowVisible(
+				    state.kbRosterIdx, metrics.rosterRowStride, metrics.rosterViewHeight,
+				    metrics.rosterContentHeight > 0 ? metrics.rosterContentHeight : n * metrics.rosterRowStride,
+				    state.rosterScrollOffset);
+				PlayLobbySfx(IS_TITLEMOV);
+			}
+			return;
+		}
+		if (state.activeDrawer == LobbyDrawerType::None && state.kbFocus == LobbyKbFocus::RailPoll
+		    && state.activePoll.active && state.activePoll.optionCount >= 2) {
+			const int n = static_cast<int>(state.activePoll.optionCount);
+			state.kbPollIdx = (sym == SDLK_UP) ? ((state.kbPollIdx + n - 1) % n) : ((state.kbPollIdx + 1) % n);
 			PlayLobbySfx(IS_TITLEMOV);
 			return;
 		}
@@ -9812,14 +10586,142 @@ LobbyExitReason RunEternityLobby(
 		return true;
 	};
 
+	LobbyGamepadStickRepeater leftStickRepeater;
+	LobbyGamepadStickRepeater dpadRepeater;
+	float rightStickYNorm = 0.0f;
+	uint32_t nextRightStickScrollMs = 0u;
+
+	auto getTextInputRectForFocus = [&](LobbyFocusField f, SDL_Rect &outRect) -> bool {
+		switch (f) {
+		case LobbyFocusField::ChatInput:
+			outRect = layout.chatInputRect;
+			return true;
+		case LobbyFocusField::ChannelsCustomInput:
+			outRect = hit.chCustomInputRect;
+			return true;
+		case LobbyFocusField::CreateNameInput:
+			outRect = hit.cgNameInputRect;
+			return true;
+		case LobbyFocusField::CreatePassInput:
+			outRect = hit.cgPassInputRect;
+			return true;
+		case LobbyFocusField::CreateLevelDiffInput:
+			outRect = hit.cgLevelDiffInputRect;
+			return true;
+		case LobbyFocusField::JoinFilterInput:
+			outRect = hit.joinFilterInputRect;
+			return true;
+		case LobbyFocusField::JoinPassInput:
+			outRect = hit.joinPassInputRect;
+			return true;
+		case LobbyFocusField::FeedbackInput:
+			outRect = hit.fbInputRect;
+			return true;
+		case LobbyFocusField::FriendsAddInput:
+			outRect = hit.friendsAddInputRect;
+			return true;
+		case LobbyFocusField::None:
+		default:
+			return false;
+		}
+	};
+
+	auto dispatchGamepadAction = [&](LobbyGamepadAction action) {
+		if (action == LobbyGamepadAction::None)
+			return;
+		const LobbyListViewportMetrics metrics = BuildLobbyListViewportMetrics(hit);
+		const LobbyGamepadDispatchResult res = HandleLobbyGamepadActionInternal(
+		    action, state, callbacks, metrics, runInLobbyTransition);
+		if (res.startTextInput) {
+			SDL_Rect inputRect {};
+			if (getTextInputRectForFocus(state.focus, inputRect) && inputRect.w > 0 && inputRect.h > 0) {
+				SDL_SetTextInputRect(&inputRect);
+			}
+			SDL_StartTextInput();
+		} else if (res.stopTextInput) {
+			SDL_StopTextInput();
+		}
+		if (res.handled) {
+			needsRedraw = true;
+		}
+	};
+
+	auto mapControllerButtonToAction = [](ControllerButton btn) -> LobbyGamepadAction {
+		switch (TranslateTo(GamepadType, btn)) {
+		case ControllerButton_BUTTON_DPAD_UP:
+			return LobbyGamepadAction::NavUp;
+		case ControllerButton_BUTTON_DPAD_DOWN:
+			return LobbyGamepadAction::NavDown;
+		case ControllerButton_BUTTON_DPAD_LEFT:
+			return LobbyGamepadAction::NavLeft;
+		case ControllerButton_BUTTON_DPAD_RIGHT:
+			return LobbyGamepadAction::NavRight;
+		case ControllerButton_BUTTON_A:
+			return LobbyGamepadAction::ConfirmA;
+		case ControllerButton_BUTTON_B:
+			return LobbyGamepadAction::CancelB;
+		case ControllerButton_BUTTON_X:
+			return LobbyGamepadAction::ActionX;
+		case ControllerButton_BUTTON_Y:
+			return LobbyGamepadAction::ActionY;
+		case ControllerButton_BUTTON_LEFTSHOULDER:
+			return LobbyGamepadAction::ShoulderLB;
+		case ControllerButton_BUTTON_RIGHTSHOULDER:
+			return LobbyGamepadAction::ShoulderRB;
+		case ControllerButton_BUTTON_START:
+			return LobbyGamepadAction::StartConfirm;
+		case ControllerButton_BUTTON_BACK:
+			return LobbyGamepadAction::BackShortcut;
+		default:
+			return LobbyGamepadAction::None;
+		}
+	};
+
+	auto mapSdlButtonToControllerButton = [](Uint8 sdlBtn) -> ControllerButton {
+		switch (sdlBtn) {
+		case SDL_CONTROLLER_BUTTON_A:
+			return ControllerButton_BUTTON_A;
+		case SDL_CONTROLLER_BUTTON_B:
+			return ControllerButton_BUTTON_B;
+		case SDL_CONTROLLER_BUTTON_X:
+			return ControllerButton_BUTTON_X;
+		case SDL_CONTROLLER_BUTTON_Y:
+			return ControllerButton_BUTTON_Y;
+		case SDL_CONTROLLER_BUTTON_BACK:
+			return ControllerButton_BUTTON_BACK;
+		case SDL_CONTROLLER_BUTTON_START:
+			return ControllerButton_BUTTON_START;
+		case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+			return ControllerButton_BUTTON_LEFTSHOULDER;
+		case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+			return ControllerButton_BUTTON_RIGHTSHOULDER;
+		case SDL_CONTROLLER_BUTTON_DPAD_UP:
+			return ControllerButton_BUTTON_DPAD_UP;
+		case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+			return ControllerButton_BUTTON_DPAD_DOWN;
+		case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+			return ControllerButton_BUTTON_DPAD_LEFT;
+		case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+			return ControllerButton_BUTTON_DPAD_RIGHT;
+		default:
+			return ControllerButton_NONE;
+		}
+	};
+
 	while (!state.shouldExit) {
 		const float targetSlidePre = (state.activeDrawer != LobbyDrawerType::None) ? 1.0f : 0.0f;
 		const bool animatingDrawer = std::fabs(state.drawerSlideProgress - targetSlidePre) > 0.001f;
+		const bool gamepadHeld = (leftStickRepeater.heldDir != LobbyGamepadAction::None)
+		    || (dpadRepeater.heldDir != LobbyGamepadAction::None)
+		    || (std::fabs(rightStickYNorm) >= 0.45f);
 
 		SDL_Event ev;
 		bool hadEvent = false;
 		if (!needsRedraw && !animatingDrawer && !fadeInActive) {
 			uint32_t waitMs = windowMinimized ? 100u : 40u;
+			if (gamepadHeld) {
+				waitMs = std::min<uint32_t>(waitMs, 20u);
+			}
 			if (music_is_lobby_fading()) {
 				waitMs = std::min<uint32_t>(waitMs, 33u);
 			}
@@ -10012,6 +10914,13 @@ LobbyExitReason RunEternityLobby(
 					mouseY = ev.button.y;
 					MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
 					HandleMouseClick(mouseX, mouseY, ev.button.clicks, fonts, layout, state, hit, callbacks, runInLobbyTransition);
+					if (state.focus != LobbyFocusField::None) {
+						SDL_Rect inputRect {};
+						if (getTextInputRectForFocus(state.focus, inputRect) && inputRect.w > 0 && inputRect.h > 0) {
+							SDL_SetTextInputRect(&inputRect);
+						}
+						SDL_StartTextInput();
+					}
 					needsRedraw = true;
 				} else if (ev.button.button == SDL_BUTTON_RIGHT) {
 					mouseX = ev.button.x;
@@ -10068,10 +10977,124 @@ LobbyExitReason RunEternityLobby(
 				needsRedraw = true;
 				break;
 
+			case SDL_CONTROLLERDEVICEADDED:
+			case SDL_CONTROLLERDEVICEREMOVED:
+			case SDL_JOYDEVICEADDED:
+			case SDL_JOYDEVICEREMOVED:
+				HandleControllerAddedOrRemovedEvent(ev);
+				if (ev.type == SDL_CONTROLLERDEVICEREMOVED || ev.type == SDL_JOYDEVICEREMOVED) {
+					leftStickRepeater.Reset();
+					dpadRepeater.Reset();
+					rightStickYNorm = 0.0f;
+				}
+				break;
+
+			case SDL_CONTROLLERBUTTONDOWN:
+			case SDL_CONTROLLERBUTTONUP:
+			case SDL_JOYBUTTONDOWN:
+			case SDL_JOYBUTTONUP:
+			case SDL_JOYHATMOTION: {
+				UnlockControllerState(ev);
+				bool dispatchedFromCtrl = false;
+				for (const ControllerButtonEvent ctrlEv : ToControllerButtonEvents(ev)) {
+					if (ctrlEv.button == ControllerButton_NONE || ctrlEv.button == ControllerButton_IGNORE)
+						continue;
+					DetectInputMethod(ev, ctrlEv);
+					const LobbyGamepadAction act = mapControllerButtonToAction(ctrlEv.button);
+					if (act == LobbyGamepadAction::None)
+						continue;
+					dispatchedFromCtrl = true;
+					if (act == LobbyGamepadAction::NavUp || act == LobbyGamepadAction::NavDown
+					    || act == LobbyGamepadAction::NavLeft || act == LobbyGamepadAction::NavRight) {
+						if (!ctrlEv.up) {
+							dpadRepeater.heldDir = act;
+							dpadRepeater.nextRepeatTickMs = frameStart + LobbyGamepadStickRepeater::kInitialRepeatDelayMs;
+							dispatchGamepadAction(act);
+						} else if (dpadRepeater.heldDir == act) {
+							dpadRepeater.Reset();
+						}
+					} else if (!ctrlEv.up) {
+						dispatchGamepadAction(act);
+					}
+				}
+				if (!dispatchedFromCtrl && (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP)) {
+					const ControllerButton rawBtn = mapSdlButtonToControllerButton(ev.cbutton.button);
+					const LobbyGamepadAction act = mapControllerButtonToAction(rawBtn);
+					if (act != LobbyGamepadAction::None) {
+						if (act == LobbyGamepadAction::NavUp || act == LobbyGamepadAction::NavDown
+						    || act == LobbyGamepadAction::NavLeft || act == LobbyGamepadAction::NavRight) {
+							if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+								dpadRepeater.heldDir = act;
+								dpadRepeater.nextRepeatTickMs = frameStart + LobbyGamepadStickRepeater::kInitialRepeatDelayMs;
+								dispatchGamepadAction(act);
+							} else if (dpadRepeater.heldDir == act) {
+								dpadRepeater.Reset();
+							}
+						} else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+							dispatchGamepadAction(act);
+						}
+					}
+				}
+				break;
+			}
+
+			case SDL_CONTROLLERAXISMOTION: {
+				UnlockControllerState(ev);
+				ProcessControllerMotion(ev);
+				const float normVal = std::clamp(static_cast<float>(ev.caxis.value) / 32767.0f, -1.0f, 1.0f);
+				if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
+					const LobbyGamepadAction edge = leftStickRepeater.UpdateAxis(
+					    normVal, leftStickRepeater.rawY, sgOptions.Controller.fDeadzone, frameStart);
+					dispatchGamepadAction(edge);
+				} else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
+					const LobbyGamepadAction edge = leftStickRepeater.UpdateAxis(
+					    leftStickRepeater.rawX, normVal, sgOptions.Controller.fDeadzone, frameStart);
+					dispatchGamepadAction(edge);
+				} else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_RIGHTY) {
+					rightStickYNorm = normVal;
+				}
+				break;
+			}
+
+			case SDL_JOYAXISMOTION: {
+				UnlockControllerState(ev);
+				ProcessControllerMotion(ev);
+				// ProcessControllerMotion updates leftStickX (+right) and leftStickY (+up, so invert for +down).
+				const LobbyGamepadAction edge = leftStickRepeater.UpdateAxis(
+				    leftStickX, -leftStickY, sgOptions.Controller.fDeadzone, frameStart);
+				dispatchGamepadAction(edge);
+				rightStickYNorm = -rightStickY;
+				break;
+			}
+
 			default:
 				break;
 			}
 			hadEvent = (SDL_PollEvent(&ev) != 0);
+		}
+
+		// Poll stick & D-pad repeat cooldowns cleanly between SDL events
+		if (!state.shouldExit) {
+			dispatchGamepadAction(leftStickRepeater.PollRepeat(frameStart));
+			dispatchGamepadAction(dpadRepeater.PollRepeat(frameStart));
+			if (std::fabs(rightStickYNorm) >= 0.45f && frameStart >= nextRightStickScrollMs) {
+				nextRightStickScrollMs = frameStart + 60u;
+				const int scrollStep = (rightStickYNorm > 0.0f) ? 36 : -36;
+				if (state.activeDrawer == LobbyDrawerType::None) {
+					const int maxS = std::max(0, hit.chatContentHeight - hit.chatViewHeight);
+					state.chatScrollOffset = ClampInt(state.chatScrollOffset + scrollStep, 0, maxS);
+					state.chatPinnedToBottom = (state.chatScrollOffset >= maxS);
+					needsRedraw = true;
+				} else if (state.activeDrawer == LobbyDrawerType::Join) {
+					const int maxS = std::max(0, hit.joinContentHeight - hit.joinViewHeight);
+					state.joinTableScrollOffset = ClampInt(state.joinTableScrollOffset + scrollStep, 0, maxS);
+					needsRedraw = true;
+				} else if (state.activeDrawer == LobbyDrawerType::Friends) {
+					const int maxS = std::max(0, hit.friendsContentHeight - hit.friendsViewHeight);
+					state.friendsScrollOffset = ClampInt(state.friendsScrollOffset + scrollStep, 0, maxS);
+					needsRedraw = true;
+				}
+			}
 		}
 
 		// A54 High-Ping Polling Audit Fix: Start non-blocking background LobbyAsyncPoller once fade-in completes
@@ -10497,10 +11520,15 @@ bool RunRealmTransitionOverlay(
 					cancelTriggered = true;
 					onCancel();
 				}
-			} else if (ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
-				if (onCancel && !cancelTriggered) {
-					cancelTriggered = true;
-					onCancel();
+			} else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED
+			    || ev.type == SDL_JOYDEVICEADDED || ev.type == SDL_JOYDEVICEREMOVED) {
+				HandleControllerAddedOrRemovedEvent(ev);
+			} else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+				if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B || ev.cbutton.button == SDL_CONTROLLER_BUTTON_BACK) {
+					if (onCancel && !cancelTriggered) {
+						cancelTriggered = true;
+						onCancel();
+					}
 				}
 			} else if (ev.type == SDL_WINDOWEVENT
 			    && (ev.window.event == SDL_WINDOWEVENT_RESIZED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {
@@ -10944,13 +11972,124 @@ bool ShowInGameFeedbackDialog()
 
 	renderModal();
 
+	LobbyGamepadStickRepeater modalStickRepeater;
+	bool modalGamepadTextEdit = false;
+
+	auto handleModalGamepadAction = [&](LobbyGamepadAction act) {
+		if (act == LobbyGamepadAction::None)
+			return;
+		if (modalGamepadTextEdit) {
+			if (act == LobbyGamepadAction::CancelB || act == LobbyGamepadAction::BackShortcut) {
+				modalGamepadTextEdit = false;
+				SDL_StopTextInput();
+				return;
+			}
+			if (act == LobbyGamepadAction::ConfirmA) {
+				SDL_SetTextInputRect(&inputRect);
+				SDL_StartTextInput();
+				return;
+			}
+			if (act == LobbyGamepadAction::NavLeft) {
+				if (caret > 0) {
+					--caret;
+					selAnchor = caret;
+					caretResetTick = SDL_GetTicks();
+				}
+				return;
+			}
+			if (act == LobbyGamepadAction::NavRight) {
+				if (caret < text.size()) {
+					++caret;
+					selAnchor = caret;
+					caretResetTick = SDL_GetTicks();
+				}
+				return;
+			}
+			modalGamepadTextEdit = false;
+			SDL_StopTextInput();
+		}
+
+		switch (act) {
+		case LobbyGamepadAction::CancelB:
+		case LobbyGamepadAction::BackShortcut:
+			done = true;
+			break;
+		case LobbyGamepadAction::StartConfirm:
+			attemptSubmit();
+			break;
+		case LobbyGamepadAction::ShoulderLB:
+			catIdx = (catIdx + 3U) % 4U;
+			break;
+		case LobbyGamepadAction::ShoulderRB:
+			catIdx = (catIdx + 1U) % 4U;
+			break;
+		case LobbyGamepadAction::NavUp: {
+			const int count = static_cast<int>(ModalFocus::Count);
+			focus = static_cast<ModalFocus>((static_cast<int>(focus) + count - 1) % count);
+			caretResetTick = SDL_GetTicks();
+			break;
+		}
+		case LobbyGamepadAction::NavDown: {
+			const int count = static_cast<int>(ModalFocus::Count);
+			focus = static_cast<ModalFocus>((static_cast<int>(focus) + 1) % count);
+			caretResetTick = SDL_GetTicks();
+			break;
+		}
+		case LobbyGamepadAction::NavLeft:
+			if (focus == ModalFocus::CancelBtn || focus == ModalFocus::SubmitBtn) {
+				focus = (focus == ModalFocus::CancelBtn) ? ModalFocus::SubmitBtn : ModalFocus::CancelBtn;
+			} else {
+				catIdx = (catIdx + 3U) % 4U;
+				focus = static_cast<ModalFocus>(catIdx);
+			}
+			caretResetTick = SDL_GetTicks();
+			break;
+		case LobbyGamepadAction::NavRight:
+			if (focus == ModalFocus::CancelBtn || focus == ModalFocus::SubmitBtn) {
+				focus = (focus == ModalFocus::CancelBtn) ? ModalFocus::SubmitBtn : ModalFocus::CancelBtn;
+			} else {
+				catIdx = (catIdx + 1U) % 4U;
+				focus = static_cast<ModalFocus>(catIdx);
+			}
+			caretResetTick = SDL_GetTicks();
+			break;
+		case LobbyGamepadAction::ConfirmA:
+			if (focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
+				catIdx = static_cast<size_t>(focus);
+			} else if (focus == ModalFocus::TextInput) {
+				modalGamepadTextEdit = true;
+				caret = text.size();
+				selAnchor = caret;
+				caretResetTick = SDL_GetTicks();
+				SDL_SetTextInputRect(&inputRect);
+				SDL_StartTextInput();
+			} else if (focus == ModalFocus::CancelBtn) {
+				done = true;
+			} else if (focus == ModalFocus::SubmitBtn) {
+				attemptSubmit();
+			}
+			break;
+		default:
+			break;
+		}
+	};
+
 	while (!done) {
+		const uint32_t modalNow = SDL_GetTicks();
 		SDL_Event ev {};
 		while (SDL_PollEvent(&ev) != 0) {
 			if (ev.type == SDL_QUIT) {
 				quitRequested = true;
 				done = true;
 				break;
+			}
+			if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED
+			    || ev.type == SDL_JOYDEVICEADDED || ev.type == SDL_JOYDEVICEREMOVED) {
+				HandleControllerAddedOrRemovedEvent(ev);
+				if (ev.type == SDL_CONTROLLERDEVICEREMOVED || ev.type == SDL_JOYDEVICEREMOVED) {
+					modalStickRepeater.Reset();
+				}
+				continue;
 			}
 			if (ev.type == SDL_RENDER_DEVICE_RESET || ev.type == SDL_RENDER_TARGETS_RESET) {
 				stoneBtnTex.Destroy();
@@ -11010,6 +12149,7 @@ bool ShowInGameFeedbackDialog()
 				continue;
 			}
 			if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
+				modalGamepadTextEdit = false;
 				mouseX = ev.button.x;
 				mouseY = ev.button.y;
 				MapWindowToRendererCoords(mouseX, mouseY, vpW, vpH);
@@ -11024,6 +12164,7 @@ bool ShowInGameFeedbackDialog()
 						focus = ModalFocus::TextInput;
 						errorMsg.clear();
 						caretResetTick = SDL_GetTicks();
+						SDL_StartTextInput();
 						handled = true;
 						break;
 					}
@@ -11032,6 +12173,7 @@ bool ShowInGameFeedbackDialog()
 					continue;
 				if (PointInRect(mouseX, mouseY, inputRect)) {
 					focus = ModalFocus::TextInput;
+					SDL_StartTextInput();
 					if (ev.button.clicks >= 2 && !text.empty()) {
 						selAnchor = 0;
 						caret = text.size();
@@ -11052,23 +12194,57 @@ bool ShowInGameFeedbackDialog()
 				continue;
 			}
 			if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
-				if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
-					done = true;
+				LobbyGamepadAction act = LobbyGamepadAction::None;
+				switch (ev.cbutton.button) {
+				case SDL_CONTROLLER_BUTTON_B:
+					act = LobbyGamepadAction::CancelB;
+					break;
+				case SDL_CONTROLLER_BUTTON_BACK:
+					act = LobbyGamepadAction::BackShortcut;
+					break;
+				case SDL_CONTROLLER_BUTTON_A:
+					act = LobbyGamepadAction::ConfirmA;
+					break;
+				case SDL_CONTROLLER_BUTTON_START:
+					act = LobbyGamepadAction::StartConfirm;
+					break;
+				case SDL_CONTROLLER_BUTTON_DPAD_UP:
+					act = LobbyGamepadAction::NavUp;
+					break;
+				case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+					act = LobbyGamepadAction::NavDown;
+					break;
+				case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+					act = LobbyGamepadAction::NavLeft;
+					break;
+				case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+					act = LobbyGamepadAction::NavRight;
+					break;
+				case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+					act = LobbyGamepadAction::ShoulderLB;
+					break;
+				case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+					act = LobbyGamepadAction::ShoulderRB;
+					break;
+				default:
 					break;
 				}
-				if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) {
-					catIdx = (catIdx + 3U) % 4U;
-				} else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
-					catIdx = (catIdx + 1U) % 4U;
-				} else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) {
-					if (focus == ModalFocus::CancelBtn) {
-						done = true;
-						break;
-					}
-					if (focus == ModalFocus::SubmitBtn) {
-						attemptSubmit();
-					}
+				handleModalGamepadAction(act);
+				if (done)
+					break;
+				continue;
+			}
+			if (ev.type == SDL_CONTROLLERAXISMOTION) {
+				const float normVal = std::clamp(static_cast<float>(ev.caxis.value) / 32767.0f, -1.0f, 1.0f);
+				LobbyGamepadAction edge = LobbyGamepadAction::None;
+				if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
+					edge = modalStickRepeater.UpdateAxis(normVal, modalStickRepeater.rawY, sgOptions.Controller.fDeadzone, modalNow);
+				} else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
+					edge = modalStickRepeater.UpdateAxis(modalStickRepeater.rawX, normVal, sgOptions.Controller.fDeadzone, modalNow);
 				}
+				handleModalGamepadAction(edge);
+				if (done)
+					break;
 				continue;
 			}
 			if (ev.type == SDL_KEYDOWN) {
@@ -11082,9 +12258,12 @@ bool ShowInGameFeedbackDialog()
 					break;
 				}
 				if (sym == SDLK_TAB) {
+					modalGamepadTextEdit = false;
 					const int count = static_cast<int>(ModalFocus::Count);
 					int next = static_cast<int>(focus) + (shift ? (count - 1) : 1);
 					focus = static_cast<ModalFocus>(next % count);
+					if (focus == ModalFocus::TextInput)
+						SDL_StartTextInput();
 					caretResetTick = SDL_GetTicks();
 					continue;
 				}
@@ -11096,6 +12275,7 @@ bool ShowInGameFeedbackDialog()
 					if (focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
 						catIdx = static_cast<size_t>(focus);
 						focus = ModalFocus::TextInput;
+						SDL_StartTextInput();
 						caretResetTick = SDL_GetTicks();
 					} else {
 						attemptSubmit();
@@ -11113,6 +12293,7 @@ bool ShowInGameFeedbackDialog()
 						} else if (focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
 							catIdx = static_cast<size_t>(focus);
 							focus = ModalFocus::TextInput;
+							SDL_StartTextInput();
 						}
 					} else if (sym == SDLK_LEFT && focus >= ModalFocus::Cat0 && focus <= ModalFocus::Cat3) {
 						const size_t idx = (static_cast<size_t>(focus) + 3U) % 4U;
@@ -11203,6 +12384,9 @@ bool ShowInGameFeedbackDialog()
 			}
 		}
 
+		if (!done) {
+			handleModalGamepadAction(modalStickRepeater.PollRepeat(modalNow));
+		}
 		if (done)
 			break;
 		renderModal();
@@ -11220,6 +12404,168 @@ bool ShowInGameFeedbackDialog()
 		SDL_PushEvent(&quitEv);
 	}
 	return submitted;
+}
+
+std::vector<LobbyPortraitCandidate> GetLobbyHeroPortraitPngCandidates(std::string_view heroCls)
+{
+	std::vector<LobbyPortraitCandidate> out;
+	const size_t classIdx = HeroClassIndexFromName(std::string(heroCls));
+	if (classIdx == 3) {
+		// HeroClass::Monk -> ui_art\monk.png (matches Hero Select in diabloui.cpp:LoadHeros)
+		out.push_back(LobbyPortraitCandidate { "ui_art\\monk.png", "ui_art/monk.png" });
+	} else if (classIdx == 5) {
+		out.push_back(LobbyPortraitCandidate { "ui_art\\slayer.png", "ui_art/slayer.png" });
+		out.push_back(LobbyPortraitCandidate { "ui_art\\vanguard.png", "ui_art/vanguard.png" });
+	}
+	char bsPath[32];
+	char slPath[32];
+	std::snprintf(bsPath, sizeof(bsPath), "ui_art\\hero%u.png", static_cast<unsigned>(classIdx));
+	std::snprintf(slPath, sizeof(slPath), "ui_art/hero%u.png", static_cast<unsigned>(classIdx));
+	out.push_back(LobbyPortraitCandidate { bsPath, slPath });
+	return out;
+}
+
+std::string ResolveLobbyHeroPortraitAssetPath(
+    std::string_view heroCls,
+    const std::function<bool(std::string_view)> &assetExists)
+{
+	if (!assetExists)
+		return {};
+
+	const size_t classIdx = HeroClassIndexFromName(std::string(heroCls));
+	for (const LobbyPortraitCandidate &cand : GetLobbyHeroPortraitPngCandidates(heroCls)) {
+		if (assetExists(cand.mpqPath))
+			return cand.mpqPath;
+		if (assetExists(cand.slashPath))
+			return cand.slashPath;
+	}
+
+	if (classIdx == 5) {
+		if (assetExists("ui_art\\vanguard"))
+			return "ui_art\\vanguard";
+		if (assetExists("ui_art\\hero5"))
+			return "ui_art\\hero5";
+	}
+	{
+		char pcxPath[24];
+		const size_t portraitIdx = (classIdx == 5) ? 1U : classIdx;
+		std::snprintf(pcxPath, sizeof(pcxPath), "ui_art\\hero%u", static_cast<unsigned>(portraitIdx));
+		if (assetExists(pcxPath))
+			return pcxPath;
+	}
+	if (assetExists("ui_art\\heros"))
+		return "ui_art\\heros";
+	return {};
+}
+
+void LobbyGamepadStickRepeater::Reset() noexcept
+{
+	rawX = 0.0f;
+	rawY = 0.0f;
+	heldDir = LobbyGamepadAction::None;
+	nextRepeatTickMs = 0u;
+}
+
+LobbyGamepadAction LobbyGamepadStickRepeater::UpdateAxis(float normX, float normY, float deadzone, uint32_t nowMs) noexcept
+{
+	rawX = std::clamp(normX, -1.0f, 1.0f);
+	rawY = std::clamp(normY, -1.0f, 1.0f);
+
+	const float threshold = std::clamp(std::max(kMinNavThreshold, deadzone), 0.10f, 0.95f);
+	const float absX = std::fabs(rawX);
+	const float absY = std::fabs(rawY);
+
+	LobbyGamepadAction nextDir = LobbyGamepadAction::None;
+	if (absX >= threshold || absY >= threshold) {
+		if (absY >= absX) {
+			nextDir = (rawY < 0.0f) ? LobbyGamepadAction::NavUp : LobbyGamepadAction::NavDown;
+		} else {
+			nextDir = (rawX < 0.0f) ? LobbyGamepadAction::NavLeft : LobbyGamepadAction::NavRight;
+		}
+	}
+
+	if (nextDir == LobbyGamepadAction::None) {
+		heldDir = LobbyGamepadAction::None;
+		nextRepeatTickMs = 0u;
+		return LobbyGamepadAction::None;
+	}
+	if (nextDir != heldDir) {
+		heldDir = nextDir;
+		nextRepeatTickMs = nowMs + kInitialRepeatDelayMs;
+		return nextDir;
+	}
+	return LobbyGamepadAction::None;
+}
+
+LobbyGamepadAction LobbyGamepadStickRepeater::PollRepeat(uint32_t nowMs) noexcept
+{
+	if (heldDir == LobbyGamepadAction::None)
+		return LobbyGamepadAction::None;
+	// Signed wrap-safe comparison for SDL_GetTicks() uint32_t timestamps
+	if (static_cast<int32_t>(nowMs - nextRepeatTickMs) >= 0) {
+		nextRepeatTickMs = nowMs + kRepeatIntervalMs;
+		return heldDir;
+	}
+	return LobbyGamepadAction::None;
+}
+
+bool IsLobbyTextInputKbFocus(LobbyKbFocus focus) noexcept
+{
+	return TextFieldForLobbyKbFocus(focus) != LobbyFocusField::None;
+}
+
+LobbyFocusField TextFieldForLobbyKbFocus(LobbyKbFocus focus) noexcept
+{
+	switch (focus) {
+	case LobbyKbFocus::ChatInput:
+		return LobbyFocusField::ChatInput;
+	case LobbyKbFocus::ChCustomInput:
+		return LobbyFocusField::ChannelsCustomInput;
+	case LobbyKbFocus::CgNameInput:
+		return LobbyFocusField::CreateNameInput;
+	case LobbyKbFocus::CgPassInput:
+		return LobbyFocusField::CreatePassInput;
+	case LobbyKbFocus::CgLevelDiffInput:
+		return LobbyFocusField::CreateLevelDiffInput;
+	case LobbyKbFocus::JoinFilterInput:
+		return LobbyFocusField::JoinFilterInput;
+	case LobbyKbFocus::JoinPassInput:
+		return LobbyFocusField::JoinPassInput;
+	case LobbyKbFocus::FbTextInput:
+		return LobbyFocusField::FeedbackInput;
+	case LobbyKbFocus::FriendsAddInput:
+		return LobbyFocusField::FriendsAddInput;
+	default:
+		return LobbyFocusField::None;
+	}
+}
+
+int EnsureLobbyListRowVisible(int rowIndex, int rowStride, int viewHeight, int contentHeight, int currentScrollOffset) noexcept
+{
+	const int safeStride = std::max(1, rowStride);
+	const int safeView = std::max(1, viewHeight);
+	const int maxScroll = std::max(0, contentHeight - safeView);
+	int scroll = ClampInt(currentScrollOffset, 0, maxScroll);
+	if (rowIndex < 0)
+		return scroll;
+
+	const int rowTop = rowIndex * safeStride;
+	const int rowBottom = rowTop + safeStride;
+	if (rowTop < scroll) {
+		scroll = rowTop;
+	} else if (rowBottom > scroll + safeView) {
+		scroll = rowBottom - safeView;
+	}
+	return ClampInt(scroll, 0, maxScroll);
+}
+
+LobbyGamepadDispatchResult HandleLobbyGamepadAction(
+    LobbyGamepadAction action,
+    LobbyState &state,
+    const LobbyCallbacks &callbacks,
+    const LobbyListViewportMetrics &metrics)
+{
+	return HandleLobbyGamepadActionInternal(action, state, callbacks, metrics, {});
 }
 
 std::string FormatLobbyWhisperPrefill(std::string_view name)
