@@ -351,7 +351,7 @@ void StartSpell(Player &player, Direction d, WorldTileCoord cx, WorldTileCoord c
 		animationFlags = static_cast<AnimationDistributionFlags>(animationFlags | AnimationDistributionFlags::RepeatedAction);
 	NewPlrAnim(player, GetPlayerGraphicForSpell(player.queuedSpell.spellId), d, animationFlags, skippedAnimationFrames, player._pSFNum);
 
-	PlaySfxLoc(GetSpellData(player.queuedSpell.spellId).sSFX, player.position.tile);
+	PlaySfxLoc(ResolveSpellCastSfx(player, player.queuedSpell.spellId, player.queuedSpell.spellType), player.position.tile);
 
 	player._pmode = PM_SPELL;
 

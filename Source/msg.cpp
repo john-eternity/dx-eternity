@@ -1674,7 +1674,7 @@ size_t OnSpellTile(const TCmd *pCmd, Player &player)
 			return sizeof(message);
 		}
 		// Instant off-GCD activation: never interrupts walk/attack/destAction and cannot fizzle on hit recovery.
-		PlaySfxLoc(GetSpellData(spellId).sSFX, player.position.tile);
+		PlaySfxLoc(ResolveSpellCastSfx(player, spellId, spellType), player.position.tile);
 		player.classSkillActiveTicks = player.GetClassSkillDurationTicks();
 		CalcPlrInv(player, false);
 		RedrawEverything();
