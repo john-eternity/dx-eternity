@@ -2704,6 +2704,7 @@ void InitPlayer(Player &player, bool firstTime)
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
+	ResetKadisFuryArcCooldown(player.getId());
 	if (hadClassSkill) {
 		CalcPlrInv(player, false);
 	}
@@ -2961,6 +2962,7 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 	player.acidPoolProcCooldown = 0;
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
+	ResetKadisFuryArcCooldown(player.getId());
 	if (hadClassSkill) {
 		CalcPlrInv(player, false);
 	}
@@ -3343,6 +3345,7 @@ void ProcessPlayers()
 			if (player.stoneNovaCooldown > 0) {
 				player.stoneNovaCooldown--;
 			}
+			TickKadisFuryArcCooldown(pnum);
 
 			if (!PlrDeathModeOK(player) && (player._pHitPoints >> 6) <= 0) {
 				SyncPlrKill(player, DeathReason::Unknown);

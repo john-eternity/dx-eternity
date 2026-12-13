@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "engine.h"
@@ -88,5 +89,10 @@ void scrollrt_draw_game_screen();
 void DrawAndBlit();
 
 void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex);
+void PushKadisFuryArcVisual(Point sourceTile, Point targetTile);
+void ClearKadisFuryArcVisuals();
+#ifdef BUILD_TESTING
+size_t TestGetKadisFuryArcVisualCount();
+#endif
 
 } // namespace devilution
