@@ -134,13 +134,13 @@ TEST_F(LobbyUxIniTest, ProdLoadOptionsOverwritesStaleRealmHostAndPreservesOtherS
 	LoadOptions();
 
 #ifndef DX_DEV_CHEATS
-	EXPECT_STREQ(sgOptions.Network.szRealmHost, "89.144.32.160");
+	EXPECT_STREQ(sgOptions.Network.szRealmHost, "realm.dxeternity.net");
 	EXPECT_STREQ(sgOptions.Network.szRealmUsername, "EternityMonk");
 	EXPECT_EQ(sgOptions.Network.lastCreateGameDifficulty, 2);
 	EXPECT_EQ(*sgOptions.Audio.soundVolume, -400);
 
 	const std::string persisted = ReadWholeFile(iniFile);
-	EXPECT_NE(persisted.find("Realm Host=89.144.32.160"), std::string::npos) << persisted;
+	EXPECT_NE(persisted.find("Realm Host=realm.dxeternity.net"), std::string::npos) << persisted;
 	EXPECT_EQ(persisted.find("Realm Host=127.0.0.1"), std::string::npos) << persisted;
 	EXPECT_NE(persisted.find("Realm Username=EternityMonk"), std::string::npos) << persisted;
 	EXPECT_NE(persisted.find("Sound Volume=-400"), std::string::npos) << persisted;
@@ -162,9 +162,9 @@ TEST_F(LobbyUxIniTest, ProdLoadOptionsOverwritesArbitraryOldIpAndMissingKey)
 	LoadOptions();
 
 #ifndef DX_DEV_CHEATS
-	EXPECT_STREQ(sgOptions.Network.szRealmHost, "89.144.32.160");
+	EXPECT_STREQ(sgOptions.Network.szRealmHost, "realm.dxeternity.net");
 	const std::string persisted = ReadWholeFile(iniFile);
-	EXPECT_NE(persisted.find("Realm Host=89.144.32.160"), std::string::npos) << persisted;
+	EXPECT_NE(persisted.find("Realm Host=realm.dxeternity.net"), std::string::npos) << persisted;
 	EXPECT_EQ(persisted.find("10.20.30.40"), std::string::npos) << persisted;
 	EXPECT_NE(persisted.find("Realm Username=LegacyHero"), std::string::npos) << persisted;
 #else
@@ -176,8 +176,8 @@ TEST(LobbyUxRealmHostPolicyTest, ProdVsDevModeGuardBehavior)
 {
 	NetworkOptions defaults;
 #ifndef DX_DEV_CHEATS
-	EXPECT_STREQ(kDefaultClosedRealmHost, "89.144.32.160");
-	EXPECT_STREQ(defaults.szRealmHost, "89.144.32.160");
+	EXPECT_STREQ(kDefaultClosedRealmHost, "realm.dxeternity.net");
+	EXPECT_STREQ(defaults.szRealmHost, "realm.dxeternity.net");
 #else
 	EXPECT_STREQ(kDefaultClosedRealmHost, "127.0.0.1");
 	EXPECT_STREQ(defaults.szRealmHost, "127.0.0.1");
@@ -187,18 +187,21 @@ TEST(LobbyUxRealmHostPolicyTest, ProdVsDevModeGuardBehavior)
 
 	// Prod mode (!DX_DEV_CHEATS): overwrites 127.0.0.1, old IP, and missing values; persists only when changed.
 	EXPECT_TRUE(ResolveRealmHostOnLoad("127.0.0.1", /*isDevCheatsBuild=*/false, out, sizeof(out)));
-	EXPECT_STREQ(out, "89.144.32.160");
+	EXPECT_STREQ(out, "realm.dxeternity.net");
+
+	EXPECT_TRUE(ResolveRealmHostOnLoad("89.144.32.160", /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	EXPECT_STREQ(out, "realm.dxeternity.net");
 
 	EXPECT_TRUE(ResolveRealmHostOnLoad("192.168.0.5", /*isDevCheatsBuild=*/false, out, sizeof(out)));
-	EXPECT_STREQ(out, "89.144.32.160");
+	EXPECT_STREQ(out, "realm.dxeternity.net");
 
 	EXPECT_TRUE(ResolveRealmHostOnLoad(nullptr, /*isDevCheatsBuild=*/false, out, sizeof(out)));
-	EXPECT_STREQ(out, "89.144.32.160");
+	EXPECT_STREQ(out, "realm.dxeternity.net");
 
-	EXPECT_FALSE(ResolveRealmHostOnLoad("89.144.32.160", /*isDevCheatsBuild=*/false, out, sizeof(out)));
-	EXPECT_STREQ(out, "89.144.32.160");
+	EXPECT_FALSE(ResolveRealmHostOnLoad("realm.dxeternity.net", /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	EXPECT_STREQ(out, "realm.dxeternity.net");
 
-	// Dev mode (DX_DEV_CHEATS): NEVER overwrites with 89.144.32.160; preserves 127.0.0.1 & custom local dev overrides.
+	// Dev mode (DX_DEV_CHEATS): NEVER overwrites with realm.dxeternity.net; preserves 127.0.0.1 & custom local dev overrides.
 	EXPECT_FALSE(ResolveRealmHostOnLoad("127.0.0.1", /*isDevCheatsBuild=*/true, out, sizeof(out)));
 	EXPECT_STREQ(out, "127.0.0.1");
 

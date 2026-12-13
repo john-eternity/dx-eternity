@@ -3872,7 +3872,7 @@ bool HasUniqueItem(const Item &item, _unique_items uid)
 		return name == "Serenity";
 	}
 	if (uid == UITEM_KADISFURY) {
-		return name == "Kadi's Fury";
+		return name == "Shockwrath" || name == "Kadi's Fury";
 	}
 	if (uid == UITEM_APOSTATESCROOK) {
 		return name == "Omen" || name == "Apostate's Crook";

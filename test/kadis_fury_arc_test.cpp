@@ -603,7 +603,7 @@ TEST_F(KadisFuryArcTest, WakeSkipPredicatesLethalKillAndClosedRealmTracking)
 TEST_F(KadisFuryArcTest, ZeroStructTableAndProtocolPinDrift)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x0000090FU);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000910U);
 	EXPECT_EQ(static_cast<int>(IDI_LAST), 167);
 	EXPECT_EQ(static_cast<unsigned>(DX_GUARD_EXPECTED_UNIQUE_ITEMS_COUNT), 114U);
 
@@ -615,8 +615,9 @@ TEST_F(KadisFuryArcTest, ZeroStructTableAndProtocolPinDrift)
 	EXPECT_EQ(MAX_SPELLS, 52);
 	EXPECT_EQ(NUM_MTYPES, 138);
 
-	// Kadi's Fury static table entry unchanged (25..50 IPL_LIGHTDAM).
+	// Shockwrath (internal UITEM_KADISFURY) static table entry unchanged (25..50 IPL_LIGHTDAM).
 	const UniqueItem &kadis = UniqueItems[static_cast<size_t>(UITEM_KADISFURY)];
+	EXPECT_STREQ(kadis.UIName, "Shockwrath");
 	EXPECT_EQ(kadis.UIItemId, UITYPE_BROADSWR);
 	bool foundLightDam25To50 = false;
 	for (const auto &power : kadis.powers) {

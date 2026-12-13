@@ -2744,9 +2744,9 @@ bool IsCursedAffixType(item_effect_type type)
 
 bool PowerUsesVariableRoll(ItemPower power, bool isHellfire)
 {
-	if (!isHellfire && power.type == IPL_TARGAC) {
-		power.param1 = 1 << power.param1;
-		power.param2 = 3 << power.param2;
+	(void)isHellfire;
+	if (power.type == IPL_TARGAC) {
+		return false;
 	}
 	if (power.param1 >= power.param2) {
 		return false;
@@ -2778,7 +2778,7 @@ bool PowerUsesVariableRoll(ItemPower power, bool isHellfire)
 	case IPL_MAXDAM:
 		return true;
 	case IPL_TARGAC:
-		return !isHellfire;
+		return false;
 	default:
 		return false;
 	}

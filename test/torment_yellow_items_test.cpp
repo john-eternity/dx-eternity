@@ -200,9 +200,24 @@ TEST_F(TormentYellowItemsTest, CursedStaticAndVendorItemsNeverReceiveTormentFlag
 	EXPECT_FALSE(PowerUsesVariableRoll({ IPL_GETHIT, 4, 4 }, false));
 	EXPECT_FALSE(PowerUsesVariableRoll({ IPL_DUR, 100, 100 }, false));
 	EXPECT_FALSE(PowerUsesVariableRoll({ IPL_SPLLVLADD, 2, 2 }, false));
-	EXPECT_TRUE(PowerUsesVariableRoll({ IPL_TARGAC, 1, 1 }, false));
+	EXPECT_FALSE(PowerUsesVariableRoll({ IPL_TARGAC, 1, 1 }, false));
 	EXPECT_FALSE(PowerUsesVariableRoll({ IPL_TARGAC, 1, 1 }, true));
 	EXPECT_TRUE(PowerUsesVariableRoll({ IPL_TOHIT_DAMP, 151, 175 }, false));
+
+	// Solo IPL_TARGAC (Classic + Hellfire) -> ineligible for Superior; variable prefix + IPL_TARGAC -> eligible.
+	{
+		Item soloTargac {};
+		InitializeItem(soloTargac, swordIdx);
+		soloTargac._iMagical = ITEM_QUALITY_MAGIC;
+		soloTargac._iPrePower = IPL_TARGAC;
+		soloTargac._iSufPower = IPL_INVALID;
+		EXPECT_FALSE(IsEligibleForTormentPerfectRoll(soloTargac, TormentAffixTrace { false, false }));
+
+		Item varPrefixPlusTargac = soloTargac;
+		varPrefixPlusTargac._iPrePower = IPL_TOHIT_DAMP;
+		varPrefixPlusTargac._iSufPower = IPL_TARGAC;
+		EXPECT_TRUE(IsEligibleForTormentPerfectRoll(varPrefixPlusTargac, TormentAffixTrace { false, true }));
+	}
 
 	// Static-only magic sword (Flaming Sword of Haste) -> ineligible
 	Item staticSword {};

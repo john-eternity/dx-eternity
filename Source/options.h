@@ -714,7 +714,7 @@ struct NetworkOptions : OptionCategoryBase {
 	int lastCreateGameSpeed = 1;
 };
 
-inline constexpr const char *kProdClosedRealmHost = "89.144.32.160";
+inline constexpr const char *kProdClosedRealmHost = "realm.dxeternity.net";
 inline constexpr const char *kDevClosedRealmHost = "127.0.0.1";
 #ifdef DX_DEV_CHEATS
 inline constexpr const char *kDefaultClosedRealmHost = kDevClosedRealmHost;

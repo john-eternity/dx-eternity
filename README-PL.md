@@ -125,7 +125,7 @@ Moc skaluje się z poziomem:
 
 | Przedmiot | Baza | Statystyki i mechaniki |
 | :--- | :--- | :--- |
-| **Kadi's Fury** | Szeroki miecz | `+100% do Celności`, `+175% Obrażeń`, `Najszybszy Atak`, `+25–50 Obrażeń od Błyskawic (nie do zablokowania odpornością)`, `Niezniszczalny`, `Odporność na wszystko: -30%`, $\color{yellow}\text{Najszybsze chodzenie}$ |
+| **Shockwrath** | Szeroki miecz | `+100% do Celności`, `+175% Obrażeń`, `Najszybszy Atak`, `+25–50 Obrażeń od Błyskawic (nie do zablokowania odpornością)`, `Niezniszczalny`, `Odporność na wszystko: -30%`, $\color{yellow}\text{Najszybsze chodzenie}$ |
 | **Omen** | Kostur | `+2 do wszystkich poziomów zaklęć`, `+40 do Magii`, `+80 do Maksymalnej Many`, `Obrażenia zmniejszone o 8`, `-50 do Klasy Pancerza`, `Odporność na wszystko: -30%`, $\color{yellow}\text{10\\% szansy przy trafieniu na wyzwolenie Apokalipsy}$ |
 | **Loxley** | Długi łuk bojowy | `Odrzuca cel`, `+40 do Zręczności`, `+30 do Maksymalnych Obrażeń`, `Wykrada 5% Many (działa przy atakach dystansowych)`, `-40% Promienia Światła`, `-50 do Maksymalnego Życia`, $\color{yellow}\text{15\\% szansy na uwolnienie kałuży kwasu przy trafieniu}$ |
 | **Worldbreaker** | Wielki topór | `+100% do Celności`, `+200% Obrażeń`, `+50 do Witalności`, `Szybki Atak`, `Odporność na wszystko: -30%`, $\color{yellow}\text{Atak obszarowy 360 stopni w sąsiednie cele; 10\\% szansy na krótką nowę Kamiennej Klątwy}$ |

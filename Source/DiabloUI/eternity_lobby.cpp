@@ -5906,8 +5906,7 @@ void RenderServerTimeClock(
 
 	SDL_RenderSetClipRect(r, &layout.serverTimeRect);
 	diabloFonts.DrawLabeledTabularClock(fonts, layout.serverTimeRect, targetH, "REALM TIME", timeStr,
-	    LobbyPalette::TextGold, LobbyPalette::PingGood, /*dropShadow=*/true,
-	    state.connectedServerVersion, LobbyPalette::TextMuted);
+	    LobbyPalette::TextGold, LobbyPalette::PingGood, /*dropShadow=*/true);
 	SDL_RenderSetClipRect(r, nullptr);
 }
 
