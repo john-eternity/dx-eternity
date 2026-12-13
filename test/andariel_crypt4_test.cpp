@@ -2884,5 +2884,351 @@ TEST_F(AndarielCrypt4Test, VenomfletchClosedRealmKillReportingMirrorsMalakor)
 	}
 }
 
+TEST_F(AndarielCrypt4Test, VenomfletchTrioEscortOutsideSanctuaryAndCoAggroLock)
+{
+	currlevel = 24;
+	leveltype = DTYPE_CRYPT;
+	setlevel = false;
+	gbIsMultiplayer = true;
+	gbActivePlayers = 1;
+
+	AndarielSanctuaryWorldCenter = { 42, 42 };
+	AndarielSanctuaryWorldBounds = { { 32, 32 }, { 20, 20 } }; // [32..51, 32..51]
+
+	// Large open walkable arena extending well outside Sanctuary.
+	for (int x = 16; x <= 80; ++x) {
+		for (int y = 16; y <= 80; ++y) {
+			dPiece[x][y] = 1;
+		}
+	}
+
+	InitLighting();
+	InitMissiles();
+	InitLevelMonsters();
+	GetLevelMTypes();
+	InitGolems();
+	std::memset(dMonster, 0, sizeof(dMonster));
+	std::memset(dPlayer, 0, sizeof(dPlayer));
+	std::memset(dFlags, 0, sizeof(dFlags));
+
+	size_t andType = 0;
+	size_t malType = 0;
+	size_t venType = 0;
+	for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+		if (LevelMonsterTypes[t].type == MT_SOLBRNR)
+			andType = t;
+		if (LevelMonsterTypes[t].type == MT_BALROG)
+			malType = t;
+		if (LevelMonsterTypes[t].type == MT_GGOATBW)
+			venType = t;
+	}
+
+	// Place Andariel OUTSIDE the Sanctuary to the East at (62, 42).
+	Monster *andariel = AddMonster({ 62, 42 }, Direction::South, andType, true);
+	Monster *malakor = AddMonster({ 58, 42 }, Direction::South, malType, true);
+	// Place Venomfletch inside the Sanctuary near East edge at (49, 42) -> cheb == 13 (> 9) from Andariel!
+	Monster *venomfletch = AddMonster({ 49, 42 }, Direction::South, venType, true);
+	ASSERT_NE(andariel, nullptr);
+	ASSERT_NE(malakor, nullptr);
+	ASSERT_NE(venomfletch, nullptr);
+
+	andariel->uniqueType = UniqueMonsterType::Andariel;
+	andariel->ai = MonsterAIID::AcidUnique;
+	andariel->maxHitPoints = 1000 << 6;
+	andariel->hitPoints = andariel->maxHitPoints;
+	andariel->activeForTicks = 40; // Awake, but < UINT8_MAX and not visible
+	andariel->enemy = 0;
+	andariel->enemyPosition = { 70, 42 };
+	andariel->position.last = { 70, 42 };
+
+	malakor->flags |= MFLAG_OBSIDIAN_GUARD;
+	malakor->ai = MonsterAIID::Mega;
+	malakor->intelligence = 3;
+	malakor->maxHitPoints = 1000 << 6;
+	malakor->hitPoints = malakor->maxHitPoints;
+	malakor->activeForTicks = 1; // About to decay to 0 if co-aggro lock were missing
+	malakor->flags |= MFLAG_NO_ENEMY;
+
+	venomfletch->flags |= MFLAG_VENOMFLETCH_GUARD | MFLAG_SEARCH | MFLAG_CAN_OPEN_DOOR;
+	venomfletch->ai = MonsterAIID::GoatRanged;
+	venomfletch->intelligence = 3;
+	venomfletch->maxHitPoints = 850 << 6;
+	venomfletch->hitPoints = venomfletch->maxHitPoints;
+	venomfletch->activeForTicks = 1; // About to decay to 0 if co-aggro lock were missing
+	venomfletch->flags |= MFLAG_NO_ENEMY;
+
+	// Player outside Sanctuary at (70, 42) — well out of visibility (dFlags == 0).
+	CreatePlayer(Players[0], HeroClass::Sorcerer);
+	Players[0].plractive = true;
+	Players[0].plrlevel = 24;
+	Players[0]._pHitPoints = 400 << 6;
+	Players[0]._pMaxHP = 400 << 6;
+	Players[0].position.tile = { 70, 42 };
+	Players[0].position.future = { 70, 42 };
+	Players[0].position.old = { 70, 42 };
+	dPlayer[70][42] = 1;
+
+	// 1. Verify DirOK allows Venomfletch to step closer to Andariel (East -> SouthEast (+1, 0))
+	//    even across the Sanctuary boundary, while forbidding steps farther (> 10).
+	EXPECT_TRUE(DirOK(*venomfletch, Direction::SouthEast)); // (50,42), dist 12 < 13
+	EXPECT_FALSE(DirOK(*venomfletch, Direction::NorthWest)); // (48,42), dist 14 > 10 && >= 13
+
+	// 2. Step ProcessMonsters while Andariel fights/moves naturally outside the Sanctuary (awake with activeForTicks = 40,
+	//    < UINT8_MAX and not visible).
+	//    Verify:
+	//    - Co-aggro sleep-decay lock keeps both Malakor and Venomfletch at UINT8_MAX with valid targets (no MFLAG_NO_ENEMY).
+	//    - Venomfletch exits AndarielSanctuaryWorldBounds and pulls back to <= 9 tiles from Andariel.
+	//    - Malakor stays outside Sanctuary flanking Andariel (<= 6 tiles).
+	SetRndSeed(242424);
+	for (int tick = 0; tick < 160; ++tick) {
+		andariel->activeForTicks = 40;
+		ProcessMonsters();
+		EXPECT_EQ(malakor->activeForTicks, UINT8_MAX);
+		EXPECT_EQ(venomfletch->activeForTicks, UINT8_MAX);
+		EXPECT_EQ(malakor->flags & MFLAG_NO_ENEMY, 0U);
+		EXPECT_EQ(venomfletch->flags & MFLAG_NO_ENEMY, 0U);
+	}
+
+	EXPECT_FALSE(AndarielSanctuaryWorldBounds.contains(venomfletch->position.tile))
+	    << "Venomfletch must exit Sanctuary to escort living Andariel outside, got pos=("
+	    << venomfletch->position.tile.x << "," << venomfletch->position.tile.y << ")";
+	const int venDistAfterPullback = std::max(
+	    std::abs(venomfletch->position.tile.x - andariel->position.tile.x),
+	    std::abs(venomfletch->position.tile.y - andariel->position.tile.y));
+	EXPECT_LE(venDistAfterPullback, 9);
+
+	const int malDistOutside = std::max(
+	    std::abs(malakor->position.tile.x - andariel->position.tile.x),
+	    std::abs(malakor->position.tile.y - andariel->position.tile.y));
+	EXPECT_LE(malDistOutside, 6);
+	EXPECT_FALSE(AndarielSanctuaryWorldBounds.contains(malakor->position.tile));
+
+	// 3. Verify Venomfletch stays <= 10 tiles from Andariel even when outside Sanctuary.
+	const Point andNow = andariel->position.tile;
+	const Point edgePos { static_cast<WorldTileCoord>(andNow.x - 10), andNow.y }; // cheb == 10 West of Andariel
+	dMonster[venomfletch->position.tile.x][venomfletch->position.tile.y] = 0;
+	venomfletch->position.tile = edgePos;
+	venomfletch->position.old = edgePos;
+	venomfletch->position.future = edgePos;
+	venomfletch->mode = MonsterMode::Stand;
+	dMonster[edgePos.x][edgePos.y] = static_cast<int>(venomfletch->getId()) + 1;
+	EXPECT_FALSE(DirOK(*venomfletch, Direction::NorthWest)); // (-1,0) -> dist 11 > 10
+	EXPECT_TRUE(DirOK(*venomfletch, Direction::SouthEast));  // (+1,0) -> dist 9 <= 10
+
+	// 4. Post-death release: killing Andariel immediately frees Venomfletch to step beyond 10 tiles.
+	andariel->hitPoints = 0;
+	andariel->mode = MonsterMode::Death;
+	andariel->isInvalid = true;
+	dMonster[andariel->position.tile.x][andariel->position.tile.y] = 0;
+	EXPECT_TRUE(DirOK(*venomfletch, Direction::NorthWest));
+}
+
+TEST_F(AndarielCrypt4Test, BodyguardRuntimeWalkSpeedStrictlyFasterThanAndarielAndVanillaOutsideCrypt4)
+{
+	auto measureWalkTicksPerTile = [&](uint8_t level, dungeon_type dtype, _monster_id mtype, uint32_t extraFlags, UniqueMonsterType uniqueType) -> int {
+		currlevel = level;
+		leveltype = dtype;
+		setlevel = false;
+		gbIsMultiplayer = true;
+		gbIsHellfire = (dtype == DTYPE_CRYPT || dtype == DTYPE_NEST);
+
+		for (int x = 20; x <= 60; ++x) {
+			for (int y = 20; y <= 60; ++y) {
+				dPiece[x][y] = 1;
+			}
+		}
+
+		InitLighting();
+		InitMissiles();
+		// Register MT_SOLBRNR, MT_BALROG, and MT_GGOATBW via Crypt 4's GetLevelMTypes(),
+		// then switch currlevel/leveltype to the target dungeon floor before spawning and walking.
+		currlevel = 24;
+		leveltype = DTYPE_CRYPT;
+		setlevel = false;
+		gbIsHellfire = true;
+		InitLevelMonsters();
+		GetLevelMTypes();
+
+		currlevel = level;
+		leveltype = dtype;
+		gbIsHellfire = (dtype == DTYPE_CRYPT || dtype == DTYPE_NEST);
+		std::memset(dMonster, 0, sizeof(dMonster));
+		std::memset(dPlayer, 0, sizeof(dPlayer));
+		std::memset(dFlags, 0, sizeof(dFlags));
+
+		size_t typeIdx = LevelMonsterTypeCount;
+		for (size_t t = 0; t < LevelMonsterTypeCount; ++t) {
+			if (LevelMonsterTypes[t].type == mtype) {
+				typeIdx = t;
+				break;
+			}
+		}
+		EXPECT_LT(typeIdx, LevelMonsterTypeCount);
+
+		const Point startPos { 35, 35 };
+		Monster *m = AddMonster(startPos, Direction::SouthEast, typeIdx, true);
+		EXPECT_NE(m, nullptr);
+		m->uniqueType = uniqueType;
+		m->flags |= extraFlags;
+		m->activeForTicks = 0; // Keep AI idle so we measure exact walk animation ticks/tile
+		m->mode = MonsterMode::Stand;
+
+		// Place player far away on the same level so ProcessMonsters doesn't trigger visibility/attacks.
+		Players[0].plractive = true;
+		Players[0].plrlevel = level;
+		Players[0].position.tile = { 58, 58 };
+		Players[0].position.future = { 58, 58 };
+		Players[0].position.old = { 58, 58 };
+		dPlayer[58][58] = 1;
+
+		// Start a single 1-tile walk on Tick 0 (complete Tick 0's end-of-tick processAnimation),
+		// then count exact 20 Hz ProcessMonsters() ticks until MonsterWalk transitions back to Stand
+		// (on which tick the monster can immediately start its next walk).
+		EXPECT_TRUE(Walk(*m, Direction::SouthEast));
+		EXPECT_TRUE(m->isWalking());
+		m->animInfo.processAnimation(false);
+
+		int ticks = 0;
+		while (ticks < 30 && m->isWalking()) {
+			ProcessMonsters();
+			ticks++;
+		}
+		EXPECT_EQ(m->mode, MonsterMode::Stand);
+		EXPECT_NE(m->position.tile, startPos);
+		return ticks;
+	};
+
+	const int andarielTicks = measureWalkTicksPerTile(24, DTYPE_CRYPT, MT_SOLBRNR, 0U, UniqueMonsterType::Andariel);
+	const int malakorTicks = measureWalkTicksPerTile(24, DTYPE_CRYPT, MT_BALROG, MFLAG_OBSIDIAN_GUARD, UniqueMonsterType::None);
+	const int venomfletchTicks = measureWalkTicksPerTile(24, DTYPE_CRYPT, MT_GGOATBW, MFLAG_VENOMFLETCH_GUARD, UniqueMonsterType::None);
+	const int vanillaBalrogTicks = measureWalkTicksPerTile(15, DTYPE_HELL, MT_BALROG, 0U, UniqueMonsterType::None);
+	const int vanillaGoatbowTicks = measureWalkTicksPerTile(7, DTYPE_CATACOMBS, MT_GGOATBW, 0U, UniqueMonsterType::None);
+
+	std::printf(
+	    "[WALK_TICKS_PER_TILE] Andariel=%d Malakor=%d Venomfletch=%d VanillaBalrog(Hell15)=%d VanillaGoatbow(Cat7)=%d\n",
+	    andarielTicks, malakorTicks, venomfletchTicks, vanillaBalrogTicks, vanillaGoatbowTicks);
+
+	// Exact expected 20 Hz ticks/tile:
+	EXPECT_EQ(andarielTicks, 8);
+	EXPECT_EQ(malakorTicks, 6);
+	EXPECT_EQ(venomfletchTicks, 7);
+
+	// Both Crypt 4 bodyguards strictly faster than Andariel:
+	EXPECT_LT(malakorTicks, andarielTicks);
+	EXPECT_LT(venomfletchTicks, andarielTicks);
+
+	// Negative invariant: ordinary MT_BALROG and MT_GGOATBW outside Crypt 4 keep 100% vanilla ticks/tile.
+	EXPECT_EQ(vanillaBalrogTicks, 7);
+	EXPECT_EQ(vanillaGoatbowTicks, 8);
+}
+
+TEST_F(AndarielCrypt4Test, Crypt1To4RangedScatterCap256SeedsAndNonCryptUnaffected)
+{
+	const auto isCryptRangedScatterType = [](_monster_id type) {
+		return type == MT_FIREBAT || type == MT_HELLBAT || type == MT_LICH
+		    || type == MT_ARCHLICH || type == MT_CRYPTDMN || type == MT_BONEDEMN;
+	};
+
+	gbIsHellfire = true;
+	gbIsMultiplayer = true;
+	setlevel = false;
+
+	for (uint8_t dlvl = 21; dlvl <= 24; ++dlvl) {
+		int maxRangedSeen = 0;
+		int minMeleeSeen = INT_MAX;
+		int seedsWithRanged = 0;
+
+		for (uint32_t seed = 1; seed <= 256; ++seed) {
+			currlevel = dlvl;
+			leveltype = DTYPE_CRYPT;
+			SetRndSeed(static_cast<int32_t>(seed * 2654435761U + dlvl));
+			InitLevelMonsters();
+			GetLevelMTypes();
+
+			int rangedScatter = 0;
+			int meleeScatter = 0;
+			bool hasAndariel = false;
+			bool hasMalakor = false;
+			bool hasVenomfletch = false;
+
+			for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+				const CMonster &cm = LevelMonsterTypes[i];
+				if (cm.type == MT_SOLBRNR)
+					hasAndariel = true;
+				if (cm.type == MT_BALROG)
+					hasMalakor = true;
+				if (cm.type == MT_GGOATBW)
+					hasVenomfletch = true;
+				if ((cm.placeFlags & PLACE_SCATTER) == 0)
+					continue;
+				if (isCryptRangedScatterType(cm.type))
+					rangedScatter++;
+				else
+					meleeScatter++;
+			}
+
+			EXPECT_LE(rangedScatter, 1) << "dlvl=" << static_cast<int>(dlvl) << " seed=" << seed;
+			EXPECT_GE(meleeScatter, 2) << "dlvl=" << static_cast<int>(dlvl) << " seed=" << seed;
+			if (dlvl == 24) {
+				EXPECT_TRUE(hasAndariel);
+				EXPECT_TRUE(hasMalakor);
+				EXPECT_TRUE(hasVenomfletch);
+			}
+
+			maxRangedSeen = std::max(maxRangedSeen, rangedScatter);
+			minMeleeSeen = std::min(minMeleeSeen, meleeScatter);
+			if (rangedScatter > 0)
+				seedsWithRanged++;
+		}
+
+		std::printf(
+		    "[CRYPT_RANGED_CAP] dlvl=%u seeds=256 maxRanged=%d minMelee=%d seedsWithRanged=%d\n",
+		    static_cast<unsigned>(dlvl), maxRangedSeen, minMeleeSeen, seedsWithRanged);
+		EXPECT_LE(maxRangedSeen, 1);
+		EXPECT_GE(minMeleeSeen, 2);
+	}
+
+	// Verify non-Crypt dungeons (Hell dlvl 15, Hive dlvl 18) are untouched and still roll normal scatter pools.
+	{
+		int maxHellRanged = 0;
+		for (uint32_t seed = 1; seed <= 64; ++seed) {
+			currlevel = 15;
+			leveltype = DTYPE_HELL;
+			SetRndSeed(static_cast<int32_t>(seed * 1103515245U + 12345U));
+			InitLevelMonsters();
+			GetLevelMTypes();
+
+			int hellRanged = 0;
+			int hellScatter = 0;
+			for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+				const CMonster &cm = LevelMonsterTypes[i];
+				if ((cm.placeFlags & PLACE_SCATTER) == 0)
+					continue;
+				hellScatter++;
+				if (cm.data->ai == MonsterAIID::Succubus || cm.data->ai == MonsterAIID::Counselor
+				    || cm.data->ai == MonsterAIID::Magma || cm.data->ai == MonsterAIID::Storm) {
+					hellRanged++;
+				}
+			}
+			EXPECT_GE(hellScatter, 1);
+			maxHellRanged = std::max(maxHellRanged, hellRanged);
+		}
+		EXPECT_GE(maxHellRanged, 2) << "Non-Crypt Hell dlvl 15 should remain uncapped";
+	}
+	{
+		currlevel = 18;
+		leveltype = DTYPE_NEST;
+		SetRndSeed(777);
+		InitLevelMonsters();
+		GetLevelMTypes();
+		int hiveScatter = 0;
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			if ((LevelMonsterTypes[i].placeFlags & PLACE_SCATTER) != 0)
+				hiveScatter++;
+		}
+		EXPECT_GE(hiveScatter, 2);
+	}
+}
+
 } // namespace
 } // namespace devilution

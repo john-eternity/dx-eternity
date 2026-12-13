@@ -1519,6 +1519,18 @@ void StartSpecialStand(Monster &monster, Direction md)
 	monster.position.old = monster.position.tile;
 }
 
+int8_t GetMonsterWalkSkippedFrames(const Monster &monster)
+{
+	// Runtime-only 20 Hz walk-tick speedup for Crypt 4 Sanctuary bodyguards:
+	// - Malakor (MT_BALROG, 7 walk frames @ rate 1): 7 -> 6 ticks/tile
+	// - Venomfletch (MT_GGOATBW, 8 walk frames @ rate 1): 8 -> 7 ticks/tile
+	// Strictly gated to Crypt 4 guards so ordinary MT_BALROG/MT_GGOATBW retain vanilla ticks/tile.
+	if (currlevel == 24 && !setlevel && (monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard())) {
+		return 0;
+	}
+	return -1;
+}
+
 void WalkNorthwards(Monster &monster, int xadd, int yadd, Direction endDir)
 {
 	const auto fx = static_cast<WorldTileCoord>(xadd + monster.position.tile.x);
@@ -1531,7 +1543,7 @@ void WalkNorthwards(Monster &monster, int xadd, int yadd, Direction endDir)
 	monster.var1 = xadd;
 	monster.var2 = yadd;
 	monster.var3 = static_cast<int>(endDir);
-	NewMonsterAnim(monster, MonsterGraphic::Walk, endDir, AnimationDistributionFlags::ProcessAnimationPending, -1);
+	NewMonsterAnim(monster, MonsterGraphic::Walk, endDir, AnimationDistributionFlags::ProcessAnimationPending, GetMonsterWalkSkippedFrames(monster));
 }
 
 void WalkSouthwards(Monster &monster, int xoff, int yoff, int xadd, int yadd, Direction endDir)
@@ -1550,7 +1562,7 @@ void WalkSouthwards(Monster &monster, int xoff, int yoff, int xadd, int yadd, Di
 		ChangeLightXY(monster.lightId, monster.position.tile);
 	monster.mode = MonsterMode::MoveSouthwards;
 	monster.var3 = static_cast<int>(endDir);
-	NewMonsterAnim(monster, MonsterGraphic::Walk, endDir, AnimationDistributionFlags::ProcessAnimationPending, -1);
+	NewMonsterAnim(monster, MonsterGraphic::Walk, endDir, AnimationDistributionFlags::ProcessAnimationPending, GetMonsterWalkSkippedFrames(monster));
 }
 
 void WalkSideways(Monster &monster, int xoff, int yoff, int xadd, int yadd, int mapx, int mapy, Direction endDir)
@@ -1572,7 +1584,7 @@ void WalkSideways(Monster &monster, int xoff, int yoff, int xadd, int yadd, int 
 	monster.var1 = fx;
 	monster.var2 = fy;
 	monster.var3 = static_cast<int>(endDir);
-	NewMonsterAnim(monster, MonsterGraphic::Walk, endDir, AnimationDistributionFlags::ProcessAnimationPending, -1);
+	NewMonsterAnim(monster, MonsterGraphic::Walk, endDir, AnimationDistributionFlags::ProcessAnimationPending, GetMonsterWalkSkippedFrames(monster));
 }
 
 void StartAttack(Monster &monster)
@@ -2746,6 +2758,9 @@ Point FindMalakorFlankTile(const Monster &malakor, Point andPos, Point threatPos
 	bool found = false;
 	int bestThreatDist = INT_MAX;
 	int bestSelfDist = INT_MAX;
+	const bool andarielInSanctuary = AndarielSanctuaryWorldBounds.size.width > 0
+	    && AndarielSanctuaryWorldBounds.size.height > 0
+	    && AndarielSanctuaryWorldBounds.contains(andPos);
 
 	for (int dy = -4; dy <= 4; ++dy) {
 		for (int dx = -4; dx <= 4; ++dx) {
@@ -2755,7 +2770,7 @@ Point FindMalakorFlankTile(const Monster &malakor, Point andPos, Point threatPos
 			const Point pt = andPos + Displacement { dx, dy };
 			if (!InDungeonBounds(pt) || !IsAndarielClearTile(pt))
 				continue;
-			if (AndarielSanctuaryWorldBounds.size.width > 0 && !AndarielSanctuaryWorldBounds.contains(pt))
+			if (andarielInSanctuary && !AndarielSanctuaryWorldBounds.contains(pt))
 				continue;
 			if (IsSanctuaryDoorwayTile(pt))
 				continue;
@@ -2872,12 +2887,13 @@ bool IsTileAccessible(const Monster &monster, Point position)
 		return false;
 
 	if (currlevel == 24 && !setlevel) {
-		if (monster.isVenomfletchGuard()
-		    && AndarielSanctuaryWorldBounds.size.width > 0
-		    && AndarielSanctuaryWorldBounds.size.height > 0
-		    && FindLivingAndarielOnCrypt4() != nullptr
-		    && !AndarielSanctuaryWorldBounds.contains(position)) {
-			return false;
+		if (monster.isVenomfletchGuard()) {
+			if (const Monster *andariel = FindLivingAndarielOnCrypt4(); andariel != nullptr) {
+				const int curDist = ChebyshevDistance(monster.position.tile, andariel->position.tile);
+				const int nextDist = ChebyshevDistance(position, andariel->position.tile);
+				if (nextDist > 10 && nextDist >= curDist)
+					return false;
+			}
 		}
 		if (monster.isObsidianBalrogGuard()) {
 			if (const Monster *andariel = FindLivingAndarielOnCrypt4();
@@ -3212,12 +3228,46 @@ void AiRanged(Monster &monster)
 		return;
 	}
 
+	const Monster *crypt4Andariel = nullptr;
 	if (monster.isVenomfletchGuard() && currlevel == 24 && !setlevel) {
-		ApplyVenomfletchBacklineTarget(monster, FindLivingAndarielOnCrypt4());
+		crypt4Andariel = FindLivingAndarielOnCrypt4();
+		ApplyVenomfletchBacklineTarget(monster, crypt4Andariel);
 	}
 
 	if (monster.mode != MonsterMode::Stand) {
 		return;
+	}
+
+	if (monster.isVenomfletchGuard() && currlevel == 24 && !setlevel
+	    && crypt4Andariel != nullptr && monster.activeForTicks != 0) {
+		const Point andPos = crypt4Andariel->position.tile;
+		const int distFromAndariel = ChebyshevDistance(monster.position.tile, andPos);
+		if (distFromAndariel > 9) {
+			if ((monster.flags & MFLAG_CAN_OPEN_DOOR) != 0)
+				MonstCheckDoors(monster);
+			const bool inSanctuary = AndarielSanctuaryWorldBounds.size.width > 0
+			    && AndarielSanctuaryWorldBounds.size.height > 0
+			    && AndarielSanctuaryWorldBounds.contains(monster.position.tile);
+			if (!WalkTowardTileConstrained(monster, andPos, [&](Point next) {
+			        const int nextDist = ChebyshevDistance(next, andPos);
+			        if (nextDist >= distFromAndariel && nextDist > 9)
+			            return false;
+			        if (inSanctuary && IsSanctuaryDoorwayTile(next))
+			            return false;
+			        return true;
+			    })) {
+				if (!WalkTowardTileConstrained(monster, andPos, [&](Point next) {
+				        const int nextDist = ChebyshevDistance(next, andPos);
+				        return nextDist < distFromAndariel || nextDist <= 9;
+				    })) {
+					RandomWalk(monster, GetDirection(monster.position.tile, andPos));
+				}
+			}
+			if (monster.mode == MonsterMode::Stand) {
+				AiDelay(monster, GenerateRnd(5) + 3);
+			}
+			return;
+		}
 	}
 
 	if (monster.activeForTicks == UINT8_MAX || (monster.flags & MFLAG_TARGETS_MONSTER) != 0) {
@@ -4827,19 +4877,22 @@ void GetLevelMTypes()
 			typelist[nt++] = (_monster_id)i;
 		}
 
-		const auto isCrypt4RangedType = [](_monster_id type) {
-			return type == MT_HELLBAT || type == MT_BONEDEMN || type == MT_ARCHLICH;
+		const bool isCryptFloor = (currlevel >= 21 && currlevel <= 24 && leveltype == DTYPE_CRYPT);
+		const auto isCryptRangedScatterType = [](_monster_id type) {
+			return IsAnyOf(type, MT_FIREBAT, MT_HELLBAT, MT_LICH, MT_ARCHLICH, MT_CRYPTDMN, MT_BONEDEMN);
 		};
 		// Crypt 4 pre-registers MT_GOLEM (386) + Andariel/MT_SOLBRNR (980) + Malakor/MT_BALROG (2220)
 		// + Venomfletch/MT_GGOATBW (1040) = 4626; 9760 preserves the exact same 5134 scatter budget
 		// so MT_ARCHLICH (2000) + MT_REAPER (2120) still leaves room for >=2 melee types with 0 evictions.
-		const int imgCap = (currlevel == 24) ? 9760 : 4000;
-		int crypt4RangedCount = 0;
+		// Crypt 1-3 pre-register MT_GOLEM (386); 5520 grants the matching 5134 scatter budget so
+		// capping ranged scatter at <= 1 type never starves Crypt 2/3 below 2 melee types.
+		const int imgCap = (currlevel == 24) ? 9760 : (isCryptFloor ? 5520 : 4000);
+		int cryptRangedCount = 0;
 
 		while (nt > 0 && LevelMonsterTypeCount < MaxLvlMTypes && monstimgtot < imgCap) {
 			for (int i = 0; i < nt;) {
 				if (MonstersData[typelist[i]].image > imgCap - monstimgtot
-				    || (currlevel == 24 && crypt4RangedCount >= 1 && isCrypt4RangedType(typelist[i]))) {
+				    || (isCryptFloor && cryptRangedCount >= 1 && isCryptRangedScatterType(typelist[i]))) {
 					typelist[i] = typelist[--nt];
 					continue;
 				}
@@ -4851,8 +4904,8 @@ void GetLevelMTypes()
 				int i = GenerateRnd(nt);
 				const _monster_id picked = typelist[i];
 				AddMonsterType(picked, PLACE_SCATTER);
-				if (currlevel == 24 && isCrypt4RangedType(picked))
-					crypt4RangedCount++;
+				if (isCryptFloor && isCryptRangedScatterType(picked))
+					cryptRangedCount++;
 				typelist[i] = typelist[--nt];
 			}
 		}
@@ -5619,17 +5672,48 @@ void ProcessMonsters()
 		}
 		bool skipPlanPath = false;
 		if (currlevel == 24 && !setlevel) {
-			if (monster.isObsidianBalrogGuard()) {
+			if (monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard()) {
 				const Monster *andariel = FindLivingAndarielOnCrypt4();
-				bool hasTier1Threat = false;
-				ApplyMalakorBodyguardTarget(monster, andariel, hasTier1Threat);
-				if (andariel != nullptr && !hasTier1Threat
-				    && ChebyshevDistance(monster.position.tile, andariel->position.tile) >= 6
-				    && ChebyshevDistance(monster.enemyPosition, andariel->position.tile) > 6) {
-					skipPlanPath = true;
+				if (andariel != nullptr
+				    && andariel->activeForTicks > 0
+				    && !monster.isInvalid
+				    && (monster.hitPoints >> 6) > 0
+				    && monster.mode != MonsterMode::Death
+				    && monster.mode != MonsterMode::Petrified) {
+					monster.activeForTicks = UINT8_MAX;
+					if ((monster.flags & MFLAG_NO_ENEMY) != 0) {
+						int targetPlayerId = -1;
+						if ((andariel->flags & (MFLAG_TARGETS_MONSTER | MFLAG_NO_ENEMY)) == 0
+						    && andariel->enemy < Players.size()
+						    && IsLivingPlayerOnActiveLevel(Players[andariel->enemy])) {
+							targetPlayerId = static_cast<int>(andariel->enemy);
+						} else {
+							targetPlayerId = FindClosestLivingPlayerOnActiveLevel(monster.position.tile);
+						}
+						if (targetPlayerId >= 0) {
+							const Player &targetPlayer = Players[targetPlayerId];
+							monster.flags &= ~(MFLAG_TARGETS_MONSTER | MFLAG_NO_ENEMY);
+							monster.enemy = static_cast<uint8_t>(targetPlayerId);
+							monster.enemyPosition = targetPlayer.position.future;
+							monster.position.last = targetPlayer.position.future;
+						}
+					}
 				}
-			} else if (monster.isVenomfletchGuard()) {
-				ApplyVenomfletchBacklineTarget(monster, FindLivingAndarielOnCrypt4());
+				if (monster.isObsidianBalrogGuard()) {
+					bool hasTier1Threat = false;
+					ApplyMalakorBodyguardTarget(monster, andariel, hasTier1Threat);
+					if (andariel != nullptr && !hasTier1Threat
+					    && ChebyshevDistance(monster.position.tile, andariel->position.tile) >= 6
+					    && ChebyshevDistance(monster.enemyPosition, andariel->position.tile) > 6) {
+						skipPlanPath = true;
+					}
+				} else {
+					ApplyVenomfletchBacklineTarget(monster, andariel);
+					if (andariel != nullptr
+					    && ChebyshevDistance(monster.position.tile, andariel->position.tile) > 9) {
+						skipPlanPath = true;
+					}
+				}
 			}
 		}
 		while (true) {
@@ -5681,13 +5765,13 @@ bool DirOK(const Monster &monster, Direction mdir)
 				if (nextDist > 6 && nextDist >= curDist)
 					return false;
 			}
-		} else if (monster.isVenomfletchGuard()
-		    && AndarielSanctuaryWorldBounds.size.width > 0
-		    && AndarielSanctuaryWorldBounds.size.height > 0
-		    && FindLivingAndarielOnCrypt4() != nullptr
-		    && AndarielSanctuaryWorldBounds.contains(position)
-		    && !AndarielSanctuaryWorldBounds.contains(futurePosition)) {
-			return false;
+		} else if (monster.isVenomfletchGuard()) {
+			if (const Monster *andariel = FindLivingAndarielOnCrypt4(); andariel != nullptr) {
+				const int curDist = ChebyshevDistance(position, andariel->position.tile);
+				const int nextDist = ChebyshevDistance(futurePosition, andariel->position.tile);
+				if (nextDist > 10 && nextDist >= curDist)
+					return false;
+			}
 		}
 	}
 	if (monster.leaderRelation == LeaderRelation::Leashed) {
