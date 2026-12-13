@@ -2150,15 +2150,30 @@ void AddMissileExplosion(Missile &missile, AddMissileParameter &parameter)
 		}
 	}
 
-	assert(parameter.pParent != nullptr); // AddMissileExplosion will always be called with a parent associated to the missile.
-	auto &parent = *parameter.pParent;
-	missile.position.tile = parent.position.tile;
-	missile.position.start = parent.position.start;
-	missile.position.offset = parent.position.offset;
-	if (parent.isDefilerFirePuddle) {
+	if (parameter.pParent != nullptr) {
+		auto &parent = *parameter.pParent;
+		missile.position.tile = parent.position.tile;
+		missile.position.start = parent.position.start;
+		missile.position.offset = parent.position.offset;
+		if (parent.isDefilerFirePuddle) {
+			missile.isDefilerFirePuddle = true;
+		}
+		missile.position.traveled = parent.position.traveled;
+	} else if (missile._mitype == MissileID::AcidSplat
+	    && missile._micaster == TARGET_PLAYERS
+	    && !missile.IsTrap()
+	    && missile._misource >= 0
+	    && static_cast<size_t>(missile._misource) < MaxMonsters
+	    && Monsters[missile._misource].uniqueType == UniqueMonsterType::Defiler) {
 		missile.isDefilerFirePuddle = true;
+		// Compensate for ProcessAcidSplate's initial +{1, 1} tile / -32px Y shift
+		// so the resulting AcidPuddle lands directly on the target tile.
+		missile.position.tile -= Displacement { 1, 1 };
+		missile.position.start = missile.position.tile;
+		missile.position.offset.deltaY += 32;
+	} else {
+		assert(parameter.pParent != nullptr); // AddMissileExplosion will always be called with a parent associated to the missile.
 	}
-	missile.position.traveled = parent.position.traveled;
 	missile._mirange = missile._miAnimLen;
 }
 

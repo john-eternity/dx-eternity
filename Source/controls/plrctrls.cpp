@@ -1,8 +1,10 @@
 #include "controls/plrctrls.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <list>
+#include <optional>
 
 #ifdef USE_SDL1
 #include "utils/sdl2_to_1_2_backports.h"
@@ -75,6 +77,15 @@ bool InGameMenu()
 	    || PauseMode == 2
 	    || (MyPlayer != nullptr && MyPlayer->_pInvincible && MyPlayer->_pHitPoints == 0);
 }
+
+void ResetGamepadWalkAvoidanceState();
+std::optional<Point> ResolveGamepadWalkTarget(
+    const Player &player,
+    Point pos,
+    Direction dir,
+    float stickX,
+    float stickY,
+    uint32_t nowMs);
 
 namespace {
 
@@ -1349,30 +1360,203 @@ void SpellBookMove(AxisDirection dir)
 	}
 }
 
+struct GamepadWalkAvoidanceHysteresis {
+	bool active = false;
+	bool chooseRight = false;
+	Direction primaryDir = Direction::South;
+	uint32_t lockedAtMs = 0;
+};
+
+constexpr uint32_t kGamepadWalkHysteresisMs = 280U;
+constexpr float kAnalogStickMinDeflectionSq = 0.04f; // |stick| >= 0.20
+constexpr float kAnalogStickTieEpsilon = 0.01f;
+
+GamepadWalkAvoidanceHysteresis sGamepadWalkHysteresis {};
+
+struct ScreenVec2 {
+	float x;
+	float y;
+};
+
+constexpr ScreenVec2 DirectionToScreenVec(Direction dir)
+{
+	constexpr float kInvSqrt2 = 0.70710678f;
+	switch (dir) {
+	case Direction::South:
+		return { 0.0f, -1.0f };
+	case Direction::SouthWest:
+		return { -kInvSqrt2, -kInvSqrt2 };
+	case Direction::West:
+		return { -1.0f, 0.0f };
+	case Direction::NorthWest:
+		return { -kInvSqrt2, kInvSqrt2 };
+	case Direction::North:
+		return { 0.0f, 1.0f };
+	case Direction::NorthEast:
+		return { kInvSqrt2, kInvSqrt2 };
+	case Direction::East:
+		return { 1.0f, 0.0f };
+	case Direction::SouthEast:
+		return { kInvSqrt2, -kInvSqrt2 };
+	}
+	return { 0.0f, 0.0f };
+}
+
 /**
  * @brief check if stepping in direction (dir) from position is blocked.
  *
- * If you step from A to B, at leat one of the Xs need to be clear:
+ * If you step from A to B, at least one of the Xs need to be clear:
  *
  *  AX
  *  XB
  *
  *  @return true if step is blocked
  */
-bool IsPathBlocked(Point position, Direction dir)
+bool IsPathBlocked(const Player &player, Point position, Direction dir)
 {
 	if (IsNoneOf(dir, Direction::North, Direction::East, Direction::South, Direction::West))
 		return false; // Steps along a major axis don't need to check corners
 
-	auto leftStep { position + Left(dir) };
-	auto rightStep { position + Right(dir) };
+	const Point leftStep = position + Left(dir);
+	const Point rightStep = position + Right(dir);
 
 	if (IsTileNotSolid(leftStep) && IsTileNotSolid(rightStep))
 		return false;
 
-	Player &myPlayer = *MyPlayer;
+	return !PosOkPlayer(player, leftStep) && !PosOkPlayer(player, rightStep);
+}
 
-	return !PosOkPlayer(myPlayer, leftStep) && !PosOkPlayer(myPlayer, rightStep);
+bool CanGamepadStepDirectly(const Player &player, Point from, Direction dir)
+{
+	const Point target = from + dir;
+	return InDungeonBounds(target)
+	    && PosOkPlayer(player, target)
+	    && !IsPathBlocked(player, from, dir);
+}
+
+bool IsPrimaryBlockerAbortTile(Point primary)
+{
+	if (!InDungeonBounds(primary))
+		return false;
+
+	// 1. Living monster (dungeon) or Town NPC (town).
+	const int mid = dMonster[primary.x][primary.y];
+	if (mid != 0) {
+		if (leveltype == DTYPE_TOWN)
+			return true;
+		const int monsterId = abs(mid) - 1;
+		if (monsterId >= 0 && static_cast<size_t>(monsterId) < MaxMonsters) {
+			const Monster &monster = Monsters[monsterId];
+			if (!monster.isInvalid && (monster.hitPoints >> 6) > 0 && monster.mode != MonsterMode::Death)
+				return true;
+		}
+	}
+
+	// 2 & 3. Closed/interactable door or interactive object (shrine, chest, lever, barrel, quest object).
+	const Object *object = FindObjectAtPosition(primary);
+	if (object != nullptr) {
+		if (object->isDoor() || object->IsShrine() || object->IsChest() || object->IsBarrel()
+		    || object->_oSelFlag != 0 || object->_oBreak == 1) {
+			return true;
+		}
+	}
+
+	// 3b. Stair / warp trigger.
+	for (int i = 0; i < numtrigs; i++) {
+		if (trigs[i].position == primary)
+			return true;
+	}
+
+	return false;
+}
+
+bool IsHostileGroundHazardAt(Point tile)
+{
+	if (!InDungeonBounds(tile))
+		return false;
+
+	for (const Missile &missile : Missiles) {
+		if (missile._miDelFlag)
+			continue;
+		if (missile._micaster != TARGET_PLAYERS && missile._micaster != TARGET_BOTH)
+			continue;
+		if (missile.position.tile != tile)
+			continue;
+		if (IsAnyOf(missile._mitype,
+		        MissileID::FireWall,
+		        MissileID::LightningWall,
+		        MissileID::AcidPuddle,
+		        MissileID::AcidSplat,
+		        MissileID::Immolation,
+		        MissileID::FlameWave)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool HasAdjacentHostileMonster(Point tile)
+{
+	if (leveltype == DTYPE_TOWN)
+		return false;
+
+	for (int dy = -1; dy <= 1; dy++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			const Point p = tile + Displacement { dx, dy };
+			if (!InDungeonBounds(p))
+				continue;
+			const int mid = dMonster[p.x][p.y];
+			if (mid == 0)
+				continue;
+			const int monsterId = abs(mid) - 1;
+			if (monsterId < 0 || static_cast<size_t>(monsterId) >= MaxMonsters)
+				continue;
+			const Monster &monster = Monsters[monsterId];
+			if (!monster.isInvalid
+			    && (monster.hitPoints >> 6) > 0
+			    && monster.mode != MonsterMode::Death
+			    && !monster.isPlayerMinion()
+			    && !CanTalkToMonst(monster)) {
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+bool ChooseSideWithTieBreakAndHysteresis(
+    Direction primaryDir,
+    Direction leftCandDir,
+    Direction rightCandDir,
+    float stickX,
+    float stickY,
+    uint32_t nowMs)
+{
+	// Step 4a: Analog stick deflection tie-break via dot product against candidate screen vectors.
+	const float stickLenSq = stickX * stickX + stickY * stickY;
+	if (stickLenSq >= kAnalogStickMinDeflectionSq) {
+		const ScreenVec2 leftVec = DirectionToScreenVec(leftCandDir);
+		const ScreenVec2 rightVec = DirectionToScreenVec(rightCandDir);
+		const float leftDot = stickX * leftVec.x + stickY * leftVec.y;
+		const float rightDot = stickX * rightVec.x + stickY * rightVec.y;
+		if (std::abs(leftDot - rightDot) > kAnalogStickTieEpsilon) {
+			const bool chooseRight = rightDot > leftDot;
+			sGamepadWalkHysteresis = { true, chooseRight, primaryDir, nowMs };
+			return chooseRight;
+		}
+	}
+
+	// Step 4b: Deterministic D-pad hysteresis (280 ms window, zero RNG).
+	if (sGamepadWalkHysteresis.active
+	    && sGamepadWalkHysteresis.primaryDir == primaryDir
+	    && (nowMs - sGamepadWalkHysteresis.lockedAtMs) <= kGamepadWalkHysteresisMs) {
+		return sGamepadWalkHysteresis.chooseRight;
+	}
+
+	sGamepadWalkHysteresis = { true, false, primaryDir, nowMs };
+	return false;
 }
 
 void WalkInDir(size_t playerId, AxisDirection dir)
@@ -1380,30 +1564,38 @@ void WalkInDir(size_t playerId, AxisDirection dir)
 	Player &player = Players[playerId];
 
 	if (dir.x == AxisDirectionX_NONE && dir.y == AxisDirectionY_NONE) {
+		ResetGamepadWalkAvoidanceState();
 		if (ControlMode != ControlTypes::KeyboardAndMouse && player.walkpath[0] != WALK_NONE && player.destAction == ACTION_NONE)
 			NetSendCmdLoc(playerId, true, CMD_WALKXY, player.position.future); // Stop walking
 		return;
 	}
 
 	const Direction pdir = FaceDir[static_cast<std::size_t>(dir.x)][static_cast<std::size_t>(dir.y)];
-	const auto delta = player.position.future + pdir;
 
 	if (!player.isWalking() && player.CanChangeAction())
 		player._pdir = pdir;
 
 	if (IsStandingGround()) {
+		ResetGamepadWalkAvoidanceState();
 		if (player._pmode == PM_STAND)
 			StartStand(player, pdir);
 		return;
 	}
 
-	if (PosOkPlayer(player, delta) && IsPathBlocked(player.position.future, pdir)) {
+	const std::optional<Point> target = ResolveGamepadWalkTarget(
+	    player,
+	    player.position.future,
+	    pdir,
+	    leftStickX,
+	    leftStickY,
+	    SDL_GetTicks());
+	if (!target) {
 		if (player._pmode == PM_STAND)
 			StartStand(player, pdir);
 		return; // Don't start backtrack around obstacles
 	}
 
-	NetSendCmdLoc(playerId, true, CMD_WALKXY, delta);
+	NetSendCmdLoc(playerId, true, CMD_WALKXY, *target);
 }
 
 void QuestLogMove(AxisDirection moveDir)
@@ -1627,6 +1819,110 @@ void LogGamepadChange(GamepadLayout newGamepad)
 #endif
 
 } // namespace
+
+void ResetGamepadWalkAvoidanceState()
+{
+	sGamepadWalkHysteresis = {};
+}
+
+std::optional<Point> ResolveGamepadWalkTarget(
+    const Player &player,
+    Point pos,
+    Direction dir,
+    float stickX,
+    float stickY,
+    uint32_t nowMs)
+{
+	// Expire hysteresis if primary direction changed or window elapsed.
+	if (sGamepadWalkHysteresis.active
+	    && (sGamepadWalkHysteresis.primaryDir != dir
+	        || (nowMs - sGamepadWalkHysteresis.lockedAtMs) > kGamepadWalkHysteresisMs)) {
+		sGamepadWalkHysteresis = {};
+	}
+
+	// Step 1 (Primary): walk directly to pos + dir if directly walkable.
+	const Point primary = pos + dir;
+	if (CanGamepadStepDirectly(player, pos, dir)) {
+		return primary;
+	}
+
+	// Mandatory Primary-Blocker Abort Guardrails: never sidestep around a living monster,
+	// Town NPC, closed/interactable door, interactive object/shrine/chest/lever, or stair/warp trigger.
+	if (IsPrimaryBlockerAbortTile(primary)) {
+		return std::nullopt;
+	}
+
+	// Step 2 (±45° Corner Slide): evaluate Left(dir) and Right(dir).
+	{
+		const Direction leftDir = Left(dir);
+		const Direction rightDir = Right(dir);
+		const Point leftTile = pos + leftDir;
+		const Point rightTile = pos + rightDir;
+		const bool leftOk = CanGamepadStepDirectly(player, pos, leftDir) && !IsHostileGroundHazardAt(leftTile);
+		const bool rightOk = CanGamepadStepDirectly(player, pos, rightDir) && !IsHostileGroundHazardAt(rightTile);
+
+		if (leftOk && !rightOk) {
+			sGamepadWalkHysteresis = { true, false, dir, nowMs };
+			return leftTile;
+		}
+		if (rightOk && !leftOk) {
+			sGamepadWalkHysteresis = { true, true, dir, nowMs };
+			return rightTile;
+		}
+		if (leftOk && rightOk) {
+			const bool leftAmbush = HasAdjacentHostileMonster(leftTile);
+			const bool rightAmbush = HasAdjacentHostileMonster(rightTile);
+			if (leftAmbush != rightAmbush) {
+				const bool chooseRight = leftAmbush;
+				sGamepadWalkHysteresis = { true, chooseRight, dir, nowMs };
+				return chooseRight ? rightTile : leftTile;
+			}
+			const bool chooseRight = ChooseSideWithTieBreakAndHysteresis(dir, leftDir, rightDir, stickX, stickY, nowMs);
+			return chooseRight ? rightTile : leftTile;
+		}
+	}
+
+	// Step 3 (1-Tile Lateral Nudge with Strict 2-Tile Lookahead: dir ± 2).
+	{
+		const Direction latLeftDir = Left(Left(dir));
+		const Direction latRightDir = Right(Right(dir));
+		const Point leftStep1 = pos + latLeftDir;
+		const Point leftStep2 = leftStep1 + dir;
+		const Point rightStep1 = pos + latRightDir;
+		const Point rightStep2 = rightStep1 + dir;
+
+		const bool leftOk = CanGamepadStepDirectly(player, pos, latLeftDir)
+		    && CanGamepadStepDirectly(player, leftStep1, dir)
+		    && !IsHostileGroundHazardAt(leftStep1)
+		    && !IsHostileGroundHazardAt(leftStep2);
+		const bool rightOk = CanGamepadStepDirectly(player, pos, latRightDir)
+		    && CanGamepadStepDirectly(player, rightStep1, dir)
+		    && !IsHostileGroundHazardAt(rightStep1)
+		    && !IsHostileGroundHazardAt(rightStep2);
+
+		if (leftOk && !rightOk) {
+			sGamepadWalkHysteresis = { true, false, dir, nowMs };
+			return leftStep1;
+		}
+		if (rightOk && !leftOk) {
+			sGamepadWalkHysteresis = { true, true, dir, nowMs };
+			return rightStep1;
+		}
+		if (leftOk && rightOk) {
+			const bool leftAmbush = HasAdjacentHostileMonster(leftStep1) || HasAdjacentHostileMonster(leftStep2);
+			const bool rightAmbush = HasAdjacentHostileMonster(rightStep1) || HasAdjacentHostileMonster(rightStep2);
+			if (leftAmbush != rightAmbush) {
+				const bool chooseRight = leftAmbush;
+				sGamepadWalkHysteresis = { true, chooseRight, dir, nowMs };
+				return chooseRight ? rightStep1 : leftStep1;
+			}
+			const bool chooseRight = ChooseSideWithTieBreakAndHysteresis(dir, latLeftDir, latRightDir, stickX, stickY, nowMs);
+			return chooseRight ? rightStep1 : leftStep1;
+		}
+	}
+
+	return std::nullopt;
+}
 
 void DetectInputMethod(const SDL_Event &event, const ControllerButtonEvent &gamepadEvent)
 {

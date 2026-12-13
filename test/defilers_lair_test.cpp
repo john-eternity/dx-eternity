@@ -1626,5 +1626,90 @@ TEST_F(DefilersLairTest, RecreateItemStillRecreatesAll5EternityUniques)
 	}
 }
 
+TEST_F(DefilersLairTest, MeleeAndRangedRealTimeFieryPuddlesAndDeterminism)
+{
+	struct PuddleRunTrace {
+		std::vector<int> castTicks;
+		std::vector<Point> puddleCoords;
+		int meleeAttackTicks = 0;
+		uint16_t finalPuddleCd = 0;
+		uint16_t finalGuardianCd = 0;
+	};
+
+	auto runSim = [&](Point defilerStart, uint32_t seed) -> PuddleRunTrace {
+		ResetOpenArena();
+		InitMissiles();
+		SetRndSeed(seed);
+		SetupTestPlayer(0, HeroClass::Warrior, { 40, 40 }, 50000);
+		Monster &defiler = SpawnTestDefiler(defilerStart, DIFF_HELL, true);
+		defiler.aiSeed = 0xCAFEBABEU;
+		defiler.defilerAwakened = true;
+		defiler.activeForTicks = UINT8_MAX;
+		defiler.defilerFirePuddleCooldown = 0;
+		defiler.guardianCooldown = 0;
+
+		PuddleRunTrace trace {};
+		std::set<const Missile *> prevPuddles;
+		uint16_t prevPuddleCd = defiler.defilerFirePuddleCooldown;
+
+		for (int tick = 0; tick < 260; ++tick) {
+			ProcessMonsters();
+			if (defiler.mode == MonsterMode::MeleeAttack) {
+				trace.meleeAttackTicks++;
+			}
+			if (defiler.defilerFirePuddleCooldown > prevPuddleCd) {
+				trace.castTicks.push_back(tick);
+			}
+			prevPuddleCd = defiler.defilerFirePuddleCooldown;
+
+			ProcessMissiles();
+
+			std::set<const Missile *> currentPuddles;
+			for (const Missile &m : Missiles) {
+				if (m._mitype == MissileID::AcidPuddle && !m._miDelFlag) {
+					EXPECT_TRUE(m.isDefilerFirePuddle);
+					currentPuddles.insert(&m);
+					if (prevPuddles.find(&m) == prevPuddles.end()) {
+						trace.puddleCoords.push_back(m.position.tile);
+					}
+				}
+			}
+			prevPuddles = std::move(currentPuddles);
+		}
+
+		trace.finalPuddleCd = defiler.defilerFirePuddleCooldown;
+		trace.finalGuardianCd = defiler.guardianCooldown;
+		return trace;
+	};
+
+	// (1) Melee (dist == 1): >= 2 fiery AcidPuddle casts landing directly on player's tile {40, 40},
+	// while Defiler still executes melee attacks between cooldowns.
+	const PuddleRunTrace melee1 = runSim({ 41, 40 }, 0x13579BDFU);
+	const PuddleRunTrace melee2 = runSim({ 41, 40 }, 0x13579BDFU);
+
+	EXPECT_GE(melee1.puddleCoords.size(), 2U) << "Melee Defiler must spawn >= 2 fiery AcidPuddles over 260 ticks";
+	EXPECT_GT(melee1.meleeAttackTicks, 0) << "Melee Defiler must still execute melee attacks between puddle cooldowns";
+	for (const Point &coord : melee1.puddleCoords) {
+		EXPECT_EQ(coord, (Point { 40, 40 })) << "Melee fiery AcidPuddle must land directly on the player's tile";
+	}
+
+	// (2) Ranged (dist == 6, clear LOS): >= 2 fiery AcidPuddle casts over 260 ticks while walking/casting Guardians.
+	const PuddleRunTrace ranged1 = runSim({ 46, 40 }, 0x2468ACE0U);
+	const PuddleRunTrace ranged2 = runSim({ 46, 40 }, 0x2468ACE0U);
+
+	EXPECT_GE(ranged1.puddleCoords.size(), 2U) << "Ranged Defiler must spawn >= 2 fiery AcidPuddles over 260 ticks";
+
+	// (3) Identical-seed determinism: identical cooldown cast ticks and puddle coordinates.
+	EXPECT_EQ(melee1.castTicks, melee2.castTicks);
+	EXPECT_EQ(melee1.puddleCoords, melee2.puddleCoords);
+	EXPECT_EQ(melee1.finalPuddleCd, melee2.finalPuddleCd);
+	EXPECT_EQ(melee1.finalGuardianCd, melee2.finalGuardianCd);
+
+	EXPECT_EQ(ranged1.castTicks, ranged2.castTicks);
+	EXPECT_EQ(ranged1.puddleCoords, ranged2.puddleCoords);
+	EXPECT_EQ(ranged1.finalPuddleCd, ranged2.finalPuddleCd);
+	EXPECT_EQ(ranged1.finalGuardianCd, ranged2.finalGuardianCd);
+}
+
 } // namespace
 } // namespace devilution

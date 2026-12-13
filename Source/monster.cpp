@@ -3858,11 +3858,6 @@ int RollDefilerGuardianFireboltDamage()
 
 void AiDefiler(Monster &monster)
 {
-	if (monster.defilerFirePuddleCooldown > 0)
-		monster.defilerFirePuddleCooldown--;
-	if (monster.guardianCooldown > 0)
-		monster.guardianCooldown--;
-
 	if (!monster.defilerAwakened || monster.mode != MonsterMode::Stand || monster.activeForTicks == 0) {
 		return;
 	}
@@ -3873,6 +3868,40 @@ void AiDefiler(Monster &monster)
 	monster.direction = md;
 	const unsigned dist = monster.distanceToEnemy();
 	const bool hasLine = LineClearMissile(monster.position.tile, monster.enemyPosition);
+
+	// Fiery puddle pressure on BOTH melee (dist <= 1) and ranged (dist <= 12) before melee/Guardian.
+	if (dist <= 12
+	    && monster.defilerFirePuddleCooldown == 0
+	    && (dist <= 1 || hasLine)) {
+		Missile *fieryCast = nullptr;
+		if (dist <= 1) {
+			fieryCast = AddMissile(
+			    monster.enemyPosition,
+			    { 0, 0 },
+			    md,
+			    MissileID::AcidSplat,
+			    TARGET_PLAYERS,
+			    static_cast<int>(monster.getId()),
+			    0,
+			    0);
+		} else {
+			fieryCast = AddMissile(
+			    monster.position.tile,
+			    monster.enemyPosition,
+			    md,
+			    MissileID::Acid,
+			    TARGET_PLAYERS,
+			    static_cast<int>(monster.getId()),
+			    0,
+			    0);
+		}
+		if (fieryCast != nullptr) {
+			fieryCast->isDefilerFirePuddle = true;
+			StartRangedAttack(monster, MissileID::Null, 0);
+			monster.defilerFirePuddleCooldown = static_cast<uint16_t>(75 + GenerateRnd(35));
+			return;
+		}
+	}
 
 	// Aggressive melee when adjacent.
 	if (dist <= 1) {
@@ -3902,28 +3931,6 @@ void AiDefiler(Monster &monster)
 		if (guardian != nullptr) {
 			StartRangedAttack(monster, MissileID::Null, 0);
 			monster.guardianCooldown = static_cast<uint16_t>(180 + GenerateRnd(60));
-			return;
-		}
-	}
-
-	// Fiery Acid -> AcidSplat -> AcidPuddle pressure on deterministic cooldown.
-	if (dist >= 2
-	    && dist <= 12
-	    && monster.defilerFirePuddleCooldown == 0
-	    && hasLine) {
-		Missile *fieryAcid = AddMissile(
-		    monster.position.tile,
-		    monster.enemyPosition,
-		    md,
-		    MissileID::Acid,
-		    TARGET_PLAYERS,
-		    static_cast<int>(monster.getId()),
-		    0,
-		    0);
-		if (fieryAcid != nullptr) {
-			fieryAcid->isDefilerFirePuddle = true;
-			StartRangedAttack(monster, MissileID::Null, 0);
-			monster.defilerFirePuddleCooldown = static_cast<uint16_t>(70 + GenerateRnd(35));
 			return;
 		}
 	}
@@ -6137,6 +6144,12 @@ void ProcessMonsters()
 		}
 		if (monster.uniqueType == UniqueMonsterType::Defiler) {
 			UpdateDefilerAwareness(monster);
+			if (monster.hitPoints > 0) {
+				if (monster.defilerFirePuddleCooldown > 0)
+					monster.defilerFirePuddleCooldown--;
+				if (monster.guardianCooldown > 0)
+					monster.guardianCooldown--;
+			}
 		}
 		if (IsCrypt4SanctuaryTrioMember(monster) && monster.activeForTicks == UINT8_MAX) {
 			const int preferredPlayerId = ((monster.flags & MFLAG_TARGETS_MONSTER) == 0 && monster.enemy < Players.size())
