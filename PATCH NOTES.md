@@ -1,9 +1,13 @@
 <!--
-## Beta v0.10t *(Dec 12, 2026)*
+## Beta v0.2 *(Dec 12, 2026)*
 - Overhauled **The Hive**:
   - Condensed into a single-level zone, **Defiler's Lair**, with reworked visuals and new abilities for the Defiler, accessible via Caves Level 12
   - The Defiler now drops 3–4 magic items (10% **Superior** chance still applies) plus increased chance for a classic endgame unique
-- Added gamepad lobby navigation
+- Griswold opens on **Repair equipped** when anything is repairable and otherwise on **Sell items**. After repair the cursor lands on **Sell items**
+- added a click-through party HUD in the top-left showing class-colored names, location and HP bars
+- added gamepad navigation in the Closed Realm lobby
+- all 5 class skills now share one activation sound
+- various AI fixes for Andariel encounter
 -->
 
 ## Beta v0.10r *(Dec 10, 2026)*
