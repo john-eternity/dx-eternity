@@ -682,7 +682,7 @@ void CryptSubstitions2(int rndper)
 	PlaceCryptPillarRandom(CryptPillar3, rndper);
 	PlaceCryptPillarRandom(CryptPillar4, rndper);
 	PlaceCryptPillarRandom(CryptPillar5, rndper);
-	PlaceMiniSetRandom(CryptStar, rndper);
+	PlaceCryptPillarRandom(CryptStar, rndper);
 
 	for (ReplaceTile pair : Substition1Floor) {
 		PlaceMiniSetRandom1x1(pair.search, pair.replace, rndper);
