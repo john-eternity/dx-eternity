@@ -1,5 +1,5 @@
 <!--
-## Beta v0.2 *(Dec 12, 2026)*
+## Beta v0.2 *(Dec 13, 2026)*
 - Overhauled **The Hive**:
   - Condensed into a single-level zone, **Defiler's Lair** (accessible via Caves Level 12), with a fixed custom palette and new abilities for the Defiler
   - The Defiler now drops 3–4 magic items (10% **Superior** chance still applies) plus an increased chance for a classic endgame unique
