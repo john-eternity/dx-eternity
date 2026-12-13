@@ -1393,7 +1393,9 @@ void DrawView(const Surface &out, Point startPosition)
 	DrawItemNameLabels(out);
 	DrawMonsterHealthBar(out);
 	DrawFloatingNumbers(out, startPosition, offset);
-	DrawPartyHud(out.subregionY(0, gnViewportHeight));
+	if (!IsSdlTrueColorPartyHudActive()) {
+		DrawPartyHud(out.subregionY(0, gnViewportHeight));
+	}
 
 	if (stextflag != TalkID::None && !qtextflag)
 		DrawSText(out);
