@@ -81,6 +81,14 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 - The Hive has been condensed into a single-level zone, **Defiler's Lair**, with reworked visuals and new abilities for the _Defiler_, accessible via Caves Level 12
 - Cartoonish *Hellfire* monsters have been replaced with new D1 variants.
 
+
+
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Modern Audio
+- Surround sound with support for multichannel speakers and headphones (HRTF)
+- Custom reverb for every dungeon
+
+
+
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
 - Torment - unlocked after defeating Diablo on Hell difficulty and reaching level 33.
 - 10% chance for magic items to roll $\mathbf{\color{#FFFF64}\text{Superior}}$ (guaranteed max stats)
@@ -113,13 +121,6 @@ Power scales with level:
 | $\mathbf{\color{#3FC7EB}\text{Sorcerer}}$ | **Arcane Surge** *(Recharge)* | 8s / 25s | +2 to all spell levels, Faster cast speed, reduces immunities to 75% resistance |
 | $\mathbf{\color{#00FF98}\text{Monk}}$ | **Inner Focus** *(Search)* | 10s / 25s | Fastest Attack (unarmed/staff), faster walk speed, +15% dodge chance (unarmed or staff only), 35% crit (2x, unarmed/staff), 8% life leech on hit, 6% mana leech on hit |
 | $\mathbf{\color{#C41E3A}\text{Slayer}}$ | **Adrenaline** *(Rage)* | 10s / 25s | +20% melee damage, faster walk speed, faster hit recovery, +5% max HP restored per melee kill |
-
-
-
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Modern Audio
-- Surround sound with support for multichannel speakers and headphones (HRTF)
-- Custom reverb for every dungeon
-
 
 
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> New Uniques
