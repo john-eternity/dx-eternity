@@ -89,11 +89,6 @@ Closed server built to stop save editing, duping and hacked drops. Your machine 
 
 
 
-### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
-- Torment - unlocked after defeating Diablo on Hell difficulty and reaching level 33.
-- 10% chance for magic items to roll $\mathbf{\color{#FFFF64}\text{Superior}}$ (guaranteed max stats)
-
-
 ### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> The Slayer & Monk
 $\mathbf{\color{#C41E3A}\text{Slayer}}$ is a cut *Hellfire* Barbarian using recolored Rogue model & reworked as a two-handed bruiser:
 - High Strength and Vitality caps, moderate Dexterity and a base Magic cap of 0
@@ -140,6 +135,12 @@ Power scales with level:
 | :--- | :--- | :--- |
 | $\mathbf{\color{#C41E3A}\text{Worldbreaker}}$ | Great Axe | `+100% To Hit`, `+200% Damage`, `+25 to Vitality`, `Fast Attack`, `Resist All: -30%`, $\color{yellow}\text{360-degree adjacent cleave (50\\% dmg); 10\\% chance for a brief Stone Curse nova}$ |
 | $\mathbf{\color{#00FF98}\text{Serenity}}$ | War Staff | `+100% To Hit`, `+150% Damage`, `Faster Attack`, `+20 to Dexterity`, `Steals 5% Life`, `Resist All: -30%`, $\color{yellow}\text{Monk 3-tile staff cleave deals 40\\% damage with 0 adjacent To-Hit penalty}$ |
+
+
+
+### <img src="assets/penta.png" alt="Pentagram Icon" align="absmiddle"> Torment Difficulty & Superior Items
+- Torment - unlocked after defeating Diablo on Hell difficulty and reaching level 33.
+- 10% chance for magic items to roll $\mathbf{\color{#FFFF64}\text{Superior}}$ (guaranteed max stats)
 
 ---
 
