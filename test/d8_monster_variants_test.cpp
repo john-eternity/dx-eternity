@@ -32,11 +32,10 @@ TEST(D8MonsterVariantsTest, CryptReaperIsRoyalKnightAndHellBloodKnightUntouched)
 	}
 	EXPECT_EQ(trn[255], 0U);
 
-	// White/silver Kingsguard plate & shield ramps (PAL16_BEIGE 160..175, PAL16_YELLOW 192..207, PAL16_GRAY 240..254)
-	// map monotonically into PAL16_GRAY (240..254)
-	for (int base : { 160, 192, 240 }) {
-		const int len = (base == 240) ? 15 : 16;
-		for (int i = 0; i < len; ++i) {
+	// Crisp white highlights (PAL16_YELLOW 192..207) and dark blackened steel under-plate (PAL16_BEIGE 160..175)
+	// map monotonically into PAL16_GRAY (240..254).
+	for (int base : { 160, 192 }) {
+		for (int i = 0; i < 16; ++i) {
 			EXPECT_GE(trn[base + i], 240U);
 			EXPECT_LE(trn[base + i], 254U);
 			if (i > 0) {
@@ -44,12 +43,24 @@ TEST(D8MonsterVariantsTest, CryptReaperIsRoyalKnightAndHellBloodKnightUntouched)
 			}
 		}
 	}
+	// Verify crisp white highlights stay bright (192 -> 240) and blackened steel stays dark (175 -> 254)
+	EXPECT_EQ(trn[192], 240U);
+	EXPECT_EQ(trn[175], 254U);
 
-	// Subtle royal blue accent ramps: PAL8_* -> PAL8_BLUE (128..135), PAL16_BLUE/ORANGE/RED -> PAL16_BLUE (176..191)
+	// Main silver/mid-plate & blade (PAL16_GRAY 240..254) maps monotonically into crimson steel (PAL16_BEIGE 160..175)
+	for (int i = 0; i < 15; ++i) {
+		EXPECT_GE(trn[240 + i], 160U);
+		EXPECT_LE(trn[240 + i], 175U);
+		if (i > 0) {
+			EXPECT_GE(trn[240 + i], trn[240 + i - 1]);
+		}
+	}
+
+	// Deep crimson accents: PAL8_* -> PAL8_RED (136..143), PAL16_BLUE/ORANGE/RED -> PAL16_RED (224..239)
 	for (int base : { 128, 136, 144, 152 }) {
 		for (int i = 0; i < 8; ++i) {
-			EXPECT_GE(trn[base + i], 128U);
-			EXPECT_LE(trn[base + i], 135U);
+			EXPECT_GE(trn[base + i], 136U);
+			EXPECT_LE(trn[base + i], 143U);
 			if (i > 0) {
 				EXPECT_GE(trn[base + i], trn[base + i - 1]);
 			}
@@ -57,8 +68,8 @@ TEST(D8MonsterVariantsTest, CryptReaperIsRoyalKnightAndHellBloodKnightUntouched)
 	}
 	for (int base : { 176, 208, 224 }) {
 		for (int i = 0; i < 16; ++i) {
-			EXPECT_GE(trn[base + i], 176U);
-			EXPECT_LE(trn[base + i], 191U);
+			EXPECT_GE(trn[base + i], 224U);
+			EXPECT_LE(trn[base + i], 239U);
 			if (i > 0) {
 				EXPECT_GE(trn[base + i], trn[base + i - 1]);
 			}
