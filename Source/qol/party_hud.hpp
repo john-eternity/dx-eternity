@@ -77,6 +77,7 @@ struct PartyHudSuppressionState {
 	bool chatLogOpen = false;
 	bool uniqueInfoOpen = false;
 	bool playerDead = false;
+	bool hudVisible = true;
 };
 
 /**
@@ -135,8 +136,23 @@ uint8_t FindNearestPaletteIndex(
 std::vector<PartyHudEntry> CollectPartyHudEntries();
 
 /**
+ * @brief Returns whether the multiplayer Party HUD overlay is currently visible.
+ */
+bool IsPartyHudVisible();
+
+/**
+ * @brief Sets whether the multiplayer Party HUD overlay is visible.
+ */
+void SetPartyHudVisible(bool visible);
+
+/**
+ * @brief Toggles the multiplayer Party HUD overlay visibility.
+ */
+void TogglePartyHudVisible();
+
+/**
  * @brief Renders the click-through multiplayer Party HUD onto the 8-bit software Surface.
- * Safe no-op in Single Player, when HeadlessMode is true, or when SDL2 true-color HUD is active.
+ * Safe no-op in Single Player, when hidden, when HeadlessMode is true, or when SDL2 true-color HUD is active.
  */
 void DrawPartyHud(const Surface &out);
 

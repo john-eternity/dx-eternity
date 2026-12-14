@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "DiabloUI/eternity_lobby.hpp"
+#include "net/realm_client.h"
 #include "options.h"
 #include "utils/file_util.h"
 #include "utils/paths.h"
@@ -119,14 +120,14 @@ LobbyState MakeTestLobbyState(int numGames = 0)
 // 1. Prod-Only diablo.ini Realm Address Overwrite & Dev Guard
 // ============================================================================
 
-TEST_F(LobbyUxIniTest, ProdLoadOptionsOverwritesStaleRealmHostAndPreservesOtherSettings)
+TEST_F(LobbyUxIniTest, ProdLoadOptionsMigratesLegacyHostOnceAndPreservesOtherSettings)
 {
 	const std::filesystem::path iniFile = tempDir_ / "diablo.ini";
 	WriteWholeFile(iniFile,
 	    "[Audio]\n"
 	    "Sound Volume=-400\n"
 	    "[Network]\n"
-	    "Realm Host=127.0.0.1\n"
+	    "Realm Host=89.144.32.160\n"
 	    "Realm Username=EternityMonk\n"
 	    "[Eternity]\n"
 	    "create_game_difficulty=2\n");
@@ -141,35 +142,65 @@ TEST_F(LobbyUxIniTest, ProdLoadOptionsOverwritesStaleRealmHostAndPreservesOtherS
 
 	const std::string persisted = ReadWholeFile(iniFile);
 	EXPECT_NE(persisted.find("Realm Host=realm.dxeternity.net"), std::string::npos) << persisted;
-	EXPECT_EQ(persisted.find("Realm Host=127.0.0.1"), std::string::npos) << persisted;
+	EXPECT_NE(persisted.find("Realm Host Initialized=1"), std::string::npos) << persisted;
+	EXPECT_EQ(persisted.find("Realm Host=89.144.32.160"), std::string::npos) << persisted;
 	EXPECT_NE(persisted.find("Realm Username=EternityMonk"), std::string::npos) << persisted;
 	EXPECT_NE(persisted.find("Sound Volume=-400"), std::string::npos) << persisted;
 	EXPECT_NE(persisted.find("create_game_difficulty=2"), std::string::npos) << persisted;
 	EXPECT_EQ(persisted.find("Password"), std::string::npos) << "Plaintext password must never be written to diablo.ini";
 #else
-	EXPECT_STREQ(sgOptions.Network.szRealmHost, "127.0.0.1");
+	EXPECT_STREQ(sgOptions.Network.szRealmHost, "89.144.32.160");
 #endif
 }
 
-TEST_F(LobbyUxIniTest, ProdLoadOptionsOverwritesArbitraryOldIpAndMissingKey)
+TEST_F(LobbyUxIniTest, ProdLoadOptionsInitializesFreshIni)
 {
 	const std::filesystem::path iniFile = tempDir_ / "diablo.ini";
-	WriteWholeFile(iniFile,
-	    "[Network]\n"
-	    "Realm Host=10.20.30.40\n"
-	    "Realm Username=LegacyHero\n");
+	// (a) Fresh empty diablo.ini writes realm.dxeternity.net + Realm Host Initialized=1
+	WriteWholeFile(iniFile, "");
 
 	LoadOptions();
 
 #ifndef DX_DEV_CHEATS
 	EXPECT_STREQ(sgOptions.Network.szRealmHost, "realm.dxeternity.net");
-	const std::string persisted = ReadWholeFile(iniFile);
-	EXPECT_NE(persisted.find("Realm Host=realm.dxeternity.net"), std::string::npos) << persisted;
-	EXPECT_EQ(persisted.find("10.20.30.40"), std::string::npos) << persisted;
-	EXPECT_NE(persisted.find("Realm Username=LegacyHero"), std::string::npos) << persisted;
+	const std::string persistedFresh = ReadWholeFile(iniFile);
+	EXPECT_NE(persistedFresh.find("Realm Host=realm.dxeternity.net"), std::string::npos) << persistedFresh;
+	EXPECT_NE(persistedFresh.find("Realm Host Initialized=1"), std::string::npos) << persistedFresh;
 #else
-	EXPECT_STREQ(sgOptions.Network.szRealmHost, "10.20.30.40");
+	EXPECT_STREQ(sgOptions.Network.szRealmHost, "127.0.0.1");
 #endif
+}
+
+TEST_F(LobbyUxIniTest, ProdLoadOptionsPreservesCustomHostWhenInitializedFlagIsSet)
+{
+	const std::filesystem::path iniFile = tempDir_ / "diablo.ini";
+	// (c) Subsequent launch with custom LAN IP when flag=1 preserves the custom host untouched
+	WriteWholeFile(iniFile,
+	    "[Network]\n"
+	    "Realm Host=192.168.1.50\n"
+	    "Realm Host Initialized=1\n"
+	    "Realm Username=LanHero\n");
+
+	LoadOptions();
+
+	EXPECT_STREQ(sgOptions.Network.szRealmHost, "192.168.1.50");
+	const std::string persistedCustom = ReadWholeFile(iniFile);
+	EXPECT_NE(persistedCustom.find("Realm Host=192.168.1.50"), std::string::npos) << persistedCustom;
+	EXPECT_EQ(persistedCustom.find("realm.dxeternity.net"), std::string::npos) << persistedCustom;
+}
+
+TEST_F(LobbyUxIniTest, ProdLoadOptionsPreservesLoopbackWhenInitializedFlagIsSet)
+{
+	const std::filesystem::path iniFile = tempDir_ / "diablo.ini";
+	// Subsequent launch with 127.0.0.1 when flag=1 also preserves 127.0.0.1 untouched
+	WriteWholeFile(iniFile,
+	    "[Network]\n"
+	    "Realm Host=127.0.0.1\n"
+	    "Realm Host Initialized=1\n");
+
+	LoadOptions();
+
+	EXPECT_STREQ(sgOptions.Network.szRealmHost, "127.0.0.1");
 }
 
 TEST(LobbyUxRealmHostPolicyTest, ProdVsDevModeGuardBehavior)
@@ -185,33 +216,35 @@ TEST(LobbyUxRealmHostPolicyTest, ProdVsDevModeGuardBehavior)
 
 	char out[129] {};
 
-	// Prod mode (!DX_DEV_CHEATS): overwrites 127.0.0.1, old IP, and missing values; persists only when changed.
-	EXPECT_TRUE(ResolveRealmHostOnLoad("127.0.0.1", /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	// Prod mode (!DX_DEV_CHEATS):
+	// First startup (missing/empty) initializes to realm.dxeternity.net and requests persist.
+	EXPECT_TRUE(ResolveRealmHostOnLoad(nullptr, /*realmHostInitialized=*/false, /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	EXPECT_STREQ(out, "realm.dxeternity.net");
+	EXPECT_TRUE(ResolveRealmHostOnLoad("", /*realmHostInitialized=*/true, /*isDevCheatsBuild=*/false, out, sizeof(out)));
 	EXPECT_STREQ(out, "realm.dxeternity.net");
 
-	EXPECT_TRUE(ResolveRealmHostOnLoad("89.144.32.160", /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	// One-time legacy migration (flag absent/0 with 127.0.0.1 or 89.144.32.160) migrates to realm.dxeternity.net.
+	EXPECT_TRUE(ResolveRealmHostOnLoad("127.0.0.1", /*realmHostInitialized=*/false, /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	EXPECT_STREQ(out, "realm.dxeternity.net");
+	EXPECT_TRUE(ResolveRealmHostOnLoad("89.144.32.160", /*realmHostInitialized=*/false, /*isDevCheatsBuild=*/false, out, sizeof(out)));
 	EXPECT_STREQ(out, "realm.dxeternity.net");
 
-	EXPECT_TRUE(ResolveRealmHostOnLoad("192.168.0.5", /*isDevCheatsBuild=*/false, out, sizeof(out)));
-	EXPECT_STREQ(out, "realm.dxeternity.net");
-
-	EXPECT_TRUE(ResolveRealmHostOnLoad(nullptr, /*isDevCheatsBuild=*/false, out, sizeof(out)));
-	EXPECT_STREQ(out, "realm.dxeternity.net");
-
-	EXPECT_FALSE(ResolveRealmHostOnLoad("realm.dxeternity.net", /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	// Subsequent startups (flag=1 with non-empty host) preserve custom LAN IP or 127.0.0.1 untouched.
+	EXPECT_FALSE(ResolveRealmHostOnLoad("192.168.1.50", /*realmHostInitialized=*/true, /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	EXPECT_STREQ(out, "192.168.1.50");
+	EXPECT_FALSE(ResolveRealmHostOnLoad("127.0.0.1", /*realmHostInitialized=*/true, /*isDevCheatsBuild=*/false, out, sizeof(out)));
+	EXPECT_STREQ(out, "127.0.0.1");
+	EXPECT_FALSE(ResolveRealmHostOnLoad("realm.dxeternity.net", /*realmHostInitialized=*/true, /*isDevCheatsBuild=*/false, out, sizeof(out)));
 	EXPECT_STREQ(out, "realm.dxeternity.net");
 
 	// Dev mode (DX_DEV_CHEATS): NEVER overwrites with realm.dxeternity.net; preserves 127.0.0.1 & custom local dev overrides.
-	EXPECT_FALSE(ResolveRealmHostOnLoad("127.0.0.1", /*isDevCheatsBuild=*/true, out, sizeof(out)));
+	EXPECT_FALSE(ResolveRealmHostOnLoad("127.0.0.1", /*realmHostInitialized=*/false, /*isDevCheatsBuild=*/true, out, sizeof(out)));
 	EXPECT_STREQ(out, "127.0.0.1");
-
-	EXPECT_FALSE(ResolveRealmHostOnLoad("localhost", /*isDevCheatsBuild=*/true, out, sizeof(out)));
+	EXPECT_FALSE(ResolveRealmHostOnLoad("localhost", /*realmHostInitialized=*/false, /*isDevCheatsBuild=*/true, out, sizeof(out)));
 	EXPECT_STREQ(out, "localhost");
-
-	EXPECT_FALSE(ResolveRealmHostOnLoad(nullptr, /*isDevCheatsBuild=*/true, out, sizeof(out)));
+	EXPECT_FALSE(ResolveRealmHostOnLoad(nullptr, /*realmHostInitialized=*/false, /*isDevCheatsBuild=*/true, out, sizeof(out)));
 	EXPECT_STREQ(out, "127.0.0.1");
-
-	EXPECT_FALSE(ResolveRealmHostOnLoad("", /*isDevCheatsBuild=*/true, out, sizeof(out)));
+	EXPECT_FALSE(ResolveRealmHostOnLoad("", /*realmHostInitialized=*/false, /*isDevCheatsBuild=*/true, out, sizeof(out)));
 	EXPECT_STREQ(out, "127.0.0.1");
 }
 
@@ -443,8 +476,18 @@ TEST(LobbyUxGamepadTest, CreateDrawerTextEditEnterExitAndDifficultyCyclingWithou
 	HandleLobbyGamepadAction(LobbyGamepadAction::ActionY, state, callbacks);
 	EXPECT_EQ(state.activeDrawer, LobbyDrawerType::Create);
 	EXPECT_EQ(state.preDrawerKbFocus, LobbyKbFocus::RailSettings);
-	EXPECT_EQ(state.kbFocus, LobbyKbFocus::CgNameInput);
+	EXPECT_EQ(state.kbFocus, LobbyKbFocus::CgSubmitBtn);
 	EXPECT_FALSE(state.gamepadTextEdit);
+
+	// D-Pad Up from CgSubmitBtn navigates cleanly without focus trap; wrap via Down twice to CgNameInput
+	HandleLobbyGamepadAction(LobbyGamepadAction::NavUp, state, callbacks);
+	EXPECT_EQ(state.kbFocus, LobbyKbFocus::CgCancelBtn);
+	HandleLobbyGamepadAction(LobbyGamepadAction::NavDown, state, callbacks);
+	EXPECT_EQ(state.kbFocus, LobbyKbFocus::CgSubmitBtn);
+	HandleLobbyGamepadAction(LobbyGamepadAction::NavDown, state, callbacks);
+	EXPECT_EQ(state.kbFocus, LobbyKbFocus::DrawerCloseBtn);
+	HandleLobbyGamepadAction(LobbyGamepadAction::NavDown, state, callbacks);
+	EXPECT_EQ(state.kbFocus, LobbyKbFocus::CgNameInput);
 
 	// A on CgNameInput enters text-edit and requests SDL_StartTextInput
 	auto enterRes = HandleLobbyGamepadAction(LobbyGamepadAction::ConfirmA, state, callbacks);
@@ -474,6 +517,32 @@ TEST(LobbyUxGamepadTest, CreateDrawerTextEditEnterExitAndDifficultyCyclingWithou
 	HandleLobbyGamepadAction(LobbyGamepadAction::CancelB, state, callbacks);
 	EXPECT_EQ(state.activeDrawer, LobbyDrawerType::None);
 	EXPECT_EQ(state.kbFocus, LobbyKbFocus::RailSettings);
+}
+
+TEST(LobbyUxTest, ClosedRealmSlashCommandAllowlistsAcceptVerAndIgnoreCommands)
+{
+	const char *kAccepted[] = {
+		"/ver",
+		"/VER",
+		"/version",
+		"/VERSION",
+		"/ignore SomePlayer",
+		"/IGNORE SomePlayer",
+		"/unignore SomePlayer",
+		"/ignorelist",
+		"/ignores",
+		"/who",
+		"/w Alice hi",
+	};
+	for (const char *cmd : kAccepted) {
+		EXPECT_TRUE(IsRecognizedClosedRealmLobbySlashCommand(cmd)) << "Lobby rejected: " << cmd;
+		EXPECT_TRUE(RealmClient::IsForwardableInGameRealmSlashCommand(cmd)) << "In-game rejected: " << cmd;
+	}
+
+	EXPECT_FALSE(IsRecognizedClosedRealmLobbySlashCommand("/foobar"));
+	EXPECT_FALSE(IsRecognizedClosedRealmLobbySlashCommand("/foobar arg"));
+	EXPECT_FALSE(RealmClient::IsForwardableInGameRealmSlashCommand("/foobar"));
+	EXPECT_FALSE(RealmClient::IsForwardableInGameRealmSlashCommand("/foobar arg"));
 }
 
 } // namespace

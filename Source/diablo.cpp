@@ -2073,6 +2073,18 @@ void InitKeymapActions()
 	    [] {
 		    ToggleChatLog();
 	    });
+	sgOptions.Keymapper.AddAction(
+	    "PartyHud",
+	    N_("Party HUD"),
+	    N_("Toggles the multiplayer Party HUD."),
+	    'H',
+	    [] {
+		    if (gbIsMultiplayer && !talkflag && !gmenu_is_active()) {
+			    TogglePartyHudVisible();
+		    }
+	    },
+	    nullptr,
+	    CanPlayerTakeAction);
 #ifdef _DEBUG
 	sgOptions.Keymapper.AddAction(
 	    "DebugToggle",

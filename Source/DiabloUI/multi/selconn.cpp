@@ -486,9 +486,9 @@ bool RunTextPromptDialog(const char *heading, const char *prompt, const char *de
 	    ? SDL_Rect { (Sint16)(uiPosition.x + 275), (Sint16)(uiPosition.y + 314), 335, 33 }
 	    : SDL_Rect { (Sint16)(uiPosition.x + 305), (Sint16)(uiPosition.y + 314), 285, 33 };
 	const UiFlags editFlags = compactWideInput
-	    ? (UiFlags::FontSize12 | UiFlags::VerticalCenter | UiFlags::ColorUiGold)
+	    ? (UiFlags::AlignCenter | UiFlags::FontSize12 | UiFlags::VerticalCenter | UiFlags::ColorUiGold)
 	    : (UiFlags::FontSize24 | UiFlags::ColorUiGold);
-	auto editItem = std::make_unique<UiEdit>(prompt, buffer, maxLen, allowEmpty, rectEdit, editFlags, isPassword && *maskState);
+	auto editItem = std::make_unique<UiEdit>(prompt, buffer, maxLen, allowEmpty, rectEdit, editFlags, isPassword && *maskState, compactWideInput);
 	UiEdit *editPtr = editItem.get();
 	dlg.push_back(std::move(editItem));
 

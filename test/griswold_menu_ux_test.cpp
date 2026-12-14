@@ -223,5 +223,13 @@ TEST_F(GriswoldMenuUxTest, NavigationFromDefaultAndPostRepairLandsOnSelectableRo
 	EXPECT_EQ(stextsel, kSmithRepairItemsLine);
 }
 
+TEST_F(GriswoldMenuUxTest, GillianMenuDefaultsToAccessStorage)
+{
+	StartStore(TalkID::Barmaid);
+	EXPECT_EQ(stextflag, TalkID::Barmaid);
+	EXPECT_EQ(stextsel, 14);
+	EXPECT_TRUE(IsStoreLineSelectable(14));
+}
+
 } // namespace
 } // namespace devilution

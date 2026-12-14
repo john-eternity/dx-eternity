@@ -1435,10 +1435,11 @@ void Render(const UiScrollbar &uiSb)
 
 void Render(const UiEdit &uiEdit)
 {
-	DrawSelector(uiEdit.m_rect);
+	if (!uiEdit.m_hidePentagrams)
+		DrawSelector(uiEdit.m_rect);
 
 	// To simulate padding we inset the region used to draw text in an edit control
-	Rectangle rect = MakeRectangle(uiEdit.m_rect).inset({ 43, 1 });
+	Rectangle rect = MakeRectangle(uiEdit.m_rect).inset({ uiEdit.m_hidePentagrams ? 12 : 43, 1 });
 
 	const Surface &out = Surface(DiabloUiSurface());
 	if (uiEdit.m_masked) {

@@ -361,6 +361,47 @@ TEST_F(PartyHudTest, SurfaceRenderSmokeTest640x480And1280x720AndHeadlessNoOp)
 	}
 }
 
+TEST_F(PartyHudTest, ToggleVisibilityAndNoOpWhenHidden)
+{
+	SetPartyHudVisible(true);
+	EXPECT_TRUE(IsPartyHudVisible());
+
+	TogglePartyHudVisible();
+	EXPECT_FALSE(IsPartyHudVisible());
+
+	// When toggled off, DrawPartyHud must be a strict no-op (0 pixels modified) even in multiplayer.
+	gbIsMultiplayer = true;
+	HeadlessMode = false;
+	Players[0].plractive = true;
+	Players[1].plractive = true;
+	std::strcpy(Players[1]._pName, "Ally");
+	Players[1]._pHitPoints = 100 << 6;
+	Players[1]._pMaxHP = 100 << 6;
+	Players[1].plrlevel = 1;
+
+	OwnedSurface surface(640, 480);
+	constexpr uint8_t kSentinel = 7;
+	std::memset(surface.begin(), kSentinel, 640 * 480);
+	DrawPartyHud(surface);
+	for (int y = 0; y < 480; ++y) {
+		for (int x = 0; x < 640; ++x) {
+			ASSERT_EQ((surface[{ x, y }]), kSentinel);
+		}
+	}
+
+	// SDL2 true-color presentation path must also suppress when hudVisible is false.
+	PartyHudSuppressionState sdlState;
+	sdlState.hudVisible = true;
+	EXPECT_FALSE(ShouldSuppressSdlPartyHud(sdlState));
+	sdlState.hudVisible = IsPartyHudVisible();
+	EXPECT_TRUE(ShouldSuppressSdlPartyHud(sdlState));
+
+	TogglePartyHudVisible();
+	EXPECT_TRUE(IsPartyHudVisible());
+	sdlState.hudVisible = IsPartyHudVisible();
+	EXPECT_FALSE(ShouldSuppressSdlPartyHud(sdlState));
+}
+
 TEST_F(PartyHudTest, ZeroProtocolOrTablePinDrift)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
@@ -547,3 +588,4 @@ TEST_F(PartyHudTest, SingleDrawPathAndSoftwareFallback)
 
 } // namespace
 } // namespace devilution
+

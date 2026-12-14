@@ -46,6 +46,8 @@ constexpr int kLocationOffsetY = kHpBarOffsetY + kPartyHudHpBarHeight + 2;
 constexpr int kTextLineHeight = 14;
 constexpr int kTextMaxWidth = 180;
 
+bool gPartyHudVisible = true;
+
 void DrawClampedFilledRect(const Surface &out, int x, int y, int width, int height, uint8_t color)
 {
 	if (width <= 0 || height <= 0 || out.w() <= 0 || out.h() <= 0)
@@ -284,6 +286,7 @@ PartyHudSuppressionState CaptureLiveSuppressionState()
 	state.chatLogOpen = ChatLogFlag;
 	state.uniqueInfoOpen = ShowUniqueItemInfoBox;
 	state.playerDead = MyPlayerIsDead;
+	state.hudVisible = IsPartyHudVisible();
 	return state;
 }
 #endif
@@ -407,7 +410,7 @@ SDL_Color GetPartyHudLocationRgba()
 
 bool ShouldSuppressSdlPartyHud(const PartyHudSuppressionState &state)
 {
-	if (!state.runGame || state.headlessMode || !state.isMultiplayer)
+	if (!state.runGame || state.headlessMode || !state.isMultiplayer || !state.hudVisible)
 		return true;
 	if (state.chrflag || state.questLogOpen || state.helpFlag || state.storeOpen
 	    || state.qtextFlag || state.menuActive || state.paused || state.spellSelectOpen)
@@ -514,9 +517,24 @@ std::vector<PartyHudEntry> CollectPartyHudEntries()
 	return entries;
 }
 
+bool IsPartyHudVisible()
+{
+	return gPartyHudVisible;
+}
+
+void SetPartyHudVisible(bool visible)
+{
+	gPartyHudVisible = visible;
+}
+
+void TogglePartyHudVisible()
+{
+	gPartyHudVisible = !gPartyHudVisible;
+}
+
 void DrawPartyHud(const Surface &out)
 {
-	if (HeadlessMode || !gbIsMultiplayer || IsSdlTrueColorPartyHudActive())
+	if (HeadlessMode || !gbIsMultiplayer || !IsPartyHudVisible() || IsSdlTrueColorPartyHudActive())
 		return;
 
 	if (out.w() <= 0 || out.h() <= 0)

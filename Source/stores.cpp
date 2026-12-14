@@ -2931,6 +2931,8 @@ void StartStore(TalkID s)
 				}
 			}
 		}
+	} else if (s == TalkID::Barmaid && stext[14].isSelectable()) {
+		stextsel = 14;
 	} else {
 		for (int i = 0; i < STORE_LINES; i++) {
 			if (stext[i].isSelectable()) {

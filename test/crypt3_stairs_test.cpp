@@ -526,19 +526,22 @@ TEST_F(Crypt3StairsAndRoutingTest, IsWarpOpenCryptSpVsMpAndAssetFallback)
 	UnlockTormentSessionTownWarpForDungeonType(DTYPE_HELL);
 	EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
 
-	// MP: ALWAYS open when HasHellfireTownAssets() is true (regardless of hero level / difficulty)
-	// so every MP client stamps TownOpenGrave() identically for dPiece/collision parity.
+	// MP: strictly mirrors DTYPE_HELL (closed for Lv 1..16, open for Lv 17+ across all difficulties)
+	// so Crypt grave visual, automap, and trigger match Catacombs/Caves/Hell town shortcuts.
 	gbIsMultiplayer = true;
 	ResetTormentSessionTownWarps();
 	MyPlayer->pTownWarps = 0;
 	for (const _difficulty diff : { DIFF_NORMAL, DIFF_NIGHTMARE, DIFF_HELL, DIFF_TORMENT }) {
 		sgGameInitInfo.nDifficulty = diff;
 		MyPlayer->_pLevel = 1;
-		EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+		EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+		EXPECT_EQ(IsWarpOpen(DTYPE_CRYPT), IsWarpOpen(DTYPE_HELL));
 		MyPlayer->_pLevel = 16;
-		EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+		EXPECT_FALSE(IsWarpOpen(DTYPE_CRYPT));
+		EXPECT_EQ(IsWarpOpen(DTYPE_CRYPT), IsWarpOpen(DTYPE_HELL));
 		MyPlayer->_pLevel = 17;
 		EXPECT_TRUE(IsWarpOpen(DTYPE_CRYPT));
+		EXPECT_EQ(IsWarpOpen(DTYPE_CRYPT), IsWarpOpen(DTYPE_HELL));
 	}
 
 	// Hive remains completely disabled (gbIsHellfire == false).
@@ -603,7 +606,8 @@ TEST_F(Crypt3StairsAndRoutingTest, TownCreateLandingAndMpCollisionParityAndFallb
 		pMegaTiles[i] = { 1, 1, 1, 1 };
 	}
 
-	// 1. With Hellfire town assets + MP Lv1 vs Lv30 -> identical TownOpenGrave() stamping and Hive untouched.
+	// 1. With Hellfire town assets: MP Lv1 stamps TownCloseGrave() (matching Hell/Caves/Catacombs closed below level gate),
+	//    while MP Lv17+ stamps TownOpenGrave(), and Hive stays untouched.
 	MountSyntheticHellfireMpq("town_full", /*includeAllTownAssets=*/true, /*includeTownSectors=*/true);
 	gbIsHellfire = false;
 	gbIsMultiplayer = true;
@@ -615,18 +619,25 @@ TEST_F(Crypt3StairsAndRoutingTest, TownCreateLandingAndMpCollisionParityAndFallb
 	MyPlayer->_pLevel = 1;
 	CreateTown(ENTRY_TWARPUP);
 	EXPECT_EQ(ViewPosition, Point(36, 25));
+	EXPECT_EQ(dPiece[36][21], 0x52a);
+	EXPECT_EQ(dPiece[36][24], 0x530);
+	EXPECT_EQ(dPiece[78][60], 426); // Hive untouched!
+
+	MyPlayer->_pLevel = 17;
+	CreateTown(ENTRY_TWARPUP);
+	EXPECT_EQ(ViewPosition, Point(36, 25));
 	EXPECT_EQ(dPiece[36][21], 0x532);
 	EXPECT_EQ(dPiece[36][24], 0x538);
 	EXPECT_EQ(dPiece[78][60], 426); // Hive untouched!
-	uint16_t dPieceLv1[MAXDUNX][MAXDUNY];
-	std::memcpy(dPieceLv1, dPiece, sizeof(dPieceLv1));
+	uint16_t dPieceLv17[MAXDUNX][MAXDUNY];
+	std::memcpy(dPieceLv17, dPiece, sizeof(dPieceLv17));
 
 	MyPlayer->_pLevel = 30;
 	CreateTown(ENTRY_TWARPUP);
 	for (int x = 33; x <= 38; ++x) {
 		for (int y = 20; y <= 25; ++y) {
-			EXPECT_EQ(dPieceLv1[x][y], dPiece[x][y])
-			    << "MP town Crypt grave dPiece diverged between Lv1 and Lv30 at (" << x << "," << y << ")";
+			EXPECT_EQ(dPieceLv17[x][y], dPiece[x][y])
+			    << "MP town Crypt grave dPiece diverged between Lv17 and Lv30 at (" << x << "," << y << ")";
 		}
 	}
 	EXPECT_EQ(dungeon[14][7], 47);

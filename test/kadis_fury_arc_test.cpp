@@ -8,6 +8,7 @@
 
 #include "diablo.h"
 #include "engine/random.hpp"
+#include "engine/render/infobox_layout.hpp"
 #include "engine/render/scrollrt.h"
 #include "init.h"
 #include "itemdat.h"
@@ -712,5 +713,38 @@ TEST_F(KadisFuryArcTest, ClosedRealmAttributionLocalVsRemotePlayer)
 	EXPECT_EQ(Missiles.size(), 0U);
 }
 
+TEST_F(KadisFuryArcTest, ShockwrathTooltipWrapsToTwoLinesCleanly)
+{
+	Item shockwrath = MakeUnique(UITEM_KADISFURY, *MyPlayer);
+	const StringOrView shockwrathText = PrintItemPower(IPL_LIGHTDAM, shockwrath);
+	EXPECT_EQ(shockwrathText.str(), "25-50 unresistible chain lightning dmg");
+
+	// Non-Shockwrath IPL_LIGHTDAM items remain completely untouched.
+	Item otherLight {};
+	otherLight._iMagical = ITEM_QUALITY_MAGIC;
+	otherLight._iLMinDam = 25;
+	otherLight._iLMaxDam = 50;
+	const StringOrView otherText = PrintItemPower(IPL_LIGHTDAM, otherLight);
+	EXPECT_EQ(otherText.str(), "Lightning hit damage: 25-50");
+
+	// Verify exact 2-line wrap against kUniqueInfoTextWidth (249px at 640x480) using GameFont12 metrics
+	// (proportional caps ~8-9px + 1px spacing; tested across both 8px and 9px average glyph widths).
+	for (int charPitch : { 9, 10 }) {
+		auto measureLine = [charPitch](std::string_view sv) -> int {
+			return static_cast<int>(sv.size()) * charPitch;
+		};
+		const std::vector<std::string> wrapped = WrapTextToPixelWidth(
+		    std::string_view(shockwrathText.str().data(), shockwrathText.str().size()),
+		    kUniqueInfoTextWidth,
+		    measureLine);
+		ASSERT_EQ(wrapped.size(), 2U);
+		EXPECT_NE(wrapped[0].find(' '), std::string::npos);
+		EXPECT_NE(wrapped[1].find(' '), std::string::npos);
+		EXPECT_LE(measureLine(wrapped[0]), kUniqueInfoTextWidth);
+		EXPECT_LE(measureLine(wrapped[1]), kUniqueInfoTextWidth);
+	}
+}
+
 } // namespace
 } // namespace devilution
+
