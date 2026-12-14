@@ -16,6 +16,7 @@
 #include "levels/reliquary_patrol.h"
 #include "levels/trigs.h"
 #include "lighting.h"
+#include "misdat.h"
 #include "missiles.h"
 #include "monstdat.h"
 #include "monster.h"
@@ -507,6 +508,148 @@ TEST_F(ReliquaryPatrolTest, GoldenPortalsNeverTouchPlayerPortalsArray)
 	}
 	EXPECT_EQ(trn[PAL8_BLUE + 0], PAL8_YELLOW + 0);
 	EXPECT_EQ(trn[PAL16_BLUE + 0], PAL16_YELLOW + 0);
+}
+
+TEST_F(ReliquaryPatrolTest, StandardMultiplayerReliquaryLifecycleAndCounselorExclusion)
+{
+	gbIsMultiplayer = true;
+	gbIsClosedRealm = false;
+	const bool prevHellfire = gbIsHellfire;
+	gbIsHellfire = false;
+
+	// Snapshot Portals[] to ensure zero mutation across MP transitions.
+	for (size_t i = 0; i < MAXPORTAL; ++i) {
+		Portals[i].open = false;
+		Portals[i].level = static_cast<int>(i + 1);
+	}
+
+	// 1. Tristram Golden Portal open in standard MP (non-Closed Realm).
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	EXPECT_TRUE(IsReliquaryPortalOpenInTown());
+	InitTownTriggers();
+	bool foundTownWarp = false;
+	for (int i = 0; i < numtrigs; ++i) {
+		if (trigs[i].position == kTristramReliquaryPortalPos
+		    && trigs[i]._tmsg == WM_DIABTOWNWARP
+		    && trigs[i]._tlvl == kReliquaryLevel1) {
+			foundTownWarp = true;
+			break;
+		}
+	}
+	EXPECT_TRUE(foundTownWarp);
+
+	// 2. Reliquary L1 (17) & L2 (18) GetLevelMTypes must never leak Hellfire Hive monsters.
+	for (int lvl : { kReliquaryLevel1, kReliquaryLevel2 }) {
+		currlevel = static_cast<uint8_t>(lvl);
+		leveltype = DTYPE_CATHEDRAL;
+		InitLevelMonsters();
+		GetLevelMTypes();
+		EXPECT_GT(LevelMonsterTypeCount, 1U);
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			const _monster_id mt = LevelMonsterTypes[i].type;
+			EXPECT_FALSE(IsAnyOf(mt, MT_HORKSPWN, MT_HORKDMN, MT_STINGER, MT_HELLBOAR, MT_PSYCHORB, MT_ARACHNON, MT_FELLTWIN, MT_DEFILER))
+			    << "Hellfire Hive monster leaked onto Reliquary lvl " << lvl;
+		}
+	}
+
+	// 3. Reliquary L1 patrol init must strictly exclude teleport-only casters (Counselor/Magistrate/Cabalist)
+	//    that lack MonsterGraphic::Walk sprites, while enrolling walking monsters cleanly.
+	currlevel = kReliquaryLevel1;
+	leveltype = DTYPE_CATHEDRAL;
+	InitLevelMonsters();
+	LevelMonsterTypes[0].type = MT_COUNSLR;
+	LevelMonsterTypes[0].data = &MonstersData[MT_COUNSLR];
+	LevelMonsterTypes[0].placeFlags = PLACE_SCATTER;
+	LevelMonsterTypes[1].type = MT_MAGISTR;
+	LevelMonsterTypes[1].data = &MonstersData[MT_MAGISTR];
+	LevelMonsterTypes[1].placeFlags = PLACE_SCATTER;
+	LevelMonsterTypes[2].type = MT_NBLACK;
+	LevelMonsterTypes[2].data = &MonstersData[MT_NBLACK];
+	LevelMonsterTypes[2].placeFlags = PLACE_SCATTER;
+	LevelMonsterTypeCount = 3;
+
+	Monster *counslr = AddMonster({ 58, 58 }, Direction::South, 0, true);
+	Monster *magistr = AddMonster({ 60, 58 }, Direction::South, 1, true);
+	Monster *knight0 = AddMonster({ 62, 58 }, Direction::South, 2, true);
+	Monster *knight1 = AddMonster({ 64, 58 }, Direction::South, 2, true);
+	Monster *knight2 = AddMonster({ 66, 58 }, Direction::South, 2, true);
+	ASSERT_NE(counslr, nullptr);
+	ASSERT_NE(magistr, nullptr);
+	ASSERT_NE(knight0, nullptr);
+	ASSERT_NE(knight1, nullptr);
+	ASSERT_NE(knight2, nullptr);
+	for (Monster *m : { counslr, magistr, knight0, knight1, knight2 }) {
+		m->hitPoints = 100 << 6;
+		m->maxHitPoints = 100 << 6;
+		m->mode = MonsterMode::Stand;
+	}
+
+	MyPlayer->plrlevel = 0; // keep player out of LOS during patrol tick check
+	InitReliquaryFloorPatrols(0xBEEF1234U);
+
+	EXPECT_FALSE(IsMonsterPatrolling(counslr->getId())) << "Teleport-only Counselor must never be enrolled in patrol";
+	EXPECT_FALSE(IsMonsterPatrolling(magistr->getId())) << "Teleport-only Magistrate must never be enrolled in patrol";
+	int patrollingKnights = 0;
+	for (Monster *m : { knight0, knight1, knight2 }) {
+		if (IsMonsterPatrolling(m->getId()))
+			patrollingKnights++;
+	}
+	EXPECT_GE(patrollingKnights, 2);
+
+	for (int tick = 0; tick < 250; ++tick) {
+		ProcessReliquaryPatrols();
+		AdvanceWalkingMonstersOneTick();
+	}
+	EXPECT_FALSE(IsMonsterPatrolling(counslr->getId()));
+	EXPECT_FALSE(IsMonsterPatrolling(magistr->getId()));
+
+	// 4. Return warp 17 -> 0 via WM_DIABTWARPUP must not shift negative or corrupt pTownWarps.
+	MyPlayer->plrlevel = kReliquaryLevel1;
+	const uint8_t prevWarps = MyPlayer->pTownWarps;
+	StartNewLvl(*MyPlayer, WM_DIABTWARPUP, 0);
+	EXPECT_EQ(MyPlayer->pTownWarps, prevWarps);
+	EXPECT_EQ(MyPlayer->plrlevel, 0);
+
+	// 5. Portals[] remains 100% untouched.
+	for (size_t i = 0; i < MAXPORTAL; ++i) {
+		EXPECT_FALSE(Portals[i].open);
+		EXPECT_EQ(Portals[i].level, static_cast<int>(i + 1));
+	}
+
+	gbIsHellfire = prevHellfire;
+}
+
+TEST_F(ReliquaryPatrolTest, GoldenPortalSteadyVortexAndSmoothEdgeFadeTRN)
+{
+	// Steady continuous open swirling vortex is direction 1 (direction 0 is one-shot open/close).
+	EXPECT_EQ(kReliquaryGoldenPortalAnimDir, 1U);
+	const MissileFileData &portalData = GetMissileSpriteData(MissileGraphicID::TownPortal);
+	EXPECT_EQ(portalData.animLen(kReliquaryGoldenPortalAnimDir), 16U);
+	EXPECT_EQ(portalData.animDelay(kReliquaryGoldenPortalAnimDir), 1U);
+
+	const uint8_t *trn = GetReliquaryGoldenPortalTRN();
+	ASSERT_NE(trn, nullptr);
+	EXPECT_EQ(trn[0], 0);
+	EXPECT_EQ(trn[255], 0);
+	for (int i = 1; i < 128; ++i) {
+		EXPECT_EQ(trn[i], i);
+	}
+
+	// Verify PAL8_BLUE (128..135) maps strictly monotonically from blazing pale-gold core
+	// down to dark amber/bronze outer edge (206, 207) with zero unmapped blue indices.
+	constexpr std::array<uint8_t, 8> kExpectedCore = { 144, 145, 192, 195, 199, 203, 206, 207 };
+	for (size_t i = 0; i < kExpectedCore.size(); ++i) {
+		EXPECT_EQ(trn[PAL8_BLUE + i], kExpectedCore[i]) << "Mismatch at PAL8_BLUE+" << i;
+	}
+	// Verify outer-edge indices (134..135) map to deepest dark bronze (206..207) for smooth feathering.
+	EXPECT_GE(trn[PAL8_BLUE + 6], PAL16_YELLOW + 14);
+	EXPECT_EQ(trn[PAL8_BLUE + 7], PAL16_YELLOW + 15);
+
+	// Verify PAL16_BLUE (176..191) maps 1:1 monotonically onto PAL16_YELLOW (192..207).
+	for (size_t i = 0; i < 16; ++i) {
+		EXPECT_EQ(trn[PAL16_BLUE + i], static_cast<uint8_t>(PAL16_YELLOW + i));
+	}
 }
 
 } // namespace

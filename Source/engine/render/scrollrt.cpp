@@ -355,18 +355,23 @@ void DrawReliquaryGoldenPortal(const Surface &out, Point tilePosition, Point tar
 	if (!isTownPortal && !isReliquaryReturn)
 		return;
 
-	const MissileFileData &portalData = GetMissileSpriteData(MissileGraphicID::TownPortal);
-	const OptionalClxSpriteList sprites = portalData.spritesForDirection(0);
+	MissileFileData &portalData = GetMissileSpriteData(MissileGraphicID::TownPortal);
+	if (!portalData.sprites)
+		portalData.LoadGFX();
+	const OptionalClxSpriteList sprites = portalData.spritesForDirection(kReliquaryGoldenPortalAnimDir);
 	if (!sprites)
 		return;
 
-	const uint8_t frameCount = portalData.animLen(0);
+	const uint32_t animLen = portalData.animLen(kReliquaryGoldenPortalAnimDir);
+	const uint32_t spriteFrames = sprites->numSprites();
+	const uint32_t frameCount = std::min(animLen, spriteFrames);
 	if (frameCount == 0)
 		return;
 
-	const uint32_t frame = (SDL_GetTicks() / 50U) % frameCount;
-	const int width2 = CalculateWidth2(portalData.animWidth);
-	const Point renderPosition { targetBufferPosition - Displacement { width2, 0 } };
+	// Match vanilla open TownPortal cadence: 50ms game tick * (animDelay(1) + 1) = 100ms/frame.
+	const uint32_t frameMs = 50U * (static_cast<uint32_t>(portalData.animDelay(kReliquaryGoldenPortalAnimDir)) + 1U);
+	const uint32_t frame = (SDL_GetTicks() / frameMs) % frameCount;
+	const Point renderPosition { targetBufferPosition - Displacement { portalData.animWidth2, 0 } };
 	ClxDrawTRN(out, renderPosition, (*sprites)[frame], GetReliquaryGoldenPortalTRN());
 }
 

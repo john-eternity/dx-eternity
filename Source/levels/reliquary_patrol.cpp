@@ -15,6 +15,7 @@
 #include "engine/path.h"
 #include "levels/gendung.h"
 #include "levels/trigs.h"
+#include "lighting.h"
 #include "objects.h"
 #include "player.h"
 
@@ -27,6 +28,27 @@ namespace {
 
 size_t gActivePatrolRouteCount = 0;
 uint32_t gPatrolRngState = 0x52454C51U;
+
+bool CanMonsterPatrol(const Monster &m)
+{
+	if (m.hitPoints <= 0 || m.mode == MonsterMode::Death || m.mode == MonsterMode::SpecialStand || m.isInvalid)
+		return false;
+	if (m.isPlayerMinion() || m.isUnique() || (m.flags & MFLAG_HIDDEN) != 0)
+		return false;
+	// Teleport-only casters (Counselor/Magistrate/Cabalist/Advocate/Lich/Arch-Lich/Dark Mage)
+	// intentionally skip loading MonsterGraphic::Walk in InitMonsterGFX(); calling Walk() on them
+	// leaves animInfo.sprites null and crashes DrawMonsterHelper().
+	const _monster_id mtype = m.type().type;
+	if (IsAnyOf(mtype, MT_COUNSLR, MT_MAGISTR, MT_CABALIST, MT_ADVOCATE, MT_LICH, MT_ARCHLICH, MT_DARKMAGE))
+		return false;
+	if (m.ai == MonsterAIID::Counselor)
+		return false;
+	if (m.data().frames[static_cast<size_t>(MonsterGraphic::Walk)] <= 1)
+		return false;
+	if (!HeadlessMode && !m.type().getAnimData(MonsterGraphic::Walk).sprites)
+		return false;
+	return true;
+}
 
 int PatrolChebyshev(Point a, Point b)
 {
@@ -92,6 +114,8 @@ bool PlaceMonsterOnPatrolTile(Monster &monster, int monsterId, Point dest)
 	monster.position.tile = dest;
 	monster.position.future = dest;
 	monster.position.old = dest;
+	if (monster.lightId != NO_LIGHT)
+		ChangeLightXY(monster.lightId, dest);
 	dMonster[dest.x][dest.y] = static_cast<int16_t>(monsterId + 1);
 	M_StartStand(monster, monster.direction);
 	return true;
@@ -309,7 +333,7 @@ void InitReliquaryPatrols(PatrolRouteSpan routes, uint32_t seed)
 		if (mId < 0 || static_cast<size_t>(mId) >= MaxMonsters)
 			continue;
 		const Monster &m = Monsters[static_cast<size_t>(mId)];
-		if (m.hitPoints <= 0 || m.mode == MonsterMode::Death || m.isPlayerMinion() || m.isUnique())
+		if (!CanMonsterPatrol(m))
 			continue;
 		candidates.push_back(mId);
 	}
@@ -508,7 +532,7 @@ void ProcessReliquaryPatrols()
 				continue;
 
 			Monster &monster = Monsters[static_cast<size_t>(mId)];
-			if (monster.hitPoints <= 0 || monster.mode == MonsterMode::Death) {
+			if (!CanMonsterPatrol(monster)) {
 				st.active = false;
 				continue;
 			}

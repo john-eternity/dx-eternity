@@ -2955,7 +2955,7 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 
 	player._pBlockFlag = false;
 	player._pmode = PM_DEATH;
-	if (&player == MyPlayer && IsReliquaryLevel(currlevel)) {
+	if (!gbIsMultiplayer && &player == MyPlayer && IsReliquaryLevel(currlevel)) {
 		ResetReliquaryPatrols();
 	}
 	player._pInvincible = true;
@@ -3193,7 +3193,7 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 				}
 			} else if (leveltype == DTYPE_CRYPT) {
 				MyPlayer->pTownWarps |= static_cast<uint8_t>(TownShortcutKind::Hell);
-			} else {
+			} else if (!IsReliquaryLevel(currlevel) && leveltype >= DTYPE_CATACOMBS) {
 				MyPlayer->pTownWarps |= 1 << (leveltype - 2);
 			}
 		}
