@@ -442,10 +442,27 @@ const UniqueMonsterData UniqueMonstersData[] = {
 // TRANSLATORS: Unique Monster Block end
 { MT_STORML,   P_("monster", "Doomlock"),                 "general",      28,     534, MonsterAIID::Sneak,               1,          35,          55, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING,  UniqueMonsterPack::Leashed,                0,                 0, TEXT_NONE     },
 { MT_SOLBRNR,  P_("monster", "Andariel"),                 "andariel",      0,    2400, MonsterAIID::Succubus,            3,          44,          69, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING,   UniqueMonsterPack::None,                   0,                90, TEXT_NONE     },
+// dlvl 21 (Crypt 1)
+{ MT_GRAVEDIG, P_("monster", "Marrowgnaw"),               "bhka",    21, 1020, MonsterAIID::Scavenger,     3, 30, 48, RESIST_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  65, TEXT_NONE },
+{ MT_TOMBRAT,  P_("monster", "Ashbone the Undying"),      "general", 21,  920, MonsterAIID::SkeletonMelee, 3, 28, 46, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  75, TEXT_NONE },
+{ MT_FIREBAT,  P_("monster", "Cinderwing"),               "general", 21,  780, MonsterAIID::FireBat,       3, 24, 40, RESIST_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },
+{ MT_LICH,     P_("monster", "Malvok the Apostate"),      "general", 21,  880, MonsterAIID::Lich,          3, 26, 44, RESIST_MAGIC | RESIST_FIRE | IMMUNE_LIGHTNING, UniqueMonsterPack::Leashed, 0,  70, TEXT_NONE },
+// dlvl 22 (Crypt 2)
+{ MT_BIGFALL,  P_("monster", "Gorehulk the Mangler"),     "bhka",    22, 1140, MonsterAIID::SkeletonMelee, 3, 32, 50, RESIST_MAGIC | RESIST_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },
+{ MT_LRDSAYTR, P_("monster", "Blighthoof the Gore"),      "general", 22, 1180, MonsterAIID::SkeletonMelee, 3, 34, 52, RESIST_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },
+{ MT_SKLWING,  P_("monster", "Dreadpinion"),              "bhka",    22, 1080, MonsterAIID::SkeletonMelee, 2, 32, 50, RESIST_MAGIC | RESIST_FIRE | IMMUNE_LIGHTNING, UniqueMonsterPack::Leashed, 0,  90, TEXT_NONE },
+{ MT_CRYPTDMN, P_("monster", "Cindermaw"),                "general", 22, 1280, MonsterAIID::Magma,         3, 34, 54, IMMUNE_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  95, TEXT_NONE },
+// dlvl 23 (Crypt 3)
+{ MT_HELLBAT,  P_("monster", "Ashscreech"),               "general", 23, 1060, MonsterAIID::Torchant,      3, 34, 52, RESIST_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  95, TEXT_NONE },
+{ MT_BONEDEMN, P_("monster", "Ossuary Fiend"),            "general", 23, 1460, MonsterAIID::BoneDemon,     3, 42, 60, RESIST_MAGIC | IMMUNE_FIRE | IMMUNE_LIGHTNING, UniqueMonsterPack::None,    0,  80, TEXT_NONE },
+{ MT_ARCHLICH, P_("monster", "Arch-Cabalist Vorath"),     "general", 23, 1240, MonsterAIID::ArchLich,      3, 36, 56, RESIST_MAGIC | RESIST_FIRE | IMMUNE_LIGHTNING, UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },
+{ MT_BICLOPS,  P_("monster", "Fleshrender"),              "bhka",    23, 1420, MonsterAIID::SkeletonMelee, 3, 42, 60, RESIST_MAGIC | RESIST_FIRE | IMMUNE_LIGHTNING, UniqueMonsterPack::Leashed, 0,  95, TEXT_NONE },
+{ MT_FLESTHNG, P_("monster", "Plaguehusk"),               "general", 23, 1620, MonsterAIID::SkeletonMelee, 3, 34, 54, RESIST_MAGIC | RESIST_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },
+{ MT_REAPER,   P_("monster", "Sir Vaelen the Accursed"),  "bhka",    23, 1520, MonsterAIID::SkeletonMelee, 3, 40, 62, IMMUNE_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0, 105, TEXT_NONE },
 { MT_INVALID,  nullptr,                                   nullptr,         0,       0, MonsterAIID::Invalid,             0,           0,           0, 0,                                              UniqueMonsterPack::None,                   0,                 0, TEXT_NONE     },
 	// clang-format on
 };
 
-static_assert(std::size(UniqueMonstersData) == 102, "UniqueMonstersData[100] must be Andariel followed by MT_INVALID sentinel at [101]");
+static_assert(std::size(UniqueMonstersData) == 116, "UniqueMonstersData[100] must be Andariel, [101..114] Crypt uniques, MT_INVALID sentinel at [115]");
 
 } // namespace devilution
