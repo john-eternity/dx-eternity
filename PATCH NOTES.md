@@ -7,7 +7,7 @@
 - Added 14 unique monsters to The Crypt (one for each monster type)
 - **Gillian's** menu now defaults to _Access Storage_
 
-Ported from DevilutionX 1.5.5 patch:
+Back-ported from DevilutionX 1.5.5 patch:
 - Prevented attacking already-dead monsters
 - Fixed **Auto Refill Belt** behavior and made player **Ears** usable
 - Guarded against local single-player/open-multiplayer stash corruption
