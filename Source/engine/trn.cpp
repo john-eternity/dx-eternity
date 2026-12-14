@@ -413,20 +413,20 @@ constexpr std::array<DungeonMonsterVariantEntry, 18> kDungeonMonsterVariants = {
 	},
 	{
 	    DTYPE_CRYPT,
-	    MT_REAPER, // base: black\black (Blood Knight) -> White/Silver Plate & Royal Blue Accents
+	    MT_REAPER, // base: black\black (Blood Knight) -> Crimson Steel & Blackened Steel Plate with Crisp White Highlights
 	    P_("monster", "Royal Knight"),
 	    "Królewski Rycerz",
 	    {
-	        Ramp8(PAL8_BLUE, 0),    // PAL8_BLUE -> subtle royal blue trim
-	        Ramp8(PAL8_BLUE, 0),    // PAL8_RED -> royal blue detail
-	        Ramp8(PAL8_BLUE, 0),    // PAL8_YELLOW -> royal blue detail
-	        Ramp8(PAL8_BLUE, 0),    // PAL8_ORANGE -> royal blue detail
-	        Ramp16(PAL16_GRAY, -5), // PAL16_BEIGE -> bright white/silver plate
-	        Ramp16(PAL16_BLUE, -2), // PAL16_BLUE -> subtle royal blue trim/filigree (no gold)
-	        Ramp16(PAL16_GRAY, -6), // PAL16_YELLOW -> white-enameled Kingsguard plate & shield
-	        Ramp16(PAL16_BLUE, -2), // PAL16_ORANGE -> subtle royal blue accent
-	        Ramp16(PAL16_BLUE, -2), // PAL16_RED -> subtle royal blue accent
-	        Ramp16(PAL16_GRAY, -4), // PAL16_GRAY -> gleaming white/silver Kingsguard plate
+	        Ramp8(PAL8_RED, 2),     // PAL8_BLUE -> deep crimson accent
+	        Ramp8(PAL8_RED, 2),     // PAL8_RED -> deep crimson accent
+	        Ramp8(PAL8_RED, 2),     // PAL8_YELLOW -> deep crimson accent
+	        Ramp8(PAL8_RED, 2),     // PAL8_ORANGE -> deep crimson accent
+	        Ramp16(PAL16_GRAY, 3),  // PAL16_BEIGE -> dark blackened steel under-plate & recesses
+	        Ramp16(PAL16_RED, 2),   // PAL16_BLUE -> deep crimson filigree/trim
+	        Ramp16(PAL16_GRAY, -6), // PAL16_YELLOW -> crisp white highlights, crest & shield trim
+	        Ramp16(PAL16_RED, 2),   // PAL16_ORANGE -> deep crimson accent
+	        Ramp16(PAL16_RED, 2),   // PAL16_RED -> deep crimson accent
+	        Ramp16(PAL16_BEIGE, 0), // PAL16_GRAY -> metallic crimson steel plate & blade (l5base.pal rose-burgundy steel)
 	    },
 	},
 } };
