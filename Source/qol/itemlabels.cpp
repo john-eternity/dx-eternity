@@ -596,7 +596,8 @@ void AddItemToLabelQueue(int id, Point position)
 		const int iconSpan = icon != nullptr ? (icon->width + InlineIconGap) : 0;
 		labelWidth = std::max(kMinGroundLabelWidth, MarginX + iconSpan + textWidth + MarginX);
 		if (icon != nullptr) {
-			labelHeight = std::clamp(std::max(labelHeight, icon->height + 2), kMinGroundLabelHeight, 18);
+			const int maxLabelHeight = std::max(18, iconMaxH + 2);
+			labelHeight = std::clamp(std::max(labelHeight, icon->height + 2), kMinGroundLabelHeight, maxLabelHeight);
 		}
 	} else {
 		const int textWidth = MeasureLabelTextWidth(formatted.text);

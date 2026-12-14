@@ -59,8 +59,8 @@ inline constexpr int kPotionIconMaxWidth = 16;
 inline constexpr int kPotionIconMaxHeight = 16;
 inline constexpr int kInlineIconMaxWidth = 13;
 inline constexpr int kInlineIconMaxHeight = 13;
-inline constexpr int kBookIconMaxWidth = 16;
-inline constexpr int kBookIconMaxHeight = 16;
+inline constexpr int kBookIconMaxWidth = 20;
+inline constexpr int kBookIconMaxHeight = 20;
 
 ItemLabelMode GetItemLabelMode();
 void SetItemLabelMode(ItemLabelMode mode);
