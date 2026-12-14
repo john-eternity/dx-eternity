@@ -35,10 +35,14 @@ bool CanMonsterPatrol(const Monster &m)
 		return false;
 	if (m.isPlayerMinion() || m.isUnique() || (m.flags & MFLAG_HIDDEN) != 0)
 		return false;
+	if (m.position.tile == Point { 1, 0 })
+		return false;
 	// Teleport-only casters (Counselor/Magistrate/Cabalist/Advocate/Lich/Arch-Lich/Dark Mage)
 	// intentionally skip loading MonsterGraphic::Walk in InitMonsterGFX(); calling Walk() on them
 	// leaves animInfo.sprites null and crashes DrawMonsterHelper().
 	const _monster_id mtype = m.type().type;
+	if (mtype == MT_GOLEM || m.ai == MonsterAIID::Golem)
+		return false;
 	if (IsAnyOf(mtype, MT_COUNSLR, MT_MAGISTR, MT_CABALIST, MT_ADVOCATE, MT_LICH, MT_ARCHLICH, MT_DARKMAGE))
 		return false;
 	if (m.ai == MonsterAIID::Counselor)
