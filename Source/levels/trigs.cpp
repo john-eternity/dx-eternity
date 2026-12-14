@@ -136,10 +136,8 @@ bool IsWarpOpen(dungeon_type type)
 	if (type == DTYPE_CRYPT) {
 		if (!HasHellfireTownAssets())
 			return false;
-		if (gbIsMultiplayer)
-			return true;
 		return IsTownShortcutOpen(
-		    false,
+		    gbIsMultiplayer,
 		    sgGameInitInfo.nDifficulty,
 		    myPlayer._pLevel,
 		    myPlayer.pTownWarps,

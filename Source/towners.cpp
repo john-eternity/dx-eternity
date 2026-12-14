@@ -851,12 +851,6 @@ _speech_id HandleBarmaidAndarielQuest(Quest &quest)
 		return TEXT_ANDARIEL3;
 	}
 
-	if (quest._qactive == QUEST_ACTIVE && quest._qvar1 == 1 && quest._qvar2 == 0) {
-		quest._qvar2 = 1;
-		InitQTextMsg(TEXT_ANDARIEL2);
-		return TEXT_ANDARIEL2;
-	}
-
 	return TEXT_NONE;
 }
 

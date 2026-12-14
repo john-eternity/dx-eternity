@@ -715,6 +715,7 @@ struct NetworkOptions : OptionCategoryBase {
 };
 
 inline constexpr const char *kProdClosedRealmHost = "realm.dxeternity.net";
+inline constexpr const char *kLegacyClosedRealmHost = "89.144.32.160";
 inline constexpr const char *kDevClosedRealmHost = "127.0.0.1";
 #ifdef DX_DEV_CHEATS
 inline constexpr const char *kDefaultClosedRealmHost = kDevClosedRealmHost;
@@ -725,11 +726,12 @@ inline constexpr const char *kDefaultClosedRealmHost = kProdClosedRealmHost;
 /**
  * @brief Resolves the Closed Realm host loaded from diablo.ini.
  *
- * Production builds (!DX_DEV_CHEATS) unconditionally overwrite any stale or missing
- * Realm Host with kProdClosedRealmHost and return true when diablo.ini needs persisting.
+ * Production builds (!DX_DEV_CHEATS) initialize Realm Host to kProdClosedRealmHost on first
+ * startup (missing/empty value) or one-time legacy migration (flag absent/0 with 127.0.0.1 or
+ * kLegacyClosedRealmHost), and preserve custom user hosts on all subsequent startups.
  * Local -DEV builds (DX_DEV_CHEATS) preserve 127.0.0.1 / local dev overrides and return false.
  */
-bool ResolveRealmHostOnLoad(const char *iniValue, bool isDevCheatsBuild, char *outHost, size_t outHostSize);
+bool ResolveRealmHostOnLoad(const char *iniValue, bool realmHostInitialized, bool isDevCheatsBuild, char *outHost, size_t outHostSize);
 
 struct ChatOptions : OptionCategoryBase {
 	ChatOptions();

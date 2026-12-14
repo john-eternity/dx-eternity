@@ -413,20 +413,20 @@ constexpr std::array<DungeonMonsterVariantEntry, 18> kDungeonMonsterVariants = {
 	},
 	{
 	    DTYPE_CRYPT,
-	    MT_REAPER, // base: black\black (Blood Knight) -> Bone-Silver Plate & Spectral Azure
-	    P_("monster", "Crypt Knight"),
-	    "Rycerz Krypty",
+	    MT_REAPER, // base: black\black (Blood Knight) -> White/Silver Plate & Royal Blue Accents
+	    P_("monster", "Royal Knight"),
+	    "Królewski Rycerz",
 	    {
-	        Ramp8(PAL8_YELLOW, 0),  // PAL8_BLUE -> tarnished funerary gold
-	        Ramp8(PAL8_BLUE, 0),    // PAL8_RED -> spectral azure cape/crest
-	        Ramp8(PAL8_BLUE, 0),    // PAL8_YELLOW -> spectral blue trim
-	        Ramp8(PAL8_BLUE, 0),    // PAL8_ORANGE -> spectral blue trim
-	        Ramp16(PAL16_GRAY, -2), // PAL16_BEIGE -> gleaming bone-silver plate
-	        Ramp16(PAL16_YELLOW, 0), // PAL16_BLUE -> tarnished gold filigree
-	        Ramp16(PAL16_BLUE, 0),  // PAL16_YELLOW -> spectral azure accents
-	        Ramp16(PAL16_BLUE, 0),  // PAL16_ORANGE -> spectral blue plume/cape
-	        Ramp16(PAL16_BLUE, 0),  // PAL16_RED -> spectral ice-blue cloak
-	        Ramp16(PAL16_GRAY, -2), // PAL16_GRAY -> pale bone-silver armor
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_BLUE -> subtle royal blue trim
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_RED -> royal blue detail
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_YELLOW -> royal blue detail
+	        Ramp8(PAL8_BLUE, 0),    // PAL8_ORANGE -> royal blue detail
+	        Ramp16(PAL16_GRAY, -5), // PAL16_BEIGE -> bright white/silver plate
+	        Ramp16(PAL16_BLUE, -2), // PAL16_BLUE -> subtle royal blue trim/filigree (no gold)
+	        Ramp16(PAL16_GRAY, -6), // PAL16_YELLOW -> white-enameled Kingsguard plate & shield
+	        Ramp16(PAL16_BLUE, -2), // PAL16_ORANGE -> subtle royal blue accent
+	        Ramp16(PAL16_BLUE, -2), // PAL16_RED -> subtle royal blue accent
+	        Ramp16(PAL16_GRAY, -4), // PAL16_GRAY -> gleaming white/silver Kingsguard plate
 	    },
 	},
 } };

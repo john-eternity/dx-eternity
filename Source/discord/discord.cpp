@@ -147,7 +147,7 @@ void UpdateGame()
 		discord::Activity activity = {};
 		activity.SetName("DevilutionX: Eternity");
 		activity.SetApplicationId(DiscordDevilutionxAppId);
-		activity.SetDetails("DevilutionX: Eternity");
+		activity.SetDetails("A Diablo I Expansion");
 		std::string stateStr = GetStateString();
 		activity.SetState(stateStr.c_str());
 		activity.SetInstance(true);
@@ -188,7 +188,7 @@ void UpdateMenu(bool forced)
 		discord::Activity activity = {};
 		activity.SetName("DevilutionX: Eternity");
 		activity.SetApplicationId(DiscordDevilutionxAppId);
-		activity.SetDetails("DevilutionX: Eternity");
+		activity.SetDetails("A Diablo I Expansion");
 		activity.SetState(_(/* TRANSLATORS: Discord activity, not in game */ "In Menu").data());
 		activity.SetInstance(true);
 

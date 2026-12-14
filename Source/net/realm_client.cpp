@@ -5397,7 +5397,8 @@ bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
 		} else {
 			wireCmd = "/w " + replyTarget + " " + std::string(rest);
 		}
-	} else if (cmd == "/who") {
+	} else if (cmd == "/who" || cmd == "/ver" || cmd == "/version"
+	    || cmd == "/ignore" || cmd == "/unignore" || cmd == "/ignorelist" || cmd == "/ignores") {
 		wireCmd = std::string(trimmed);
 #ifdef DX_DEV_CHEATS
 	} else if (cmd == "/dev") {
@@ -5423,6 +5424,29 @@ bool RealmClient::HandleInGameRealmChatCommand(std::string_view rawInput)
 
 	PollInGamePrivateInboxNow();
 	return true;
+}
+
+bool RealmClient::IsForwardableInGameRealmSlashCommand(std::string_view rawInput)
+{
+	const std::string_view trimmed = TrimAsciiView(rawInput);
+	if (trimmed.empty() || trimmed.front() != '/')
+		return false;
+
+	const size_t firstSpace = trimmed.find(' ');
+	const std::string cmd = ToLowerAsciiStr(
+	    firstSpace == std::string_view::npos ? trimmed : trimmed.substr(0, firstSpace));
+
+	if (cmd == "/w" || cmd == "/whisper" || cmd == "/msg" || cmd == "/m"
+	    || cmd == "/r" || cmd == "/reply" || cmd == "/who"
+	    || cmd == "/ver" || cmd == "/version"
+	    || cmd == "/ignore" || cmd == "/unignore" || cmd == "/ignorelist" || cmd == "/ignores") {
+		return true;
+	}
+#ifdef DX_DEV_CHEATS
+	if (cmd == "/dev")
+		return true;
+#endif
+	return false;
 }
 
 bool RealmClient::RegisterAccount(const std::string &username, const std::string &password, std::string &outError)

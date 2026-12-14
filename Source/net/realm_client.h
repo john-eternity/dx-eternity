@@ -294,6 +294,7 @@ public:
 	bool PollInGamePrivateInboxNow();
 	void TickInGamePrivateInbox();
 	bool HandleInGameRealmChatCommand(std::string_view rawInput);
+	static bool IsForwardableInGameRealmSlashCommand(std::string_view rawInput);
 	std::vector<realm::ChatMessageEntry> DrainInGameSessionInbox();
 	void ClearInGameSessionInbox();
 

@@ -3709,7 +3709,7 @@ void SetDrawer(LobbyState &state, LobbyDrawerType drawer, const LobbyCallbacks &
 		}
 		if (state.gamepadNavActive) {
 			state.focus = LobbyFocusField::None;
-			state.kbFocus = LobbyKbFocus::CgNameInput;
+			state.kbFocus = LobbyKbFocus::CgSubmitBtn;
 		} else {
 			state.focus = LobbyFocusField::CreateNameInput;
 			state.kbFocus = LobbyKbFocus::CgNameInput;
@@ -3949,30 +3949,6 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 			return;
 		const std::string cmd = ToLowerAscii(parts[0]);
 
-		auto isRecognizedClosedRealmLobbyCommand = [](const std::string &c) -> bool {
-			static constexpr std::array<const char *, 44> kKnownCommands = {
-				// Whispers & replies
-				"/w", "/whisper", "/msg", "/m", "/r", "/reply",
-				// Channels
-				"/j", "/join", "/channel", "/ch",
-				// Info, roster & stats
-				"/who", "/whois", "/users", "/games", "/stats", "/online", "/uptime", "/ping", "/time", "/version",
-				// Friends & presence
-				"/f", "/friend", "/friends", "/dnd", "/away",
-				// Feedback, bug reports & polls
-				"/bug", "/report", "/feedback", "/poll",
-				// Admin & moderation
-				"/admin", "/announce", "/broadcast", "/motd", "/kick", "/ban", "/unban", "/mute", "/unmute", "/op", "/deop", "/gm", "/mod",
-				// Local utility
-				"/help", "/clear"
-			};
-			for (const char *known : kKnownCommands) {
-				if (c == known)
-					return true;
-			}
-			return false;
-		};
-
 		if (cmd == "/help") {
 			if (state.isClosedRealmLive) {
 				AppendMessage(state, state.activeChannel, LobbyMessageType::System,
@@ -4028,7 +4004,7 @@ void SubmitChatInput(LobbyState &state, const LobbyCallbacks &callbacks)
 		}
 
 		if (state.isClosedRealmLive) {
-			if (!isRecognizedClosedRealmLobbyCommand(cmd)) {
+			if (!IsRecognizedClosedRealmLobbySlashCommand(cmd)) {
 				AppendMessage(state, state.activeChannel, LobbyMessageType::Error, "No such command");
 				return;
 			}
@@ -12593,6 +12569,39 @@ std::string FormatLobbyWhisperPrefill(std::string_view name)
 	if (hasSpace)
 		return "/w \"" + cleaned + "\" ";
 	return "/w " + cleaned + " ";
+}
+
+bool IsRecognizedClosedRealmLobbySlashCommand(std::string_view rawInput)
+{
+	const std::string trimmed = TrimAscii(std::string(rawInput));
+	if (trimmed.empty() || trimmed.front() != '/')
+		return false;
+
+	const size_t firstSpace = trimmed.find(' ');
+	const std::string cmd = ToLowerAscii(
+	    firstSpace == std::string::npos ? trimmed : trimmed.substr(0, firstSpace));
+
+	static constexpr std::array<const char *, 49> kKnownCommands = {
+		// Whispers & replies
+		"/w", "/whisper", "/msg", "/m", "/r", "/reply",
+		// Channels
+		"/j", "/join", "/channel", "/ch",
+		// Info, roster & stats
+		"/who", "/whois", "/users", "/games", "/stats", "/online", "/uptime", "/ping", "/time", "/ver", "/version",
+		// Friends, ignores & presence
+		"/f", "/friend", "/friends", "/ignore", "/unignore", "/ignorelist", "/ignores", "/dnd", "/away",
+		// Feedback, bug reports & polls
+		"/bug", "/report", "/feedback", "/poll",
+		// Admin & moderation
+		"/admin", "/announce", "/broadcast", "/motd", "/kick", "/ban", "/unban", "/mute", "/unmute", "/op", "/deop", "/gm", "/mod",
+		// Local utility
+		"/help", "/clear"
+	};
+	for (const char *known : kKnownCommands) {
+		if (cmd == known)
+			return true;
+	}
+	return false;
 }
 
 } // namespace devilution

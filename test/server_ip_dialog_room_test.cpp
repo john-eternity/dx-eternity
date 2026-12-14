@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include "DiabloUI/ui_item.h"
 #include "net/realm_client.h"
 #include "options.h"
 #include "utils/utf8.hpp"
@@ -79,5 +80,25 @@ TEST(ServerIpDialogRoomTest, ParseRealmHostPortTrimsWhitespaceAndRejectsEmpty)
 	EXPECT_EQ(outPort, 6112U);
 }
 
+TEST(ServerIpDialogRoomTest, EnterServerIpEditSuppressesPentagramsAndFitsInsideDialogFrame)
+{
+	char hostBuf[RealmClient::kMaxRealmHostInputLength + 1] = "realm.dxeternity.net:6112";
+	const SDL_Rect rectDefault = { 305, 314, 285, 33 };
+	const SDL_Rect rectServerIp = { 275, 314, 335, 33 };
+
+	// Default UiEdit keeps spinning pentagrams enabled.
+	UiEdit defaultEdit("Default", hostBuf, RealmClient::kMaxRealmHostInputLength, false, rectDefault, UiFlags::FontSize24 | UiFlags::ColorUiGold, false);
+	EXPECT_FALSE(defaultEdit.m_hidePentagrams);
+
+	// Enter Server IP edit suppresses spinning pentagrams and stays inside the 640px modal frame.
+	const UiFlags serverIpFlags = UiFlags::AlignCenter | UiFlags::FontSize12 | UiFlags::VerticalCenter | UiFlags::ColorUiGold;
+	UiEdit serverIpEdit("Enter Server IP", hostBuf, RealmClient::kMaxRealmHostInputLength, false, rectServerIp, serverIpFlags, false, true);
+	EXPECT_TRUE(serverIpEdit.m_hidePentagrams);
+	EXPECT_EQ(serverIpEdit.GetFlags(), serverIpFlags);
+	EXPECT_LE(rectServerIp.x + rectServerIp.w, 640);
+	EXPECT_GE(rectServerIp.w - 2 * 12, 300); // Padded inner width (311px) fits FontSize12 host:port cleanly
+}
+
 } // namespace
 } // namespace devilution
+

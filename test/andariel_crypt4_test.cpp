@@ -755,14 +755,12 @@ TEST_F(AndarielCrypt4Test, GillianQuestStateMachineAndZeroSoftlockOnClosedRealm)
 		EXPECT_EQ(quest._qmsg, TEXT_ANDARIEL1);
 		EXPECT_FALSE(MyPlayer->pAndarielQuestDone);
 
-		// Click 2: active reminder plays once.
-		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_ANDARIEL2);
+		// Click 2: returns TEXT_NONE immediately so TalkToBarmaid opens Gillian's Talk/Stash menu
+		// (TEXT_ANDARIEL2 remains accessible via Gillian's "Talk to Gillian" gossip menu).
+		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
 		EXPECT_EQ(quest._qactive, QUEST_ACTIVE);
 		EXPECT_EQ(quest._qvar1, 1);
-		EXPECT_EQ(quest._qvar2, 1);
-
-		// Click 3: returns TEXT_NONE so TalkToBarmaid opens Gillian's Stash/Talk UI.
-		EXPECT_EQ(HandleBarmaidAndarielQuest(quest), TEXT_NONE);
+		EXPECT_EQ(quest._qvar2, 0);
 
 		// Kill Andariel (CheckQuestKill, not SpawnLoot).
 		Monster &andariel = SpawnTestAndariel({ 42, 42 }, DIFF_HELL);

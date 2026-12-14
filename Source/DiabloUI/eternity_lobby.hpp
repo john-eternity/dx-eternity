@@ -571,4 +571,7 @@ bool ShowInGameFeedbackDialog();
 // UI-10: Format Lobby whisper prefill ("/w <name> ", "/w \"<name>\" ", or "/w ").
 std::string FormatLobbyWhisperPrefill(std::string_view name);
 
+// Returns true when the leading slash command token is recognized by the Closed Realm Lobby allowlist.
+bool IsRecognizedClosedRealmLobbySlashCommand(std::string_view rawInput);
+
 } // namespace devilution

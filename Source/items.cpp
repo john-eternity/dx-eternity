@@ -4562,7 +4562,7 @@ bool DoOil(Player &player, int cii)
 			return fmt::format(fmt::runtime(_("Fire hit damage: {:d}-{:d}")), item._iFMinDam, item._iFMaxDam);
 	case IPL_LIGHTDAM:
 		if (item._iMagical == ITEM_QUALITY_UNIQUE && (item._iUid == UITEM_KADISFURY || item._iSeed == static_cast<uint32_t>(UITEM_KADISFURY)))
-			return _("25-50 unresistable lightning dmg");
+			return _("25-50 unresistible chain lightning dmg");
 		if (item._iLMinDam == item._iLMaxDam)
 			return fmt::format(fmt::runtime(_("Lightning hit damage: {:d}")), item._iLMinDam);
 		else

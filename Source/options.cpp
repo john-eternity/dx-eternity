@@ -498,6 +498,7 @@ void LoadOptions()
 	GetIniValue("Network", "Previous Host", sgOptions.Network.szPreviousHost, sizeof(sgOptions.Network.szPreviousHost), "");
 	{
 		const char *existingRealmHost = GetIni().GetValue("Network", "Realm Host");
+		const bool realmHostInitialized = GetIniInt("Network", "Realm Host Initialized", 0) != 0;
 #ifdef DX_DEV_CHEATS
 		constexpr bool kIsDevCheatsBuild = true;
 #else
@@ -505,11 +506,13 @@ void LoadOptions()
 #endif
 		const bool needsPersist = ResolveRealmHostOnLoad(
 		    existingRealmHost,
+		    realmHostInitialized,
 		    kIsDevCheatsBuild,
 		    sgOptions.Network.szRealmHost,
 		    sizeof(sgOptions.Network.szRealmHost));
 		if (needsPersist && !demo::IsRunning()) {
 			SetIniValue("Network", "Realm Host", sgOptions.Network.szRealmHost);
+			SetIniValue("Network", "Realm Host Initialized", 1);
 			SaveIni();
 		}
 	}
@@ -1472,17 +1475,31 @@ std::vector<OptionEntryBase *> ControllerOptions::GetEntries()
 	return {};
 }
 
-bool ResolveRealmHostOnLoad(const char *iniValue, bool isDevCheatsBuild, char *outHost, size_t outHostSize)
+bool ResolveRealmHostOnLoad(const char *iniValue, bool realmHostInitialized, bool isDevCheatsBuild, char *outHost, size_t outHostSize)
 {
 	if (outHost == nullptr || outHostSize == 0)
 		return false;
 
+	const bool isEmpty = (iniValue == nullptr || iniValue[0] == '\0');
+
 	if (!isDevCheatsBuild) {
-		CopyUtf8(outHost, kProdClosedRealmHost, outHostSize);
-		return (iniValue == nullptr) || (std::strcmp(iniValue, kProdClosedRealmHost) != 0);
+		if (isEmpty) {
+			CopyUtf8(outHost, kProdClosedRealmHost, outHostSize);
+			return true;
+		}
+		if (!realmHostInitialized) {
+			if (std::strcmp(iniValue, kDevClosedRealmHost) == 0 || std::strcmp(iniValue, kLegacyClosedRealmHost) == 0) {
+				CopyUtf8(outHost, kProdClosedRealmHost, outHostSize);
+			} else {
+				CopyUtf8(outHost, iniValue, outHostSize);
+			}
+			return true;
+		}
+		CopyUtf8(outHost, iniValue, outHostSize);
+		return false;
 	}
 
-	if (iniValue != nullptr && iniValue[0] != '\0') {
+	if (!isEmpty) {
 		CopyUtf8(outHost, iniValue, outHostSize);
 	} else {
 		CopyUtf8(outHost, kDevClosedRealmHost, outHostSize);
