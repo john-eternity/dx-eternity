@@ -1079,6 +1079,9 @@ enum _sfx_id : int16_t {
 	PS_SLAYER_SWING_VAR1,
 	PS_SLAYER_SWING_VAR2,
 	PS_SLAYER_SWING_VAR3,
+	PS_SW_ZAP1,
+	PS_SW_ZAP2,
+	PS_SW_ZAP3,
 	SFX_NONE = -1,
 };
 
@@ -1109,6 +1112,11 @@ void stream_stop();
 void PlaySFX(_sfx_id psfx);
 void PlaySfxLoc(_sfx_id psfx, Point position, bool randomizeByCategory = true);
 void PlaySlayerSwingSfxLoc(Point position);
+_sfx_id PickShockwrathZapSfx();
+void PlayShockwrathZapSfxLoc(Point position);
+const char *GetSfxPath(_sfx_id psfx);
+int TestGetShockwrathZapPlayCount();
+void TestResetShockwrathZapPlayCount();
 void PlayWeatherSFX(_sfx_id psfx, int lVolume = 0);
 void PlayLoopingSFX(_sfx_id psfx, int lVolume = 0);
 void StopSFX(_sfx_id psfx);

@@ -579,6 +579,8 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean weatherEffects;
 	/** @brief Enable Tristram 24-minute Day & Night cycle and warm Town lantern lighting. */
 	OptionEntryBoolean dayNightCycle;
+	/** @brief Automap overlay opacity percentage in [20, 100] (10% steps). */
+	OptionEntryInt<int> automapOpacity;
 };
 
 struct EternalOptions : OptionCategoryBase {

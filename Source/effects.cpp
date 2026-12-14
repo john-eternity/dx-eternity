@@ -1002,6 +1002,9 @@ TSFX sgSFX[] = {
 /*PS_SLAYER_SWING_VAR1*/ { sfx_MISC,           "sfx\\misc\\slayer-swing01.wav", nullptr },
 /*PS_SLAYER_SWING_VAR2*/ { sfx_MISC,           "sfx\\misc\\slayer-swing02.wav", nullptr },
 /*PS_SLAYER_SWING_VAR3*/ { sfx_MISC,           "sfx\\misc\\slayer-swing03.wav", nullptr },
+/*PS_SW_ZAP1*/           { sfx_MISC,           "sfx\\misc\\sw-zap01.wav",       nullptr },
+/*PS_SW_ZAP2*/           { sfx_MISC,           "sfx\\misc\\sw-zap02.wav",       nullptr },
+/*PS_SW_ZAP3*/           { sfx_MISC,           "sfx\\misc\\sw-zap03.wav",       nullptr },
 	// clang-format on
 };
 
@@ -1014,6 +1017,10 @@ bool gSwingVariantsProbed = false;
 
 SwingSfxSelector gSlayerSwingSfxSelector;
 bool gSlayerSwingVariantsProbed = false;
+
+SwingSfxSelector gShockwrathZapSfxSelector;
+bool gShockwrathZapVariantsProbed = false;
+int gShockwrathZapPlayCount = 0;
 
 void LoadBowVariantFallbackPaths()
 {
@@ -1360,6 +1367,37 @@ std::unique_ptr<TSnd> LoadSfxWithSlashFallback(const char *path, bool weatherLoo
 	return snd;
 }
 
+void LoadShockwrathZapVariantFallbackPaths()
+{
+	if (!gbSndInited) {
+		return;
+	}
+	for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+		TSFX &sfx = sgSFX[PS_SW_ZAP1 + i];
+		if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
+			sfx.pSnd = LoadSfxWithSlashFallback(sfx.pszName);
+		}
+	}
+	gShockwrathZapVariantsProbed = true;
+}
+
+void EnsureShockwrathZapVariantsLoaded()
+{
+	if (!gShockwrathZapVariantsProbed) {
+		LoadShockwrathZapVariantFallbackPaths();
+	}
+}
+
+std::array<bool, kSwingSfxVariantCount> CollectLoadedShockwrathZapVariants()
+{
+	std::array<bool, kSwingSfxVariantCount> available {};
+	for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+		const TSFX &sfx = sgSFX[PS_SW_ZAP1 + i];
+		available[i] = (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded());
+	}
+	return available;
+}
+
 void PrivSoundInit(uint8_t bLoadMask)
 {
 	if (!gbSndInited) {
@@ -1391,6 +1429,7 @@ void PrivSoundInit(uint8_t bLoadMask)
 		LoadBowVariantFallbackPaths();
 		LoadSwingVariantFallbackPaths();
 		LoadSlayerSwingVariantFallbackPaths();
+		LoadShockwrathZapVariantFallbackPaths();
 		for (const _sfx_id clearSfx : { LS_TRISTRAMDAY, LS_TRISTRAMNIGHT }) {
 			TSFX &sfx = sgSFX[clearSfx];
 			if (sfx.pSnd == nullptr || !sfx.pSnd->DSB.IsLoaded()) {
@@ -1449,6 +1488,68 @@ void PlaySlayerSwingSfxLoc(Point position)
 	}
 	// Graceful fallback to standard swing01-03.wav / vanilla swing.wav if slayer variants are absent.
 	PlaySfxPriv(&sgSFX[baseSfx], true, position);
+}
+
+_sfx_id PickShockwrathZapSfx()
+{
+	EnsureShockwrathZapVariantsLoaded();
+	const auto available = CollectLoadedShockwrathZapVariants();
+	bool anyLoaded = false;
+	for (bool loaded : available) {
+		if (loaded) {
+			anyLoaded = true;
+			break;
+		}
+	}
+
+	if (anyLoaded) {
+		const std::uint32_t nowTickMs = SDL_GetTicks();
+		std::array<bool, kSwingSfxVariantCount> preferred {};
+		for (std::size_t i = 0; i < kSwingSfxVariantCount; ++i) {
+			if (available[i]) {
+				preferred[i] = (nowTickMs - sgSFX[PS_SW_ZAP1 + i].pSnd->start_tc) >= kSwingSfxDebounceMs;
+			}
+		}
+		const int idx = gShockwrathZapSfxSelector.PickNext(available, &preferred);
+		if (idx >= 0) {
+			return static_cast<_sfx_id>(PS_SW_ZAP1 + idx);
+		}
+	}
+
+	// Headless / missing-MPQ fallback: cycle strictly across PS_SW_ZAP1..3 using the client-local
+	// non-repeating PRNG (NEVER GenerateRnd) so lockstep RNG is 100% unaffected.
+	constexpr std::array<bool, kSwingSfxVariantCount> kAllZapVariants = { true, true, true };
+	const int idx = gShockwrathZapSfxSelector.PickNext(kAllZapVariants);
+	return static_cast<_sfx_id>(PS_SW_ZAP1 + (idx >= 0 ? idx : 0));
+}
+
+void PlayShockwrathZapSfxLoc(Point position)
+{
+	const _sfx_id zapSfx = PickShockwrathZapSfx();
+	++gShockwrathZapPlayCount;
+	TSFX &sfx = sgSFX[zapSfx];
+	if (sfx.pSnd != nullptr && sfx.pSnd->DSB.IsLoaded()) {
+		PlaySfxPriv(&sfx, true, position);
+	}
+}
+
+const char *GetSfxPath(_sfx_id psfx)
+{
+	constexpr size_t kNumSfx = sizeof(sgSFX) / sizeof(sgSFX[0]);
+	if (psfx < 0 || static_cast<size_t>(psfx) >= kNumSfx) {
+		return nullptr;
+	}
+	return sgSFX[psfx].pszName;
+}
+
+int TestGetShockwrathZapPlayCount()
+{
+	return gShockwrathZapPlayCount;
+}
+
+void TestResetShockwrathZapPlayCount()
+{
+	gShockwrathZapPlayCount = 0;
 }
 
 void PlayWeatherSFX(_sfx_id psfx, int lVolume)
@@ -1628,6 +1729,8 @@ void effects_cleanup_sfx()
 	gSwingSfxSelector.Reset();
 	gSlayerSwingVariantsProbed = false;
 	gSlayerSwingSfxSelector.Reset();
+	gShockwrathZapVariantsProbed = false;
+	gShockwrathZapSfxSelector.Reset();
 }
 
 void sound_init()

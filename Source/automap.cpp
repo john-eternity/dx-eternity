@@ -6,6 +6,7 @@
 #include "automap.h"
 
 #include <cstdint>
+#include <cstring>
 
 #include <fmt/format.h>
 
@@ -16,6 +17,7 @@
 #include "levels/gendung.h"
 #include "levels/setmaps.h"
 #include "net/realm_client.h"
+#include "options.h"
 #include "player.h"
 #include "utils/language.h"
 #include "utils/stdcompat/algorithm.hpp"
@@ -103,27 +105,295 @@ struct AutomapTile {
  */
 std::array<AutomapTile, 256> AutomapTypeTiles;
 
+constexpr size_t kAutomapBlendLutCapacity = 16;
+
+struct AutomapBlendLutSlot {
+	uint8_t fgColor = 0;
+	std::array<uint8_t, 256> table {};
+};
+
+struct AutomapBlendLutCache {
+	int opacityPct = -1;
+	std::array<SDL_Color, 256> paletteSnapshot {};
+	std::array<int8_t, 256> colorToSlot {};
+	std::array<AutomapBlendLutSlot, kAutomapBlendLutCapacity> slots {};
+	size_t usedSlots = 0;
+	size_t nextEvictSlot = 0;
+
+	AutomapBlendLutCache()
+	{
+		colorToSlot.fill(-1);
+	}
+};
+
+AutomapBlendLutCache gAutomapBlendCache;
+int gActiveAutomapOpacity = kMaxAutomapOpacityPercent;
+
+void SyncAutomapBlendCache(int opacityPct)
+{
+	if (gAutomapBlendCache.opacityPct == opacityPct
+	    && std::memcmp(gAutomapBlendCache.paletteSnapshot.data(), logical_palette.data(), sizeof(gAutomapBlendCache.paletteSnapshot)) == 0) {
+		return;
+	}
+	gAutomapBlendCache.opacityPct = opacityPct;
+	gAutomapBlendCache.paletteSnapshot = logical_palette;
+	gAutomapBlendCache.colorToSlot.fill(-1);
+	gAutomapBlendCache.usedSlots = 0;
+	gAutomapBlendCache.nextEvictSlot = 0;
+}
+
+uint8_t FindNearestLogicalPaletteIndex(int r, int g, int b)
+{
+	uint8_t bestIdx = 0;
+	int bestDistSq = 0x7FFFFFFF;
+	for (int i = 0; i < 256; ++i) {
+		const SDL_Color &c = logical_palette[static_cast<size_t>(i)];
+		const int dr = static_cast<int>(c.r) - r;
+		const int dg = static_cast<int>(c.g) - g;
+		const int db = static_cast<int>(c.b) - b;
+		const int distSq = dr * dr + dg * dg + db * db;
+		if (distSq < bestDistSq) {
+			bestDistSq = distSq;
+			bestIdx = static_cast<uint8_t>(i);
+			if (distSq == 0) {
+				break;
+			}
+		}
+	}
+	return bestIdx;
+}
+
+const uint8_t *GetAutomapBlendLut(uint8_t fgColor, int opacityPct)
+{
+	SyncAutomapBlendCache(opacityPct);
+	const int8_t existingSlot = gAutomapBlendCache.colorToSlot[fgColor];
+	if (existingSlot >= 0) {
+		return gAutomapBlendCache.slots[static_cast<size_t>(existingSlot)].table.data();
+	}
+
+	size_t slotIdx = 0;
+	if (gAutomapBlendCache.usedSlots < kAutomapBlendLutCapacity) {
+		slotIdx = gAutomapBlendCache.usedSlots++;
+	} else {
+		slotIdx = gAutomapBlendCache.nextEvictSlot;
+		gAutomapBlendCache.nextEvictSlot = (gAutomapBlendCache.nextEvictSlot + 1) % kAutomapBlendLutCapacity;
+		const uint8_t evictedColor = gAutomapBlendCache.slots[slotIdx].fgColor;
+		gAutomapBlendCache.colorToSlot[evictedColor] = -1;
+	}
+
+	AutomapBlendLutSlot &slot = gAutomapBlendCache.slots[slotIdx];
+	slot.fgColor = fgColor;
+	const SDL_Color &fg = logical_palette[fgColor];
+	const int invOpacity = 100 - opacityPct;
+	for (int bgIdx = 0; bgIdx < 256; ++bgIdx) {
+		if (bgIdx == static_cast<int>(fgColor)) {
+			slot.table[static_cast<size_t>(bgIdx)] = fgColor;
+			continue;
+		}
+		const SDL_Color &bg = logical_palette[static_cast<size_t>(bgIdx)];
+		const int r = (static_cast<int>(bg.r) * invOpacity + static_cast<int>(fg.r) * opacityPct + 50) / 100;
+		const int g = (static_cast<int>(bg.g) * invOpacity + static_cast<int>(fg.g) * opacityPct + 50) / 100;
+		const int b = (static_cast<int>(bg.b) * invOpacity + static_cast<int>(fg.b) * opacityPct + 50) / 100;
+		slot.table[static_cast<size_t>(bgIdx)] = FindNearestLogicalPaletteIndex(r, g, b);
+	}
+	gAutomapBlendCache.colorToSlot[fgColor] = static_cast<int8_t>(slotIdx);
+	return slot.table.data();
+}
+
+inline void SetBlendedPixel(const Surface &out, Point position, const uint8_t *blendLut)
+{
+	if (out.InBounds(position)) {
+		uint8_t &dst = out[position];
+		dst = blendLut[dst];
+	}
+}
+
+inline void SetAutomapPixel(const Surface &out, Point position, uint8_t color, const uint8_t *blendLut)
+{
+	if (blendLut == nullptr) {
+		out.SetPixel(position, color);
+	} else {
+		SetBlendedPixel(out, position, blendLut);
+	}
+}
+
+template <int DirX, int DirY>
+void DrawBlendedMapLine(const Surface &out, Point from, int height, uint8_t colorIndex)
+{
+	const uint8_t *shadowLut = GetAutomapBlendLut(0, gActiveAutomapOpacity);
+	const uint8_t *fgLut = GetAutomapBlendLut(colorIndex, gActiveAutomapOpacity);
+	while (height-- > 0) {
+		SetBlendedPixel(out, { from.x, from.y + 1 }, shadowLut);
+		SetBlendedPixel(out, from, fgLut);
+		from.x += DirX;
+		SetBlendedPixel(out, { from.x, from.y + 1 }, shadowLut);
+		SetBlendedPixel(out, from, fgLut);
+		from.x += DirX;
+		from.y += DirY;
+	}
+	SetBlendedPixel(out, { from.x, from.y + 1 }, shadowLut);
+	SetBlendedPixel(out, from, fgLut);
+}
+
+template <int DirX, int DirY>
+void DrawBlendedMapLineSteep(const Surface &out, Point from, int width, uint8_t colorIndex)
+{
+	const uint8_t *shadowLut = GetAutomapBlendLut(0, gActiveAutomapOpacity);
+	const uint8_t *fgLut = GetAutomapBlendLut(colorIndex, gActiveAutomapOpacity);
+	while (width-- > 0) {
+		SetBlendedPixel(out, { from.x, from.y + 1 }, shadowLut);
+		SetBlendedPixel(out, from, fgLut);
+		from.y += DirY;
+		SetBlendedPixel(out, { from.x, from.y + 1 }, shadowLut);
+		SetBlendedPixel(out, from, fgLut);
+		from.y += DirY;
+		from.x += DirX;
+	}
+	SetBlendedPixel(out, { from.x, from.y + 1 }, shadowLut);
+	SetBlendedPixel(out, from, fgLut);
+}
+
+void AutomapDrawLineNE(const Surface &out, Point from, int height, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawMapLineNE(out, from, height, colorIndex);
+		return;
+	}
+	DrawBlendedMapLine<1, -1>(out, from, height, colorIndex);
+}
+
+void AutomapDrawLineSE(const Surface &out, Point from, int height, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawMapLineSE(out, from, height, colorIndex);
+		return;
+	}
+	DrawBlendedMapLine<1, 1>(out, from, height, colorIndex);
+}
+
+void AutomapDrawLineNW(const Surface &out, Point from, int height, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawMapLineNW(out, from, height, colorIndex);
+		return;
+	}
+	DrawBlendedMapLine<-1, -1>(out, from, height, colorIndex);
+}
+
+void AutomapDrawLineSW(const Surface &out, Point from, int height, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawMapLineSW(out, from, height, colorIndex);
+		return;
+	}
+	DrawBlendedMapLine<-1, 1>(out, from, height, colorIndex);
+}
+
+void AutomapDrawLineSteepNE(const Surface &out, Point from, int width, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawMapLineSteepNE(out, from, width, colorIndex);
+		return;
+	}
+	DrawBlendedMapLineSteep<1, -1>(out, from, width, colorIndex);
+}
+
+void AutomapDrawLineSteepSE(const Surface &out, Point from, int width, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawMapLineSteepSE(out, from, width, colorIndex);
+		return;
+	}
+	DrawBlendedMapLineSteep<1, 1>(out, from, width, colorIndex);
+}
+
+void AutomapDrawLineSteepNW(const Surface &out, Point from, int width, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawMapLineSteepNW(out, from, width, colorIndex);
+		return;
+	}
+	DrawBlendedMapLineSteep<-1, -1>(out, from, width, colorIndex);
+}
+
+void AutomapDrawLineSteepSW(const Surface &out, Point from, int width, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawMapLineSteepSW(out, from, width, colorIndex);
+		return;
+	}
+	DrawBlendedMapLineSteep<-1, 1>(out, from, width, colorIndex);
+}
+
+void AutomapDrawHorizontalLine(const Surface &out, Point from, int width, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawHorizontalLine(out, from, width, colorIndex);
+		return;
+	}
+	if (from.y < 0 || from.y >= out.h() || from.x >= out.w() || width <= 0 || from.x + width <= 0) {
+		return;
+	}
+	if (from.x < 0) {
+		width += from.x;
+		from.x = 0;
+	}
+	if (from.x + width > out.w()) {
+		width = out.w() - from.x;
+	}
+	const uint8_t *fgLut = GetAutomapBlendLut(colorIndex, gActiveAutomapOpacity);
+	uint8_t *dst = &out[from];
+	for (int i = 0; i < width; ++i) {
+		dst[i] = fgLut[dst[i]];
+	}
+}
+
+void AutomapDrawVerticalLine(const Surface &out, Point from, int height, uint8_t colorIndex)
+{
+	if (gActiveAutomapOpacity >= kMaxAutomapOpacityPercent) {
+		DrawVerticalLine(out, from, height, colorIndex);
+		return;
+	}
+	if (from.x < 0 || from.x >= out.w() || from.y >= out.h() || height <= 0 || from.y + height <= 0) {
+		return;
+	}
+	if (from.y < 0) {
+		height += from.y;
+		from.y = 0;
+	}
+	if (from.y + height > out.h()) {
+		height = out.h() - from.y;
+	}
+	const uint8_t *fgLut = GetAutomapBlendLut(colorIndex, gActiveAutomapOpacity);
+	uint8_t *dst = &out[from];
+	const int pitch = out.pitch();
+	while (height-- > 0) {
+		*dst = fgLut[*dst];
+		dst += pitch;
+	}
+}
+
 void DrawDiamond(const Surface &out, Point center, uint8_t color)
 {
 	const Point left { center.x - AmLine(16), center.y };
 	const Point top { center.x, center.y - AmLine(8) };
 	const Point bottom { center.x, center.y + AmLine(8) };
 
-	DrawMapLineNE(out, left, AmLine(8), color);
-	DrawMapLineSE(out, left, AmLine(8), color);
-	DrawMapLineSE(out, top, AmLine(8), color);
-	DrawMapLineNE(out, bottom, AmLine(8), color);
+	AutomapDrawLineNE(out, left, AmLine(8), color);
+	AutomapDrawLineSE(out, left, AmLine(8), color);
+	AutomapDrawLineSE(out, top, AmLine(8), color);
+	AutomapDrawLineNE(out, bottom, AmLine(8), color);
 }
 
 void DrawMapVerticalDoor(const Surface &out, Point center, uint8_t colorBright, uint8_t colorDim)
 {
 	if (leveltype != DTYPE_CATACOMBS) {
-		DrawMapLineNE(out, { center.x + AmLine(8), center.y - AmLine(4) }, AmLine(4), colorDim);
-		DrawMapLineNE(out, { center.x - AmLine(16), center.y + AmLine(8) }, AmLine(4), colorDim);
+		AutomapDrawLineNE(out, { center.x + AmLine(8), center.y - AmLine(4) }, AmLine(4), colorDim);
+		AutomapDrawLineNE(out, { center.x - AmLine(16), center.y + AmLine(8) }, AmLine(4), colorDim);
 		DrawDiamond(out, center, colorBright);
 	} else {
-		DrawMapLineNE(out, { center.x - AmLine(8), center.y + AmLine(4) }, AmLine(8), colorDim);
-		DrawMapLineNE(out, { center.x - AmLine(16), center.y + AmLine(8) }, AmLine(4), colorDim);
+		AutomapDrawLineNE(out, { center.x - AmLine(8), center.y + AmLine(4) }, AmLine(8), colorDim);
+		AutomapDrawLineNE(out, { center.x - AmLine(16), center.y + AmLine(8) }, AmLine(4), colorDim);
 		DrawDiamond(out, { center.x + AmLine(16), center.y - AmLine(8) }, colorBright);
 	}
 }
@@ -131,218 +401,231 @@ void DrawMapVerticalDoor(const Surface &out, Point center, uint8_t colorBright, 
 void DrawMapHorizontalDoor(const Surface &out, Point center, uint8_t colorBright, uint8_t colorDim)
 {
 	if (leveltype != DTYPE_CATACOMBS) {
-		DrawMapLineSE(out, { center.x - AmLine(16), center.y - AmLine(8) }, AmLine(4), colorDim);
-		DrawMapLineSE(out, { center.x + AmLine(8), center.y + AmLine(4) }, AmLine(4), colorDim);
+		AutomapDrawLineSE(out, { center.x - AmLine(16), center.y - AmLine(8) }, AmLine(4), colorDim);
+		AutomapDrawLineSE(out, { center.x + AmLine(8), center.y + AmLine(4) }, AmLine(4), colorDim);
 		DrawDiamond(out, center, colorBright);
 	} else {
-		DrawMapLineSE(out, { center.x - AmLine(8), center.y - AmLine(4) }, AmLine(8), colorDim);
-		DrawMapLineSE(out, { center.x + AmLine(8), center.y + AmLine(4) }, AmLine(4), colorDim);
+		AutomapDrawLineSE(out, { center.x - AmLine(8), center.y - AmLine(4) }, AmLine(8), colorDim);
+		AutomapDrawLineSE(out, { center.x + AmLine(8), center.y + AmLine(4) }, AmLine(4), colorDim);
 		DrawDiamond(out, { center.x - AmLine(16), center.y - AmLine(8) }, colorBright);
 	}
 }
 
 void DrawDirt(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x + AmLine(8) - AmLine(32), center.y + AmLine(4) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x + AmLine(8) - AmLine(32), center.y + AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(16), center.y }, color);
-	out.SetPixel({ center.x - AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x, center.y - AmLine(8) }, color);
-	out.SetPixel(center, color);
-	out.SetPixel({ center.x, center.y + AmLine(8) }, color);
-	out.SetPixel({ center.x, center.y + AmLine(16) }, color);
+	SetAutomapPixel(out, { center.x, center.y - AmLine(8) }, color, lut);
+	SetAutomapPixel(out, center, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(8) }, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(16) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(16), center.y }, color);
-	out.SetPixel({ center.x + AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color, lut);
 }
 
 void DrawBridge(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel(center, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, center, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(16), center.y }, color);
-	out.SetPixel({ center.x + AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color, lut);
 }
 
 void DrawRiverRightIn(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x - AmLine(16), center.y + AmLine(8) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel(center, color);
-	out.SetPixel({ center.x, center.y + AmLine(8) }, color);
-	out.SetPixel({ center.x, center.y + AmLine(16) }, color);
+	SetAutomapPixel(out, center, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(8) }, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(16) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(16), center.y }, color);
-	out.SetPixel({ center.x + AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color, lut);
 }
 
 void DrawRiverCornerSouth(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x, center.y + AmLine(16) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x, center.y + AmLine(16) }, color, lut);
 }
 
 void DrawRiverCornerNorth(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x - AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x, center.y - AmLine(8) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y - AmLine(4) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x, center.y - AmLine(8) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y - AmLine(4) }, color, lut);
 }
 
 void DrawRiverLeftOut(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x + AmLine(8) - AmLine(32), center.y + AmLine(4) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x + AmLine(8) - AmLine(32), center.y + AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(16), center.y }, color);
-	out.SetPixel({ center.x - AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel(center, color);
-	out.SetPixel({ center.x, center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, center, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(16), center.y }, color);
-	out.SetPixel({ center.x + AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color, lut);
 }
 
 void DrawRiverLeftIn(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x - AmLine(16), center.y }, color);
-	out.SetPixel({ center.x - AmLine(16), center.y + AmLine(8) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x, center.y - AmLine(8) }, color);
-	out.SetPixel(center, color);
-	out.SetPixel({ center.x, center.y + AmLine(8) }, color);
-	out.SetPixel({ center.x, center.y + AmLine(16) }, color);
+	SetAutomapPixel(out, { center.x, center.y - AmLine(8) }, color, lut);
+	SetAutomapPixel(out, center, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(8) }, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(16) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 }
 
 void DrawRiverCornerWest(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x + AmLine(8) - AmLine(32), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(16), center.y }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x + AmLine(8) - AmLine(32), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y }, color, lut);
 }
 
 void DrawRiverCornerEast(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x + AmLine(16), center.y }, color);
-	out.SetPixel({ center.x + AmLine(16), center.y + AmLine(8) }, color);
-	out.SetPixel({ center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y + AmLine(8) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color, lut);
 }
 
 void DrawRiverRightOut(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel(center, color);
-	out.SetPixel({ center.x, center.y + AmLine(8) }, color);
-	out.SetPixel({ center.x, center.y + AmLine(16) }, color);
+	SetAutomapPixel(out, center, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(8) }, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(16) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(16), center.y }, color);
-	out.SetPixel({ center.x + AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color, lut);
 }
 
 void DrawRiver(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x - AmLine(16), center.y + AmLine(8) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel(center, color);
-	out.SetPixel({ center.x, center.y + AmLine(8) }, color);
-	out.SetPixel({ center.x, center.y + AmLine(16) }, color);
+	SetAutomapPixel(out, center, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(8) }, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(16) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(16), center.y }, color);
-	out.SetPixel({ center.x + AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color, lut);
 }
 
 void DrawRiverForkIn(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x - AmLine(16), center.y }, color);
-	out.SetPixel({ center.x - AmLine(16), center.y + AmLine(8) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x, center.y - AmLine(8) }, color);
-	out.SetPixel(center, color);
-	out.SetPixel({ center.x, center.y + AmLine(8) }, color);
-	out.SetPixel({ center.x, center.y + AmLine(16) }, color);
+	SetAutomapPixel(out, { center.x, center.y - AmLine(8) }, color, lut);
+	SetAutomapPixel(out, center, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(8) }, color, lut);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(16) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y - AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(4) }, color);
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y - AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(4) }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(16), center.y }, color);
-	out.SetPixel({ center.x + AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x + AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8) + AmLine(32), center.y + AmLine(4) }, color, lut);
 }
 
 void DrawRiverForkOut(const Surface &out, Point center, uint8_t color)
 {
-	out.SetPixel({ center.x + AmLine(8) - AmLine(32), center.y + AmLine(4) }, color);
+	const uint8_t *lut = (gActiveAutomapOpacity < kMaxAutomapOpacityPercent) ? GetAutomapBlendLut(color, gActiveAutomapOpacity) : nullptr;
+	SetAutomapPixel(out, { center.x + AmLine(8) - AmLine(32), center.y + AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(16), center.y }, color);
-	out.SetPixel({ center.x - AmLine(16), center.y + AmLine(8) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y }, color, lut);
+	SetAutomapPixel(out, { center.x - AmLine(16), center.y + AmLine(8) }, color, lut);
 
-	out.SetPixel({ center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x - AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 
-	out.SetPixel({ center.x, center.y + AmLine(16) }, color);
+	SetAutomapPixel(out, { center.x, center.y + AmLine(16) }, color, lut);
 
-	out.SetPixel({ center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color);
+	SetAutomapPixel(out, { center.x + AmLine(8), center.y + AmLine(16) - AmLine(4) }, color, lut);
 }
 
 void DrawStairs(const Surface &out, Point center, uint8_t color)
@@ -351,7 +634,7 @@ void DrawStairs(const Surface &out, Point center, uint8_t color)
 	const Displacement offset = { -AmLine(8), AmLine(4) };
 	Point p = { center.x - AmLine(8), center.y - AmLine(8) - AmLine(4) };
 	for (int i = 0; i < NumStairSteps; ++i) {
-		DrawMapLineSE(out, p, AmLine(16), color);
+		AutomapDrawLineSE(out, p, AmLine(16), color);
 		p += offset;
 	}
 }
@@ -362,14 +645,14 @@ void DrawStairs(const Surface &out, Point center, uint8_t color)
 void DrawHorizontal(const Surface &out, Point center, AutomapTile tile, uint8_t colorBright, uint8_t colorDim)
 {
 	if (!tile.HasFlag(AutomapTile::Flags::HorizontalPassage)) {
-		DrawMapLineSE(out, { center.x, center.y - AmLine(16) }, AmLine(16), colorDim);
+		AutomapDrawLineSE(out, { center.x, center.y - AmLine(16) }, AmLine(16), colorDim);
 		return;
 	}
 	if (tile.HasFlag(AutomapTile::Flags::HorizontalDoor)) {
 		DrawMapHorizontalDoor(out, { center.x + AmLine(16), center.y - AmLine(8) }, colorBright, colorDim);
 	}
 	if (tile.HasFlag(AutomapTile::Flags::HorizontalGrate)) {
-		DrawMapLineSE(out, { center.x + AmLine(16), center.y - AmLine(8) }, AmLine(8), colorDim);
+		AutomapDrawLineSE(out, { center.x + AmLine(16), center.y - AmLine(8) }, AmLine(8), colorDim);
 		DrawDiamond(out, { center.x, center.y - AmLine(8) }, colorDim);
 	} else if (tile.HasFlag(AutomapTile::Flags::HorizontalArch)) {
 		DrawDiamond(out, { center.x, center.y - AmLine(8) }, colorDim);
@@ -382,14 +665,14 @@ void DrawHorizontal(const Surface &out, Point center, AutomapTile tile, uint8_t 
 void DrawVertical(const Surface &out, Point center, AutomapTile tile, uint8_t colorBright, uint8_t colorDim)
 {
 	if (!tile.HasFlag(AutomapTile::Flags::VerticalPassage)) {
-		DrawMapLineNE(out, { center.x - AmLine(32), center.y }, AmLine(16), colorDim);
+		AutomapDrawLineNE(out, { center.x - AmLine(32), center.y }, AmLine(16), colorDim);
 		return;
 	}
 	if (tile.HasFlag(AutomapTile::Flags::VerticalDoor)) { // two wall segments with a door in the middle
 		DrawMapVerticalDoor(out, { center.x - AmLine(16), center.y - AmLine(8) }, colorBright, colorDim);
 	}
 	if (tile.HasFlag(AutomapTile::Flags::VerticalGrate)) { // right-facing half-wall
-		DrawMapLineNE(out, { center.x - AmLine(32), center.y }, AmLine(8), colorDim);
+		AutomapDrawLineNE(out, { center.x - AmLine(32), center.y }, AmLine(8), colorDim);
 		DrawDiamond(out, { center.x, center.y - AmLine(8) }, colorDim);
 	} else if (tile.HasFlag(AutomapTile::Flags::VerticalArch)) { // window or passable column
 		DrawDiamond(out, { center.x, center.y - AmLine(8) }, colorDim);
@@ -404,7 +687,7 @@ void DrawCaveHorizontal(const Surface &out, Point center, AutomapTile tile, uint
 	if (tile.HasFlag(AutomapTile::Flags::VerticalDoor)) {
 		DrawMapHorizontalDoor(out, { center.x - AmLine(16), center.y + AmLine(8) }, colorBright, colorDim);
 	} else {
-		DrawMapLineSE(out, { center.x - AmLine(32), center.y }, AmLine(16), colorDim);
+		AutomapDrawLineSE(out, { center.x - AmLine(32), center.y }, AmLine(16), colorDim);
 	}
 }
 
@@ -416,7 +699,7 @@ void DrawCaveVertical(const Surface &out, Point center, AutomapTile tile, uint8_
 	if (tile.HasFlag(AutomapTile::Flags::HorizontalDoor)) {
 		DrawMapVerticalDoor(out, { center.x + AmLine(16), center.y + AmLine(8) }, colorBright, colorDim);
 	} else {
-		DrawMapLineNE(out, { center.x, center.y + AmLine(16) }, AmLine(16), colorDim);
+		AutomapDrawLineNE(out, { center.x, center.y + AmLine(16) }, AmLine(16), colorDim);
 	}
 }
 
@@ -642,7 +925,7 @@ void SearchAutomapItem(const Surface &out, const Displacement &myPlayerOffset, i
  */
 void DrawAutomapPlr(const Surface &out, const Displacement &myPlayerOffset, int playerId)
 {
-	int playerColor = MapColorsPlayer + (8 * playerId) % 128;
+	const uint8_t playerColor = static_cast<uint8_t>(MapColorsPlayer + (8 * playerId) % 128);
 
 	Player &player = Players[playerId];
 	Point tile = player.position.tile;
@@ -673,51 +956,51 @@ void DrawAutomapPlr(const Surface &out, const Displacement &myPlayerOffset, int 
 	switch (player._pdir) {
 	case Direction::North: {
 		const Point point { base.x, base.y - AmLine(16) };
-		DrawVerticalLine(out, point, AmLine(16), playerColor);
-		DrawMapLineSteepNE(out, { point.x - AmLine(4), point.y + 2 * AmLine(4) }, AmLine(4), playerColor);
-		DrawMapLineSteepNW(out, { point.x + AmLine(4), point.y + 2 * AmLine(4) }, AmLine(4), playerColor);
+		AutomapDrawVerticalLine(out, point, AmLine(16), playerColor);
+		AutomapDrawLineSteepNE(out, { point.x - AmLine(4), point.y + 2 * AmLine(4) }, AmLine(4), playerColor);
+		AutomapDrawLineSteepNW(out, { point.x + AmLine(4), point.y + 2 * AmLine(4) }, AmLine(4), playerColor);
 	} break;
 	case Direction::NorthEast: {
 		const Point point { base.x + AmLine(16), base.y - AmLine(8) };
-		DrawHorizontalLine(out, { point.x - AmLine(8), point.y }, AmLine(8), playerColor);
-		DrawMapLineNE(out, { point.x - 2 * AmLine(8), point.y + AmLine(8) }, AmLine(8), playerColor);
-		DrawMapLineSteepSW(out, point, AmLine(4), playerColor);
+		AutomapDrawHorizontalLine(out, { point.x - AmLine(8), point.y }, AmLine(8), playerColor);
+		AutomapDrawLineNE(out, { point.x - 2 * AmLine(8), point.y + AmLine(8) }, AmLine(8), playerColor);
+		AutomapDrawLineSteepSW(out, point, AmLine(4), playerColor);
 	} break;
 	case Direction::East: {
 		const Point point { base.x + AmLine(16), base.y };
-		DrawMapLineNW(out, point, AmLine(4), playerColor);
-		DrawHorizontalLine(out, { point.x - AmLine(16), point.y }, AmLine(16), playerColor);
-		DrawMapLineSW(out, point, AmLine(4), playerColor);
+		AutomapDrawLineNW(out, point, AmLine(4), playerColor);
+		AutomapDrawHorizontalLine(out, { point.x - AmLine(16), point.y }, AmLine(16), playerColor);
+		AutomapDrawLineSW(out, point, AmLine(4), playerColor);
 	} break;
 	case Direction::SouthEast: {
 		const Point point { base.x + AmLine(16), base.y + AmLine(8) };
-		DrawMapLineSteepNW(out, point, AmLine(4), playerColor);
-		DrawMapLineSE(out, { point.x - 2 * AmLine(8), point.y - AmLine(8) }, AmLine(8), playerColor);
-		DrawHorizontalLine(out, { point.x - (AmLine(8) + 1), point.y }, AmLine(8) + 1, playerColor);
+		AutomapDrawLineSteepNW(out, point, AmLine(4), playerColor);
+		AutomapDrawLineSE(out, { point.x - 2 * AmLine(8), point.y - AmLine(8) }, AmLine(8), playerColor);
+		AutomapDrawHorizontalLine(out, { point.x - (AmLine(8) + 1), point.y }, AmLine(8) + 1, playerColor);
 	} break;
 	case Direction::South: {
 		const Point point { base.x, base.y + AmLine(16) };
-		DrawVerticalLine(out, { point.x, point.y - AmLine(16) }, AmLine(16), playerColor);
-		DrawMapLineSteepSW(out, { point.x + AmLine(4), point.y - 2 * AmLine(4) }, AmLine(4), playerColor);
-		DrawMapLineSteepSE(out, { point.x - AmLine(4), point.y - 2 * AmLine(4) }, AmLine(4), playerColor);
+		AutomapDrawVerticalLine(out, { point.x, point.y - AmLine(16) }, AmLine(16), playerColor);
+		AutomapDrawLineSteepSW(out, { point.x + AmLine(4), point.y - 2 * AmLine(4) }, AmLine(4), playerColor);
+		AutomapDrawLineSteepSE(out, { point.x - AmLine(4), point.y - 2 * AmLine(4) }, AmLine(4), playerColor);
 	} break;
 	case Direction::SouthWest: {
 		const Point point { base.x - AmLine(16), base.y + AmLine(8) };
-		DrawMapLineSteepNE(out, point, AmLine(4), playerColor);
-		DrawMapLineSW(out, { point.x + 2 * AmLine(8), point.y - AmLine(8) }, AmLine(8), playerColor);
-		DrawHorizontalLine(out, point, AmLine(8) + 1, playerColor);
+		AutomapDrawLineSteepNE(out, point, AmLine(4), playerColor);
+		AutomapDrawLineSW(out, { point.x + 2 * AmLine(8), point.y - AmLine(8) }, AmLine(8), playerColor);
+		AutomapDrawHorizontalLine(out, point, AmLine(8) + 1, playerColor);
 	} break;
 	case Direction::West: {
 		const Point point { base.x - AmLine(16), base.y };
-		DrawMapLineNE(out, point, AmLine(4), playerColor);
-		DrawHorizontalLine(out, point, AmLine(16) + 1, playerColor);
-		DrawMapLineSE(out, point, AmLine(4), playerColor);
+		AutomapDrawLineNE(out, point, AmLine(4), playerColor);
+		AutomapDrawHorizontalLine(out, point, AmLine(16) + 1, playerColor);
+		AutomapDrawLineSE(out, point, AmLine(4), playerColor);
 	} break;
 	case Direction::NorthWest: {
 		const Point point { base.x - AmLine(16), base.y - AmLine(8) };
-		DrawMapLineNW(out, { point.x + 2 * AmLine(8), point.y + AmLine(8) }, AmLine(8), playerColor);
-		DrawHorizontalLine(out, point, AmLine(8) + 1, playerColor);
-		DrawMapLineSteepSE(out, point, AmLine(4), playerColor);
+		AutomapDrawLineNW(out, { point.x + 2 * AmLine(8), point.y + AmLine(8) }, AmLine(8), playerColor);
+		AutomapDrawHorizontalLine(out, point, AmLine(8) + 1, playerColor);
+		AutomapDrawLineSteepSE(out, point, AmLine(4), playerColor);
 	} break;
 	case Direction::NoDirection:
 		break;
@@ -898,8 +1181,53 @@ void AutomapZoomOut()
 	AutoMapScale -= 5;
 }
 
+int ClampAutomapOpacityPercent(int pct)
+{
+	const int clamped = clamp(pct, kMinAutomapOpacityPercent, kMaxAutomapOpacityPercent);
+	const int snapped = ((clamped + (kAutomapOpacityStepPercent / 2)) / kAutomapOpacityStepPercent) * kAutomapOpacityStepPercent;
+	return clamp(snapped, kMinAutomapOpacityPercent, kMaxAutomapOpacityPercent);
+}
+
+int GetAutomapOpacityPercent()
+{
+	return ClampAutomapOpacityPercent(*sgOptions.Graphics.automapOpacity);
+}
+
+int SetAutomapOpacityPercent(int pct)
+{
+	const int normalized = ClampAutomapOpacityPercent(pct);
+	if (*sgOptions.Graphics.automapOpacity != normalized) {
+		sgOptions.Graphics.automapOpacity.SetValue(normalized);
+	}
+	return normalized;
+}
+
+int AdjustAutomapOpacityByWheel(int wheelY)
+{
+	const int current = GetAutomapOpacityPercent();
+	if (wheelY > 0) {
+		return SetAutomapOpacityPercent(current + kAutomapOpacityStepPercent);
+	}
+	if (wheelY < 0) {
+		return SetAutomapOpacityPercent(current - kAutomapOpacityStepPercent);
+	}
+	return current;
+}
+
+bool ShouldAdjustAutomapOpacityOnWheel(bool automapActive, bool modalOrMenuConsumingWheel, bool shiftHeld, bool ctrlHeld)
+{
+	return automapActive && !modalOrMenuConsumingWheel && shiftHeld && !ctrlHeld;
+}
+
+void DrawAutomapLineNEWithOpacity(const Surface &out, Point from, int height, uint8_t colorIndex)
+{
+	gActiveAutomapOpacity = GetAutomapOpacityPercent();
+	AutomapDrawLineNE(out, from, height, colorIndex);
+}
+
 void DrawAutomap(const Surface &out)
 {
+	gActiveAutomapOpacity = GetAutomapOpacityPercent();
 	Automap = { (ViewPosition.x - 8) / 2, (ViewPosition.y - 8) / 2 };
 	if (leveltype != DTYPE_TOWN) {
 		Automap += { -4, -4 };

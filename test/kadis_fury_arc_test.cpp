@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "diablo.h"
+#include "effects.h"
 #include "engine/random.hpp"
 #include "engine/render/infobox_layout.hpp"
 #include "engine/render/scrollrt.h"
@@ -873,6 +874,81 @@ TEST_F(KadisFuryArcTest, ShockwrathTooltipWrapsToTwoLinesCleanly)
 		EXPECT_LE(measureLine(wrapped[0]), kUniqueInfoTextWidth);
 		EXPECT_LE(measureLine(wrapped[1]), kUniqueInfoTextWidth);
 	}
+}
+
+TEST_F(KadisFuryArcTest, ShockwrathZapSfxPathsAndNonLockstepSelector)
+{
+	// Enum entries must be appended strictly after PS_SLAYER_SWING_VAR3 (zero renumbering).
+	EXPECT_GT(static_cast<int>(PS_SW_ZAP1), static_cast<int>(PS_SLAYER_SWING_VAR3));
+	EXPECT_EQ(static_cast<int>(PS_SW_ZAP2), static_cast<int>(PS_SW_ZAP1) + 1);
+	EXPECT_EQ(static_cast<int>(PS_SW_ZAP3), static_cast<int>(PS_SW_ZAP2) + 1);
+
+	ASSERT_NE(GetSfxPath(PS_SW_ZAP1), nullptr);
+	ASSERT_NE(GetSfxPath(PS_SW_ZAP2), nullptr);
+	ASSERT_NE(GetSfxPath(PS_SW_ZAP3), nullptr);
+	EXPECT_STREQ(GetSfxPath(PS_SW_ZAP1), "sfx\\misc\\sw-zap01.wav");
+	EXPECT_STREQ(GetSfxPath(PS_SW_ZAP2), "sfx\\misc\\sw-zap02.wav");
+	EXPECT_STREQ(GetSfxPath(PS_SW_ZAP3), "sfx\\misc\\sw-zap03.wav");
+
+	// Non-lockstep proof: 60 picks must hit all 3 variants with zero consecutive repeats
+	// and ZERO calls to GenerateRnd() (game RNG state stays bit-for-bit identical).
+	SetRndSeed(0x13579BDF);
+	const int32_t expectedNext = AdvanceRndSeed();
+	SetRndSeed(0x13579BDF);
+
+	std::array<int, 3> counts = { 0, 0, 0 };
+	_sfx_id prev = SFX_NONE;
+	for (int i = 0; i < 60; ++i) {
+		const _sfx_id picked = PickShockwrathZapSfx();
+		EXPECT_TRUE(picked == PS_SW_ZAP1 || picked == PS_SW_ZAP2 || picked == PS_SW_ZAP3);
+		EXPECT_NE(picked, prev);
+		counts[static_cast<size_t>(picked - PS_SW_ZAP1)]++;
+		prev = picked;
+	}
+
+	EXPECT_GT(counts[0], 0);
+	EXPECT_GT(counts[1], 0);
+	EXPECT_GT(counts[2], 0);
+	EXPECT_EQ(AdvanceRndSeed(), expectedNext);
+}
+
+TEST_F(KadisFuryArcTest, ShockwrathProcPlaysZapSfxOncePerChainWithoutTouchingGameRng)
+{
+	EquipKadisFury(*MyPlayer);
+
+	Monster &primary = SpawnMonster(MT_SKING, { 40, 40 }, 10000);
+	primary.uniqueType = UniqueMonsterType::None;
+
+	// Spawn 5 valid secondary targets within range 3.
+	Monster &s1 = SpawnMonster(MT_YZOMBIE, { 41, 40 }, 500);
+	Monster &s2 = SpawnMonster(MT_YZOMBIE, { 39, 40 }, 500);
+	Monster &s3 = SpawnMonster(MT_YZOMBIE, { 40, 41 }, 500);
+	Monster &s4 = SpawnMonster(MT_YZOMBIE, { 40, 39 }, 500);
+	Monster &s5 = SpawnMonster(MT_YZOMBIE, { 42, 40 }, 500);
+
+	TestResetShockwrathZapPlayCount();
+
+	// Missing-MPQ headless proc invokes SFX cleanly with 0 crashes and strictly ONCE
+	// across a 5-target chain (never 5 overlapping clips).
+	ASSERT_TRUE(TriggerKadisFuryProximityArc(0, static_cast<int>(primary.getId()), primary.position.tile, 50));
+	EXPECT_LT(s1.hitPoints, 500 << 6);
+	EXPECT_LT(s2.hitPoints, 500 << 6);
+	EXPECT_LT(s3.hitPoints, 500 << 6);
+	EXPECT_LT(s4.hitPoints, 500 << 6);
+	EXPECT_LT(s5.hitPoints, 500 << 6);
+	EXPECT_EQ(TestGetShockwrathZapPlayCount(), 1);
+
+	// Subsequent attempt during 18-tick ICD must not proc or replay SFX.
+	EXPECT_FALSE(TriggerKadisFuryProximityArc(0, static_cast<int>(primary.getId()), primary.position.tile, 50));
+	EXPECT_EQ(TestGetShockwrathZapPlayCount(), 1);
+
+	// Direct positional SFX playback in missing-MPQ headless mode must not touch GenerateRnd().
+	SetRndSeed(0x2468ACE0);
+	const int32_t expectedNext = AdvanceRndSeed();
+	SetRndSeed(0x2468ACE0);
+	PlayShockwrathZapSfxLoc(primary.position.tile);
+	EXPECT_EQ(AdvanceRndSeed(), expectedNext);
+	EXPECT_EQ(TestGetShockwrathZapPlayCount(), 2);
 }
 
 } // namespace

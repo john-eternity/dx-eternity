@@ -879,7 +879,11 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 		HandleMouseButtonUp(event.button.button, modState);
 		return;
 #if SDL_VERSION_ATLEAST(2, 0, 0)
-	case SDL_MOUSEWHEEL:
+	case SDL_MOUSEWHEEL: {
+		const Uint16 wheelModState = SDL_GetModState();
+		const bool shiftHeld = (wheelModState & KMOD_SHIFT) != 0;
+		const bool ctrlHeld = (wheelModState & KMOD_CTRL) != 0;
+		const bool modalOrMenuConsuming = gmenu_is_active() || stextflag != TalkID::None || QuestLogIsOpen || HelpFlag || ChatLogFlag || IsStashOpen;
 		if (event.wheel.y > 0) { // Up
 			if (stextflag != TalkID::None) {
 				StoreUp();
@@ -891,10 +895,12 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 				ChatLogScrollUp();
 			} else if (IsStashOpen) {
 				Stash.PreviousPage();
-			} else if (SDL_GetModState() & KMOD_CTRL) {
+			} else if (ctrlHeld) {
 				if (AutomapActive) {
 					AutomapZoomIn();
 				}
+			} else if (ShouldAdjustAutomapOpacityOnWheel(AutomapActive, modalOrMenuConsuming, shiftHeld, ctrlHeld)) {
+				AdjustAutomapOpacityByWheel(event.wheel.y);
 			} else {
 				sgOptions.Keymapper.KeyPressed(MouseScrollUpButton);
 			}
@@ -909,10 +915,12 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 				ChatLogScrollDown();
 			} else if (IsStashOpen) {
 				Stash.NextPage();
-			} else if (SDL_GetModState() & KMOD_CTRL) {
+			} else if (ctrlHeld) {
 				if (AutomapActive) {
 					AutomapZoomOut();
 				}
+			} else if (ShouldAdjustAutomapOpacityOnWheel(AutomapActive, modalOrMenuConsuming, shiftHeld, ctrlHeld)) {
+				AdjustAutomapOpacityByWheel(event.wheel.y);
 			} else {
 				sgOptions.Keymapper.KeyPressed(MouseScrollDownButton);
 			}
@@ -922,6 +930,7 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 			sgOptions.Keymapper.KeyPressed(MouseScrollRightButton);
 		}
 		break;
+	}
 #endif
 	default:
 		if (IsCustomEvent(event.type)) {
