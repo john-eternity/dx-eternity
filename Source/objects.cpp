@@ -28,6 +28,7 @@
 #include "inv_iterators.hpp"
 #include "levels/crypt.h"
 #include "levels/drlg_l4.h"
+#include "levels/reliquary_wfc.h"
 #include "levels/setmaps.h"
 #include "levels/themes.h"
 #include "lighting.h"
@@ -334,6 +335,8 @@ bool RndLocOk(int xp, int yp)
 		return false;
 	if (IsInsideCrypt4AndarielPentagramBox({ xp, yp }))
 		return false;
+	if (IsReliquaryLevel(currlevel) && IsReliquaryClutterForbiddenTile({ xp, yp }))
+		return false;
 	if (TileHasAny(dPiece[xp][yp], TileProperties::Solid))
 		return false;
 	return IsNoneOf(leveltype, DTYPE_CATHEDRAL, DTYPE_CRYPT) || dPiece[xp][yp] <= 125 || dPiece[xp][yp] >= 143;
@@ -346,6 +349,8 @@ bool CanPlaceWallTrap(int xp, int yp)
 	if (TileContainsSetPiece({ xp, yp }))
 		return false;
 	if (IsInsideCrypt4AndarielPentagramBox({ xp, yp }))
+		return false;
+	if (IsReliquaryLevel(currlevel) && IsReliquaryClutterForbiddenTile({ xp, yp }))
 		return false;
 
 	return TileHasAny(dPiece[xp][yp], TileProperties::Trap);
