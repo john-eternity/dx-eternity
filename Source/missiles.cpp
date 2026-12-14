@@ -3291,11 +3291,13 @@ bool TriggerKadisFuryProximityArc(int pnum, int primaryMonsterId, Point primaryP
 	const size_t hitCount = std::min<size_t>(candidateCount, kKadisFuryArcMaxTargets);
 	sKadisFuryArcCooldownTicks[static_cast<size_t>(pnum)] = kKadisFuryArcCooldownTicks;
 
+	bool anyArcTriggered = false;
 	for (size_t i = 0; i < hitCount; ++i) {
 		Monster &secMonster = Monsters[candidates[i].monsterId];
 		if ((secMonster.hitPoints >> 6) <= 0 || secMonster.mode == MonsterMode::Death) {
 			continue;
 		}
+		anyArcTriggered = true;
 		const Point secPos = secMonster.position.tile;
 		const int arcHp = std::max(1, (rolledLightningHp * kKadisFuryArcDecayPct[i]) / 100);
 		const int scaledDam = arcHp << 6;
@@ -3312,6 +3314,10 @@ bool TriggerKadisFuryProximityArc(int pnum, int primaryMonsterId, Point primaryP
 		}
 
 		PushKadisFuryArcVisual(primaryMonsterId, primaryPos, candidates[i].monsterId, secPos);
+	}
+
+	if (anyArcTriggered) {
+		PlayShockwrathZapSfxLoc(primaryPos);
 	}
 
 	return true;

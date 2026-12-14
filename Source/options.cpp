@@ -1300,6 +1300,7 @@ GraphicsOptions::GraphicsOptions()
     , groundFog("Ground Fog", OptionEntryFlags::None, N_("Dungeon Fog"), N_("Enables 3D isometric volumetric dungeon ground fog that parts and swirls around moving characters and monsters."), false)
     , weatherEffects("Tristram Weather", OptionEntryFlags::None, N_("Tristram Weather"), N_("Enables Tristram rain, snow, volcanic ash storms, and lightning."), true)
     , dayNightCycle("Tristram Day & Night", OptionEntryFlags::None, N_("Tristram Day & Night"), N_("Enables the 24-minute Tristram Day & Night cycle with warm town lanterns and moonlit shadows."), true)
+    , automapOpacity("Automap Opacity", OptionEntryFlags::None, N_("Automap Opacity"), N_("Adjusts automap overlay opacity in 10% steps (Shift+Scroll in-game)."), 100, { 20, 30, 40, 50, 60, 70, 80, 90, 100 })
 {
 	resolution.SetValueChangedCallback(ResizeWindow);
 	fullscreen.SetValueChangedCallback(SetFullscreenMode);
@@ -1340,6 +1341,7 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 		&frameRateControl,
 		&gammaCorrection,
 		&zoom,
+		&automapOpacity,
 		&showFPS,
 		&colorCycling,
 		&alternateNestArt,
