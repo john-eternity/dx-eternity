@@ -529,7 +529,7 @@ TEST_F(ItemLabelsCompactTest, BookHeightAndStatElixirPillBounds)
 
 TEST_F(ItemLabelsCompactTest, ZeroProtocolAndBuildVersionDrift)
 {
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000910U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000911U);
 }
 
 } // namespace

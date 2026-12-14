@@ -606,7 +606,7 @@ TEST_F(KadisFuryArcTest, WakeSkipPredicatesLethalKillAndClosedRealmTracking)
 TEST_F(KadisFuryArcTest, ZeroStructTableAndProtocolPinDrift)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000910U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000911U);
 	EXPECT_EQ(static_cast<int>(IDI_LAST), 167);
 	EXPECT_EQ(static_cast<unsigned>(DX_GUARD_EXPECTED_UNIQUE_ITEMS_COUNT), 114U);
 

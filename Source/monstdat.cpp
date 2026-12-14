@@ -445,7 +445,7 @@ const UniqueMonsterData UniqueMonstersData[] = {
 // dlvl 21 (Crypt 1)
 { MT_GRAVEDIG, P_("monster", "Marrowgnaw"),               "bhka",    21, 1020, MonsterAIID::Scavenger,     3, 30, 48, RESIST_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  65, TEXT_NONE },
 { MT_TOMBRAT,  P_("monster", "Ashbone the Undying"),      "general", 21,  920, MonsterAIID::SkeletonMelee, 3, 28, 46, IMMUNE_MAGIC | RESIST_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  75, TEXT_NONE },
-{ MT_FIREBAT,  P_("monster", "Cinderwing"),               "general", 21,  780, MonsterAIID::FireBat,       3, 24, 40, RESIST_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },
+{ MT_FIREBAT,  P_("monster", "Emberwing"),                "general", 21,  780, MonsterAIID::FireBat,       3, 24, 40, RESIST_MAGIC | IMMUNE_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },
 { MT_LICH,     P_("monster", "Malvok the Apostate"),      "general", 21,  880, MonsterAIID::Lich,          3, 26, 44, RESIST_MAGIC | RESIST_FIRE | IMMUNE_LIGHTNING, UniqueMonsterPack::Leashed, 0,  70, TEXT_NONE },
 // dlvl 22 (Crypt 2)
 { MT_BIGFALL,  P_("monster", "Gorehulk the Mangler"),     "bhka",    22, 1140, MonsterAIID::SkeletonMelee, 3, 32, 50, RESIST_MAGIC | RESIST_FIRE | RESIST_LIGHTNING, UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },

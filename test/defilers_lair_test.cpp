@@ -415,7 +415,7 @@ protected:
 TEST_F(DefilersLairTest, PinsAndFrozenTables)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000910U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000911U);
 	EXPECT_EQ(NUM_MTYPES, 138);
 	EXPECT_EQ(sizeof(MonsterData), 88U);
 

@@ -233,7 +233,7 @@ TEST_F(CryptUniquesTest, TableInvariantsAndRetailCryptCoverage)
 	constexpr std::array<ExpectedUnique, 14> kExpected = { {
 	    { 101, MT_GRAVEDIG, "Marrowgnaw", "bhka", 21, 1020, MonsterAIID::Scavenger, UniqueMonsterPack::Leashed, 65 },
 	    { 102, MT_TOMBRAT, "Ashbone the Undying", "general", 21, 920, MonsterAIID::SkeletonMelee, UniqueMonsterPack::Leashed, 75 },
-	    { 103, MT_FIREBAT, "Cinderwing", "general", 21, 780, MonsterAIID::FireBat, UniqueMonsterPack::Leashed, 85 },
+	    { 103, MT_FIREBAT, "Emberwing", "general", 21, 780, MonsterAIID::FireBat, UniqueMonsterPack::Leashed, 85 },
 	    { 104, MT_LICH, "Malvok the Apostate", "general", 21, 880, MonsterAIID::Lich, UniqueMonsterPack::Leashed, 70 },
 	    { 105, MT_BIGFALL, "Gorehulk the Mangler", "bhka", 22, 1140, MonsterAIID::SkeletonMelee, UniqueMonsterPack::Leashed, 85 },
 	    { 106, MT_LRDSAYTR, "Blighthoof the Gore", "general", 22, 1180, MonsterAIID::SkeletonMelee, UniqueMonsterPack::Leashed, 85 },
