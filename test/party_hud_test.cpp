@@ -10,6 +10,7 @@
 
 #include "automap.h"
 #include "diablo.h"
+#include "engine/dx.h"
 #include "engine/palette.h"
 #include "engine/surface.hpp"
 #include "levels/gendung.h"
@@ -19,6 +20,7 @@
 #include "player.h"
 #include "qol/party_hud.hpp"
 #include "spelldat.h"
+#include "utils/display.h"
 
 namespace devilution {
 namespace {
@@ -364,6 +366,183 @@ TEST_F(PartyHudTest, ZeroProtocolOrTablePinDrift)
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
 	EXPECT_EQ(realm::kClientBuildVersion, 0x00000910U);
 	EXPECT_EQ(MAX_SPELLS, 52);
+}
+
+TEST_F(PartyHudTest, AllFiveClassesHaveDistinctTrueColorRgbaAndTrueTealMonk)
+{
+	const std::array<HeroClass, 5> activeClasses = {
+		HeroClass::Warrior,
+		HeroClass::Rogue,
+		HeroClass::Sorcerer,
+		HeroClass::Monk,
+		HeroClass::Barbarian, // Slayer / Vanguard
+	};
+
+	std::set<uint32_t> packedRgb;
+	for (HeroClass cls : activeClasses) {
+		const SDL_Color c = GetPartyHudClassRgba(cls);
+		EXPECT_EQ(c.a, 255U);
+		const double luma601 = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+		const double luma709 = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+		EXPECT_GE(luma601, 110.0) << "Class " << static_cast<int>(cls) << " too dark over dungeon backgrounds";
+		EXPECT_GE(luma709, 110.0) << "Class " << static_cast<int>(cls) << " too dark (Rec.709)";
+
+		const uint32_t key = (static_cast<uint32_t>(c.r) << 16U) | (static_cast<uint32_t>(c.g) << 8U) | static_cast<uint32_t>(c.b);
+		packedRgb.insert(key);
+	}
+	EXPECT_EQ(packedRgb.size(), 5U);
+
+	// Monk MUST be vibrant true teal (strong green + blue chroma, never grey collapse)
+	const SDL_Color monk = GetPartyHudClassRgba(HeroClass::Monk);
+	EXPECT_GE(monk.g, 170U);
+	EXPECT_GE(monk.b, 150U);
+	const int monkChroma = static_cast<int>(std::max({ monk.r, monk.g, monk.b }))
+	    - static_cast<int>(std::min({ monk.r, monk.g, monk.b }));
+	EXPECT_GE(monkChroma, 70);
+
+	// HP fill & location RGBA sanity
+	const SDL_Color hpHigh = GetPartyHudHpFillRgba(PartyHpColorTier::High);
+	const SDL_Color hpMed = GetPartyHudHpFillRgba(PartyHpColorTier::Medium);
+	const SDL_Color hpLow = GetPartyHudHpFillRgba(PartyHpColorTier::Low);
+	EXPECT_GT(hpHigh.g, hpHigh.r);
+	EXPECT_GT(hpHigh.g, hpHigh.b);
+	EXPECT_GT(hpMed.r, hpMed.b);
+	EXPECT_GT(hpMed.g, hpMed.b);
+	EXPECT_GT(hpLow.r, hpLow.g);
+	EXPECT_GT(hpLow.r, hpLow.b);
+
+	const SDL_Color loc = GetPartyHudLocationRgba();
+	EXPECT_EQ(loc.a, 255U);
+	EXPECT_GT(loc.b, loc.r);
+}
+
+TEST_F(PartyHudTest, SdlPartyHudSuppressionGuardrails)
+{
+	PartyHudSuppressionState base {};
+	base.runGame = true;
+	base.headlessMode = false;
+	base.isMultiplayer = true;
+	EXPECT_FALSE(ShouldSuppressSdlPartyHud(base));
+
+	auto expectSuppressed = [&](auto mutator, const char *label) {
+		PartyHudSuppressionState s = base;
+		mutator(s);
+		EXPECT_TRUE(ShouldSuppressSdlPartyHud(s)) << "Expected suppression for: " << label;
+	};
+
+	expectSuppressed([](PartyHudSuppressionState &s) { s.runGame = false; }, "!gbRunGame");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.headlessMode = true; }, "HeadlessMode");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.isMultiplayer = false; }, "!gbIsMultiplayer");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.chrflag = true; }, "chrflag");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.questLogOpen = true; }, "questlog");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.helpFlag = true; }, "helpflag");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.storeOpen = true; }, "stextflag != STORE_NONE");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.qtextFlag = true; }, "qtextflag");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.menuActive = true; }, "gmenu_is_active");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.paused = true; }, "PauseMode != 0");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.spellSelectOpen = true; }, "spselflag");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.stashOpen = true; }, "IsStashOpen");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.realmTradeOpen = true; }, "IsRealmTradeOpen");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.chatLogOpen = true; }, "ChatLogFlag");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.uniqueInfoOpen = true; }, "ShowUniqueItemInfoBox");
+	expectSuppressed([](PartyHudSuppressionState &s) { s.playerDead = true; }, "MyPlayerIsDead");
+}
+
+TEST_F(PartyHudTest, SingleDrawPathAndSoftwareFallback)
+{
+	SetupPlayer(1, "TealMonk", HeroClass::Monk, 160 << 6, 200 << 6, 14, PM_STAND, true);
+
+	SDL_Renderer *prevRenderer = renderer;
+	const bool prevRunGame = gbRunGame;
+	const uint16_t prevScreenW = gnScreenWidth;
+	const uint16_t prevScreenH = gnScreenHeight;
+	const uint16_t prevViewportH = gnViewportHeight;
+
+	// Software fallback (renderer == nullptr): 8-bit DrawPartyHud renders normally
+	renderer = nullptr;
+	HeadlessMode = false;
+	gbIsMultiplayer = true;
+	EXPECT_FALSE(IsSdlTrueColorPartyHudActive());
+	{
+		OwnedSurface swSurface(640, 480);
+		constexpr uint8_t kSentinel = 7;
+		std::memset(swSurface.begin(), kSentinel, 640 * 480);
+		DrawPartyHud(swSurface);
+		int changed = 0;
+		for (int y = 0; y < 480; ++y) {
+			for (int x = 0; x < 640; ++x) {
+				if (swSurface[{ x, y }] != kSentinel)
+					++changed;
+			}
+		}
+		EXPECT_GT(changed, 0);
+	}
+
+#ifndef USE_SDL1
+	// SDL2 true-color presentation path active (renderer != nullptr && !HeadlessMode):
+	// 8-bit DrawPartyHud MUST be skipped (zero double-draw), and DrawPartyHudSdl draws RGBA cleanly.
+	SDL_Surface *rgbaSurf = SDL_CreateRGBSurfaceWithFormat(0, 640, 480, 32, SDL_PIXELFORMAT_RGBA32);
+	ASSERT_NE(rgbaSurf, nullptr);
+	SDL_Renderer *swRenderer = SDL_CreateSoftwareRenderer(rgbaSurf);
+	ASSERT_NE(swRenderer, nullptr);
+
+	renderer = swRenderer;
+	gbRunGame = true;
+	gnScreenWidth = 640;
+	gnScreenHeight = 480;
+	gnViewportHeight = 352;
+	SDL_RenderSetLogicalSize(swRenderer, 640, 480);
+	SDL_SetRenderDrawColor(swRenderer, 0, 0, 0, 255);
+	SDL_RenderClear(swRenderer);
+
+	EXPECT_TRUE(IsSdlTrueColorPartyHudActive());
+
+	// 8-bit path MUST NOT draw anything when SDL2 path is active
+	{
+		OwnedSurface eightBit(640, 480);
+		constexpr uint8_t kSentinel = 7;
+		std::memset(eightBit.begin(), kSentinel, 640 * 480);
+		DrawPartyHud(eightBit);
+		for (int y = 0; y < 480; ++y) {
+			for (int x = 0; x < 640; ++x) {
+				const uint8_t px = eightBit[{ x, y }];
+				ASSERT_EQ(px, kSentinel);
+			}
+		}
+	}
+
+	// SDL2 true-color path renders HP bar pixels onto rgbaSurf
+	DrawPartyHudSdl(swRenderer);
+	int nonBlackPixels = 0;
+	const auto *pixels = static_cast<const uint8_t *>(rgbaSurf->pixels);
+	for (int y = 0; y < 480; ++y) {
+		const uint8_t *row = pixels + y * rgbaSurf->pitch;
+		for (int x = 0; x < 640; ++x) {
+			if (row[x * 4 + 0] != 0 || row[x * 4 + 1] != 0 || row[x * 4 + 2] != 0)
+				++nonBlackPixels;
+		}
+	}
+	EXPECT_GT(nonBlackPixels, 0);
+
+	// HeadlessMode forces IsSdlTrueColorPartyHudActive() false even if renderer != nullptr
+	HeadlessMode = true;
+	EXPECT_FALSE(IsSdlTrueColorPartyHudActive());
+
+	ShutdownPartyHudSdl();
+	renderer = prevRenderer;
+	gbRunGame = prevRunGame;
+	gnScreenWidth = prevScreenW;
+	gnScreenHeight = prevScreenH;
+	gnViewportHeight = prevViewportH;
+	SDL_DestroyRenderer(swRenderer);
+	SDL_FreeSurface(rgbaSurf);
+#else
+	renderer = prevRenderer;
+	gbRunGame = prevRunGame;
+	gnScreenWidth = prevScreenW;
+	gnScreenHeight = prevScreenH;
+	gnViewportHeight = prevViewportH;
+#endif
 }
 
 } // namespace

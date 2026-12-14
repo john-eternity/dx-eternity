@@ -31,6 +31,7 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/dx.h"
 #include "options.h"
+#include "qol/party_hud.hpp"
 #include "utils/eternity_icon_data.hpp"
 #include "utils/log.hpp"
 #include "utils/sdl_geometry.h"
@@ -189,6 +190,7 @@ void FreeRenderer()
 #endif
 
 	ClearRealmTransitionFadeOut();
+	ShutdownPartyHudSdl();
 
 	if (renderer != nullptr) {
 		SDL_DestroyRenderer(renderer);

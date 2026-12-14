@@ -11,15 +11,28 @@
 
 #include <fmt/format.h>
 
+#include "DiabloUI/eternity_lobby.hpp"
 #include "automap.h"
+#include "control.h"
 #include "diablo.h"
 #include "engine/assets.hpp"
+#include "engine/dx.h"
 #include "engine/palette.h"
 #include "engine/render/text_render.hpp"
+#include "gmenu.h"
+#include "help.h"
+#include "items.h"
 #include "levels/gendung.h"
+#include "minitext.h"
 #include "multi.h"
 #include "net/realm_client.h"
 #include "plrmsg.h"
+#include "qol/chatlog.h"
+#include "qol/realm_trade.h"
+#include "qol/stash.h"
+#include "quests.h"
+#include "stores.h"
+#include "utils/display.h"
 
 namespace devilution {
 namespace {
@@ -98,18 +111,182 @@ void DrawShadowedText(const Surface &out, string_view text, int x, int y, UiFlag
 
 uint8_t ResolveHpFillPaletteIndex(const std::array<SDL_Color, 256> &palette, PartyHpColorTier tier)
 {
-	switch (tier) {
-	case PartyHpColorTier::High:
-		return FindNearestPaletteIndex(palette, 52, 216, 68);
-	case PartyHpColorTier::Medium:
-		return FindNearestPaletteIndex(palette, 236, 184, 36);
-	case PartyHpColorTier::Low:
-		return FindNearestPaletteIndex(palette, 220, 44, 44);
-	case PartyHpColorTier::Dead:
-	default:
-		return FindNearestPaletteIndex(palette, 32, 24, 24, 0, 255);
+	const SDL_Color rgba = GetPartyHudHpFillRgba(tier);
+	if (tier == PartyHpColorTier::Dead) {
+		return FindNearestPaletteIndex(palette, rgba.r, rgba.g, rgba.b, 0, 255);
+	}
+	return FindNearestPaletteIndex(palette, rgba.r, rgba.g, rgba.b);
+}
+
+#ifndef USE_SDL1
+constexpr SDL_Color kHpBarBorderRgba { 12, 12, 12, 255 };
+constexpr SDL_Color kHpBarTrackRgba { 32, 24, 24, 255 };
+
+struct SdlPartyHudTextCache {
+	SDL_Renderer *rendererPtr = nullptr;
+	uint64_t rendererGen = 0;
+	SDL_Texture *texture = nullptr;
+	int texW = 0;
+	int texH = 0;
+	int originX = 0;
+	int originY = 0;
+	std::string key;
+
+	void Reset()
+	{
+		if (texture != nullptr) {
+			SDL_DestroyTexture(texture);
+			texture = nullptr;
+		}
+		rendererPtr = nullptr;
+		rendererGen = 0;
+		texW = 0;
+		texH = 0;
+		originX = 0;
+		originY = 0;
+		key.clear();
+	}
+};
+
+SdlPartyHudTextCache gSdlPartyHudTextCache;
+
+void RasterizeGameFont12LineRgba(
+    std::vector<uint8_t> &rgbaPixels,
+    int atlasW,
+    int atlasH,
+    int dstX,
+    int dstY,
+    string_view text,
+    SDL_Color fgColor)
+{
+	if (text.empty() || atlasW <= 0 || atlasH <= 0)
+		return;
+
+	const int lineW = std::min(kTextMaxWidth, atlasW - dstX);
+	const int lineH = std::min(kTextLineHeight, atlasH - dstY);
+	if (lineW <= 0 || lineH <= 0)
+		return;
+
+	// Dual-sentinel rasterization detects every pixel touched by Diablo GameFont12
+	// regardless of which palette index (including 0 or 255) the glyph outline writes.
+	OwnedSurface surf0(lineW, lineH);
+	OwnedSurface surfFF(lineW, lineH);
+	std::fill_n(surf0.begin(), static_cast<size_t>(lineW) * static_cast<size_t>(lineH), uint8_t { 0x00 });
+	std::fill_n(surfFF.begin(), static_cast<size_t>(lineW) * static_cast<size_t>(lineH), uint8_t { 0xFF });
+
+	const Rectangle rect { { 0, 0 }, { lineW, lineH } };
+	DrawString(surf0, text, rect, UiFlags::ColorWhite);
+	DrawString(surfFF, text, rect, UiFlags::ColorWhite);
+
+	// Pass 1: 1px crisp dark drop shadow at (+1, +1)
+	for (int py = 0; py < lineH; ++py) {
+		const int sy = dstY + py + 1;
+		if (sy < 0 || sy >= atlasH)
+			continue;
+		for (int px = 0; px < lineW; ++px) {
+			const uint8_t p0 = surf0[{ px, py }];
+			const uint8_t pFF = surfFF[{ px, py }];
+			if (p0 == 0x00 && pFF == 0xFF)
+				continue;
+
+			const int sx = dstX + px + 1;
+			if (sx < 0 || sx >= atlasW)
+				continue;
+			const size_t idx = (static_cast<size_t>(sy) * static_cast<size_t>(atlasW) + static_cast<size_t>(sx)) * 4U;
+			if (rgbaPixels[idx + 3] == 0) {
+				rgbaPixels[idx + 0] = 0;
+				rgbaPixels[idx + 1] = 0;
+				rgbaPixels[idx + 2] = 0;
+				rgbaPixels[idx + 3] = 215;
+			}
+		}
+	}
+
+	// Pass 2: True-color RGBA glyph foreground modulated by GameFont12 glyph luminance
+	for (int py = 0; py < lineH; ++py) {
+		const int ay = dstY + py;
+		if (ay < 0 || ay >= atlasH)
+			continue;
+		for (int px = 0; px < lineW; ++px) {
+			const uint8_t p0 = surf0[{ px, py }];
+			const uint8_t pFF = surfFF[{ px, py }];
+			if (p0 == 0x00 && pFF == 0xFF)
+				continue;
+
+			const int ax = dstX + px;
+			if (ax < 0 || ax >= atlasW)
+				continue;
+
+			const SDL_Color &wc = orig_palette[p0];
+			const int luma = std::max({ static_cast<int>(wc.r), static_cast<int>(wc.g), static_cast<int>(wc.b) });
+			const size_t idx = (static_cast<size_t>(ay) * static_cast<size_t>(atlasW) + static_cast<size_t>(ax)) * 4U;
+			if (luma < 36) {
+				rgbaPixels[idx + 0] = 10;
+				rgbaPixels[idx + 1] = 10;
+				rgbaPixels[idx + 2] = 10;
+				rgbaPixels[idx + 3] = 255;
+			} else {
+				rgbaPixels[idx + 0] = static_cast<uint8_t>((static_cast<int>(fgColor.r) * luma) / 255);
+				rgbaPixels[idx + 1] = static_cast<uint8_t>((static_cast<int>(fgColor.g) * luma) / 255);
+				rgbaPixels[idx + 2] = static_cast<uint8_t>((static_cast<int>(fgColor.b) * luma) / 255);
+				rgbaPixels[idx + 3] = fgColor.a;
+			}
+		}
 	}
 }
+
+void DrawClampedSdlFillRect(SDL_Renderer *r, int x, int y, int w, int h, int maxW, int maxH, SDL_Color color)
+{
+	if (w <= 0 || h <= 0 || maxW <= 0 || maxH <= 0)
+		return;
+	const int x0 = std::max(0, x);
+	const int y0 = std::max(0, y);
+	const int x1 = std::min(maxW, x + w);
+	const int y1 = std::min(maxH, y + h);
+	if (x0 >= x1 || y0 >= y1)
+		return;
+
+	SDL_SetRenderDrawColor(r, color.r, color.g, color.b, color.a);
+	const SDL_Rect rect { x0, y0, x1 - x0, y1 - y0 };
+	SDL_RenderFillRect(r, &rect);
+}
+
+void DrawClampedSdlRectBorder(SDL_Renderer *r, int x, int y, int w, int h, int maxW, int maxH, SDL_Color color)
+{
+	if (w <= 0 || h <= 0)
+		return;
+	DrawClampedSdlFillRect(r, x, y, w, 1, maxW, maxH, color);
+	if (h > 1)
+		DrawClampedSdlFillRect(r, x, y + h - 1, w, 1, maxW, maxH, color);
+	if (h > 2) {
+		DrawClampedSdlFillRect(r, x, y + 1, 1, h - 2, maxW, maxH, color);
+		if (w > 1)
+			DrawClampedSdlFillRect(r, x + w - 1, y + 1, 1, h - 2, maxW, maxH, color);
+	}
+}
+
+PartyHudSuppressionState CaptureLiveSuppressionState()
+{
+	PartyHudSuppressionState state;
+	state.runGame = gbRunGame;
+	state.headlessMode = HeadlessMode;
+	state.isMultiplayer = gbIsMultiplayer;
+	state.chrflag = chrflag;
+	state.questLogOpen = QuestLogIsOpen;
+	state.helpFlag = HelpFlag;
+	state.storeOpen = (stextflag != TalkID::None);
+	state.qtextFlag = qtextflag;
+	state.menuActive = gmenu_is_active();
+	state.paused = (PauseMode != 0);
+	state.spellSelectOpen = spselflag;
+	state.stashOpen = IsStashOpen;
+	state.realmTradeOpen = IsRealmTradeOpen;
+	state.chatLogOpen = ChatLogFlag;
+	state.uniqueInfoOpen = ShowUniqueItemInfoBox;
+	state.playerDead = MyPlayerIsDead;
+	return state;
+}
+#endif
 
 } // namespace
 
@@ -185,6 +362,69 @@ PartyHpBarState ComputePartyHpBarState(int rawHitPoints, int rawMaxHp, PLR_MODE 
 UiFlags GetPartyHudClassColor(HeroClass heroClass)
 {
 	return GetPlayerClassNameColor(heroClass);
+}
+
+SDL_Color GetPartyHudClassRgba(HeroClass heroClass)
+{
+	switch (heroClass) {
+	case HeroClass::Warrior:
+		return LobbyPalette::ClsWarrior; // #C69B6D bronze/tan
+	case HeroClass::Rogue:
+		return LobbyPalette::ClsRogue; // #FFF468 rogue yellow
+	case HeroClass::Sorcerer:
+		return LobbyPalette::ClsMage; // #3FC7EB mage sky-blue
+	case HeroClass::Monk:
+		return LobbyPalette::ClsMonk; // #00FF98 vibrant true teal
+	case HeroClass::Bard:
+		return LobbyPalette::ClsBard; // #D4A3FF lavender
+	case HeroClass::Barbarian:
+		// Brightened Slayer crimson (#F25262) for high readability over dark dungeon biomes
+		return SDL_Color { 0xF2, 0x52, 0x62, 0xFF };
+	default:
+		return LobbyPalette::TextPrimary;
+	}
+}
+
+SDL_Color GetPartyHudHpFillRgba(PartyHpColorTier tier)
+{
+	switch (tier) {
+	case PartyHpColorTier::High:
+		return SDL_Color { 52, 216, 68, 255 }; // >50%: crisp green
+	case PartyHpColorTier::Medium:
+		return SDL_Color { 236, 184, 36, 255 }; // 25-50%: crisp gold/yellow
+	case PartyHpColorTier::Low:
+		return SDL_Color { 220, 44, 44, 255 }; // <=25%: crisp crimson
+	case PartyHpColorTier::Dead:
+	default:
+		return SDL_Color { 32, 24, 24, 255 };
+	}
+}
+
+SDL_Color GetPartyHudLocationRgba()
+{
+	return SDL_Color { 122, 200, 248, 255 }; // Crisp sky/light blue
+}
+
+bool ShouldSuppressSdlPartyHud(const PartyHudSuppressionState &state)
+{
+	if (!state.runGame || state.headlessMode || !state.isMultiplayer)
+		return true;
+	if (state.chrflag || state.questLogOpen || state.helpFlag || state.storeOpen
+	    || state.qtextFlag || state.menuActive || state.paused || state.spellSelectOpen)
+		return true;
+	if (state.stashOpen || state.realmTradeOpen || state.chatLogOpen
+	    || state.uniqueInfoOpen || state.playerDead)
+		return true;
+	return false;
+}
+
+bool IsSdlTrueColorPartyHudActive()
+{
+#ifndef USE_SDL1
+	return (renderer != nullptr) && !HeadlessMode;
+#else
+	return false;
+#endif
 }
 
 int ComputePartyHudStartY(bool automapActive, bool isMultiplayer, bool hasGameNameLine, bool isSetLevel, bool hasDevBuildTag)
@@ -276,7 +516,7 @@ std::vector<PartyHudEntry> CollectPartyHudEntries()
 
 void DrawPartyHud(const Surface &out)
 {
-	if (HeadlessMode || !gbIsMultiplayer)
+	if (HeadlessMode || !gbIsMultiplayer || IsSdlTrueColorPartyHudActive())
 		return;
 
 	if (out.w() <= 0 || out.h() <= 0)
@@ -338,6 +578,172 @@ void DrawPartyHud(const Surface &out)
 
 		rowY += kPartyHudRowStride;
 	}
+}
+
+#ifndef USE_SDL1
+void DrawPartyHudSdl(SDL_Renderer *targetRenderer)
+{
+	if (targetRenderer == nullptr)
+		return;
+
+	const PartyHudSuppressionState suppression = CaptureLiveSuppressionState();
+	if (ShouldSuppressSdlPartyHud(suppression))
+		return;
+
+	const std::vector<PartyHudEntry> entries = CollectPartyHudEntries();
+	if (entries.empty())
+		return;
+
+	int logW = 0;
+	int logH = 0;
+	SDL_RenderGetLogicalSize(targetRenderer, &logW, &logH);
+	if (logW <= 0 || logH <= 0) {
+		logW = gnScreenWidth;
+		logH = gnScreenHeight;
+	}
+	if (logW <= 0 || logH <= 0) {
+		SDL_GetRendererOutputSize(targetRenderer, &logW, &logH);
+	}
+	if (logW <= 0 || logH <= 0)
+		return;
+
+	const int maxHudY = (gnViewportHeight > 0 && gnViewportHeight <= logH) ? gnViewportHeight : logH;
+	if (maxHudY <= 0)
+		return;
+
+	const bool hasGameNameLine = GameName != "0.0.0.0" && (!IsLoopback || gbIsClosedRealm);
+#ifdef DX_DEV_CHEATS
+	const bool hasDevBuildTag = gbActive;
+#else
+	const bool hasDevBuildTag = false;
+#endif
+	const int startY = ComputePartyHudStartY(AutomapActive, gbIsMultiplayer, hasGameNameLine, setlevel, hasDevBuildTag);
+	if (startY >= maxHudY)
+		return;
+
+	const uint64_t liveGen = GetRendererGeneration();
+	if (gSdlPartyHudTextCache.rendererPtr != targetRenderer || gSdlPartyHudTextCache.rendererGen != liveGen) {
+		gSdlPartyHudTextCache.Reset();
+	}
+
+	const bool canDrawText = ArePartyHudFontsAvailable();
+	if (canDrawText) {
+		std::string newKey = fmt::format("{}:{}:{}:{}", startY, logW, maxHudY, entries.size());
+		for (const PartyHudEntry &entry : entries) {
+			newKey.push_back('|');
+			newKey.append(entry.name);
+			newKey.push_back(':');
+			newKey.append(std::to_string(static_cast<int>(entry.heroClass)));
+			newKey.push_back(':');
+			newKey.append(entry.location);
+		}
+
+		if (gSdlPartyHudTextCache.texture == nullptr || gSdlPartyHudTextCache.key != newKey) {
+			gSdlPartyHudTextCache.Reset();
+
+			const int atlasW = std::min(kTextMaxWidth + 2, std::max(0, logW - kPartyHudLeftMargin));
+			const int totalRowsHeight = static_cast<int>(entries.size()) * kPartyHudRowStride;
+			const int atlasH = std::min(totalRowsHeight + 2, std::max(0, maxHudY - startY));
+
+			if (atlasW > 0 && atlasH > 0) {
+				std::vector<uint8_t> rgbaPixels(static_cast<size_t>(atlasW) * static_cast<size_t>(atlasH) * 4U, 0);
+				const SDL_Color locRgba = GetPartyHudLocationRgba();
+
+				int relY = 0;
+				for (const PartyHudEntry &entry : entries) {
+					if (relY >= atlasH)
+						break;
+
+					RasterizeGameFont12LineRgba(
+					    rgbaPixels, atlasW, atlasH, 0, relY, entry.name, GetPartyHudClassRgba(entry.heroClass));
+					RasterizeGameFont12LineRgba(
+					    rgbaPixels, atlasW, atlasH, 0, relY + kLocationOffsetY, entry.location, locRgba);
+					relY += kPartyHudRowStride;
+				}
+
+				SDL_Texture *tex = SDL_CreateTexture(
+				    targetRenderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, atlasW, atlasH);
+				if (tex != nullptr) {
+					SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+					if (SDL_UpdateTexture(tex, nullptr, rgbaPixels.data(), atlasW * 4) == 0) {
+						gSdlPartyHudTextCache.rendererPtr = targetRenderer;
+						gSdlPartyHudTextCache.rendererGen = liveGen;
+						gSdlPartyHudTextCache.texture = tex;
+						gSdlPartyHudTextCache.texW = atlasW;
+						gSdlPartyHudTextCache.texH = atlasH;
+						gSdlPartyHudTextCache.originX = kPartyHudLeftMargin;
+						gSdlPartyHudTextCache.originY = startY;
+						gSdlPartyHudTextCache.key = std::move(newKey);
+					} else {
+						SDL_DestroyTexture(tex);
+					}
+				}
+			}
+		}
+	}
+
+	Uint8 prevR = 0;
+	Uint8 prevG = 0;
+	Uint8 prevB = 0;
+	Uint8 prevA = 255;
+	SDL_BlendMode prevBlend = SDL_BLENDMODE_NONE;
+	SDL_GetRenderDrawColor(targetRenderer, &prevR, &prevG, &prevB, &prevA);
+	SDL_GetRenderDrawBlendMode(targetRenderer, &prevBlend);
+	SDL_SetRenderDrawBlendMode(targetRenderer, SDL_BLENDMODE_BLEND);
+
+	if (canDrawText && gSdlPartyHudTextCache.texture != nullptr) {
+		const SDL_Rect dstRect {
+			gSdlPartyHudTextCache.originX,
+			gSdlPartyHudTextCache.originY,
+			gSdlPartyHudTextCache.texW,
+			gSdlPartyHudTextCache.texH,
+		};
+		SDL_RenderCopy(targetRenderer, gSdlPartyHudTextCache.texture, nullptr, &dstRect);
+	}
+
+	int rowY = startY;
+	for (const PartyHudEntry &entry : entries) {
+		if (rowY >= maxHudY)
+			break;
+
+		const int barY = rowY + kHpBarOffsetY;
+		DrawClampedSdlRectBorder(
+		    targetRenderer, kPartyHudLeftMargin, barY, kPartyHudHpBarWidth, kPartyHudHpBarHeight, logW, maxHudY, kHpBarBorderRgba);
+		DrawClampedSdlFillRect(
+		    targetRenderer,
+		    kPartyHudLeftMargin + kHpBarBorderThickness,
+		    barY + kHpBarBorderThickness,
+		    kHpBarInnerWidth,
+		    kPartyHudHpBarHeight - 2 * kHpBarBorderThickness,
+		    logW,
+		    maxHudY,
+		    kHpBarTrackRgba);
+
+		if (entry.hp.fillPixels > 0 && !entry.hp.isDead) {
+			DrawClampedSdlFillRect(
+			    targetRenderer,
+			    kPartyHudLeftMargin + kHpBarBorderThickness,
+			    barY + kHpBarBorderThickness,
+			    entry.hp.fillPixels,
+			    kPartyHudHpBarHeight - 2 * kHpBarBorderThickness,
+			    logW,
+			    maxHudY,
+			    GetPartyHudHpFillRgba(entry.hp.colorTier));
+		}
+
+		rowY += kPartyHudRowStride;
+	}
+
+	SDL_SetRenderDrawBlendMode(targetRenderer, prevBlend);
+	SDL_SetRenderDrawColor(targetRenderer, prevR, prevG, prevB, prevA);
+}
+#endif
+
+void ShutdownPartyHudSdl()
+{
+#ifndef USE_SDL1
+	gSdlPartyHudTextCache.Reset();
+#endif
 }
 
 } // namespace devilution

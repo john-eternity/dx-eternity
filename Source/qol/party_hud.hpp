@@ -60,10 +60,57 @@ std::string FormatPartyHudLocation(uint8_t plrlevel, bool isDead);
  */
 PartyHpBarState ComputePartyHpBarState(int rawHitPoints, int rawMaxHp, PLR_MODE mode, int innerBarWidth);
 
+struct PartyHudSuppressionState {
+	bool runGame = true;
+	bool headlessMode = false;
+	bool isMultiplayer = true;
+	bool chrflag = false;
+	bool questLogOpen = false;
+	bool helpFlag = false;
+	bool storeOpen = false;
+	bool qtextFlag = false;
+	bool menuActive = false;
+	bool paused = false;
+	bool spellSelectOpen = false;
+	bool stashOpen = false;
+	bool realmTradeOpen = false;
+	bool chatLogOpen = false;
+	bool uniqueInfoOpen = false;
+	bool playerDead = false;
+};
+
 /**
- * @brief Resolves the class-colored UiFlags style for a teammate's name.
+ * @brief Resolves the class-colored UiFlags style for a teammate's name (8-bit fallback).
  */
 UiFlags GetPartyHudClassColor(HeroClass heroClass);
+
+/**
+ * @brief Resolves the canonical true-color RGBA class name color for SDL2 rendering.
+ * Matches the Eternity Lobby class palette across all dungeon biomes without 8-bit grey collapse.
+ */
+SDL_Color GetPartyHudClassRgba(HeroClass heroClass);
+
+/**
+ * @brief Resolves the canonical true-color RGBA HP bar fill color for the given tier.
+ */
+SDL_Color GetPartyHudHpFillRgba(PartyHpColorTier tier);
+
+/**
+ * @brief Resolves the canonical true-color RGBA floor location label color.
+ */
+SDL_Color GetPartyHudLocationRgba();
+
+/**
+ * @brief Pure predicate determining whether the SDL2 presentation-layer Party HUD must be suppressed
+ * (inactive game, non-MP, or any left-covering panel / modal / NPC overlay is open).
+ */
+bool ShouldSuppressSdlPartyHud(const PartyHudSuppressionState &state);
+
+/**
+ * @brief Returns true when the SDL2 true-color presentation-layer path is active
+ * (renderer != nullptr && !HeadlessMode), meaning the 8-bit DrawPartyHud blit must be skipped.
+ */
+bool IsSdlTrueColorPartyHudActive();
 
 /**
  * @brief Computes the starting Y coordinate for the Party HUD based on automap header state.
@@ -88,9 +135,22 @@ uint8_t FindNearestPaletteIndex(
 std::vector<PartyHudEntry> CollectPartyHudEntries();
 
 /**
- * @brief Renders the click-through multiplayer Party HUD onto the target Surface.
- * Safe no-op in Single Player or when HeadlessMode is true.
+ * @brief Renders the click-through multiplayer Party HUD onto the 8-bit software Surface.
+ * Safe no-op in Single Player, when HeadlessMode is true, or when SDL2 true-color HUD is active.
  */
 void DrawPartyHud(const Surface &out);
+
+#ifndef USE_SDL1
+/**
+ * @brief Renders the click-through multiplayer Party HUD in true-color RGBA on the SDL2 presentation layer.
+ * Called strictly after SDL_RenderCopy(renderer, texture, ...) and before SDL_RenderPresent(renderer).
+ */
+void DrawPartyHudSdl(SDL_Renderer *targetRenderer);
+#endif
+
+/**
+ * @brief Destroys any cached SDL2 Party HUD textures (call on renderer teardown or device/target reset).
+ */
+void ShutdownPartyHudSdl();
 
 } // namespace devilution
