@@ -191,6 +191,7 @@ void FreeRenderer()
 
 	ClearRealmTransitionFadeOut();
 	ShutdownPartyHudSdl();
+	ShutdownPingHudSdl();
 
 	if (renderer != nullptr) {
 		SDL_DestroyRenderer(renderer);

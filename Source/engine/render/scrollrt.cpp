@@ -778,9 +778,6 @@ void DrawCell(const Surface &out, Point tilePosition, Point targetBufferPosition
 			}
 		}
 		DrawWeatherGroundTile(out, tilePosition, targetBufferPosition);
-		if (!foliage) {
-			DrawGroundFogTileBase(out, tilePosition, targetBufferPosition, LightTableIndex);
-		}
 		targetBufferPosition.y -= TILE_HEIGHT;
 	}
 
@@ -1591,32 +1588,7 @@ void DrawDevBuildTag(const Surface &out)
  */
 void DrawRealmPing(const Surface &out)
 {
-	if (!gbIsClosedRealm || !gbActive) {
-		return;
-	}
-
-	const std::optional<uint32_t> pingOpt = GetRealmClient().GetPingMs();
-	char buf[24] {};
-	UiFlags colorFlag = UiFlags::ColorWhitegold;
-	if (pingOpt.has_value()) {
-		const uint32_t ms = *pingOpt;
-		std::snprintf(buf, sizeof(buf), "Ping: %u ms", static_cast<unsigned>(ms));
-		if (ms < 80U) {
-			colorFlag = UiFlags::ColorGreen;
-		} else if (ms <= 150U) {
-			colorFlag = UiFlags::ColorYellow;
-		} else {
-			colorFlag = UiFlags::ColorRed;
-		}
-	} else {
-		std::snprintf(buf, sizeof(buf), "Ping: --");
-	}
-
-	DrawString(
-	    out,
-	    buf,
-	    Rectangle { Point { 0, 8 }, Size { gnScreenWidth - 8, 0 } },
-	    colorFlag | UiFlags::AlignRight | UiFlags::Outlined);
+	DrawPingHudSoftware(out);
 }
 
 /**

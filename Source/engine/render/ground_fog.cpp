@@ -1514,8 +1514,42 @@ void DrawCavesLavaBubblesOnTile(const Surface &out, Point tilePosition, Point ta
 
 } // namespace
 
+bool IsGroundFogEnabled()
+{
+	return false;
+}
+
 void ResetGroundFogLevel()
 {
+	if (!IsGroundFogEnabled()) {
+		gLevelHasFog = false;
+		gLevelHasCavesLava = false;
+		if (leveltype == DTYPE_CAVES) {
+			for (int x = 0; x < MAXDUNX; x++) {
+				for (int y = 0; y < MAXDUNY; y++) {
+					if (IsCavesLavaTile({ x, y })) {
+						gLevelHasCavesLava = true;
+						break;
+					}
+				}
+				if (gLevelHasCavesLava)
+					break;
+			}
+		}
+		for (int x = 0; x < MAXDUNX; x++) {
+			for (int y = 0; y < MAXDUNY; y++) {
+				gFogTileTargetDensity[x][y] = 0;
+			}
+		}
+		for (int hx = 0; hx < HalfGridW; hx++) {
+			for (int hy = 0; hy < HalfGridH; hy++) {
+				gFogHalfGrid[hx][hy] = { 0, 0, 0 };
+			}
+		}
+		ResetCavesLavaBubbles();
+		return;
+	}
+
 	EnsureFogNoiseInitialized();
 	gLastFogSheetDtype = DTYPE_NONE;
 	gCachedShadeDtype = DTYPE_NONE;
@@ -1590,6 +1624,9 @@ void ResetGroundFogLevel()
 
 void UpdateGroundFogFrame()
 {
+	if (!IsGroundFogEnabled())
+		return;
+
 	const uint32_t nowTick = SDL_GetTicks();
 	gLastFramePreparedWallTick = nowTick;
 
@@ -1612,7 +1649,7 @@ void UpdateGroundFogSimulation()
 {
 	UpdateCavesLavaBubblesSimulation();
 
-	if (!*sgOptions.Graphics.groundFog || !gLevelHasFog)
+	if (!IsGroundFogEnabled() || !*sgOptions.Graphics.groundFog || !gLevelHasFog)
 		return;
 
 	const LevelFogConfig cfg = GetLevelFogConfig();
@@ -1715,7 +1752,7 @@ void UpdateGroundFogSimulation()
 
 static void DrawGroundFogTileSpan(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex, int dyMin, int dyMax)
 {
-	if (!*sgOptions.Graphics.groundFog || !gLevelHasFog)
+	if (!IsGroundFogEnabled() || !*sgOptions.Graphics.groundFog || !gLevelHasFog)
 		return;
 
 	if (!InDungeonBounds(tilePosition) || lightIndex >= LightsMax)
@@ -1988,7 +2025,7 @@ void DrawGroundFogEntitySubmersion(
     int lightIndex,
     Displacement spriteOffset)
 {
-	if (!*sgOptions.Graphics.groundFog || !gLevelHasFog || leveltype == DTYPE_TOWN || setlevel)
+	if (!IsGroundFogEnabled() || !*sgOptions.Graphics.groundFog || !gLevelHasFog || leveltype == DTYPE_TOWN || setlevel)
 		return;
 	if (!InDungeonBounds(tilePosition) || lightIndex >= LightsMax)
 		return;

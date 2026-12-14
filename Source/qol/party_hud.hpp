@@ -15,6 +15,7 @@
 #include "DiabloUI/ui_flags.hpp"
 #include "engine/surface.hpp"
 #include "player.h"
+#include "utils/stdcompat/string_view.hpp"
 
 namespace devilution {
 
@@ -130,6 +131,65 @@ uint8_t FindNearestPaletteIndex(
     int maxIndex = 254);
 
 /**
+ * @brief Finds the palette index closest to the target RGB color while strictly excluding
+ * animated palette-cycling slots [1..31] (only searches index 0 and [32..255]).
+ */
+uint8_t FindNearestNonCyclingPaletteIndex(
+    const std::array<SDL_Color, 256> &palette,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b);
+
+/**
+ * @brief Resolves the smooth 2-segment true-color RGBA latency gradient for top-right ping:
+ *   < 0ms     : neutral grey (180, 180, 180, 255)
+ *   <= 40ms   : Rave Green   (57, 255, 20, 255)
+ *   40..120ms : linear lerp  Rave Green -> Electric Yellow (255, 232, 24, 255)
+ *   120..220ms: linear lerp  Electric Yellow -> Vivid Red  (255, 36, 36, 255)
+ *   >= 220ms  : Vivid Red    (255, 36, 36, 255)
+ */
+SDL_Color GetPingLatencyRgba(int pingMs);
+
+/**
+ * @brief Loads an in-memory TTF byte buffer into the shared Exocet HUD font rasterizer (for tests/overrides).
+ * Returns false if data is null/empty or invalid TTF.
+ */
+bool LoadExocetHudFontFromMemory(const uint8_t *ttfData, size_t ttfSize);
+
+/**
+ * @brief Clears the cached Exocet HUD font state (next draw will lazily attempt reload).
+ */
+void ResetExocetHudFontCache();
+
+/**
+ * @brief Returns true if the shared Exocet HUD font is currently loaded and ready.
+ */
+bool IsExocetHudFontLoaded();
+
+/**
+ * @brief Rasterizes a single UTF-8 line using the loaded Exocet TTF font with anti-aliased
+ * stb_truetype coverage and a 1px dark drop shadow at (+shadowOffset, +shadowOffset).
+ * Returns false (leaving fallback to GameFont12) if the font is not loaded, UTF-8 is invalid,
+ * or any non-space codepoint has no glyph in the font (stbtt_FindGlyphIndex == 0).
+ */
+bool RasterizeExocetLineRgba(
+    std::vector<uint8_t> &rgbaPixels,
+    int atlasW,
+    int atlasH,
+    int dstX,
+    int dstY,
+    string_view text,
+    float pixelHeight,
+    SDL_Color fgColor,
+    int shadowOffset = 1);
+
+/**
+ * @brief Measures a single UTF-8 line rendered by the loaded Exocet TTF font.
+ * Returns false if the font is not loaded or any non-space codepoint is missing.
+ */
+bool MeasureExocetLine(string_view text, float pixelHeight, int &outWidth, int &outHeight);
+
+/**
  * @brief Collects up to MAX_PLRS - 1 active remote teammates in deterministic slot order.
  * Returns empty when not in multiplayer (!gbIsMultiplayer).
  */
@@ -156,17 +216,40 @@ void TogglePartyHudVisible();
  */
 void DrawPartyHud(const Surface &out);
 
+/**
+ * @brief Returns true when the SDL2 true-color presentation-layer ping overlay is active,
+ * meaning the 8-bit software DrawRealmPing blit must be skipped.
+ */
+bool IsSdlTrueColorPingHudActive();
+
+/**
+ * @brief Software / non-SDL2 fallback renderer for the top-right Closed Realm ping text.
+ * Maps GetPingLatencyRgba() via orig_palette strictly excluding cycling indices [1..31].
+ */
+void DrawPingHudSoftware(const Surface &out);
+
 #ifndef USE_SDL1
 /**
  * @brief Renders the click-through multiplayer Party HUD in true-color RGBA on the SDL2 presentation layer.
  * Called strictly after SDL_RenderCopy(renderer, texture, ...) and before SDL_RenderPresent(renderer).
  */
 void DrawPartyHudSdl(SDL_Renderer *targetRenderer);
+
+/**
+ * @brief Renders the top-right Closed Realm ping in true-color RGBA on the SDL2 presentation layer.
+ * Called strictly alongside DrawPartyHudSdl() and before RenderRealmTransitionFadeOutOverlay().
+ */
+void DrawPingHudSdl(SDL_Renderer *targetRenderer);
 #endif
 
 /**
  * @brief Destroys any cached SDL2 Party HUD textures (call on renderer teardown or device/target reset).
  */
 void ShutdownPartyHudSdl();
+
+/**
+ * @brief Destroys any cached SDL2 Ping HUD textures (call on renderer teardown or device/target reset).
+ */
+void ShutdownPingHudSdl();
 
 } // namespace devilution

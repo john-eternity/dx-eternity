@@ -1025,6 +1025,7 @@ void RunGameLoop(interface_mode uMsg)
 #ifndef USE_SDL1
 			if (event.type == SDL_RENDER_TARGETS_RESET || event.type == SDL_RENDER_DEVICE_RESET) {
 				ShutdownPartyHudSdl();
+				ShutdownPingHudSdl();
 			}
 #endif
 			HandleMessage(event, modState);
