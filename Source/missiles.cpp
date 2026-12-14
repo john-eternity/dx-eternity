@@ -3311,7 +3311,7 @@ bool TriggerKadisFuryProximityArc(int pnum, int primaryMonsterId, Point primaryP
 			WakeMonsterFromNonStunHit(secMonster, player);
 		}
 
-		PushKadisFuryArcVisual(primaryPos, secPos);
+		PushKadisFuryArcVisual(primaryMonsterId, primaryPos, candidates[i].monsterId, secPos);
 	}
 
 	return true;

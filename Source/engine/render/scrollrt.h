@@ -88,8 +88,11 @@ void scrollrt_draw_game_screen();
  */
 void DrawAndBlit();
 
+struct Monster;
+
 void DrawAndarielPentagramTile(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightIndex);
-void PushKadisFuryArcVisual(Point sourceTile, Point targetTile);
+Point ResolveMonsterTorsoScreenPos(Point cameraTile, Displacement cameraOffset, Point viewOriginPx, const Monster *monster, Point fallbackTile);
+void PushKadisFuryArcVisual(int sourceMonsterId, Point fallbackSourceTile, int targetMonsterId, Point fallbackTargetTile);
 void ClearKadisFuryArcVisuals();
 #ifdef BUILD_TESTING
 size_t TestGetKadisFuryArcVisualCount();

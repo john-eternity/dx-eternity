@@ -873,7 +873,7 @@ void CryptSubstitution()
 	PlaceMiniSetRandom1x1(HArch, HArch5, 95);
 	PlaceMiniSetRandom(VWallSection, 100);
 	PlaceMiniSetRandom(HWallSection, 100);
-	PlaceMiniSetRandom(CryptFloorLave, 60);
+	PlaceCryptPillarRandom(CryptFloorLave, 60);
 	ApplyCryptShadowsPatterns();
 	switch (currlevel) {
 	case 21:
