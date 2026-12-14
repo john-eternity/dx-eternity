@@ -43,6 +43,9 @@
 #include "storm/storm_net.hpp"
 #include "towners.h"
 #include "utils/cl2_to_clx.hpp"
+#include "utils/clx_decode.hpp"
+#include "utils/clx_encode.hpp"
+#include "utils/endian.hpp"
 #include "utils/file_name_generator.hpp"
 #include "utils/language.h"
 #include "utils/stdcompat/string_view.hpp"
@@ -5391,6 +5394,204 @@ void InitMonsterSND(CMonster &monsterType)
 	}
 }
 
+int MeasureClxFrameBottomTransparentRows(ClxSprite sprite)
+{
+	const uint16_t width = sprite.width();
+	if (width == 0)
+		return -1;
+
+	const uint8_t *src = sprite.pixelData();
+	const uint8_t *const end = src + sprite.pixelDataSize();
+	size_t transparentPixels = 0;
+	bool foundOpaque = false;
+	while (src < end) {
+		const BlitCommand cmd = ClxGetBlitCommand(src);
+		if (cmd.srcEnd > end)
+			return -1;
+		if (cmd.type != BlitType::Transparent) {
+			foundOpaque = true;
+			break;
+		}
+		transparentPixels += cmd.length;
+		src = cmd.srcEnd;
+	}
+	if (!foundOpaque)
+		return -1;
+
+	return static_cast<int>(transparentPixels / width);
+}
+
+void NormalizeElevatedDeathClxSheet(std::vector<uint8_t> &clxData)
+{
+	constexpr size_t FrameHeaderSize = 10;
+	constexpr int FloatingThresholdPx = 16;
+
+	if (clxData.size() < 8)
+		return;
+
+	const uint32_t maybeNumFrames = LoadLE32(clxData.data());
+	const uint64_t listEndOffset = static_cast<uint64_t>(maybeNumFrames) * 4ULL + 4ULL;
+	if (listEndOffset + 4ULL <= clxData.size()
+	    && LoadLE32(&clxData[static_cast<size_t>(listEndOffset)]) == clxData.size()) {
+		return; // Single sprite list, not a multi-direction sheet.
+	}
+	if (maybeNumFrames == 0 || (maybeNumFrames % 4U) != 0)
+		return;
+
+	const size_t numGroups = maybeNumFrames / 4U;
+	if (numGroups < 5 || static_cast<size_t>(maybeNumFrames) >= clxData.size())
+		return;
+
+	struct FrameInfo {
+		size_t begin = 0;
+		size_t end = 0;
+		size_t firstOpaqueOffset = 0;
+		size_t leadingTransparentPixels = 0;
+		uint16_t width = 0;
+		uint16_t height = 0;
+		int bottomRows = -1;
+		int stripRows = 0;
+	};
+
+	std::vector<std::vector<FrameInfo>> groups(numGroups);
+	size_t maxFrames = 0;
+
+	for (size_t g = 0; g < numGroups; ++g) {
+		const size_t groupOffset = LoadLE32(&clxData[g * 4]);
+		const size_t groupLimit = (g + 1 < numGroups)
+		    ? static_cast<size_t>(LoadLE32(&clxData[(g + 1) * 4]))
+		    : clxData.size();
+		if (groupOffset >= groupLimit || groupLimit > clxData.size() || groupLimit - groupOffset < 8)
+			return;
+
+		const uint32_t numFrames = LoadLE32(&clxData[groupOffset]);
+		if (numFrames == 0 || static_cast<uint64_t>(numFrames) * 4ULL + 8ULL > groupLimit - groupOffset)
+			return;
+
+		auto &frames = groups[g];
+		frames.resize(numFrames);
+		maxFrames = std::max<size_t>(maxFrames, numFrames);
+
+		for (uint32_t f = 0; f < numFrames; ++f) {
+			const uint32_t relBegin = LoadLE32(&clxData[groupOffset + 4 * (f + 1)]);
+			const uint32_t relEnd = LoadLE32(&clxData[groupOffset + 4 * (f + 2)]);
+			if (relBegin > relEnd || static_cast<uint64_t>(groupOffset) + relEnd > groupLimit)
+				return;
+			if (relEnd - relBegin < FrameHeaderSize)
+				return;
+
+			FrameInfo &info = frames[f];
+			info.begin = groupOffset + relBegin;
+			info.end = groupOffset + relEnd;
+			info.width = LoadLE16(&clxData[info.begin + 2]);
+			info.height = LoadLE16(&clxData[info.begin + 4]);
+			if (info.width == 0)
+				continue;
+
+			const uint8_t *src = &clxData[info.begin + FrameHeaderSize];
+			const uint8_t *const end = &clxData[info.end];
+			size_t transparentPixels = 0;
+			bool foundOpaque = false;
+			bool malformed = false;
+			while (src < end) {
+				const BlitCommand cmd = ClxGetBlitCommand(src);
+				if (cmd.srcEnd > end) {
+					malformed = true;
+					break;
+				}
+				if (cmd.type != BlitType::Transparent) {
+					foundOpaque = true;
+					break;
+				}
+				transparentPixels += cmd.length;
+				src = cmd.srcEnd;
+			}
+			if (!malformed && foundOpaque) {
+				info.firstOpaqueOffset = static_cast<size_t>(src - clxData.data());
+				info.leadingTransparentPixels = transparentPixels;
+				info.bottomRows = static_cast<int>(transparentPixels / info.width);
+			}
+		}
+	}
+
+	bool anyAdjusted = false;
+	std::vector<int> validBottomRows;
+	validBottomRows.reserve(numGroups);
+
+	for (size_t f = 0; f < maxFrames; ++f) {
+		validBottomRows.clear();
+		for (size_t g = 0; g < numGroups; ++g) {
+			if (f < groups[g].size() && groups[g][f].bottomRows >= 0) {
+				validBottomRows.push_back(groups[g][f].bottomRows);
+			}
+		}
+		if (validBottomRows.size() < 5)
+			continue;
+
+		std::sort(validBottomRows.begin(), validBottomRows.end());
+		// Median of the 5 most-grounded directions; resilient even if up to 4 of 8 directions hover.
+		const int baseline = validBottomRows[2];
+		for (size_t g = 0; g < numGroups; ++g) {
+			if (f >= groups[g].size())
+				continue;
+			FrameInfo &info = groups[g][f];
+			if (info.bottomRows > baseline + FloatingThresholdPx) {
+				info.stripRows = info.bottomRows - baseline;
+				anyAdjusted = true;
+			}
+		}
+	}
+
+	if (!anyAdjusted)
+		return;
+
+	std::vector<uint8_t> rebuilt;
+	rebuilt.reserve(clxData.size());
+	rebuilt.resize(numGroups * 4, 0);
+
+	for (size_t g = 0; g < numGroups; ++g) {
+		const size_t newGroupOffset = rebuilt.size();
+		WriteLE32(&rebuilt[g * 4], static_cast<uint32_t>(newGroupOffset));
+
+		const auto &frames = groups[g];
+		const uint32_t numFrames = static_cast<uint32_t>(frames.size());
+		rebuilt.resize(newGroupOffset + 4 * (2 + static_cast<size_t>(numFrames)), 0);
+		WriteLE32(&rebuilt[newGroupOffset], numFrames);
+
+		for (uint32_t f = 0; f < numFrames; ++f) {
+			const FrameInfo &info = frames[f];
+			WriteLE32(&rebuilt[newGroupOffset + 4 * (f + 1)],
+			    static_cast<uint32_t>(rebuilt.size() - newGroupOffset));
+
+			if (info.stripRows <= 0) {
+				rebuilt.insert(rebuilt.end(), clxData.begin() + static_cast<std::ptrdiff_t>(info.begin),
+				    clxData.begin() + static_cast<std::ptrdiff_t>(info.end));
+				continue;
+			}
+
+			const size_t newFrameHeader = rebuilt.size();
+			rebuilt.insert(rebuilt.end(), clxData.begin() + static_cast<std::ptrdiff_t>(info.begin),
+			    clxData.begin() + static_cast<std::ptrdiff_t>(info.begin + FrameHeaderSize));
+			const uint16_t newHeight = (info.height > static_cast<uint16_t>(info.stripRows))
+			    ? static_cast<uint16_t>(info.height - static_cast<uint16_t>(info.stripRows))
+			    : uint16_t { 1 };
+			WriteLE16(&rebuilt[newFrameHeader + 4], newHeight);
+
+			const size_t stripPixels = static_cast<size_t>(info.stripRows) * info.width;
+			const size_t remainingTransparent = info.leadingTransparentPixels - stripPixels;
+			AppendClxTransparentRun(static_cast<unsigned>(remainingTransparent), rebuilt);
+			rebuilt.insert(rebuilt.end(),
+			    clxData.begin() + static_cast<std::ptrdiff_t>(info.firstOpaqueOffset),
+			    clxData.begin() + static_cast<std::ptrdiff_t>(info.end));
+		}
+
+		WriteLE32(&rebuilt[newGroupOffset + 4 * (numFrames + 1)],
+		    static_cast<uint32_t>(rebuilt.size() - newGroupOffset));
+	}
+
+	clxData.swap(rebuilt);
+}
+
 void InitMonsterGFX(CMonster &monsterType)
 {
 	const _monster_id mtype = monsterType.type;
@@ -5422,6 +5623,9 @@ void InitMonsterGFX(CMonster &monsterType)
 			clxData.emplace_back();
 			Cl2ToClx(reinterpret_cast<uint8_t *>(&monsterType.animData[begin]), end - begin,
 			    PointerOrValue<uint16_t> { monsterData.width }, clxData.back());
+			if (mtype == MT_LRDSAYTR && i == static_cast<size_t>(MonsterGraphic::Death)) {
+				NormalizeElevatedDeathClxSheet(clxData.back());
+			}
 			animOffsets[j] = accumulatedSize;
 			accumulatedSize += clxData.back().size();
 			++j;
