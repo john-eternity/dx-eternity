@@ -71,6 +71,19 @@ enum dungeon_type : int8_t {
 	DTYPE_NONE = -1,
 };
 
+constexpr int kReliquaryLevel1 = 17;
+constexpr int kReliquaryLevel2 = 18;
+
+constexpr bool IsReliquaryLevel(int lvl)
+{
+	return lvl == kReliquaryLevel1 || lvl == kReliquaryLevel2;
+}
+
+/** World tile of the permanently open Golden Portal in Tristram (beside Adria's shack). */
+constexpr Point kTristramReliquaryPortalPos { 78, 22 };
+/** Walkable arrival tile in Tristram when returning from the Reliquary Golden Portal. */
+constexpr Point kTristramReliquaryReturnPos { 79, 23 };
+
 enum lvl_entry : uint8_t {
 	ENTRY_MAIN,
 	ENTRY_PREV,
@@ -184,6 +197,8 @@ extern _setlevels setlvlnum;
 extern dungeon_type setlvltype;
 /** Specifies the player viewpoint X,Y-coordinates of the map. */
 extern DVL_API_FOR_TEST Point ViewPosition;
+/** World tile of the Golden Return Portal at Reliquary L1 entrance ({-1, -1} when inactive). */
+extern DVL_API_FOR_TEST Point ReliquaryReturnPortalPos;
 extern uint_fast8_t MicroTileLen;
 extern int8_t TransVal;
 /** Specifies the active transparency indices. */

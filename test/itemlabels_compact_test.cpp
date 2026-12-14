@@ -310,7 +310,7 @@ TEST_F(ItemLabelsCompactTest, CompactFormattingForPotionsScrollsBooksGoldAndElix
 	EXPECT_EQ(scrollFbFmt.maxIconHeight, 13);
 	EXPECT_EQ(scrollFbFmt.text, "Fireball");
 
-	// Books -> InlineIconText with +25% larger original book icon (16x16) + spell name (no "Book of " prefix).
+	// Books -> InlineIconText with +25% larger original book icon (20x20) + spell name (no "Book of " prefix).
 	Item bookFb = MakeItemFromAllItems(IDI_BOOK1);
 	bookFb._iMiscId = IMISC_BOOK;
 	bookFb._iCurs = ICURS_BOOK_RED;
@@ -318,10 +318,12 @@ TEST_F(ItemLabelsCompactTest, CompactFormattingForPotionsScrollsBooksGoldAndElix
 	const FormattedGroundItemLabel bookFbFmt = FormatGroundItemLabel(bookFb);
 	EXPECT_EQ(bookFbFmt.kind, GroundItemLabelKind::InlineIconText);
 	EXPECT_EQ(bookFbFmt.iconCursId, static_cast<int>(ICURS_BOOK_RED));
+	EXPECT_EQ(kBookIconMaxWidth, 20);
+	EXPECT_EQ(kBookIconMaxHeight, 20);
 	EXPECT_EQ(bookFbFmt.maxIconWidth, kBookIconMaxWidth);
 	EXPECT_EQ(bookFbFmt.maxIconHeight, kBookIconMaxHeight);
-	EXPECT_EQ(bookFbFmt.maxIconWidth, 16);
-	EXPECT_EQ(bookFbFmt.maxIconHeight, 16);
+	EXPECT_EQ(bookFbFmt.maxIconWidth, 20);
+	EXPECT_EQ(bookFbFmt.maxIconHeight, 20);
 	EXPECT_EQ(bookFbFmt.text, "Fireball");
 
 	// Gold -> "<N>g".
@@ -500,24 +502,33 @@ TEST_F(ItemLabelsCompactTest, BookHeightAndStatElixirPillBounds)
 		Items[i + 1].position = { static_cast<int>(21 + i), 20 };
 	}
 
+	Items[5] = MakeItemFromAllItems(IDI_HEAL);
+	Items[5]._iMiscId = IMISC_SCROLL;
+	Items[5]._iCurs = ICURS_SCROLL_OF;
+	Items[5]._iSpell = SpellID::TownPortal;
+	Items[5].position = { 25, 20 };
+
+	Items[6] = MakeItemFromAllItems(IDI_HEAL);
+	Items[6].position = { 26, 20 };
+
 	OwnedSurface surface { 640, 480 };
 	ASSERT_NE(surface.surface, nullptr);
 
-	for (int id = 0; id < 5; ++id) {
-		AddItemToLabelQueue(id, { 120 + id * 80, 240 });
+	for (int id = 0; id < 7; ++id) {
+		AddItemToLabelQueue(id, { 60 + id * 80, 240 });
 	}
 	MousePosition = { 0, 0 };
 	DrawItemNameLabels(surface);
 
 	const auto &rects = GetLastRenderedItemLabelRects();
-	ASSERT_EQ(rects.size(), 5U);
+	ASSERT_EQ(rects.size(), 7U);
 
-	// Book label height cleanly fits within [16, 18] px.
+	// Book label height cleanly fits within [kMinGroundLabelHeight, 22] px for 20x20 book icons.
 	EXPECT_EQ(rects[0].itemId, 0);
 	EXPECT_GE(rects[0].bounds.size.height, kMinGroundLabelHeight);
-	EXPECT_LE(rects[0].bounds.size.height, 18);
+	EXPECT_LE(rects[0].bounds.size.height, 22);
 
-	// All 4 stat elixirs render as compact <= 24 px pills.
+	// All 4 stat elixirs render as compact <= 24 px wide, <= 18 px tall pills.
 	for (size_t i = 1; i <= 4; ++i) {
 		EXPECT_EQ(rects[i].itemId, static_cast<int>(i));
 		EXPECT_GE(rects[i].bounds.size.width, kMinGroundLabelWidth);
@@ -525,6 +536,15 @@ TEST_F(ItemLabelsCompactTest, BookHeightAndStatElixirPillBounds)
 		EXPECT_GE(rects[i].bounds.size.height, kMinGroundLabelHeight);
 		EXPECT_LE(rects[i].bounds.size.height, 18);
 	}
+
+	// Scroll and potion labels remain strictly <= 18 px tall.
+	EXPECT_EQ(rects[5].itemId, 5);
+	EXPECT_GE(rects[5].bounds.size.height, kMinGroundLabelHeight);
+	EXPECT_LE(rects[5].bounds.size.height, 18);
+
+	EXPECT_EQ(rects[6].itemId, 6);
+	EXPECT_GE(rects[6].bounds.size.height, kMinGroundLabelHeight);
+	EXPECT_LE(rects[6].bounds.size.height, 18);
 }
 
 TEST_F(ItemLabelsCompactTest, ZeroProtocolAndBuildVersionDrift)

@@ -129,25 +129,38 @@ struct AutomapBlendLutCache {
 AutomapBlendLutCache gAutomapBlendCache;
 int gActiveAutomapOpacity = kMaxAutomapOpacityPercent;
 
-void SyncAutomapBlendCache(int opacityPct)
+void InvalidateAutomapBlendCache()
 {
-	if (gAutomapBlendCache.opacityPct == opacityPct
-	    && std::memcmp(gAutomapBlendCache.paletteSnapshot.data(), logical_palette.data(), sizeof(gAutomapBlendCache.paletteSnapshot)) == 0) {
-		return;
-	}
-	gAutomapBlendCache.opacityPct = opacityPct;
-	gAutomapBlendCache.paletteSnapshot = logical_palette;
+	gAutomapBlendCache.opacityPct = -1;
 	gAutomapBlendCache.colorToSlot.fill(-1);
 	gAutomapBlendCache.usedSlots = 0;
 	gAutomapBlendCache.nextEvictSlot = 0;
 }
 
-uint8_t FindNearestLogicalPaletteIndex(int r, int g, int b)
+void SyncAutomapBlendCache(int opacityPct)
+{
+	if (gAutomapBlendCache.opacityPct == opacityPct
+	    && std::memcmp(gAutomapBlendCache.paletteSnapshot.data(), orig_palette.data(), sizeof(gAutomapBlendCache.paletteSnapshot)) == 0) {
+		return;
+	}
+	gAutomapBlendCache.opacityPct = opacityPct;
+	gAutomapBlendCache.paletteSnapshot = orig_palette;
+	gAutomapBlendCache.colorToSlot.fill(-1);
+	gAutomapBlendCache.usedSlots = 0;
+	gAutomapBlendCache.nextEvictSlot = 0;
+}
+
+uint8_t FindNearestOrigPaletteIndex(int r, int g, int b)
 {
 	uint8_t bestIdx = 0;
 	int bestDistSq = 0x7FFFFFFF;
 	for (int i = 0; i < 256; ++i) {
-		const SDL_Color &c = logical_palette[static_cast<size_t>(i)];
+		// Exclude animated palette-cycling indices (1..31) so translucent automap lines
+		// never pick cycling water/lava/fire/glow colors during fades or level play.
+		if (i >= 1 && i <= 31) {
+			continue;
+		}
+		const SDL_Color &c = orig_palette[static_cast<size_t>(i)];
 		const int dr = static_cast<int>(c.r) - r;
 		const int dg = static_cast<int>(c.g) - g;
 		const int db = static_cast<int>(c.b) - b;
@@ -183,18 +196,18 @@ const uint8_t *GetAutomapBlendLut(uint8_t fgColor, int opacityPct)
 
 	AutomapBlendLutSlot &slot = gAutomapBlendCache.slots[slotIdx];
 	slot.fgColor = fgColor;
-	const SDL_Color &fg = logical_palette[fgColor];
+	const SDL_Color &fg = orig_palette[fgColor];
 	const int invOpacity = 100 - opacityPct;
 	for (int bgIdx = 0; bgIdx < 256; ++bgIdx) {
-		if (bgIdx == static_cast<int>(fgColor)) {
+		if (bgIdx == static_cast<int>(fgColor) && (fgColor == 0 || fgColor >= 32)) {
 			slot.table[static_cast<size_t>(bgIdx)] = fgColor;
 			continue;
 		}
-		const SDL_Color &bg = logical_palette[static_cast<size_t>(bgIdx)];
+		const SDL_Color &bg = orig_palette[static_cast<size_t>(bgIdx)];
 		const int r = (static_cast<int>(bg.r) * invOpacity + static_cast<int>(fg.r) * opacityPct + 50) / 100;
 		const int g = (static_cast<int>(bg.g) * invOpacity + static_cast<int>(fg.g) * opacityPct + 50) / 100;
 		const int b = (static_cast<int>(bg.b) * invOpacity + static_cast<int>(fg.b) * opacityPct + 50) / 100;
-		slot.table[static_cast<size_t>(bgIdx)] = FindNearestLogicalPaletteIndex(r, g, b);
+		slot.table[static_cast<size_t>(bgIdx)] = FindNearestOrigPaletteIndex(r, g, b);
 	}
 	gAutomapBlendCache.colorToSlot[fgColor] = static_cast<int8_t>(slotIdx);
 	return slot.table.data();
@@ -1118,10 +1131,12 @@ void InitAutomapOnce()
 {
 	AutomapActive = false;
 	AutoMapScale = 50;
+	InvalidateAutomapBlendCache();
 }
 
 void InitAutomap()
 {
+	InvalidateAutomapBlendCache();
 	size_t tileCount = 0;
 	std::unique_ptr<AutomapTile[]> tileTypes = LoadAutomapData(tileCount);
 	for (unsigned i = 0; i < tileCount; i++) {

@@ -566,6 +566,7 @@ Monster *FindUniqueMonster(UniqueMonsterType monsterType);
  * @brief Check that the given tile is available to the monster
  */
 bool IsTileAvailable(const Monster &monster, Point position);
+bool IsTileAccessible(const Monster &monster, Point position);
 bool IsSkel(_monster_id mt);
 bool IsGoat(_monster_id mt);
 /**

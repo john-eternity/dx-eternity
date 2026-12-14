@@ -384,7 +384,7 @@ void LoadGameArchives()
 
 bool HasCryptHiveAssets(int targetLevel)
 {
-	if (targetLevel < 17)
+	if (targetLevel < 17 || IsReliquaryLevel(targetLevel))
 		return true;
 	if (!HaveHellfireAssets())
 		return false;

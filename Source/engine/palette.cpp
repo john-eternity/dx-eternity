@@ -18,6 +18,7 @@
 #include "engine/random.hpp"
 #include "hwcursor.hpp"
 #include "levels/gendung.h"
+#include "lighting.h"
 #include "options.h"
 #include "utils/display.h"
 #include "utils/sdl_compat.h"
@@ -503,6 +504,109 @@ const char *GetLockedLevelPalettePath(uint8_t level, dungeon_type dungeonType)
 	return nullptr;
 }
 
+void BuildReliquaryPalette(std::array<SDL_Color, 256> &palette, int level)
+{
+	// Horadric Reliquary procedural palettes (ZERO Plum / ZERO Magenta):
+	//   L1 (currlevel 17): Weathered Kiln-Fired Brick / Terracotta & Burnished Candlelight Gold
+	//   L2 (currlevel 18): Luminous Weathered Alabaster / Dirty White & Candlelight Gold
+	// Leaves shared UI/HUD/monster/item/blood/gold range 128..255 100% untouched.
+	// Every ramp in 1..127 enforces R >= G >= B (mathematically preventing any plum/berry/magenta cast).
+	struct RampSpec {
+		uint8_t brightR;
+		uint8_t brightG;
+		uint8_t brightB;
+		uint8_t darkR;
+		uint8_t darkG;
+		uint8_t darkB;
+		float gamma;
+	};
+
+	static constexpr std::array<RampSpec, 8> kBrickRamps = { {
+	    // Band 0 (1..15): Primary walls & arches — Deep Kiln-Fired Brick / Weathered Terracotta
+	    { 132, 62, 48, 14, 5, 4, 1.35F },
+	    // Band 1 (16..31): Primary floor & masonry — Dark Aged Oxblood-Brick & Charred Clay
+	    { 114, 56, 46, 12, 4, 4, 1.38F },
+	    // Band 2 (32..47): Pillars & sculpted stone — Warm Sun-Baked Terracotta Trim
+	    { 146, 86, 66, 15, 7, 5, 1.32F },
+	    // Band 3 (48..63): Tapestries/carpets/trim — Deep Royal Oxblood-Burgundy Cloth
+	    { 154, 44, 40, 14, 3, 3, 1.40F },
+	    // Band 4 (64..79): Damp stone & recesses — Weathered Soot-Umber / Ash Mortar Shadow
+	    { 96, 72, 64, 10, 6, 5, 1.35F },
+	    // Band 5 (80..95): Braziers/altars/glow — Warm Burnished Candlelight Gold / Amber-Brass
+	    { 228, 178, 102, 24, 14, 6, 1.28F },
+	    // Band 6 (96..111): Carved column detail — Aged Burnt-Sienna Brick
+	    { 126, 68, 52, 13, 6, 4, 1.35F },
+	    // Band 7 (112..127): Mortar & stonework highlights — Warm Limestone-Clay Mortar
+	    { 156, 114, 92, 16, 10, 8, 1.32F },
+	} };
+
+	static constexpr std::array<RampSpec, 8> kDirtyWhiteRamps = { {
+	    // Band 0 (1..15): Primary walls & arches — Luminous Chalk-Limestone
+	    { 252, 248, 236, 30, 29, 25, 1.02F },
+	    // Band 1 (16..31): Primary floor & masonry — Bright Travertine / Limestone
+	    { 238, 234, 220, 26, 25, 22, 1.05F },
+	    // Band 2 (32..47): Pillars & sculpted stone — Sun-Bleached Alabaster
+	    { 255, 253, 244, 34, 32, 29, 0.98F },
+	    // Band 3 (48..63): Tapestries/carpets/trim — Faded Parchment-Taupe
+	    { 206, 174, 152, 24, 19, 16, 1.06F },
+	    // Band 4 (64..79): Damp stone & recesses — Light Ash-Stone & Mortar Recesses
+	    { 214, 212, 198, 24, 23, 20, 1.04F },
+	    // Band 5 (80..95): Braziers/altars/glow — Bright Burnished Candlelight Gold
+	    { 255, 240, 184, 38, 30, 16, 0.96F },
+	    // Band 6 (96..111): Carved column detail — Pale Bone-Stone
+	    { 246, 240, 224, 28, 27, 23, 1.02F },
+	    // Band 7 (112..127): Mortar & stonework highlights — Bright Chalk-Ivory Relief
+	    { 255, 254, 248, 36, 35, 31, 0.95F },
+	} };
+
+	const bool isLevel2 = (level == kReliquaryLevel2);
+	const auto &ramps = isLevel2 ? kDirtyWhiteRamps : kBrickRamps;
+
+	palette[0].r = 0;
+	palette[0].g = 0;
+	palette[0].b = 0;
+#ifndef USE_SDL1
+	palette[0].a = SDL_ALPHA_OPAQUE;
+#endif
+
+	for (size_t band = 0; band < ramps.size(); ++band) {
+		const RampSpec &spec = ramps[band];
+		const size_t base = band * 16;
+		const size_t startStep = (band == 0) ? 1 : 0;
+		for (size_t step = startStep; step < 16; ++step) {
+			const float t = 1.0F - (static_cast<float>(step) / 15.0F);
+			const float w = std::pow(t, spec.gamma);
+			const int r = static_cast<int>(static_cast<float>(spec.darkR) + (static_cast<float>(spec.brightR - spec.darkR) * w) + 0.5F);
+			const int g = static_cast<int>(static_cast<float>(spec.darkG) + (static_cast<float>(spec.brightG - spec.darkG) * w) + 0.5F);
+			const int b = static_cast<int>(static_cast<float>(spec.darkB) + (static_cast<float>(spec.brightB - spec.darkB) * w) + 0.5F);
+			const int clampedB = clamp(b, 0, 255);
+			const int clampedG = clamp(std::max(g, clampedB), 0, 255);
+			const int minR = (!isLevel2 && step <= 12) ? (clampedB + 6) : clampedB;
+			const int clampedR = clamp(std::max({ r, clampedG, minR }), 0, 255);
+
+			SDL_Color &dst = palette[base + step];
+			dst.r = static_cast<Uint8>(clampedR);
+			dst.g = static_cast<Uint8>(clampedG);
+			dst.b = static_cast<Uint8>(clampedB);
+#ifndef USE_SDL1
+			dst.a = SDL_ALPHA_OPAQUE;
+#endif
+		}
+	}
+}
+
+void LoadReliquaryPalette()
+{
+	if (HeadlessMode)
+		return;
+
+	// Load Cathedral base palette with blend=false to populate untouched 128..255 without flashing.
+	LoadPalette("levels\\l1data\\l1_1.pal", /*blend=*/false);
+	BuildReliquaryPalette(orig_palette, currlevel);
+	GenerateBlendedLookupTable(orig_palette, -1, -1);
+	MakeLightTable();
+}
+
 void LoadRndLvlPal(dungeon_type l)
 {
 	if (HeadlessMode)
@@ -518,6 +622,11 @@ void LoadRndLvlPal(dungeon_type l)
 	// Preserve exact vanilla GenerateRnd(4) call count for dungeon levels
 	// so dungeon generation seeds and multiplayer sync remain 100% identical.
 	int rv = GenerateRnd(4) + 1;
+
+	if (IsReliquaryLevel(currlevel)) {
+		LoadReliquaryPalette();
+		return;
+	}
 
 	if (const char *lockedPalPath = GetLockedLevelPalettePath(currlevel, l); lockedPalPath != nullptr) {
 		if (AssetPaletteExists(lockedPalPath)) {
@@ -683,13 +792,27 @@ void LoadRndLvlPal(dungeon_type l)
 		ApplyLevelPaletteVariation(l, GetLevelPaletteHash(l));
 }
 
+void ClearPaletteToBlack(std::array<SDL_Color, 256> &palette)
+{
+	for (auto &color : palette) {
+		color.r = 0;
+		color.g = 0;
+		color.b = 0;
+#ifndef USE_SDL1
+		color.a = SDL_ALPHA_OPAQUE;
+#endif
+	}
+}
+
 void IncreaseGamma()
 {
 	int gammaValue = *sgOptions.Graphics.gammaCorrection;
 	if (gammaValue < 100) {
 		sgOptions.Graphics.gammaCorrection.SetValue(std::min(gammaValue + 5, 100));
-		ApplyGamma(system_palette, logical_palette, 256);
-		palette_update();
+		if (sgbFadedIn) {
+			ApplyGamma(system_palette, logical_palette, 256);
+			palette_update();
+		}
 	}
 }
 
@@ -698,8 +821,10 @@ void DecreaseGamma()
 	int gammaValue = *sgOptions.Graphics.gammaCorrection;
 	if (gammaValue > 30) {
 		sgOptions.Graphics.gammaCorrection.SetValue(std::max(gammaValue - 5, 30));
-		ApplyGamma(system_palette, logical_palette, 256);
-		palette_update();
+		if (sgbFadedIn) {
+			ApplyGamma(system_palette, logical_palette, 256);
+			palette_update();
+		}
 	}
 }
 
@@ -707,22 +832,24 @@ int UpdateGamma(int gamma)
 {
 	if (gamma > 0) {
 		sgOptions.Graphics.gammaCorrection.SetValue(130 - gamma);
-		ApplyGamma(system_palette, logical_palette, 256);
-		palette_update();
+		if (sgbFadedIn) {
+			ApplyGamma(system_palette, logical_palette, 256);
+			palette_update();
+		}
 	}
 	return 130 - *sgOptions.Graphics.gammaCorrection;
 }
 
 void SetFadeLevel(int fadeval, bool updateHardwareCursor)
 {
-	if (HeadlessMode)
-		return;
-
 	for (int i = 0; i < 256; i++) {
 		system_palette[i].r = (fadeval * logical_palette[i].r) / 256;
 		system_palette[i].g = (fadeval * logical_palette[i].g) / 256;
 		system_palette[i].b = (fadeval * logical_palette[i].b) / 256;
 	}
+	if (HeadlessMode)
+		return;
+
 	palette_update();
 	if (updateHardwareCursor && IsHardwareCursor()) {
 		ReinitializeHardwareCursor();
@@ -731,16 +858,21 @@ void SetFadeLevel(int fadeval, bool updateHardwareCursor)
 
 void BlackPalette()
 {
-	// With fade level 0 updating the hardware cursor may be redundant
-	// since everything is black. The caller should update the cursor
-	// when needed instead.
+	// Keep logical_palette and system_palette black across palette/level swaps
+	// until the new level has rendered and PaletteFadeIn() begins.
+	ClearPaletteToBlack(logical_palette);
 	SetFadeLevel(0, /*updateHardwareCursor=*/false);
+	sgbFadedIn = false;
 }
 
 void PaletteFadeIn(int fr)
 {
-	if (HeadlessMode)
+	if (HeadlessMode) {
+		logical_palette = orig_palette;
+		ApplyGamma(system_palette, orig_palette, 256);
+		sgbFadedIn = true;
 		return;
+	}
 	if (demo::IsRunning())
 		fr = 0;
 
@@ -773,10 +905,19 @@ void PaletteFadeIn(int fr)
 
 void PaletteFadeOut(int fr)
 {
-	if (!sgbFadedIn || HeadlessMode)
+	if (!sgbFadedIn)
 		return;
+	if (HeadlessMode) {
+		ClearPaletteToBlack(logical_palette);
+		SetFadeLevel(0, /*updateHardwareCursor=*/false);
+		sgbFadedIn = false;
+		return;
+	}
 	if (demo::IsRunning())
 		fr = 0;
+
+	// Apply current gamma before fading out so frame 1 does not snap in brightness.
+	ApplyGamma(logical_palette, logical_palette, 256);
 
 	if (fr > 0) {
 		const uint32_t tc = SDL_GetTicks();
@@ -791,12 +932,15 @@ void PaletteFadeOut(int fr)
 			RenderPresent();
 		}
 		SetFadeLevel(0);
+		BltFast(nullptr, nullptr);
+		RenderPresent();
 	} else {
 		SetFadeLevel(0);
 		BltFast(nullptr, nullptr);
 		RenderPresent();
 	}
 
+	ClearPaletteToBlack(logical_palette);
 	sgbFadedIn = false;
 }
 
@@ -807,6 +951,8 @@ bool IsPaletteFadedIn()
 
 void palette_update_caves()
 {
+	if (!sgbFadedIn)
+		return;
 	CycleColors(1, 31);
 	palette_update(0, 31);
 }
@@ -817,6 +963,8 @@ void palette_update_caves()
  */
 void palette_update_crypt()
 {
+	if (!sgbFadedIn)
+		return;
 	static bool delayLava = false;
 
 	if (!delayLava) {
@@ -835,6 +983,8 @@ void palette_update_crypt()
  */
 void palette_update_hive()
 {
+	if (!sgbFadedIn)
+		return;
 	static uint8_t delay = 0;
 
 	if (delay != 2) {
@@ -850,6 +1000,8 @@ void palette_update_hive()
 
 void palette_update_quest_palette(int n)
 {
+	if (!sgbFadedIn)
+		return;
 	int i = 32 - n;
 	logical_palette[i] = orig_palette[i];
 	ApplyGamma(system_palette, logical_palette, 32);

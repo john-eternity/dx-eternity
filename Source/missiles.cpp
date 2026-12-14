@@ -2180,10 +2180,17 @@ void AddMissileExplosion(Missile &missile, AddMissileParameter &parameter)
 void AddWeaponExplosion(Missile &missile, AddMissileParameter &parameter)
 {
 	missile.var2 = parameter.dst.x;
-	if (parameter.dst.x == 1)
+	if (parameter.dst.x == 1) {
 		SetMissAnim(missile, MissileGraphicID::MagmaBallExplosion);
-	else
+	} else {
 		SetMissAnim(missile, MissileGraphicID::ChargedBolt);
+		if (missile._micaster == TARGET_MONSTERS
+		    && missile._misource >= 0
+		    && static_cast<size_t>(missile._misource) < Players.size()
+		    && HasUniqueEquipped(Players[missile._misource], UITEM_KADISFURY)) {
+			missile._miDrawFlag = false;
+		}
+	}
 	missile._mirange = missile._miAnimLen - 1;
 }
 
@@ -4199,16 +4206,19 @@ void ProcessWeaponExplosion(Missile &missile)
 		damageType = DamageType::Lightning;
 	}
 	CheckMissileCol(missile, damageType, mind, maxd, false, missile.position.tile, false);
-	if (missile.var1 == 0) {
-		missile._mlid = AddLight(missile.position.tile, 9);
-	} else {
-		if (missile._mirange != 0)
+	if (missile._miDrawFlag) {
+		if (missile.var1 == 0) {
+			missile._mlid = AddLight(missile.position.tile, 9);
+		} else if (missile._mirange != 0) {
 			ChangeLight(missile._mlid, missile.position.tile, ExpLight[missile.var1]);
+		}
 	}
 	missile.var1++;
 	if (missile._mirange == 0) {
 		missile._miDelFlag = true;
-		AddUnLight(missile._mlid);
+		if (missile._mlid != NO_LIGHT) {
+			AddUnLight(missile._mlid);
+		}
 	} else {
 		PutMissile(missile);
 	}
