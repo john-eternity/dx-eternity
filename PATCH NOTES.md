@@ -1,15 +1,17 @@
 <!--
 ## Beta v0.30 *(Dec 14, 2026)*
-  - Upgraded the multiplayer Party HUD to true-color rendering and  added `H` hotkey to toggle the Party HUD on or off
-  - Item highlight toggle (ctrl) now cycles through 3 modes (`Off` -> `Filtered` -> `All`), where `Filtered` hides plain normal white gear 
-  - Added compact ground labels for potions, scrolls, books and elixirs, plus shorter gold and consumable text
-  - **Gillian's** menu now defaults to _Access Storage_
+- Upgraded the multiplayer Party HUD to true-color rendering and  added `H` hotkey to toggle the Party HUD on or off
+- Item highlight toggle (ctrl) now cycles through 3 modes (`Off` -> `Filtered` -> `All`), where `Filtered` hides plain normal white gear 
+- Added compact ground labels for potions, scrolls, books and elixirs, plus shorter gold and consumable text
+- Added automap opacity adjustment (`Shift + Scroll`)
+- Added 14 unique monsters to The Crypt (one for each monster type)
+- **Gillian's** menu now defaults to _Access Storage_
 
-  Ported from DevilutionX 1.5.5 patch:
-  - Prevented attacking already-dead monsters
-  - Fixed **Auto Refill Belt** behavior and made player **Ears** usable
-  - Guarded against local single-player/open-multiplayer stash corruption
-  - Enabled `Ctrl` + mouse scroll wheel for map zoom
+Ported from DevilutionX 1.5.5 patch:
+- Prevented attacking already-dead monsters
+- Fixed **Auto Refill Belt** behavior and made player **Ears** usable
+- Guarded against local single-player/open-multiplayer stash corruption
+- Enabled `Ctrl` + mouse scroll wheel for map zoom
 
 -->
 
