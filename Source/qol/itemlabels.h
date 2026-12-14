@@ -31,6 +31,8 @@ enum class GroundItemLabelKind : uint8_t {
 struct FormattedGroundItemLabel {
 	GroundItemLabelKind kind = GroundItemLabelKind::Text;
 	int iconCursId = -1;
+	int maxIconWidth = 0;
+	int maxIconHeight = 0;
 	std::string text;
 };
 
@@ -57,6 +59,8 @@ inline constexpr int kPotionIconMaxWidth = 16;
 inline constexpr int kPotionIconMaxHeight = 16;
 inline constexpr int kInlineIconMaxWidth = 13;
 inline constexpr int kInlineIconMaxHeight = 13;
+inline constexpr int kBookIconMaxWidth = 16;
+inline constexpr int kBookIconMaxHeight = 16;
 
 ItemLabelMode GetItemLabelMode();
 void SetItemLabelMode(ItemLabelMode mode);

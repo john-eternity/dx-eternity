@@ -117,15 +117,14 @@ bool IsCompactPotionItem(const Item &item)
 	    IMISC_ARENAPOT);
 }
 
-bool IsCompactElixirItem(const Item &item)
+bool IsStatElixirItem(const Item &item)
 {
 	return IsAnyOf(
 	    item._iMiscId,
 	    IMISC_ELIXSTR,
 	    IMISC_ELIXMAG,
 	    IMISC_ELIXDEX,
-	    IMISC_ELIXVIT,
-	    IMISC_SPECELIX);
+	    IMISC_ELIXVIT);
 }
 
 const char *GetCompactPotionFallbackText(item_misc_id miscId)
@@ -145,26 +144,16 @@ const char *GetCompactPotionFallbackText(item_misc_id miscId)
 		return "FRJ";
 	case IMISC_ARENAPOT:
 		return "AP";
+	case IMISC_ELIXSTR:
+		return "STR";
+	case IMISC_ELIXMAG:
+		return "MAG";
+	case IMISC_ELIXDEX:
+		return "DEX";
+	case IMISC_ELIXVIT:
+		return "VIT";
 	default:
 		return "PT";
-	}
-}
-
-const char *GetCompactElixirLabelText(item_misc_id miscId)
-{
-	switch (miscId) {
-	case IMISC_ELIXSTR:
-		return "Str Elixir";
-	case IMISC_ELIXMAG:
-		return "Mag Elixir";
-	case IMISC_ELIXDEX:
-		return "Dex Elixir";
-	case IMISC_ELIXVIT:
-		return "Vit Elixir";
-	case IMISC_SPECELIX:
-		return "Spectral";
-	default:
-		return "Elixir";
 	}
 }
 
@@ -377,9 +366,11 @@ FormattedGroundItemLabel FormatGroundItemLabel(const Item &item)
 	if (item.isEmpty())
 		return formatted;
 
-	if (IsCompactPotionItem(item)) {
+	if (IsCompactPotionItem(item) || IsStatElixirItem(item)) {
 		formatted.kind = GroundItemLabelKind::PotionIcon;
 		formatted.iconCursId = static_cast<int>(item._iCurs);
+		formatted.maxIconWidth = kPotionIconMaxWidth;
+		formatted.maxIconHeight = kPotionIconMaxHeight;
 		formatted.text = GetCompactPotionFallbackText(item._iMiscId);
 		return formatted;
 	}
@@ -387,6 +378,8 @@ FormattedGroundItemLabel FormatGroundItemLabel(const Item &item)
 	if (item.isScroll()) {
 		formatted.kind = GroundItemLabelKind::InlineIconText;
 		formatted.iconCursId = item._iCurs != 0 ? static_cast<int>(item._iCurs) : static_cast<int>(ICURS_SCROLL_OF);
+		formatted.maxIconWidth = kInlineIconMaxWidth;
+		formatted.maxIconHeight = kInlineIconMaxHeight;
 		formatted.text = GetShortSpellTextForScroll(item);
 		return formatted;
 	}
@@ -394,14 +387,18 @@ FormattedGroundItemLabel FormatGroundItemLabel(const Item &item)
 	if (item._iMiscId == IMISC_BOOK) {
 		formatted.kind = GroundItemLabelKind::InlineIconText;
 		formatted.iconCursId = item._iCurs != 0 ? static_cast<int>(item._iCurs) : static_cast<int>(ICURS_BOOK_GREY);
+		formatted.maxIconWidth = kBookIconMaxWidth;
+		formatted.maxIconHeight = kBookIconMaxHeight;
 		formatted.text = GetShortSpellTextForBook(item);
 		return formatted;
 	}
 
-	if (IsCompactElixirItem(item)) {
+	if (item._iMiscId == IMISC_SPECELIX) {
 		formatted.kind = GroundItemLabelKind::InlineIconText;
 		formatted.iconCursId = static_cast<int>(item._iCurs);
-		formatted.text = GetCompactElixirLabelText(item._iMiscId);
+		formatted.maxIconWidth = kInlineIconMaxWidth;
+		formatted.maxIconHeight = kInlineIconMaxHeight;
+		formatted.text = "Spectral";
 		return formatted;
 	}
 
@@ -581,7 +578,9 @@ void AddItemToLabelQueue(int id, Point position)
 	int labelHeight = LabelHeight();
 
 	if (formatted.kind == GroundItemLabelKind::PotionIcon) {
-		icon = GetCachedCompactItemIcon(formatted.iconCursId, kPotionIconMaxWidth, kPotionIconMaxHeight);
+		const int iconMaxW = formatted.maxIconWidth > 0 ? formatted.maxIconWidth : kPotionIconMaxWidth;
+		const int iconMaxH = formatted.maxIconHeight > 0 ? formatted.maxIconHeight : kPotionIconMaxHeight;
+		icon = GetCachedCompactItemIcon(formatted.iconCursId, iconMaxW, iconMaxH);
 		if (icon != nullptr) {
 			labelWidth = std::clamp(icon->width + 6, kMinGroundLabelWidth, MaxPotionPillWidth);
 			labelHeight = std::clamp(std::max(labelHeight, icon->height + 2), kMinGroundLabelHeight, 18);
@@ -590,10 +589,15 @@ void AddItemToLabelQueue(int id, Point position)
 			labelWidth = std::clamp(fallbackWidth + MarginX * 2, kMinGroundLabelWidth, MaxPotionFallbackWidth);
 		}
 	} else if (formatted.kind == GroundItemLabelKind::InlineIconText) {
-		icon = GetCachedCompactItemIcon(formatted.iconCursId, kInlineIconMaxWidth, kInlineIconMaxHeight);
+		const int iconMaxW = formatted.maxIconWidth > 0 ? formatted.maxIconWidth : kInlineIconMaxWidth;
+		const int iconMaxH = formatted.maxIconHeight > 0 ? formatted.maxIconHeight : kInlineIconMaxHeight;
+		icon = GetCachedCompactItemIcon(formatted.iconCursId, iconMaxW, iconMaxH);
 		const int textWidth = MeasureLabelTextWidth(formatted.text);
 		const int iconSpan = icon != nullptr ? (icon->width + InlineIconGap) : 0;
 		labelWidth = std::max(kMinGroundLabelWidth, MarginX + iconSpan + textWidth + MarginX);
+		if (icon != nullptr) {
+			labelHeight = std::clamp(std::max(labelHeight, icon->height + 2), kMinGroundLabelHeight, 18);
+		}
 	} else {
 		const int textWidth = MeasureLabelTextWidth(formatted.text);
 		labelWidth = std::max(kMinGroundLabelWidth, textWidth + MarginX * 2);
@@ -705,10 +709,11 @@ void DrawItemNameLabels(const Surface &out)
 			if (canDrawText && !label.text.empty()) {
 				const int textX = iconX + label.icon->width + InlineIconGap;
 				const int textAvailW = std::max(0, label.pos.x + label.width - textX);
+				const int textY = label.pos.y + labelMarginTop + std::max(0, (label.height - LabelHeight()) / 2);
 				DrawString(
 				    clippedOut,
 				    label.text,
-				    { { textX, label.pos.y + labelMarginTop }, { textAvailW, label.height } },
+				    { { textX, textY }, { textAvailW, label.height } },
 				    item.getTextColor());
 			}
 		} else if (canDrawText && !label.text.empty()) {
