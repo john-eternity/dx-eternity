@@ -1,5 +1,5 @@
 <!--
-## Beta v0.20 *(Dec 14, 2026)*
+## Beta v0.30 *(Dec 14, 2026)*
   - Upgraded the multiplayer Party HUD to true-color rendering and  added `H` hotkey to toggle the Party HUD on or off
   - Item highlight toggle now cycles through 3 modes (`Off` -> `Filtered` -> `All`), where `Filtered` hides plain normal white gear while keeping Superior, Magic, Unique, Quest items, Ears, Gold and consumables visible
   - Added compact ground labels for potions, scrolls, books and elixirs, plus shorter gold and consumable text
