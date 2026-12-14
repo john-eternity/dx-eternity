@@ -28,6 +28,7 @@
 #include "help.h"
 #include "init.h"
 #include "inv_iterators.hpp"
+#include "levels/reliquary_patrol.h"
 #include "levels/town_shortcuts.hpp"
 #include "levels/trigs.h"
 #include "lighting.h"
@@ -380,7 +381,8 @@ bool RespawnDeadItem(Item &&itm, Point target)
 	Items[ii] = std::move(itm);
 	Items[ii].position = target;
 	RespawnItem(Items[ii], true);
-	NetSendCmdPItem(false, CMD_SPAWNITEM, target, Items[ii]);
+	DeltaPutDroppedItem(Items[ii], target, *MyPlayer);
+	NetSendCmdPItem(true, CMD_SPAWNITEM, target, Items[ii]);
 	return true;
 }
 
@@ -2954,6 +2956,9 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 
 	player._pBlockFlag = false;
 	player._pmode = PM_DEATH;
+	if (!gbIsMultiplayer && &player == MyPlayer && IsReliquaryLevel(currlevel)) {
+		ResetReliquaryPatrols();
+	}
 	player._pInvincible = true;
 	const bool hadClassSkill = player.classSkillActiveTicks > 0;
 	player.classSkillActiveTicks = 0;
@@ -3189,7 +3194,7 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 				}
 			} else if (leveltype == DTYPE_CRYPT) {
 				MyPlayer->pTownWarps |= static_cast<uint8_t>(TownShortcutKind::Hell);
-			} else {
+			} else if (!IsReliquaryLevel(currlevel) && leveltype >= DTYPE_CATACOMBS) {
 				MyPlayer->pTownWarps |= 1 << (leveltype - 2);
 			}
 		}

@@ -158,6 +158,20 @@ bool IsWarpOpen(dungeon_type type)
 	return false;
 }
 
+bool IsReliquaryPortalOpenInTown()
+{
+	// Guard off Closed Realm until Phase 4 server parity so it can never trigger Closed Realm floor-gate rejects.
+	return !gbIsClosedRealm;
+}
+
+bool IsOnReliquaryPortalFootprint(Point cursor, Point portalPos)
+{
+	return cursor == portalPos
+	    || cursor == portalPos + Displacement { 0, -1 }
+	    || cursor == portalPos + Displacement { -1, 0 }
+	    || cursor == portalPos + Displacement { -1, -1 };
+}
+
 void InitTownTriggers()
 {
 	numtrigs = 0;
@@ -197,6 +211,12 @@ void InitTownTriggers()
 		trigs[numtrigs]._tlvl = 21;
 		numtrigs++;
 	}
+	if (IsReliquaryPortalOpenInTown() && numtrigs < MAXTRIGGERS) {
+		trigs[numtrigs].position = kTristramReliquaryPortalPos;
+		trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
+		trigs[numtrigs]._tlvl = kReliquaryLevel1;
+		numtrigs++;
+	}
 
 	trigflag = false;
 }
@@ -204,6 +224,38 @@ void InitTownTriggers()
 void InitL1Triggers()
 {
 	numtrigs = 0;
+	if (IsReliquaryLevel(currlevel)) {
+		if (currlevel == kReliquaryLevel1) {
+			if (InDungeonBounds(ReliquaryReturnPortalPos)) {
+				trigs[numtrigs].position = ReliquaryReturnPortalPos;
+				trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
+				trigs[numtrigs]._tlvl = 0;
+				numtrigs++;
+			}
+			for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
+				for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
+					if (dPiece[i][j] == 114 && numtrigs < MAXTRIGGERS) {
+						trigs[numtrigs].position = { i, j };
+						trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
+						numtrigs++;
+					}
+				}
+			}
+		} else {
+			for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
+				for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
+					if (dPiece[i][j] == 128 && numtrigs < MAXTRIGGERS) {
+						trigs[numtrigs].position = { i, j };
+						trigs[numtrigs]._tmsg = WM_DIABPREVLVL;
+						numtrigs++;
+					}
+				}
+			}
+		}
+		trigflag = false;
+		return;
+	}
+
 	for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
 		for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
 			if (dPiece[i][j] == 128) {
@@ -492,11 +544,50 @@ bool ForceTownTrig()
 		}
 	}
 
+	if (IsReliquaryPortalOpenInTown() && IsOnReliquaryPortalFootprint(cursPosition, kTristramReliquaryPortalPos)) {
+		InfoString = _("To The Horadric Reliquary");
+		cursPosition = kTristramReliquaryPortalPos;
+		return true;
+	}
+
 	return false;
 }
 
 bool ForceL1Trig()
 {
+	if (IsReliquaryLevel(currlevel)) {
+		if (currlevel == kReliquaryLevel1
+		    && InDungeonBounds(ReliquaryReturnPortalPos)
+		    && IsOnReliquaryPortalFootprint(cursPosition, ReliquaryReturnPortalPos)) {
+			InfoString = _("To Tristram");
+			cursPosition = ReliquaryReturnPortalPos;
+			return true;
+		}
+		for (const uint16_t tileId : L1UpList) {
+			if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
+				for (int j = 0; j < numtrigs; j++) {
+					if (trigs[j]._tmsg == WM_DIABPREVLVL) {
+						InfoString = _("Up to Reliquary level 1");
+						cursPosition = trigs[j].position;
+						return true;
+					}
+				}
+			}
+		}
+		for (const uint16_t tileId : L1DownList) {
+			if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
+				for (int j = 0; j < numtrigs; j++) {
+					if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
+						InfoString = _("Down to Reliquary level 2");
+						cursPosition = trigs[j].position;
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
 	for (const uint16_t tileId : L1UpList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
 			for (int j = 0; j < numtrigs; j++) {
@@ -1035,7 +1126,7 @@ void CheckTriggers()
 					abortflag = EMSG_REQUIRES_LVL_8;
 				}
 
-				if (IsAnyOf(trigs[i]._tlvl, 9, 17) && myPlayer._pLevel < 13) {
+				if (trigs[i]._tlvl == 9 && myPlayer._pLevel < 13) {
 					abort = true;
 					position.x += 1;
 					abortflag = EMSG_REQUIRES_LVL_13;

@@ -96,6 +96,7 @@ void PushKadisFuryArcVisual(int sourceMonsterId, Point fallbackSourceTile, int t
 void ClearKadisFuryArcVisuals();
 #ifdef BUILD_TESTING
 size_t TestGetKadisFuryArcVisualCount();
+void TestRenderDungeonRegion(const Surface &out, Point startTile, Point startScreenPos, int rows, int columns);
 #endif
 
 } // namespace devilution

@@ -30,6 +30,7 @@
 #include "init.h"
 #include "levels/crypt.h"
 #include "levels/drlg_l4.h"
+#include "levels/reliquary_patrol.h"
 #include "levels/themes.h"
 #include "levels/trigs.h"
 #include "lighting.h"
@@ -2979,7 +2980,7 @@ bool ApplyVenomfletchBacklineTarget(Monster &venomfletch, const Monster *andarie
 /**
  * @brief If a monster can access the given tile (possibly by opening a door)
  */
-bool IsTileAccessible(const Monster &monster, Point position)
+bool IsTileAccessibleInternal(const Monster &monster, Point position)
 {
 	if (dPlayer[position.x][position.y] != 0 || dMonster[position.x][position.y] != 0)
 		return false;
@@ -3017,7 +3018,7 @@ bool AiPlanWalk(Monster &monster)
 	/** Maps from walking path step to facing direction. */
 	const Direction plr2monst[9] = { Direction::South, Direction::NorthEast, Direction::NorthWest, Direction::SouthEast, Direction::SouthWest, Direction::North, Direction::East, Direction::South, Direction::West };
 
-	if (FindPath([&monster](Point position) { return IsTileAccessible(monster, position); }, monster.position.tile, monster.enemyPosition, path) == 0) {
+	if (FindPath([&monster](Point position) { return IsTileAccessibleInternal(monster, position); }, monster.position.tile, monster.enemyPosition, path) == 0) {
 		return false;
 	}
 
@@ -5049,7 +5050,10 @@ bool IsMonsterAvalible(const MonsterData &monsterData)
 	if (gbIsSpawn && monsterData.availability == MonsterAvailability::Retail)
 		return false;
 
-	return currlevel >= monsterData.minDunLvl && currlevel <= monsterData.maxDunLvl;
+	const int effectiveLevel = IsReliquaryLevel(currlevel)
+	    ? (currlevel == kReliquaryLevel1 ? 14 : 15)
+	    : static_cast<int>(currlevel);
+	return effectiveLevel >= monsterData.minDunLvl && effectiveLevel <= monsterData.maxDunLvl;
 }
 
 bool UpdateModeStance(Monster &monster)
@@ -5098,6 +5102,11 @@ bool UpdateModeStance(Monster &monster)
 }
 
 } // namespace
+
+bool IsTileAccessible(const Monster &monster, Point position)
+{
+	return IsTileAccessibleInternal(monster, position);
+}
 
 void PlaceUniqueMonsters()
 {
@@ -5293,7 +5302,7 @@ void GetLevelMTypes()
 		return;
 	}
 
-	if (currlevel == 18)
+	if (currlevel == 18 && !IsReliquaryLevel(currlevel))
 		AddMonsterType(MT_HORKSPWN, PLACE_SCATTER);
 	if (currlevel == 19) {
 		AddMonsterType(MT_HORKSPWN, PLACE_SCATTER);
@@ -5989,6 +5998,9 @@ void M_StartHit(Monster &monster, int dam, bool playSound)
 	if (dam > 0 && IsCrypt4SanctuaryTrioMember(monster)) {
 		WakeCrypt4SanctuaryTrio(monster, -1);
 	}
+	if (dam > 0 && IsMonsterPatrolling(monster.getId())) {
+		NotifyReliquaryPatrolAggro(monster.getId(), -1);
+	}
 	if (dam > 0 && monster.uniqueType == UniqueMonsterType::Defiler) {
 		WakeDefiler(monster);
 	}
@@ -6019,6 +6031,9 @@ void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound)
 	if (dam > 0 && IsCrypt4SanctuaryTrioMember(monster)) {
 		WakeCrypt4SanctuaryTrio(monster, static_cast<int>(player.getId()));
 	}
+	if (dam > 0 && IsMonsterPatrolling(monster.getId())) {
+		NotifyReliquaryPatrolAggro(monster.getId(), static_cast<int>(player.getId()));
+	}
 	if (dam > 0 && monster.uniqueType == UniqueMonsterType::Defiler) {
 		WakeDefiler(monster);
 	}
@@ -6046,6 +6061,9 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *ki
 
 	if (IsCrypt4SanctuaryTrioMember(monster)) {
 		WakeCrypt4SanctuaryTrio(monster, killer != nullptr ? static_cast<int>(killer->getId()) : -1);
+	}
+	if (IsMonsterPatrolling(monster.getId())) {
+		NotifyReliquaryPatrolAggro(monster.getId(), killer != nullptr ? static_cast<int>(killer->getId()) : -1);
 	}
 
 	const bool killDispatchedToRealm = SpawnLoot(monster, sendmsg, killer);
@@ -6329,6 +6347,7 @@ void DeleteMonsterList()
 void ProcessMonsters()
 {
 	DeleteMonsterList();
+	ProcessReliquaryPatrols();
 
 	assert(ActiveMonsterCount <= MaxMonsters);
 	for (size_t i = 0; i < ActiveMonsterCount; i++) {
@@ -6441,15 +6460,19 @@ void ProcessMonsters()
 				}
 			}
 		}
-		while (true) {
-			if (skipPlanPath || (monster.flags & MFLAG_SEARCH) == 0 || !AiPlanPath(monster)) {
-				AiProc[static_cast<int8_t>(monster.ai)](monster);
+		if (IsMonsterPatrolling(ActiveMonsters[i])) {
+			UpdateModeStance(monster);
+		} else {
+			while (true) {
+				if (skipPlanPath || (monster.flags & MFLAG_SEARCH) == 0 || !AiPlanPath(monster)) {
+					AiProc[static_cast<int8_t>(monster.ai)](monster);
+				}
+
+				if (!UpdateModeStance(monster))
+					break;
+
+				GroupUnity(monster);
 			}
-
-			if (!UpdateModeStance(monster))
-				break;
-
-			GroupUnity(monster);
 		}
 		if (monster.mode != MonsterMode::Petrified && (monster.flags & MFLAG_ALLOW_SPECIAL) == 0) {
 			monster.animInfo.processAnimation((monster.flags & MFLAG_LOCK_ANIMATION) != 0);

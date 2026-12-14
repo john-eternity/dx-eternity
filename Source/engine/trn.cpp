@@ -413,20 +413,20 @@ constexpr std::array<DungeonMonsterVariantEntry, 18> kDungeonMonsterVariants = {
 	},
 	{
 	    DTYPE_CRYPT,
-	    MT_REAPER, // base: black\black (Blood Knight) -> Crimson Steel & Blackened Steel Plate with Crisp White Highlights
-	    P_("monster", "Royal Knight"),
-	    "Królewski Rycerz",
+	    MT_REAPER, // base: black\black (Blood Knight) -> Blackened Obsidian & Blood-Ember (Zero White)
+	    P_("monster", "Death Knight"),
+	    "Rycerz Śmierci",
 	    {
-	        Ramp8(PAL8_RED, 2),     // PAL8_BLUE -> deep crimson accent
-	        Ramp8(PAL8_RED, 2),     // PAL8_RED -> deep crimson accent
-	        Ramp8(PAL8_RED, 2),     // PAL8_YELLOW -> deep crimson accent
-	        Ramp8(PAL8_RED, 2),     // PAL8_ORANGE -> deep crimson accent
-	        Ramp16(PAL16_GRAY, 3),  // PAL16_BEIGE -> dark blackened steel under-plate & recesses
-	        Ramp16(PAL16_RED, 2),   // PAL16_BLUE -> deep crimson filigree/trim
-	        Ramp16(PAL16_GRAY, -6), // PAL16_YELLOW -> crisp white highlights, crest & shield trim
-	        Ramp16(PAL16_RED, 2),   // PAL16_ORANGE -> deep crimson accent
-	        Ramp16(PAL16_RED, 2),   // PAL16_RED -> deep crimson accent
-	        Ramp16(PAL16_BEIGE, 0), // PAL16_GRAY -> metallic crimson steel plate & blade (l5base.pal rose-burgundy steel)
+	        Ramp8(PAL8_RED, 1),      // PAL8_BLUE -> dark blood-ember accent
+	        Ramp8(PAL8_RED, 1),      // PAL8_RED -> dark blood-ember accent
+	        Ramp8(PAL8_RED, 1),      // PAL8_YELLOW -> dark blood-ember accent
+	        Ramp8(PAL8_RED, 1),      // PAL8_ORANGE -> dark blood-ember accent
+	        Ramp16(PAL16_GRAY, 5),   // PAL16_BEIGE -> deep charred shadow-iron under-plate
+	        Ramp16(PAL16_RED, 2),    // PAL16_BLUE -> subtle dark blood-ember accent
+	        Ramp16(PAL16_ORANGE, 1), // PAL16_YELLOW -> molten amber-ember core/trim (zero white)
+	        Ramp16(PAL16_RED, 1),    // PAL16_ORANGE -> deep crimson ember
+	        Ramp16(PAL16_RED, 3),    // PAL16_RED -> dark arterial crimson fading into shadow
+	        Ramp16(PAL16_GRAY, 3),   // PAL16_GRAY -> dark blackened obsidian/gunmetal iron plate
 	    },
 	},
 } };
@@ -1122,6 +1122,45 @@ const uint8_t *GetDefilerFirePuddleTRN()
 		Ramp16(PAL16_ORANGE, 0), // PAL16_GRAY   -> bright molten yellow-orange sparks (208..222, 255->0)
 	};
 	static const std::array<uint8_t, 256> Table = BuildDungeonMonsterTRN(kDefilerFirePuddleRampSpec);
+	return Table.data();
+}
+
+const uint8_t *GetReliquaryGoldenPortalTRN()
+{
+	// In-memory 256-byte luminous antique/molten gold remap for Portal.cl2
+	// (which uses PAL8_BLUE 129..135 for core and PAL16_BLUE 180..191 for outer shimmer).
+	// Works identically in Tristram (town.pal) and Reliquary (128..255 untouched).
+	static const std::array<uint8_t, 256> Table = []() {
+		std::array<uint8_t, 256> trn {};
+		for (size_t i = 0; i < 256; ++i) {
+			trn[i] = static_cast<uint8_t>(i);
+		}
+
+		// Remap PAL8_BLUE (128..135) -> smooth monotonic fade from blazing pale-gold core
+		// down to deep dark bronze shadow matching Portal.cl2's anti-aliased outer edge (134-135).
+		constexpr std::array<uint8_t, 8> kGoldenCore = {
+			PAL8_YELLOW + 0,   // 144: (255,253,159) blazing pale-gold core
+			PAL8_YELLOW + 1,   // 145: (255,252, 87) radiant molten gold
+			PAL16_YELLOW + 0,  // 192: (255,227,164) luminous antique gold
+			PAL16_YELLOW + 3,  // 195: (204,183,117) rich burnished gold
+			PAL16_YELLOW + 7,  // 199: (135,126, 84) mid antique bronze
+			PAL16_YELLOW + 11, // 203: ( 72, 64, 39) deep burnished bronze
+			PAL16_YELLOW + 14, // 206: ( 26, 20,  8) dark amber outer halo (matches idx 134)
+			PAL16_YELLOW + 15, // 207: ( 20, 11,  0) near-black outer feather (matches idx 135)
+		};
+		for (size_t i = 0; i < kGoldenCore.size(); ++i) {
+			trn[PAL8_BLUE + i] = kGoldenCore[i];
+		}
+
+		// Remap PAL16_BLUE (176..191) -> PAL16_YELLOW (192..207) antique gold shimmer.
+		for (size_t i = 0; i < 16; ++i) {
+			trn[PAL16_BLUE + i] = static_cast<uint8_t>(PAL16_YELLOW + i);
+		}
+
+		trn[0] = 0;
+		trn[255] = 0;
+		return trn;
+	}();
 	return Table.data();
 }
 

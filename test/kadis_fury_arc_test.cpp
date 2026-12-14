@@ -951,6 +951,100 @@ TEST_F(KadisFuryArcTest, ShockwrathProcPlaysZapSfxOncePerChainWithoutTouchingGam
 	EXPECT_EQ(TestGetShockwrathZapPlayCount(), 2);
 }
 
+TEST_F(KadisFuryArcTest, ShockwrathSuppressesDefaultVanillaLightningHitVfxOnly)
+{
+	// (a) Shockwrath melee lightning WeaponExplosion suppresses ONLY the default vanilla hit visual
+	// (_miDrawFlag == false, no vanilla hit light flash), while preserving 25..50 unresistable
+	// primary damage, proximity chain arc visual/damage, and exact AdvanceRndSeed() lockstep parity.
+	HeadlessMode = false;
+	EquipKadisFury(*MyPlayer);
+
+	Monster &primary = SpawnMonster(MT_SKING, { 40, 40 }, 10000, IMMUNE_LIGHTNING);
+	primary.uniqueType = UniqueMonsterType::None;
+	Monster &secondary = SpawnMonster(MT_YZOMBIE, { 41, 40 }, 500, 0);
+
+	constexpr int32_t kParitySeed = 0x5A5A5A5A;
+	SetRndSeed(kParitySeed);
+	const int primaryHpBefore = primary.hitPoints;
+	const int secondaryHpBefore = secondary.hitPoints;
+
+	Missile *swMissile = AddMissile(
+	    primary.position.tile,
+	    { 2, 0 },
+	    Direction::South,
+	    MissileID::WeaponExplosion,
+	    TARGET_MONSTERS,
+	    0,
+	    0,
+	    0);
+	ASSERT_NE(swMissile, nullptr);
+	EXPECT_FALSE(swMissile->_miDrawFlag);
+	EXPECT_EQ(swMissile->_mlid, NO_LIGHT);
+
+	ProcessMissiles();
+	if (!Missiles.empty()) {
+		EXPECT_FALSE(Missiles.front()._miDrawFlag);
+		EXPECT_EQ(Missiles.front()._mlid, NO_LIGHT);
+	}
+	const int primaryDmgHp = (primaryHpBefore - primary.hitPoints) >> 6;
+	EXPECT_GE(primaryDmgHp, 25);
+	EXPECT_LE(primaryDmgHp, 50);
+	EXPECT_LT(secondary.hitPoints, secondaryHpBefore);
+	EXPECT_GT(TestGetKadisFuryArcVisualCount(), 0U);
+	const int32_t shockwrathNextSeed = AdvanceRndSeed();
+
+	// Lockstep RNG parity: forcing _miDrawFlag = true on the same seed must produce the
+	// exact same AdvanceRndSeed() state (proving zero RNG/simulation drift across MP peers).
+	InitMissiles();
+	ClearKadisFuryArcVisuals();
+	ResetKadisFuryArcCooldowns();
+	primary.hitPoints = 10000 << 6;
+	secondary.hitPoints = 500 << 6;
+
+	SetRndSeed(kParitySeed);
+	Missile *refMissile = AddMissile(
+	    primary.position.tile,
+	    { 2, 0 },
+	    Direction::South,
+	    MissileID::WeaponExplosion,
+	    TARGET_MONSTERS,
+	    0,
+	    0,
+	    0);
+	ASSERT_NE(refMissile, nullptr);
+	refMissile->_miDrawFlag = true;
+	ProcessMissiles();
+	EXPECT_EQ(AdvanceRndSeed(), shockwrathNextSeed);
+
+	// (b) A non-Shockwrath weapon with ItemSpecialEffect::LightningDamage still triggers
+	// the default vanilla lightning hit visual (_miDrawFlag == true and light flash active).
+	InitMissiles();
+	ClearKadisFuryArcVisuals();
+	ResetKadisFuryArcCooldowns();
+	MyPlayer->InvBody[INVLOC_HAND_LEFT].clear();
+	CalcPlrInv(*MyPlayer, false);
+	ASSERT_FALSE(HasUniqueEquipped(*MyPlayer, UITEM_KADISFURY));
+	MyPlayer->_pIFlags |= ItemSpecialEffect::LightningDamage;
+	MyPlayer->_pILMinDam = 10;
+	MyPlayer->_pILMaxDam = 20;
+
+	Missile *vanillaMissile = AddMissile(
+	    primary.position.tile,
+	    { 2, 0 },
+	    Direction::South,
+	    MissileID::WeaponExplosion,
+	    TARGET_MONSTERS,
+	    0,
+	    0,
+	    0);
+	ASSERT_NE(vanillaMissile, nullptr);
+	EXPECT_TRUE(vanillaMissile->_miDrawFlag);
+	ProcessMissiles();
+	ASSERT_FALSE(Missiles.empty());
+	EXPECT_TRUE(Missiles.front()._miDrawFlag);
+	EXPECT_NE(Missiles.front()._mlid, NO_LIGHT);
+}
+
 } // namespace
 } // namespace devilution
 

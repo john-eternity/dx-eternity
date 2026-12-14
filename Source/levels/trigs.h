@@ -13,7 +13,7 @@
 
 namespace devilution {
 
-#define MAXTRIGGERS 7
+#define MAXTRIGGERS 8
 
 struct TriggerStruct {
 	WorldTilePosition position;
@@ -32,6 +32,8 @@ void UnlockTormentSessionTownWarpForLevel(uint8_t level) noexcept;
 void UnlockTormentSessionTownWarpForDungeonType(dungeon_type type) noexcept;
 uint8_t GetTormentSessionTownWarps() noexcept;
 bool IsWarpOpen(dungeon_type type);
+bool IsReliquaryPortalOpenInTown();
+bool IsOnReliquaryPortalFootprint(Point cursor, Point portalPos);
 void InitTownTriggers();
 void InitL1Triggers();
 void InitL2Triggers();

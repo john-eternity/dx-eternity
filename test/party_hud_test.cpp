@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -12,11 +13,13 @@
 #include "diablo.h"
 #include "engine/dx.h"
 #include "engine/palette.h"
+#include "engine/render/ground_fog.h"
 #include "engine/surface.hpp"
 #include "levels/gendung.h"
 #include "multi.h"
 #include "net/realm_client.h"
 #include "net/realm_protocol.hpp"
+#include "options.h"
 #include "player.h"
 #include "qol/party_hud.hpp"
 #include "spelldat.h"
@@ -570,6 +573,7 @@ TEST_F(PartyHudTest, SingleDrawPathAndSoftwareFallback)
 	EXPECT_FALSE(IsSdlTrueColorPartyHudActive());
 
 	ShutdownPartyHudSdl();
+	ShutdownPingHudSdl();
 	renderer = prevRenderer;
 	gbRunGame = prevRunGame;
 	gnScreenWidth = prevScreenW;
@@ -584,6 +588,239 @@ TEST_F(PartyHudTest, SingleDrawPathAndSoftwareFallback)
 	gnScreenHeight = prevScreenH;
 	gnViewportHeight = prevViewportH;
 #endif
+}
+
+TEST_F(PartyHudTest, GroundFogRemovedFromEternalSettingsAndHardDisabledAtRuntime)
+{
+	GraphicsOptions graphics;
+	AudioOptions audio;
+	EternalOptions eternal(graphics, audio);
+
+	const std::vector<OptionEntryBase *> entries = eternal.GetEntries();
+	EXPECT_FALSE(entries.empty());
+
+	bool foundWeather = false;
+	bool foundDayNight = false;
+	bool foundRandomizePalette = false;
+	bool foundReverb = false;
+	bool foundAudioOutput = false;
+
+	for (const OptionEntryBase *entry : entries) {
+		ASSERT_NE(entry, nullptr);
+		EXPECT_NE(entry, &graphics.groundFog) << "Ground Fog toggle must be removed from EternalOptions";
+		EXPECT_NE(entry->GetName(), "Dungeon Fog");
+		EXPECT_NE(entry->GetName(), "Ground Fog");
+		if (entry == &graphics.weatherEffects)
+			foundWeather = true;
+		if (entry == &graphics.dayNightCycle)
+			foundDayNight = true;
+		if (entry == &graphics.randomizePalette)
+			foundRandomizePalette = true;
+		if (entry == &audio.efxReverb)
+			foundReverb = true;
+		if (entry == &audio.audioOutput)
+			foundAudioOutput = true;
+	}
+
+	EXPECT_TRUE(foundWeather);
+	EXPECT_TRUE(foundDayNight);
+	EXPECT_TRUE(foundRandomizePalette);
+	EXPECT_TRUE(foundReverb);
+	EXPECT_TRUE(foundAudioOutput);
+
+	// Legacy diablo.ini Ground Fog=1 must stay invisible and hard-disabled at runtime.
+	EXPECT_TRUE(HasAnyOf(graphics.groundFog.GetFlags(), OptionEntryFlags::Invisible));
+	const bool prevFogOpt = *sgOptions.Graphics.groundFog;
+	const dungeon_type prevLevelType = leveltype;
+	const bool prevSetLevel = setlevel;
+
+	sgOptions.Graphics.groundFog.SetValue(true);
+	leveltype = DTYPE_CATHEDRAL;
+	setlevel = false;
+
+	EXPECT_FALSE(IsGroundFogEnabled());
+	ResetGroundFogLevel();
+	UpdateGroundFogFrame();
+	UpdateGroundFogSimulation();
+
+	OwnedSurface surface(64, 64);
+	constexpr uint8_t kSentinel = 42;
+	std::memset(surface.begin(), kSentinel, 64 * 64);
+	DrawGroundFogTileBase(surface, { 20, 20 }, { 0, 31 }, 0);
+	DrawGroundFogEntitySubmersion(surface, { 20, 20 }, { 0, 31 }, 0);
+	for (int y = 0; y < 64; ++y) {
+		for (int x = 0; x < 64; ++x) {
+			ASSERT_EQ((surface[{ x, y }]), kSentinel);
+		}
+	}
+
+	sgOptions.Graphics.groundFog.SetValue(prevFogOpt);
+	leveltype = prevLevelType;
+	setlevel = prevSetLevel;
+}
+
+TEST_F(PartyHudTest, PingLatencyRgbaRampAndNonCyclingSoftwareFallback)
+{
+	// Unknown ping (< 0) -> neutral grey
+	for (int unknownMs : { -100, -1 }) {
+		const SDL_Color c = GetPingLatencyRgba(unknownMs);
+		EXPECT_EQ(c.r, 180U);
+		EXPECT_EQ(c.g, 180U);
+		EXPECT_EQ(c.b, 180U);
+		EXPECT_EQ(c.a, 255U);
+	}
+
+	// <= 40ms -> exact Rave Green #39FF14 (57, 255, 20)
+	for (int lowMs : { 0, 15, 40 }) {
+		const SDL_Color c = GetPingLatencyRgba(lowMs);
+		EXPECT_EQ(c.r, 57U);
+		EXPECT_EQ(c.g, 255U);
+		EXPECT_EQ(c.b, 20U);
+		EXPECT_EQ(c.a, 255U);
+	}
+
+	// 120ms -> exact Electric Yellow #FFE818 (255, 232, 24)
+	{
+		const SDL_Color c = GetPingLatencyRgba(120);
+		EXPECT_EQ(c.r, 255U);
+		EXPECT_EQ(c.g, 232U);
+		EXPECT_EQ(c.b, 24U);
+		EXPECT_EQ(c.a, 255U);
+	}
+
+	// >= 220ms -> exact Vivid Red #FF2424 (255, 36, 36)
+	for (int highMs : { 220, 260, 500 }) {
+		const SDL_Color c = GetPingLatencyRgba(highMs);
+		EXPECT_EQ(c.r, 255U);
+		EXPECT_EQ(c.g, 36U);
+		EXPECT_EQ(c.b, 36U);
+		EXPECT_EQ(c.a, 255U);
+	}
+
+	// Smooth monotonic progression + high brightness & chroma across 0..300ms (zero muddy midpoints)
+	SDL_Color prev = GetPingLatencyRgba(0);
+	for (int ms = 1; ms <= 300; ++ms) {
+		const SDL_Color cur = GetPingLatencyRgba(ms);
+		EXPECT_EQ(cur.a, 255U);
+
+		const int maxC = static_cast<int>(std::max({ cur.r, cur.g, cur.b }));
+		const int minC = static_cast<int>(std::min({ cur.r, cur.g, cur.b }));
+		EXPECT_GE(maxC, 230) << "Too dim at " << ms << "ms";
+		EXPECT_GE(maxC - minC, 200) << "Muddy low chroma at " << ms << "ms";
+
+		if (ms <= 120) {
+			EXPECT_GE(cur.r, prev.r) << "Red not monotonic at " << ms << "ms";
+			EXPECT_LE(cur.g, prev.g) << "Green not monotonic at " << ms << "ms";
+			EXPECT_GE(cur.b, prev.b) << "Blue not monotonic at " << ms << "ms";
+		} else {
+			EXPECT_EQ(cur.r, 255U) << "Red must stay saturated at " << ms << "ms";
+			EXPECT_LE(cur.g, prev.g) << "Green not monotonic at " << ms << "ms";
+			EXPECT_GE(cur.b, prev.b) << "Blue not monotonic at " << ms << "ms";
+		}
+		prev = cur;
+	}
+
+	// Software fallback nearest-index lookup MUST NEVER return animated cycling indices 1..31,
+	// even when exact RGB traps are planted inside slots 1..31!
+	std::array<SDL_Color, 256> trapPalette {};
+	for (size_t i = 0; i < trapPalette.size(); ++i) {
+		const auto v = static_cast<uint8_t>(i);
+		trapPalette[i] = SDL_Color { v, v, v, 255 };
+	}
+	// Plant exact matches in cycling slots 1..31
+	trapPalette[5] = SDL_Color { 57, 255, 20, 255 };   // Rave Green trap
+	trapPalette[12] = SDL_Color { 255, 232, 24, 255 }; // Electric Yellow trap
+	trapPalette[20] = SDL_Color { 255, 36, 36, 255 };  // Vivid Red trap
+	trapPalette[28] = SDL_Color { 180, 180, 180, 255 }; // Grey trap
+	// Provide close non-cycling candidates at >= 32
+	trapPalette[160] = SDL_Color { 50, 240, 30, 255 };
+	trapPalette[170] = SDL_Color { 245, 225, 30, 255 };
+	trapPalette[180] = SDL_Color { 245, 45, 45, 255 };
+
+	for (int ms : { -1, 0, 40, 80, 120, 170, 220, 300 }) {
+		const SDL_Color target = GetPingLatencyRgba(ms);
+		const uint8_t idx = FindNearestNonCyclingPaletteIndex(trapPalette, target.r, target.g, target.b);
+		EXPECT_TRUE(idx == 0U || idx >= 32U) << "Cycling index " << static_cast<int>(idx) << " returned for " << ms << "ms";
+	}
+}
+
+TEST_F(PartyHudTest, ExocetHudRasterizerFallbackAndDiacriticsGuard)
+{
+	ResetExocetHudFontCache();
+	EXPECT_FALSE(IsExocetHudFontLoaded());
+
+	// Missing font -> clean false return, zero buffer modification, zero crash/UB
+	std::vector<uint8_t> rgba(128U * 32U * 4U, 0U);
+	int w = -1;
+	int h = -1;
+	EXPECT_FALSE(MeasureExocetLine("Ping: 24 ms", 14.0F, w, h));
+	EXPECT_FALSE(RasterizeExocetLineRgba(rgba, 128, 32, 0, 0, "Ping: 24 ms", 14.0F, GetPingLatencyRgba(24)));
+	for (uint8_t byte : rgba) {
+		ASSERT_EQ(byte, 0U);
+	}
+
+	// Null / empty / corrupt TTF data -> clean false return
+	EXPECT_FALSE(LoadExocetHudFontFromMemory(nullptr, 0));
+	const std::array<uint8_t, 16> garbage { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+	EXPECT_FALSE(LoadExocetHudFontFromMemory(garbage.data(), garbage.size()));
+	EXPECT_FALSE(IsExocetHudFontLoaded());
+
+	// Load real TTF from repo assets (if reachable from test working directory) to verify
+	// anti-aliased RGBA pixels, drop shadow, and missing-codepoint fallback guard.
+	std::vector<uint8_t> ttfBytes;
+	const std::array<const char *, 4> candidatePaths = {
+		"assets/fonts/lobby.ttf",
+		"../assets/fonts/lobby.ttf",
+		"../../assets/fonts/lobby.ttf",
+		"../../../assets/fonts/lobby.ttf",
+	};
+	for (const char *path : candidatePaths) {
+		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		if (!file.is_open())
+			continue;
+		const std::streamsize sz = file.tellg();
+		if (sz > 0) {
+			file.seekg(0, std::ios::beg);
+			ttfBytes.resize(static_cast<size_t>(sz));
+			if (file.read(reinterpret_cast<char *>(ttfBytes.data()), sz))
+				break;
+			ttfBytes.clear();
+		}
+	}
+
+	if (!ttfBytes.empty()) {
+		ASSERT_TRUE(LoadExocetHudFontFromMemory(ttfBytes.data(), ttfBytes.size()));
+		EXPECT_TRUE(IsExocetHudFontLoaded());
+
+		EXPECT_TRUE(MeasureExocetLine("Ping: 24 ms", 14.0F, w, h));
+		EXPECT_GT(w, 0);
+		EXPECT_GT(h, 0);
+
+		const SDL_Color raveGreen = GetPingLatencyRgba(24);
+		EXPECT_TRUE(RasterizeExocetLineRgba(rgba, 128, 32, 2, 2, "Ping: 24 ms", 14.0F, raveGreen, 1));
+
+		int greenFgPixels = 0;
+		int shadowPixels = 0;
+		for (size_t i = 0; i < rgba.size(); i += 4U) {
+			const uint8_t r = rgba[i + 0];
+			const uint8_t g = rgba[i + 1];
+			const uint8_t b = rgba[i + 2];
+			const uint8_t a = rgba[i + 3];
+			if (a > 0 && g > r && g > b)
+				++greenFgPixels;
+			if (a > 0 && r == 0 && g == 0 && b == 0)
+				++shadowPixels;
+		}
+		EXPECT_GT(greenFgPixels, 0);
+		EXPECT_GT(shadowPixels, 0);
+
+		// Missing codepoint (U+10FFFD Private Use) & invalid UTF-8 MUST return false (triggering GameFont12 fallback)
+		EXPECT_FALSE(RasterizeExocetLineRgba(rgba, 128, 32, 0, 0, "Hero \xF4\x8F\xBF\xBD", 13.0F, raveGreen));
+		EXPECT_FALSE(RasterizeExocetLineRgba(rgba, 128, 32, 0, 0, "Bad\xFF\xFEUtf8", 13.0F, raveGreen));
+	}
+
+	ResetExocetHudFontCache();
+	EXPECT_FALSE(IsExocetHudFontLoaded());
 }
 
 } // namespace

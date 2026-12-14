@@ -382,8 +382,8 @@ void CreateTown(lvl_entry entry)
 		if (TWarpFrom == 21) {
 			ViewPosition = { 36, 25 };
 		}
-		if (TWarpFrom == 17) {
-			ViewPosition = { 79, 62 };
+		if (TWarpFrom == kReliquaryLevel1) {
+			ViewPosition = kTristramReliquaryReturnPos;
 		}
 	}
 

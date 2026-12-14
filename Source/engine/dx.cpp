@@ -116,6 +116,7 @@ void dx_cleanup()
 	RendererTextureSurface = nullptr;
 #ifndef USE_SDL1
 	ShutdownPartyHudSdl();
+	ShutdownPingHudSdl();
 	texture = nullptr;
 	if (*sgOptions.Graphics.upscale)
 		SDL_DestroyRenderer(renderer);
@@ -253,6 +254,7 @@ void RenderPresent()
 			RenderVirtualGamepad(renderer);
 		}
 		DrawPartyHudSdl(renderer);
+		DrawPingHudSdl(renderer);
 		RenderRealmTransitionFadeOutOverlay(renderer);
 		SDL_RenderPresent(renderer);
 

@@ -1183,6 +1183,8 @@ void AddTrap(Object &trap)
 		effectiveLevel -= 4;
 	else if (leveltype == DTYPE_CRYPT)
 		effectiveLevel -= 8;
+	else if (IsReliquaryLevel(currlevel))
+		effectiveLevel = 14;
 
 	int missileType = GenerateRnd(effectiveLevel / 3 + 1);
 	if (missileType == 0)

@@ -296,13 +296,12 @@ void ShowProgress(interface_mode uMsg)
 		assert(ghMainWnd);
 
 		interface_msg_pump();
+		BlackPalette();
 		ClearScreenBuffer();
 		scrollrt_draw_game_screen();
 
 		if (IsHardwareCursor())
 			SetHardwareCursorVisible(false);
-
-		BlackPalette();
 
 		// Blit the background once and then free it.
 		LoadCutsceneBackground(uMsg);

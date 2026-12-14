@@ -352,9 +352,12 @@ void InitGlobals()
 	dmaxPosition = WorldTilePosition(40, 40).megaToWorld();
 	SetPieceRoom = { { 0, 0 }, { 0, 0 } };
 	SetPiece = { { 0, 0 }, { 0, 0 } };
+	ReliquaryReturnPortalPos = { -1, -1 };
 }
 
 } // namespace
+
+Point ReliquaryReturnPortalPos { -1, -1 };
 
 #ifdef BUILD_TESTING
 std::optional<WorldTileSize> GetSizeForThemeRoom()
@@ -367,6 +370,8 @@ dungeon_type GetLevelType(int level)
 {
 	if (level == 0)
 		return DTYPE_TOWN;
+	if (IsReliquaryLevel(level))
+		return DTYPE_CATHEDRAL;
 	if (level <= 4)
 		return DTYPE_CATHEDRAL;
 	if (level <= 8)

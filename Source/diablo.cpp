@@ -51,6 +51,7 @@
 #include "levels/drlg_l3.h"
 #include "levels/drlg_l4.h"
 #include "levels/gendung.h"
+#include "levels/reliquary_patrol.h"
 #include "levels/setmaps.h"
 #include "levels/themes.h"
 #include "levels/town.h"
@@ -941,6 +942,7 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 			sound_stop();
 			ShowProgress(GetCustomEvent(event.type));
 
+			LoadPWaterPalette();
 			RedrawEverything();
 			if (!HeadlessMode) {
 				while (IsRedrawEverything()) {
@@ -950,7 +952,6 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 				}
 			}
 
-			LoadPWaterPalette();
 			if (gbRunGame)
 				PaletteFadeIn(8);
 			nthread_ignore_mutex(false);
@@ -981,6 +982,7 @@ void RunGameLoop(interface_mode uMsg)
 	cineflag = false;
 	gbRunGameResult = true;
 
+	LoadPWaterPalette();
 	RedrawEverything();
 	if (!HeadlessMode) {
 		while (IsRedrawEverything()) {
@@ -990,7 +992,6 @@ void RunGameLoop(interface_mode uMsg)
 		}
 	}
 
-	LoadPWaterPalette();
 	PaletteFadeIn(8);
 	InitBackbufferState();
 	RedrawEverything();
@@ -1025,6 +1026,7 @@ void RunGameLoop(interface_mode uMsg)
 #ifndef USE_SDL1
 			if (event.type == SDL_RENDER_TARGETS_RESET || event.type == SDL_RENDER_DEVICE_RESET) {
 				ShutdownPartyHudSdl();
+				ShutdownPingHudSdl();
 			}
 #endif
 			HandleMessage(event, modState);
@@ -3016,6 +3018,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	ClearFloatingNumbers();
 	ResetKadisFuryArcCooldowns();
 	ClearKadisFuryArcVisuals();
+	ResetReliquaryPatrols();
 	OnWeatherLevelLoad(firstflag, leveltype);
 	OnDayNightLevelEnter(firstflag, leveltype);
 	if (gbIsClosedRealm)
@@ -3172,6 +3175,9 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				IncProgress();
 				LoadLevel();
 				IncProgress();
+			}
+			if (IsReliquaryLevel(currlevel)) {
+				InitReliquaryFloorPatrols(glSeedTbl[currlevel]);
 			}
 		} else {
 			for (int i = 0; i < MAXDUNX; i++) { // NOLINT(modernize-loop-convert)
