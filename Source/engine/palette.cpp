@@ -858,9 +858,8 @@ void SetFadeLevel(int fadeval, bool updateHardwareCursor)
 
 void BlackPalette()
 {
-	// Keep logical_palette and system_palette black across palette/level swaps
-	// until the new level has rendered and PaletteFadeIn() begins.
-	ClearPaletteToBlack(logical_palette);
+	// Keep system_palette black across transitions without wiping logical_palette,
+	// because DiabloUI fades menus in via SetFadeLevel() scaling logical_palette.
 	SetFadeLevel(0, /*updateHardwareCursor=*/false);
 	sgbFadedIn = false;
 }
