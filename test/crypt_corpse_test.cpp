@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "cursor.h"
 #include "dead.h"
 #include "diablo.h"
 #include "engine/clx_sprite.hpp"
@@ -14,11 +15,15 @@
 #include "engine/render/scrollrt.h"
 #include "engine/surface.hpp"
 #include "init.h"
+#include "items.h"
 #include "levels/gendung.h"
+#include "lighting.h"
+#include "missiles.h"
 #include "monstdat.h"
 #include "monster.h"
 #include "net/realm_protocol.hpp"
 #include "player.h"
+#include "stores.h"
 #include "utils/clx_encode.hpp"
 #include "utils/endian.hpp"
 
@@ -33,18 +38,18 @@ constexpr size_t kNumDirections = 8;
  * @brief Build a valid 8-direction CLX sprite sheet with synthetic opaque blocks
  *        at configurable bottom-row offsets per direction.
  *
- * Each frame draws an opaque 24x16 block starting at (x = 68, bottomRow = bottomRows[dir])
+ * Each frame draws an opaque block starting at (x = opaqueXStart, bottomRow = bottomRows[dir])
  * with color (0x30 + dir) so X-centering, Y-grounding, and pixel counts are verifiable.
  */
 std::vector<uint8_t> BuildSyntheticDeathClxSheet(
     const std::array<int, kNumDirections> &bottomRowsPerDir,
     uint32_t numFrames = kSatyrDeathFrames,
-    uint16_t frameWidth = kSatyrWidth)
+    uint16_t frameWidth = kSatyrWidth,
+    int opaqueXStart = 68,
+    int opaqueW = 24,
+    int opaqueH = 16)
 {
 	constexpr size_t FrameHeaderSize = 10;
-	constexpr int OpaqueXStart = 68;
-	constexpr int OpaqueW = 24;
-	constexpr int OpaqueH = 16;
 
 	std::vector<uint8_t> out;
 	out.resize(kNumDirections * 4, 0);
@@ -57,7 +62,7 @@ std::vector<uint8_t> BuildSyntheticDeathClxSheet(
 		WriteLE32(&out[groupOffset], numFrames);
 
 		const int bottomRows = bottomRowsPerDir[g];
-		const uint16_t frameHeight = static_cast<uint16_t>(bottomRows + OpaqueH + 4);
+		const uint16_t frameHeight = static_cast<uint16_t>(bottomRows + opaqueH + 4);
 		const uint8_t color = static_cast<uint8_t>(0x30 + g);
 
 		for (uint32_t f = 0; f < numFrames; ++f) {
@@ -72,14 +77,14 @@ std::vector<uint8_t> BuildSyntheticDeathClxSheet(
 
 			// Leading transparent rows below the sprite + left margin on first opaque row.
 			const unsigned leadingTransparent = static_cast<unsigned>(bottomRows) * frameWidth
-			    + static_cast<unsigned>(OpaqueXStart);
+			    + static_cast<unsigned>(opaqueXStart);
 			AppendClxTransparentRun(leadingTransparent, out);
 
-			for (int row = 0; row < OpaqueH; ++row) {
-				AppendClxFillRun(color, OpaqueW, out);
-				const unsigned trailingRowGap = static_cast<unsigned>(frameWidth - OpaqueXStart - OpaqueW);
-				if (row + 1 < OpaqueH) {
-					AppendClxTransparentRun(trailingRowGap + static_cast<unsigned>(OpaqueXStart), out);
+			for (int row = 0; row < opaqueH; ++row) {
+				AppendClxFillRun(color, opaqueW, out);
+				const unsigned trailingRowGap = static_cast<unsigned>(frameWidth - opaqueXStart - opaqueW);
+				if (row + 1 < opaqueH) {
+					AppendClxTransparentRun(trailingRowGap + static_cast<unsigned>(opaqueXStart), out);
 				} else {
 					// Finish last opaque row + 4 top transparent rows.
 					AppendClxTransparentRun(trailingRowGap + 4U * frameWidth, out);
@@ -91,6 +96,46 @@ std::vector<uint8_t> BuildSyntheticDeathClxSheet(
 		    static_cast<uint32_t>(out.size() - groupOffset));
 	}
 
+	return out;
+}
+
+std::vector<uint8_t> BuildSyntheticSingleFrameClxList(
+    uint16_t frameWidth,
+    int bottomRows,
+    int opaqueXStart,
+    int opaqueW,
+    int opaqueH,
+    uint8_t color)
+{
+	constexpr size_t FrameHeaderSize = 10;
+	const uint16_t frameHeight = static_cast<uint16_t>(bottomRows + opaqueH + 4);
+
+	std::vector<uint8_t> out;
+	out.resize(12, 0);
+	WriteLE32(&out[0], 1U);
+	WriteLE32(&out[4], 12U);
+
+	const size_t headerPos = out.size();
+	out.resize(headerPos + FrameHeaderSize, 0);
+	WriteLE16(&out[headerPos], static_cast<uint16_t>(FrameHeaderSize));
+	WriteLE16(&out[headerPos + 2], frameWidth);
+	WriteLE16(&out[headerPos + 4], frameHeight);
+
+	const unsigned leadingTransparent = static_cast<unsigned>(bottomRows) * frameWidth
+	    + static_cast<unsigned>(opaqueXStart);
+	AppendClxTransparentRun(leadingTransparent, out);
+
+	for (int row = 0; row < opaqueH; ++row) {
+		AppendClxFillRun(color, opaqueW, out);
+		const unsigned trailingRowGap = static_cast<unsigned>(frameWidth - opaqueXStart - opaqueW);
+		if (row + 1 < opaqueH) {
+			AppendClxTransparentRun(trailingRowGap + static_cast<unsigned>(opaqueXStart), out);
+		} else {
+			AppendClxTransparentRun(trailingRowGap + 4U * frameWidth, out);
+		}
+	}
+
+	WriteLE32(&out[8], static_cast<uint32_t>(out.size()));
 	return out;
 }
 
@@ -148,6 +193,13 @@ protected:
 		std::memset(dPlayer, 0, sizeof(dPlayer));
 		std::memset(dObject, 0, sizeof(dObject));
 		std::memset(dItem, 0, sizeof(dItem));
+		std::memset(dLight, 0, sizeof(dLight));
+		std::memset(dSpecial, 0, sizeof(dSpecial));
+		Missiles.clear();
+		MissilePreFlag = false;
+		pcursitem = -1;
+		AutoMapShowItems = false;
+		stextflag = TalkID::None;
 
 		for (auto &corpse : Corpses) {
 			corpse = {};
@@ -166,6 +218,13 @@ protected:
 
 	void TearDown() override
 	{
+		Missiles.clear();
+		MissilePreFlag = false;
+		std::memset(dCorpse, 0, sizeof(dCorpse));
+		std::memset(dItem, 0, sizeof(dItem));
+		for (auto &corpse : Corpses) {
+			corpse = {};
+		}
 		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
 			LevelMonsterTypes[i].animData = nullptr;
 			for (auto &anim : LevelMonsterTypes[i].anims) {
@@ -399,6 +458,155 @@ TEST_F(CryptCorpseTest, GuardHashedTableAndProtocolPinInvariants)
 	EXPECT_EQ(satyr.frames[5], 0);
 	EXPECT_EQ(satyr.minDunLvl, 21);
 	EXPECT_EQ(satyr.maxDunLvl, 22);
+}
+
+TEST_F(CryptCorpseTest, SpellsAndItemsRenderStrictlyAboveSatyrCorpseAllDirections)
+{
+	// Wide MT_LRDSAYTR corpse (width=160, opaque 128x32) normalized across all 8 directions.
+	const std::array<int, kNumDirections> rawBottomRows = { 4, 72, 84, 96, 6, 5, 7, 8 };
+	std::vector<uint8_t> satyrClx = BuildSyntheticDeathClxSheet(rawBottomRows, kSatyrDeathFrames, kSatyrWidth, /*opaqueXStart=*/16, /*opaqueW=*/128, /*opaqueH=*/32);
+	NormalizeElevatedDeathClxSheet(satyrClx);
+
+	const uint16_t numLists = GetNumListsFromClxListOrSheetBuffer(satyrClx.data(), satyrClx.size());
+	ASSERT_EQ(numLists, kNumDirections);
+
+	Corpses[0].sprites = ClxSpriteListOrSheet { satyrClx.data(), numLists };
+	Corpses[0].frame = kSatyrDeathFrames - 1;
+	Corpses[0].width = kSatyrWidth;
+	Corpses[0].translationPaletteIndex = 0;
+
+	constexpr uint8_t kPreSpellColor = 0xE1;
+	constexpr uint8_t kPostSpellColor = 0xE2;
+	constexpr uint8_t kItemColor = 0xD5;
+
+	std::vector<uint8_t> preSpellClx = BuildSyntheticSingleFrameClxList(64, /*bottomRows=*/10, /*opaqueXStart=*/20, /*opaqueW=*/20, /*opaqueH=*/14, kPreSpellColor);
+	std::vector<uint8_t> postSpellClx = BuildSyntheticSingleFrameClxList(64, /*bottomRows=*/10, /*opaqueXStart=*/20, /*opaqueW=*/20, /*opaqueH=*/14, kPostSpellColor);
+	std::vector<uint8_t> itemClx = BuildSyntheticSingleFrameClxList(64, /*bottomRows=*/8, /*opaqueXStart=*/24, /*opaqueW=*/16, /*opaqueH=*/12, kItemColor);
+
+	const Point startTile { 40, 40 };
+	const Point startScreen { 160, 120 };
+	constexpr int kSurfW = 480;
+	constexpr int kSurfH = 320;
+	constexpr int kExpectedSpellPixels = 20 * 14;
+	constexpr int kExpectedItemPixels = 16 * 12;
+
+	auto countColor = [&](const OwnedSurface &surf, uint8_t color) -> int {
+		int count = 0;
+		for (int y = 0; y < kSurfH; ++y) {
+			for (int x = 0; x < kSurfW; ++x) {
+				if (surf[{ x, y }] == color) {
+					count++;
+				}
+			}
+		}
+		return count;
+	};
+
+	const Point entityTile { 41, 41 };
+	// Test both same-tile AND neighboring East (same row, drawn later) & South-East (next row, drawn later) corpse placements.
+	const std::array<Point, 3> corpseTiles = {
+		entityTile,
+		entityTile + Direction::East,
+		entityTile + Displacement { 1, 0 },
+	};
+
+	for (size_t d = 0; d < kNumDirections; ++d) {
+		const auto dir = static_cast<Direction>(d);
+		const uint8_t corpseColor = static_cast<uint8_t>(0x30 + d);
+
+		for (const Point corpseTile : corpseTiles) {
+			// 1. Pre-flag ground missile (e.g. Acid Puddle / FlashTop) must render strictly ABOVE Satyr corpse.
+			{
+				std::memset(dCorpse, 0, sizeof(dCorpse));
+				std::memset(dItem, 0, sizeof(dItem));
+				Missiles.clear();
+
+				AddCorpse(corpseTile, 1, dir);
+
+				Missile m {};
+				m.position.tile = entityTile;
+				m.position.tileForRendering = entityTile;
+				m.position.offset = { 0, 0 };
+				m.position.offsetForRendering = { 0, 0 };
+				m.position.velocity = { 0, 0 };
+				m._miAnimData = ClxSpriteList { preSpellClx.data() };
+				m._miAnimWidth2 = 0;
+				m._miAnimFrame = 1;
+				m._miDrawFlag = true;
+				m._miLightFlag = false;
+				m._miPreFlag = true;
+				Missiles.push_back(m);
+				MissilePreFlag = true;
+
+				OwnedSurface surf(kSurfW, kSurfH);
+				std::memset(surf.begin(), 0, static_cast<size_t>(surf.pitch()) * static_cast<size_t>(surf.h()));
+				TestRenderDungeonRegion(surf, startTile, startScreen, /*rows=*/6, /*columns=*/6);
+
+				EXPECT_EQ(countColor(surf, kPreSpellColor), kExpectedSpellPixels)
+				    << "Pre-flag spell overwritten by Satyr corpse dir=" << d
+				    << " corpseTile=(" << corpseTile.x << "," << corpseTile.y << ")";
+				EXPECT_GT(countColor(surf, corpseColor), 0)
+				    << "Satyr corpse failed to render dir=" << d;
+			}
+
+			// 2. Normal missile (MissilePreFlag == false) must render strictly ABOVE Satyr corpse.
+			{
+				std::memset(dCorpse, 0, sizeof(dCorpse));
+				std::memset(dItem, 0, sizeof(dItem));
+				Missiles.clear();
+				MissilePreFlag = false;
+
+				AddCorpse(corpseTile, 1, dir);
+
+				Missile m {};
+				m.position.tile = entityTile;
+				m.position.tileForRendering = entityTile;
+				m.position.offset = { 0, 0 };
+				m.position.offsetForRendering = { 0, 0 };
+				m.position.velocity = { 0, 0 };
+				m._miAnimData = ClxSpriteList { postSpellClx.data() };
+				m._miAnimWidth2 = 0;
+				m._miAnimFrame = 1;
+				m._miDrawFlag = true;
+				m._miLightFlag = false;
+				m._miPreFlag = false;
+				Missiles.push_back(m);
+
+				OwnedSurface surf(kSurfW, kSurfH);
+				std::memset(surf.begin(), 0, static_cast<size_t>(surf.pitch()) * static_cast<size_t>(surf.h()));
+				TestRenderDungeonRegion(surf, startTile, startScreen, /*rows=*/6, /*columns=*/6);
+
+				EXPECT_EQ(countColor(surf, kPostSpellColor), kExpectedSpellPixels)
+				    << "Normal spell overwritten by Satyr corpse dir=" << d
+				    << " corpseTile=(" << corpseTile.x << "," << corpseTile.y << ")";
+				EXPECT_GT(countColor(surf, corpseColor), 0);
+			}
+
+			// 3. Ground item (pre-draw) must render strictly ABOVE Satyr corpse.
+			{
+				std::memset(dCorpse, 0, sizeof(dCorpse));
+				std::memset(dItem, 0, sizeof(dItem));
+				Missiles.clear();
+				MissilePreFlag = false;
+
+				AddCorpse(corpseTile, 1, dir);
+
+				Items[0] = {};
+				Items[0]._iPostDraw = false;
+				Items[0].AnimInfo.setNewAnimation(OptionalClxSpriteList { ClxSpriteList { itemClx.data() } }, 1, 1);
+				dItem[entityTile.x][entityTile.y] = 1;
+
+				OwnedSurface surf(kSurfW, kSurfH);
+				std::memset(surf.begin(), 0, static_cast<size_t>(surf.pitch()) * static_cast<size_t>(surf.h()));
+				TestRenderDungeonRegion(surf, startTile, startScreen, /*rows=*/6, /*columns=*/6);
+
+				EXPECT_EQ(countColor(surf, kItemColor), kExpectedItemPixels)
+				    << "Ground item overwritten by Satyr corpse dir=" << d
+				    << " corpseTile=(" << corpseTile.x << "," << corpseTile.y << ")";
+				EXPECT_GT(countColor(surf, corpseColor), 0);
+			}
+		}
+	}
 }
 
 } // namespace

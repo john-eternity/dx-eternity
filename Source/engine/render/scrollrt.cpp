@@ -778,8 +778,9 @@ void DrawCell(const Surface &out, Point tilePosition, Point targetBufferPosition
 			}
 		}
 		DrawWeatherGroundTile(out, tilePosition, targetBufferPosition);
-		DrawAndarielPentagramTile(out, tilePosition, targetBufferPosition, LightTableIndex);
-		DrawGroundFogTileBase(out, tilePosition, targetBufferPosition, LightTableIndex);
+		if (!foliage) {
+			DrawGroundFogTileBase(out, tilePosition, targetBufferPosition, LightTableIndex);
+		}
 		targetBufferPosition.y -= TILE_HEIGHT;
 	}
 
@@ -837,6 +838,8 @@ void DrawFloor(const Surface &out, Point tilePosition, Point targetBufferPositio
 			    levelCelBlock, MaskType::Solid, tbl);
 		}
 	}
+	DrawAndarielPentagramTile(out, tilePosition, targetBufferPosition, LightTableIndex);
+	DrawGroundFogTileBase(out, tilePosition, targetBufferPosition, LightTableIndex);
 }
 
 /**
@@ -974,7 +977,6 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 
 	DrawCell(out, tilePosition, targetBufferPosition);
 
-	int8_t bDead = dCorpse[tilePosition.x][tilePosition.y];
 	int8_t bMap = dTransVal[tilePosition.x][tilePosition.y];
 
 #ifdef _DEBUG
@@ -987,18 +989,6 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		DrawMissile(out, tilePosition, targetBufferPosition, true);
 	}
 
-	if (LightTableIndex < LightsMax && bDead != 0) {
-		Corpse &corpse = Corpses[(bDead & 0x1F) - 1];
-		const Point position { targetBufferPosition.x - CalculateWidth2(corpse.width), targetBufferPosition.y };
-		const ClxSprite sprite = corpse.spritesForDirection(static_cast<Direction>((bDead >> 5) & 7))[corpse.frame];
-		if (corpse.translationPaletteIndex != 0) {
-			const uint8_t *trn = Monsters[corpse.translationPaletteIndex - 1].uniqueMonsterTRN.get();
-			ClxDrawTRN(out, position, sprite, trn);
-		} else {
-			ClxDrawLight(out, position, sprite);
-		}
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
-	}
 	DrawObject(out, tilePosition, targetBufferPosition, true);
 	DrawItem(out, tilePosition, targetBufferPosition, true);
 
@@ -1069,6 +1059,70 @@ void DrawFloor(const Surface &out, Point tilePosition, Point targetBufferPositio
 					DrawFloor(out, tilePosition, targetBufferPosition);
 			} else {
 				world_draw_black_tile(out, targetBufferPosition.x, targetBufferPosition.y);
+			}
+			tilePosition += Direction::East;
+			targetBufferPosition.x += TILE_WIDTH;
+		}
+		// Return to start of row
+		tilePosition += Displacement(Direction::West) * columns;
+		targetBufferPosition.x -= columns * TILE_WIDTH;
+
+		// Jump to next row
+		targetBufferPosition.y += TILE_HEIGHT / 2;
+		if ((i & 1) != 0) {
+			tilePosition.x++;
+			columns--;
+			targetBufferPosition.x += TILE_WIDTH / 2;
+		} else {
+			tilePosition.y++;
+			columns++;
+			targetBufferPosition.x -= TILE_WIDTH / 2;
+		}
+	}
+}
+
+/**
+ * @brief Render a monster corpse on a single tile.
+ */
+void DrawCorpse(const Surface &out, Point tilePosition, Point targetBufferPosition)
+{
+	const int8_t bDead = dCorpse[tilePosition.x][tilePosition.y];
+	if (bDead == 0)
+		return;
+
+	LightTableIndex = (leveltype == DTYPE_TOWN && !setlevel)
+	    ? GetTownTileLight(tilePosition)
+	    : dLight[tilePosition.x][tilePosition.y];
+
+	if (LightTableIndex >= LightsMax)
+		return;
+
+	Corpse &corpse = Corpses[(bDead & 0x1F) - 1];
+	const Point position { targetBufferPosition.x - CalculateWidth2(corpse.width), targetBufferPosition.y };
+	const ClxSprite sprite = corpse.spritesForDirection(static_cast<Direction>((bDead >> 5) & 7))[corpse.frame];
+	if (corpse.translationPaletteIndex != 0) {
+		const uint8_t *trn = Monsters[corpse.translationPaletteIndex - 1].uniqueMonsterTRN.get();
+		ClxDrawTRN(out, position, sprite, trn);
+	} else {
+		ClxDrawLight(out, position, sprite);
+	}
+	DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
+}
+
+/**
+ * @brief Render all monster corpses in a dedicated ground pass before DrawTileContent()
+ *        so spells (both pre-flag and normal), items, players, and living monsters
+ *        always render cleanly above wide/large corpses (e.g. MT_LRDSAYTR) while walls,
+ *        pillars, and arches in DrawTileContent() still occlude corpses properly.
+ */
+void DrawCorpses(const Surface &out, Point tilePosition, Point targetBufferPosition, int rows, int columns)
+{
+	rows += MicroTileLen;
+
+	for (int i = 0; i < rows; i++) {
+		for (int j = 0; j < columns; j++) {
+			if (InDungeonBounds(tilePosition)) {
+				DrawCorpse(out, tilePosition, targetBufferPosition);
 			}
 			tilePosition += Direction::East;
 			targetBufferPosition.x += TILE_WIDTH;
@@ -1314,6 +1368,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	UpdateDayNightFrame();
 	DrawFloor(out, position, Point {} + offset, rows, columns);
 	DrawWeatherBackground(out, position, offset);
+	DrawCorpses(out, position, Point {} + offset, rows, columns);
 	DrawTileContent(out, position, Point {} + offset, rows, columns);
 	DrawKadisFuryArcEffects(out, position, offset);
 	DrawWeatherAir(out, position, offset);
@@ -2195,6 +2250,13 @@ void ClearKadisFuryArcVisuals()
 size_t TestGetKadisFuryArcVisualCount()
 {
 	return sKadisFuryArcActiveCount;
+}
+
+void TestRenderDungeonRegion(const Surface &out, Point startTile, Point startScreenPos, int rows, int columns)
+{
+	UpdateMissilesRendererData();
+	DrawCorpses(out, startTile, startScreenPos, rows, columns);
+	DrawTileContent(out, startTile, startScreenPos, rows, columns);
 }
 #endif
 
