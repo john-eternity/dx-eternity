@@ -300,9 +300,9 @@ TEST_F(AutomapOpacityTest, LevelTransitionPaletteSwapKeepsLogicalAndSystemPalett
 	EXPECT_EQ(logical_palette[200].b, orig_palette[200].b);
 	EXPECT_FALSE(isAllBlack(system_palette));
 
-	// BlackPalette() also cleanly zeroes both logical_palette and system_palette.
+	// BlackPalette() cleanly zeroes system_palette while preserving logical_palette for DiabloUI fade-ins.
 	BlackPalette();
-	EXPECT_TRUE(isAllBlack(logical_palette));
+	EXPECT_FALSE(isAllBlack(logical_palette));
 	EXPECT_TRUE(isAllBlack(system_palette));
 }
 
