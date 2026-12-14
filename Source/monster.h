@@ -10,6 +10,7 @@
 
 #include <array>
 #include <functional>
+#include <vector>
 
 #include <function_ref.hpp>
 
@@ -518,6 +519,8 @@ void InitLevelMonsters();
 void GetLevelMTypes();
 void InitMonsterSND(CMonster &monsterType);
 void InitMonsterGFX(CMonster &monsterType);
+int MeasureClxFrameBottomTransparentRows(ClxSprite sprite);
+void NormalizeElevatedDeathClxSheet(std::vector<uint8_t> &clxData);
 void WeakenNaKrul();
 void InitGolems();
 void InitMonsters();
