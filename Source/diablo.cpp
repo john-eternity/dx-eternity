@@ -1914,7 +1914,7 @@ void InitKeymapActions()
 	sgOptions.Keymapper.AddAction(
 	    "Toggle Item Highlighting",
 	    N_("Toggle item highlighting"),
-	    N_("Permanent show/hide items on ground."),
+	    N_("Cycle ground item labels (Off / Filtered / All)."),
 	    SDLK_RCTRL,
 	    nullptr,
 	    [] { ToggleItemLabelHighlight(); });
@@ -2442,7 +2442,7 @@ void InitPadmapActions()
 	sgOptions.Padmapper.AddAction(
 	    "Toggle Item Highlighting",
 	    N_("Toggle item highlighting"),
-	    N_("Permanent show/hide items on ground."),
+	    N_("Cycle ground item labels (Off / Filtered / All)."),
 	    ControllerButton_NONE,
 	    nullptr,
 	    [] { ToggleItemLabelHighlight(); });
