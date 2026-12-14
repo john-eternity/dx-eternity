@@ -413,20 +413,20 @@ constexpr std::array<DungeonMonsterVariantEntry, 18> kDungeonMonsterVariants = {
 	},
 	{
 	    DTYPE_CRYPT,
-	    MT_REAPER, // base: black\black (Blood Knight) -> Crimson Steel & Blackened Steel Plate with Crisp White Highlights
-	    P_("monster", "Royal Knight"),
-	    "Królewski Rycerz",
+	    MT_REAPER, // base: black\black (Blood Knight) -> Blackened Obsidian & Blood-Ember (Zero White)
+	    P_("monster", "Death Knight"),
+	    "Rycerz Śmierci",
 	    {
-	        Ramp8(PAL8_RED, 2),     // PAL8_BLUE -> deep crimson accent
-	        Ramp8(PAL8_RED, 2),     // PAL8_RED -> deep crimson accent
-	        Ramp8(PAL8_RED, 2),     // PAL8_YELLOW -> deep crimson accent
-	        Ramp8(PAL8_RED, 2),     // PAL8_ORANGE -> deep crimson accent
-	        Ramp16(PAL16_GRAY, 3),  // PAL16_BEIGE -> dark blackened steel under-plate & recesses
-	        Ramp16(PAL16_RED, 2),   // PAL16_BLUE -> deep crimson filigree/trim
-	        Ramp16(PAL16_GRAY, -6), // PAL16_YELLOW -> crisp white highlights, crest & shield trim
-	        Ramp16(PAL16_RED, 2),   // PAL16_ORANGE -> deep crimson accent
-	        Ramp16(PAL16_RED, 2),   // PAL16_RED -> deep crimson accent
-	        Ramp16(PAL16_BEIGE, 0), // PAL16_GRAY -> metallic crimson steel plate & blade (l5base.pal rose-burgundy steel)
+	        Ramp8(PAL8_RED, 1),      // PAL8_BLUE -> dark blood-ember accent
+	        Ramp8(PAL8_RED, 1),      // PAL8_RED -> dark blood-ember accent
+	        Ramp8(PAL8_RED, 1),      // PAL8_YELLOW -> dark blood-ember accent
+	        Ramp8(PAL8_RED, 1),      // PAL8_ORANGE -> dark blood-ember accent
+	        Ramp16(PAL16_GRAY, 5),   // PAL16_BEIGE -> deep charred shadow-iron under-plate
+	        Ramp16(PAL16_RED, 2),    // PAL16_BLUE -> subtle dark blood-ember accent
+	        Ramp16(PAL16_ORANGE, 1), // PAL16_YELLOW -> molten amber-ember core/trim (zero white)
+	        Ramp16(PAL16_RED, 1),    // PAL16_ORANGE -> deep crimson ember
+	        Ramp16(PAL16_RED, 3),    // PAL16_RED -> dark arterial crimson fading into shadow
+	        Ramp16(PAL16_GRAY, 3),   // PAL16_GRAY -> dark blackened obsidian/gunmetal iron plate
 	    },
 	},
 } };
