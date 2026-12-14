@@ -3745,8 +3745,9 @@ void InitObjectGFX()
 		filesWidths[OFILE_TNUDEM] = AllObjects[OBJ_TNUDEM1].animWidth;
 	}
 
+	const int effectiveObjLevel = IsReliquaryLevel(currlevel) ? 4 : static_cast<int>(currlevel);
 	for (const ObjectData objectData : AllObjects) {
-		if (objectData.minlvl != 0 && currlevel >= objectData.minlvl && currlevel <= objectData.maxlvl) {
+		if (objectData.minlvl != 0 && effectiveObjLevel >= objectData.minlvl && effectiveObjLevel <= objectData.maxlvl) {
 			if (IsAnyOf(objectData.ofindex, OFILE_TRAPHOLE, OFILE_TRAPHOLE) && leveltype == DTYPE_HELL) {
 				continue;
 			}
