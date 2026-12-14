@@ -11,6 +11,11 @@
 namespace devilution {
 
 /**
+ * @brief Returns whether dungeon ground fog is enabled at runtime (currently hard-disabled).
+ */
+bool IsGroundFogEnabled();
+
+/**
  * @brief Resets the interactive fog density, spatial room/torch pooling targets,
  * wall-feather corner weights, and per-floor spawn roll when entering a level.
  */

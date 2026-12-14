@@ -941,6 +941,7 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 			sound_stop();
 			ShowProgress(GetCustomEvent(event.type));
 
+			LoadPWaterPalette();
 			RedrawEverything();
 			if (!HeadlessMode) {
 				while (IsRedrawEverything()) {
@@ -950,7 +951,6 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 				}
 			}
 
-			LoadPWaterPalette();
 			if (gbRunGame)
 				PaletteFadeIn(8);
 			nthread_ignore_mutex(false);
@@ -981,6 +981,7 @@ void RunGameLoop(interface_mode uMsg)
 	cineflag = false;
 	gbRunGameResult = true;
 
+	LoadPWaterPalette();
 	RedrawEverything();
 	if (!HeadlessMode) {
 		while (IsRedrawEverything()) {
@@ -990,7 +991,6 @@ void RunGameLoop(interface_mode uMsg)
 		}
 	}
 
-	LoadPWaterPalette();
 	PaletteFadeIn(8);
 	InitBackbufferState();
 	RedrawEverything();
@@ -1025,6 +1025,7 @@ void RunGameLoop(interface_mode uMsg)
 #ifndef USE_SDL1
 			if (event.type == SDL_RENDER_TARGETS_RESET || event.type == SDL_RENDER_DEVICE_RESET) {
 				ShutdownPartyHudSdl();
+				ShutdownPingHudSdl();
 			}
 #endif
 			HandleMessage(event, modState);

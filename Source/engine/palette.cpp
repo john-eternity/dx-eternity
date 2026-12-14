@@ -683,13 +683,27 @@ void LoadRndLvlPal(dungeon_type l)
 		ApplyLevelPaletteVariation(l, GetLevelPaletteHash(l));
 }
 
+void ClearPaletteToBlack(std::array<SDL_Color, 256> &palette)
+{
+	for (auto &color : palette) {
+		color.r = 0;
+		color.g = 0;
+		color.b = 0;
+#ifndef USE_SDL1
+		color.a = SDL_ALPHA_OPAQUE;
+#endif
+	}
+}
+
 void IncreaseGamma()
 {
 	int gammaValue = *sgOptions.Graphics.gammaCorrection;
 	if (gammaValue < 100) {
 		sgOptions.Graphics.gammaCorrection.SetValue(std::min(gammaValue + 5, 100));
-		ApplyGamma(system_palette, logical_palette, 256);
-		palette_update();
+		if (sgbFadedIn) {
+			ApplyGamma(system_palette, logical_palette, 256);
+			palette_update();
+		}
 	}
 }
 
@@ -698,8 +712,10 @@ void DecreaseGamma()
 	int gammaValue = *sgOptions.Graphics.gammaCorrection;
 	if (gammaValue > 30) {
 		sgOptions.Graphics.gammaCorrection.SetValue(std::max(gammaValue - 5, 30));
-		ApplyGamma(system_palette, logical_palette, 256);
-		palette_update();
+		if (sgbFadedIn) {
+			ApplyGamma(system_palette, logical_palette, 256);
+			palette_update();
+		}
 	}
 }
 
@@ -707,22 +723,24 @@ int UpdateGamma(int gamma)
 {
 	if (gamma > 0) {
 		sgOptions.Graphics.gammaCorrection.SetValue(130 - gamma);
-		ApplyGamma(system_palette, logical_palette, 256);
-		palette_update();
+		if (sgbFadedIn) {
+			ApplyGamma(system_palette, logical_palette, 256);
+			palette_update();
+		}
 	}
 	return 130 - *sgOptions.Graphics.gammaCorrection;
 }
 
 void SetFadeLevel(int fadeval, bool updateHardwareCursor)
 {
-	if (HeadlessMode)
-		return;
-
 	for (int i = 0; i < 256; i++) {
 		system_palette[i].r = (fadeval * logical_palette[i].r) / 256;
 		system_palette[i].g = (fadeval * logical_palette[i].g) / 256;
 		system_palette[i].b = (fadeval * logical_palette[i].b) / 256;
 	}
+	if (HeadlessMode)
+		return;
+
 	palette_update();
 	if (updateHardwareCursor && IsHardwareCursor()) {
 		ReinitializeHardwareCursor();
@@ -731,16 +749,20 @@ void SetFadeLevel(int fadeval, bool updateHardwareCursor)
 
 void BlackPalette()
 {
-	// With fade level 0 updating the hardware cursor may be redundant
-	// since everything is black. The caller should update the cursor
-	// when needed instead.
+	// Keep system_palette black across transitions without wiping logical_palette,
+	// because DiabloUI fades menus in via SetFadeLevel() scaling logical_palette.
 	SetFadeLevel(0, /*updateHardwareCursor=*/false);
+	sgbFadedIn = false;
 }
 
 void PaletteFadeIn(int fr)
 {
-	if (HeadlessMode)
+	if (HeadlessMode) {
+		logical_palette = orig_palette;
+		ApplyGamma(system_palette, orig_palette, 256);
+		sgbFadedIn = true;
 		return;
+	}
 	if (demo::IsRunning())
 		fr = 0;
 
@@ -773,10 +795,19 @@ void PaletteFadeIn(int fr)
 
 void PaletteFadeOut(int fr)
 {
-	if (!sgbFadedIn || HeadlessMode)
+	if (!sgbFadedIn)
 		return;
+	if (HeadlessMode) {
+		ClearPaletteToBlack(logical_palette);
+		SetFadeLevel(0, /*updateHardwareCursor=*/false);
+		sgbFadedIn = false;
+		return;
+	}
 	if (demo::IsRunning())
 		fr = 0;
+
+	// Apply current gamma before fading out so frame 1 does not snap in brightness.
+	ApplyGamma(logical_palette, logical_palette, 256);
 
 	if (fr > 0) {
 		const uint32_t tc = SDL_GetTicks();
@@ -791,12 +822,15 @@ void PaletteFadeOut(int fr)
 			RenderPresent();
 		}
 		SetFadeLevel(0);
+		BltFast(nullptr, nullptr);
+		RenderPresent();
 	} else {
 		SetFadeLevel(0);
 		BltFast(nullptr, nullptr);
 		RenderPresent();
 	}
 
+	ClearPaletteToBlack(logical_palette);
 	sgbFadedIn = false;
 }
 
@@ -807,6 +841,8 @@ bool IsPaletteFadedIn()
 
 void palette_update_caves()
 {
+	if (!sgbFadedIn)
+		return;
 	CycleColors(1, 31);
 	palette_update(0, 31);
 }
@@ -817,6 +853,8 @@ void palette_update_caves()
  */
 void palette_update_crypt()
 {
+	if (!sgbFadedIn)
+		return;
 	static bool delayLava = false;
 
 	if (!delayLava) {
@@ -835,6 +873,8 @@ void palette_update_crypt()
  */
 void palette_update_hive()
 {
+	if (!sgbFadedIn)
+		return;
 	static uint8_t delay = 0;
 
 	if (delay != 2) {
@@ -850,6 +890,8 @@ void palette_update_hive()
 
 void palette_update_quest_palette(int n)
 {
+	if (!sgbFadedIn)
+		return;
 	int i = 32 - n;
 	logical_palette[i] = orig_palette[i];
 	ApplyGamma(system_palette, logical_palette, 32);
