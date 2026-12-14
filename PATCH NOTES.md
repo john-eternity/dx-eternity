@@ -1,4 +1,4 @@
-<!--
+
 ## Beta v0.30 *(Dec 14, 2026)*
 - Added 14 unique monsters to The Crypt (one for each monster type)
 - Added automap opacity adjustment (`Shift + Scroll`)
@@ -13,7 +13,7 @@ Back-ported from DevilutionX 1.5.5 patch:
 - Guarded against local single-player/open-multiplayer stash corruption
 - Enabled `Ctrl +  Scroll` wheel for map zoom
 
--->
+
 
 ## Beta v0.20 *(Dec 13, 2026)*
 - Overhauled **The Hive**:
