@@ -380,7 +380,8 @@ bool RespawnDeadItem(Item &&itm, Point target)
 	Items[ii] = std::move(itm);
 	Items[ii].position = target;
 	RespawnItem(Items[ii], true);
-	NetSendCmdPItem(false, CMD_SPAWNITEM, target, Items[ii]);
+	DeltaPutDroppedItem(Items[ii], target, *MyPlayer);
+	NetSendCmdPItem(true, CMD_SPAWNITEM, target, Items[ii]);
 	return true;
 }
 
