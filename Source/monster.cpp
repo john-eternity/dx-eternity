@@ -282,6 +282,32 @@ bool IsInCrypt4SanctuaryExclusionZone(Point pt)
 	return pt.x >= minX && pt.x < maxX && pt.y >= minY && pt.y < maxY;
 }
 
+bool IsInCryptStairExclusionZone(Point pt)
+{
+	if (setlevel || currlevel < 21 || currlevel > 23)
+		return false;
+
+	constexpr int kCryptUniqueStairExclusionRadius = 8;
+	auto withinExclusion = [&](Point anchor) {
+		return std::max(std::abs(pt.x - anchor.x), std::abs(pt.y - anchor.y)) < kCryptUniqueStairExclusionRadius;
+	};
+
+	for (int i = 0; i < numtrigs; i++) {
+		if (withinExclusion(trigs[i].position))
+			return true;
+	}
+	if (CryptUpStairsMegaPos.x >= 0 && CryptUpStairsMegaPos.y >= 0) {
+		if (withinExclusion(CryptUpStairsMegaPos.megaToWorld() + Displacement { 3, 5 }))
+			return true;
+	}
+	if (CryptDownStairsMegaPos.x >= 0 && CryptDownStairsMegaPos.y >= 0) {
+		if (withinExclusion(CryptDownStairsMegaPos.megaToWorld() + Displacement { 3, 5 }))
+			return true;
+	}
+
+	return false;
+}
+
 void PlaceGroup(size_t typeIndex, unsigned num, Monster *leader = nullptr, bool leashed = false)
 {
 	unsigned placed = 0;
@@ -313,8 +339,11 @@ void PlaceGroup(size_t typeIndex, unsigned num, Monster *leader = nullptr, bool 
 		int x1 = xp;
 		int y1 = yp;
 
-		if (num + ActiveMonsterCount > totalmonsters) {
-			num = totalmonsters - ActiveMonsterCount;
+		const size_t monsterCap = std::min(totalmonsters, MaxMonsters);
+		if (ActiveMonsterCount >= monsterCap) {
+			num = 0;
+		} else if (num + ActiveMonsterCount > monsterCap) {
+			num = static_cast<unsigned>(monsterCap - ActiveMonsterCount);
 		}
 
 		unsigned j = 0;
@@ -1261,13 +1290,18 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 				continue;
 			}
 		}
-	} while (!CanPlaceMonster(position) || (uniqindex != UniqueMonsterType::Andariel && IsInCrypt4SanctuaryExclusionZone(position)));
+	} while (!CanPlaceMonster(position)
+	    || (uniqindex != UniqueMonsterType::Andariel && IsInCrypt4SanctuaryExclusionZone(position))
+	    || IsInCryptStairExclusionZone(position));
 
 	return position;
 }
 
 void PlaceUniqueMonst(UniqueMonsterType uniqindex, size_t minionType, int bosspacksize)
 {
+	if (ActiveMonsterCount >= MaxMonsters)
+		return;
+
 	const auto &uniqueMonsterData = UniqueMonstersData[static_cast<size_t>(uniqindex)];
 	const size_t typeIndex = GetMonsterTypeIndex(uniqueMonsterData.mtype);
 	const Point position = GetUniqueMonstPosition(uniqindex);
@@ -1331,32 +1365,6 @@ void ClrAllMonsters()
 		monster.defilerAwakened = false;
 		monster.enemy = GenerateRnd(gbActivePlayers);
 		monster.enemyPosition = Players[monster.enemy].position.future;
-	}
-}
-
-void PlaceUniqueMonsters()
-{
-	for (size_t u = 0; UniqueMonstersData[u].mtype != -1; u++) {
-		if (UniqueMonstersData[u].mlevel != currlevel)
-			continue;
-
-		const size_t minionType = GetMonsterTypeIndex(UniqueMonstersData[u].mtype);
-		if (minionType == LevelMonsterTypeCount)
-			continue;
-
-		UniqueMonsterType uniqueType = static_cast<UniqueMonsterType>(u);
-		if (uniqueType == UniqueMonsterType::Garbud && Quests[Q_GARBUD]._qactive == QUEST_NOTAVAIL)
-			continue;
-		if (uniqueType == UniqueMonsterType::Zhar && Quests[Q_ZHAR]._qactive == QUEST_NOTAVAIL)
-			continue;
-		if (uniqueType == UniqueMonsterType::SnotSpill && Quests[Q_LTBANNER]._qactive == QUEST_NOTAVAIL)
-			continue;
-		if (uniqueType == UniqueMonsterType::Lachdan && Quests[Q_VEIL]._qactive == QUEST_NOTAVAIL)
-			continue;
-		if (uniqueType == UniqueMonsterType::WarlordOfBlood && Quests[Q_WARLORD]._qactive == QUEST_NOTAVAIL)
-			continue;
-
-		PlaceUniqueMonst(uniqueType, minionType, 8);
 	}
 }
 
@@ -5090,6 +5098,32 @@ bool UpdateModeStance(Monster &monster)
 }
 
 } // namespace
+
+void PlaceUniqueMonsters()
+{
+	for (size_t u = 0; UniqueMonstersData[u].mtype != -1; u++) {
+		if (UniqueMonstersData[u].mlevel != currlevel)
+			continue;
+
+		const size_t minionType = GetMonsterTypeIndex(UniqueMonstersData[u].mtype);
+		if (minionType == LevelMonsterTypeCount)
+			continue;
+
+		UniqueMonsterType uniqueType = static_cast<UniqueMonsterType>(u);
+		if (uniqueType == UniqueMonsterType::Garbud && Quests[Q_GARBUD]._qactive == QUEST_NOTAVAIL)
+			continue;
+		if (uniqueType == UniqueMonsterType::Zhar && Quests[Q_ZHAR]._qactive == QUEST_NOTAVAIL)
+			continue;
+		if (uniqueType == UniqueMonsterType::SnotSpill && Quests[Q_LTBANNER]._qactive == QUEST_NOTAVAIL)
+			continue;
+		if (uniqueType == UniqueMonsterType::Lachdan && Quests[Q_VEIL]._qactive == QUEST_NOTAVAIL)
+			continue;
+		if (uniqueType == UniqueMonsterType::WarlordOfBlood && Quests[Q_WARLORD]._qactive == QUEST_NOTAVAIL)
+			continue;
+
+		PlaceUniqueMonst(uniqueType, minionType, 8);
+	}
+}
 
 void InitTRNForUniqueMonster(Monster &monster)
 {
