@@ -558,28 +558,33 @@ TEST_F(ReliquaryPatrolTest, StandardMultiplayerReliquaryLifecycleAndCounselorExc
 	currlevel = kReliquaryLevel1;
 	leveltype = DTYPE_CATHEDRAL;
 	InitLevelMonsters();
-	LevelMonsterTypes[0].type = MT_COUNSLR;
-	LevelMonsterTypes[0].data = &MonstersData[MT_COUNSLR];
-	LevelMonsterTypes[0].placeFlags = PLACE_SCATTER;
-	LevelMonsterTypes[1].type = MT_MAGISTR;
-	LevelMonsterTypes[1].data = &MonstersData[MT_MAGISTR];
+	LevelMonsterTypes[0].type = MT_GOLEM;
+	LevelMonsterTypes[0].data = &MonstersData[MT_GOLEM];
+	LevelMonsterTypes[0].placeFlags = PLACE_SPECIAL;
+	LevelMonsterTypes[1].type = MT_COUNSLR;
+	LevelMonsterTypes[1].data = &MonstersData[MT_COUNSLR];
 	LevelMonsterTypes[1].placeFlags = PLACE_SCATTER;
-	LevelMonsterTypes[2].type = MT_NBLACK;
-	LevelMonsterTypes[2].data = &MonstersData[MT_NBLACK];
+	LevelMonsterTypes[2].type = MT_MAGISTR;
+	LevelMonsterTypes[2].data = &MonstersData[MT_MAGISTR];
 	LevelMonsterTypes[2].placeFlags = PLACE_SCATTER;
-	LevelMonsterTypeCount = 3;
+	LevelMonsterTypes[3].type = MT_NBLACK;
+	LevelMonsterTypes[3].data = &MonstersData[MT_NBLACK];
+	LevelMonsterTypes[3].placeFlags = PLACE_SCATTER;
+	LevelMonsterTypeCount = 4;
 
-	Monster *counslr = AddMonster({ 58, 58 }, Direction::South, 0, true);
-	Monster *magistr = AddMonster({ 60, 58 }, Direction::South, 1, true);
-	Monster *knight0 = AddMonster({ 62, 58 }, Direction::South, 2, true);
-	Monster *knight1 = AddMonster({ 64, 58 }, Direction::South, 2, true);
-	Monster *knight2 = AddMonster({ 66, 58 }, Direction::South, 2, true);
+	Monster *dormantGolem = AddMonster(Point { 1, 0 }, Direction::South, 0, false);
+	Monster *counslr = AddMonster({ 58, 58 }, Direction::South, 1, true);
+	Monster *magistr = AddMonster({ 60, 58 }, Direction::South, 2, true);
+	Monster *knight0 = AddMonster({ 62, 58 }, Direction::South, 3, true);
+	Monster *knight1 = AddMonster({ 64, 58 }, Direction::South, 3, true);
+	Monster *knight2 = AddMonster({ 66, 58 }, Direction::South, 3, true);
+	ASSERT_NE(dormantGolem, nullptr);
 	ASSERT_NE(counslr, nullptr);
 	ASSERT_NE(magistr, nullptr);
 	ASSERT_NE(knight0, nullptr);
 	ASSERT_NE(knight1, nullptr);
 	ASSERT_NE(knight2, nullptr);
-	for (Monster *m : { counslr, magistr, knight0, knight1, knight2 }) {
+	for (Monster *m : { dormantGolem, counslr, magistr, knight0, knight1, knight2 }) {
 		m->hitPoints = 100 << 6;
 		m->maxHitPoints = 100 << 6;
 		m->mode = MonsterMode::Stand;
@@ -588,6 +593,8 @@ TEST_F(ReliquaryPatrolTest, StandardMultiplayerReliquaryLifecycleAndCounselorExc
 	MyPlayer->plrlevel = 0; // keep player out of LOS during patrol tick check
 	InitReliquaryFloorPatrols(0xBEEF1234U);
 
+	EXPECT_FALSE(IsMonsterPatrolling(dormantGolem->getId())) << "Dormant GolemHoldingCell slot must never be enrolled in patrol";
+	EXPECT_EQ(dormantGolem->position.tile, (Point { 1, 0 }));
 	EXPECT_FALSE(IsMonsterPatrolling(counslr->getId())) << "Teleport-only Counselor must never be enrolled in patrol";
 	EXPECT_FALSE(IsMonsterPatrolling(magistr->getId())) << "Teleport-only Magistrate must never be enrolled in patrol";
 	int patrollingKnights = 0;
