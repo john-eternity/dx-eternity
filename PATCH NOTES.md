@@ -1,3 +1,30 @@
+<!--
+## Upcoming *(from open PRs #57–#62)*
+- **Party HUD:**
+  - Upgraded the multiplayer Party HUD to true-color rendering so class colors (including Monk's teal) remain vibrant across all dungeon palettes
+  - Added `H` hotkey to toggle the Party HUD on or off
+- **Ground Item Labels:**
+  - Item highlight toggle now cycles through 3 modes (`Off` → `Filtered` → `All` → `Off`), where `Filtered` hides plain normal white gear while keeping Superior, Magic, Unique, Quest items, Ears, Gold, and consumables visible
+  - Added compact ground labels with authentic Diablo icons for potions, scrolls, books, and elixirs, plus shorter gold and consumable text
+- **The Crypt & Bosses:**
+  - Renamed **Crypt Knight** to **Royal Knight** with a new white/silver Kingsguard recolor
+  - Fixed **Crypt Level 4**'s Andariel pentagram and spawn point occasionally shifting off-center or touching walls
+  - Fixed **Satyr Lord** corpses in The Crypt floating in the air when killed from west-facing angles
+  - **Crypt Town Entrance:** Now stays visually closed and hidden on the automap below Level 17 in multiplayer, opening at Level 17+
+- **Items & Combat:**
+  - Fixed **Shockwrath**'s chain lightning arc direction, dungeon-tile clipping, and live-monster tracking; updated its tooltip to `"25-50 unresistible chain lightning dmg"`
+  - Prevented attacking already-dead monsters
+  - Fixed **Auto Refill Belt** behavior and made player **Ears** usable
+  - Guarded against local single-player/open-multiplayer stash corruption
+- **UI, Lobby & QoL:**
+  - **Gillian:** Menu now defaults to **Access Storage**, and her second click no longer auto-triggers the Andariel quest dialogue (still accessible via gossip)
+  - Gamepad: Creating a game in the Closed Realm lobby now defaults focus to **Create Game**
+  - Added `/ver`, `/version`, `/ignore`, `/unignore`, `/ignorelist`, and `/ignores` to recognized Closed Realm slash commands in lobby and in-game chat
+  - Removed spinning pentagrams from the **Enter Server IP** dialog for clearer text readability
+  - Enabled `Ctrl` + mouse scroll wheel for map zoom
+  - Preserved custom `Realm Host` entries in `diablo.ini` after initial setup
+  - Updated Discord Rich Presence tagline to `"A Diablo I Expansion"`
+-->
 
 ## Beta v0.20 *(Dec 13, 2026)*
 - Overhauled **The Hive**:
