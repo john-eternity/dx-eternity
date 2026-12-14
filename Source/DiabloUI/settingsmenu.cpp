@@ -444,7 +444,6 @@ void UiSettingsMenu()
 
 		switch (shownMenu) {
 		case ShownMenuType::Categories: {
-			size_t catCount = 0;
 			size_t catIndex = 0;
 			for (auto *pCategory : sgOptions.GetCategories()) {
 				for (auto *pEntry : pCategory->GetEntries()) {
@@ -452,7 +451,6 @@ void UiSettingsMenu()
 						continue;
 					if (selectedCategory == pCategory)
 						itemToSelect = vecDialogItems.size();
-					catCount += 1;
 					vecDialogItems.push_back(std::make_unique<UiListItem>(pCategory->GetName(), static_cast<int>(catIndex), UiFlags::ColorUiGold));
 					break;
 				}

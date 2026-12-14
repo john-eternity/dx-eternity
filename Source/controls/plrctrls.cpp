@@ -1398,6 +1398,8 @@ constexpr ScreenVec2 DirectionToScreenVec(Direction dir)
 		return { 1.0f, 0.0f };
 	case Direction::SouthEast:
 		return { kInvSqrt2, -kInvSqrt2 };
+	case Direction::NoDirection:
+		break;
 	}
 	return { 0.0f, 0.0f };
 }
