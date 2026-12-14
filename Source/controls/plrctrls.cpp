@@ -1454,13 +1454,10 @@ bool IsPrimaryBlockerAbortTile(Point primary)
 		}
 	}
 
-	// 2 & 3. Closed/interactable door or interactive object (shrine, chest, lever, barrel, quest object).
+	// 2. Closed door only (allow corner slide / lateral nudge around chests, barrels, shrines, and other floor objects).
 	const Object *object = FindObjectAtPosition(primary);
-	if (object != nullptr) {
-		if (object->isDoor() || object->IsShrine() || object->IsChest() || object->IsBarrel()
-		    || object->_oSelFlag != 0 || object->_oBreak == 1) {
-			return true;
-		}
+	if (object != nullptr && object->isDoor() && object->_oSolidFlag) {
+		return true;
 	}
 
 	// 3b. Stair / warp trigger.
@@ -1849,7 +1846,7 @@ std::optional<Point> ResolveGamepadWalkTarget(
 	}
 
 	// Mandatory Primary-Blocker Abort Guardrails: never sidestep around a living monster,
-	// Town NPC, closed/interactable door, interactive object/shrine/chest/lever, or stair/warp trigger.
+	// Town NPC, closed door, or stair/warp trigger.
 	if (IsPrimaryBlockerAbortTile(primary)) {
 		return std::nullopt;
 	}

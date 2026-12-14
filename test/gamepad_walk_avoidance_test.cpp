@@ -232,12 +232,14 @@ TEST_F(GamepadWalkAvoidanceTest, PrimaryBlockerGuardrailsAbortSidestep)
 	EXPECT_FALSE(ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1100).has_value())
 	    << "Primary blocked by closed door must abort sidestep";
 
-	// 3. Interactive shrine on primary tile -> abort (no sidestep).
+	// 3. Town NPC on primary tile -> abort (no sidestep).
 	ResetOpenArena();
 	ResetGamepadWalkAvoidanceState();
-	PlaceTestObject(primary, OBJ_SHRINEL, true, 1);
+	leveltype = DTYPE_TOWN;
+	dMonster[primary.x][primary.y] = 1;
 	EXPECT_FALSE(ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1200).has_value())
-	    << "Primary blocked by shrine must abort sidestep";
+	    << "Primary blocked by Town NPC must abort sidestep";
+	leveltype = DTYPE_CATHEDRAL;
 
 	// 4. Stair/warp trigger on primary tile -> abort (no sidestep).
 	ResetOpenArena();
@@ -248,6 +250,70 @@ TEST_F(GamepadWalkAvoidanceTest, PrimaryBlockerGuardrailsAbortSidestep)
 	numtrigs = 1;
 	EXPECT_FALSE(ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1300).has_value())
 	    << "Primary blocked by stair/warp trigger must abort sidestep";
+}
+
+TEST_F(GamepadWalkAvoidanceTest, SlidesCleanlyAroundUnopenedAndOpenedChests)
+{
+	const Point pos = MyPlayer->position.future;
+	const Direction dir = Direction::North;
+	const Point primary = pos + dir;
+
+	// 1. Unopened chest in open space -> slides around (never returns nullopt).
+	ResetOpenArena();
+	ResetGamepadWalkAvoidanceState();
+	PlaceTestObject(primary, OBJ_CHEST1, true, 1);
+	const std::optional<Point> unopenedOpen = ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1000);
+	ASSERT_TRUE(unopenedOpen.has_value()) << "Unopened chest in open space must slide cleanly";
+	EXPECT_EQ(*unopenedOpen, pos + Left(dir));
+
+	// 2. Opened chest in open space -> slides around (never returns nullopt).
+	ResetOpenArena();
+	ResetGamepadWalkAvoidanceState();
+	PlaceTestObject(primary, OBJ_CHEST1, true, 0);
+	const std::optional<Point> openedOpen = ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1100);
+	ASSERT_TRUE(openedOpen.has_value()) << "Opened chest in open space must slide cleanly";
+	EXPECT_EQ(*openedOpen, pos + Left(dir));
+
+	// 3. Unopened chest flush against a wall on Left(dir) -> slides cleanly to Right(dir).
+	ResetOpenArena();
+	ResetGamepadWalkAvoidanceState();
+	PlaceTestObject(primary, OBJ_CHEST1, true, 1);
+	SetSolid(pos + Left(dir));
+	const std::optional<Point> unopenedWall = ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1200);
+	ASSERT_TRUE(unopenedWall.has_value()) << "Unopened chest flush against wall must slide cleanly";
+	EXPECT_EQ(*unopenedWall, pos + Right(dir));
+
+	// 4. Opened chest flush against a wall on Left(dir) -> slides cleanly to Right(dir).
+	ResetOpenArena();
+	ResetGamepadWalkAvoidanceState();
+	PlaceTestObject(primary, OBJ_CHEST1, true, 0);
+	SetSolid(pos + Left(dir));
+	const std::optional<Point> openedWall = ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1300);
+	ASSERT_TRUE(openedWall.has_value()) << "Opened chest flush against wall must slide cleanly";
+	EXPECT_EQ(*openedWall, pos + Right(dir));
+}
+
+TEST_F(GamepadWalkAvoidanceTest, SlidesCleanlyAroundBarrelAndShrine)
+{
+	const Point pos = MyPlayer->position.future;
+	const Direction dir = Direction::North;
+	const Point primary = pos + dir;
+
+	// 1. Barrel on primary tile -> slides around cleanly.
+	ResetOpenArena();
+	ResetGamepadWalkAvoidanceState();
+	PlaceTestObject(primary, OBJ_BARREL, true, 1);
+	const std::optional<Point> barrelSlide = ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1000);
+	ASSERT_TRUE(barrelSlide.has_value()) << "Barrel on primary tile must slide cleanly";
+	EXPECT_EQ(*barrelSlide, pos + Left(dir));
+
+	// 2. Shrine on primary tile -> slides around cleanly.
+	ResetOpenArena();
+	ResetGamepadWalkAvoidanceState();
+	PlaceTestObject(primary, OBJ_SHRINEL, true, 1);
+	const std::optional<Point> shrineSlide = ResolveGamepadWalkTarget(*MyPlayer, pos, dir, 0.0f, 0.0f, 1100);
+	ASSERT_TRUE(shrineSlide.has_value()) << "Shrine on primary tile must slide cleanly";
+	EXPECT_EQ(*shrineSlide, pos + Left(dir));
 }
 
 TEST_F(GamepadWalkAvoidanceTest, HazardGuardrailRejectsHostileAcidPuddleAndFireWall)
