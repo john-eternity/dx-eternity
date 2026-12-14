@@ -393,6 +393,8 @@ void FillFloor()
 
 void LoadQuestSetPieces()
 {
+	if (IsReliquaryLevel(currlevel))
+		return;
 	if (Quests[Q_BUTCHER].IsAvailable()) {
 		pSetPiece = LoadFileInMem<uint16_t>("levels\\l1data\\rnd6.dun");
 	} else if (Quests[Q_SKELKING].IsAvailable() && !UseMultiplayerQuests()) {
@@ -1155,10 +1157,88 @@ bool PlaceCathedralStairs(lvl_entry entry)
 	return success;
 }
 
+bool PlaceReliquaryStairs(lvl_entry entry)
+{
+	if (currlevel == kReliquaryLevel1) {
+		std::optional<Point> downPos = PlaceMiniSet(STAIRSDOWN, DMAXX * DMAXY, true);
+		if (!downPos)
+			return false;
+
+		auto isOpenFloor3x3 = [](int mx, int my) {
+			for (int dy = -1; dy <= 1; ++dy) {
+				for (int dx = -1; dx <= 1; ++dx) {
+					const int nx = mx + dx;
+					const int ny = my + dy;
+					if (nx < 1 || nx >= DMAXX - 1 || ny < 1 || ny >= DMAXY - 1)
+						return false;
+					if (dungeon[nx][ny] != Floor || Protected.test(nx, ny))
+						return false;
+				}
+			}
+			return true;
+		};
+
+		Point bestPortalMega { -1, -1 };
+		int bestDistSq = -1;
+		for (int my = 2; my < DMAXY - 2; ++my) {
+			for (int mx = 2; mx < DMAXX - 2; ++mx) {
+				if (!isOpenFloor3x3(mx, my))
+					continue;
+				const int dx = mx - downPos->x;
+				const int dy = my - downPos->y;
+				const int distSq = dx * dx + dy * dy;
+				if (distSq > bestDistSq) {
+					bestDistSq = distSq;
+					bestPortalMega = { mx, my };
+				}
+			}
+		}
+
+		if (bestPortalMega.x < 0) {
+			for (int my = 1; my < DMAXY - 1; ++my) {
+				for (int mx = 1; mx < DMAXX - 1; ++mx) {
+					if (dungeon[mx][my] != Floor || Protected.test(mx, my))
+						continue;
+					const int dx = mx - downPos->x;
+					const int dy = my - downPos->y;
+					const int distSq = dx * dx + dy * dy;
+					if (distSq > bestDistSq) {
+						bestDistSq = distSq;
+						bestPortalMega = { mx, my };
+					}
+				}
+			}
+		}
+
+		if (bestPortalMega.x < 0)
+			return false;
+
+		Protected.set(bestPortalMega.x, bestPortalMega.y);
+		ReliquaryReturnPortalPos = bestPortalMega.megaToWorld();
+		if (entry == ENTRY_PREV) {
+			ViewPosition = downPos->megaToWorld() + Displacement { 3, 3 };
+		} else {
+			ViewPosition = ReliquaryReturnPortalPos + Displacement { 1, 1 };
+		}
+		return true;
+	}
+
+	// Reliquary L2 (currlevel == kReliquaryLevel2): stairs up to L1 only (no stairs down to unused level 19).
+	ReliquaryReturnPortalPos = { -1, -1 };
+	std::optional<Point> upPos = PlaceMiniSet(STAIRSUP, DMAXX * DMAXY, true);
+	if (!upPos)
+		return false;
+	ViewPosition = upPos->megaToWorld() + Displacement { 3, 4 };
+	return true;
+}
+
 bool PlaceStairs(lvl_entry entry)
 {
 	if (leveltype == DTYPE_CRYPT) {
 		return PlaceCryptStairs(entry);
+	}
+	if (IsReliquaryLevel(currlevel)) {
+		return PlaceReliquaryStairs(entry);
 	}
 
 	return PlaceCathedralStairs(entry);
@@ -1361,7 +1441,8 @@ void GenerateLevel(lvl_entry entry)
 
 	memcpy(pdungeon, dungeon, sizeof(pdungeon));
 
-	DRLG_CheckQuests(SetPiece.position);
+	if (!IsReliquaryLevel(currlevel))
+		DRLG_CheckQuests(SetPiece.position);
 }
 
 void Pass3()

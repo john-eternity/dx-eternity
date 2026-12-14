@@ -28,6 +28,7 @@
 #include "help.h"
 #include "init.h"
 #include "inv_iterators.hpp"
+#include "levels/reliquary_patrol.h"
 #include "levels/town_shortcuts.hpp"
 #include "levels/trigs.h"
 #include "lighting.h"
@@ -2954,6 +2955,9 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 
 	player._pBlockFlag = false;
 	player._pmode = PM_DEATH;
+	if (&player == MyPlayer && IsReliquaryLevel(currlevel)) {
+		ResetReliquaryPatrols();
+	}
 	player._pInvincible = true;
 	const bool hadClassSkill = player.classSkillActiveTicks > 0;
 	player.classSkillActiveTicks = 0;

@@ -130,6 +130,7 @@ set(libdevilutionx_SRCS
   levels/drlg_l3.cpp
   levels/drlg_l4.cpp
   levels/gendung.cpp
+  levels/reliquary_patrol.cpp
   levels/setmaps.cpp
   levels/themes.cpp
   levels/town.cpp

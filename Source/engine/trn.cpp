@@ -1125,4 +1125,42 @@ const uint8_t *GetDefilerFirePuddleTRN()
 	return Table.data();
 }
 
+const uint8_t *GetReliquaryGoldenPortalTRN()
+{
+	// In-memory 256-byte luminous antique/molten gold remap for Portal.cl2
+	// (which uses PAL8_BLUE 129..135 for core and PAL16_BLUE 180..191 for outer shimmer).
+	// Works identically in Tristram (town.pal) and Reliquary (128..255 untouched).
+	static const std::array<uint8_t, 256> Table = []() {
+		std::array<uint8_t, 256> trn {};
+		for (size_t i = 0; i < 256; ++i) {
+			trn[i] = static_cast<uint8_t>(i);
+		}
+
+		// Remap PAL8_BLUE (128..135) -> radiant pale-gold core descending into rich antique gold.
+		constexpr std::array<uint8_t, 8> kGoldenCore = {
+			PAL8_YELLOW + 0,  // 144: (255,253,159) blazing pale-gold core
+			PAL8_YELLOW + 1,  // 145: (255,252, 87) radiant molten gold
+			PAL8_YELLOW + 2,  // 146: (254,251, 36) vivid gold highlight
+			PAL16_YELLOW + 0, // 192: (255,227,164) luminous antique gold
+			PAL16_YELLOW + 1, // 193: (238,209,140) rich burnished gold
+			PAL16_YELLOW + 2, // 194: (221,196,126) warm antique gold
+			PAL16_YELLOW + 4, // 196: (188,168,108) deep antique gold body
+			PAL16_YELLOW + 9, // 201: (105, 96, 63) shadowed burnished bronze
+		};
+		for (size_t i = 0; i < kGoldenCore.size(); ++i) {
+			trn[PAL8_BLUE + i] = kGoldenCore[i];
+		}
+
+		// Remap PAL16_BLUE (176..191) -> PAL16_YELLOW (192..207) antique gold shimmer.
+		for (size_t i = 0; i < 16; ++i) {
+			trn[PAL16_BLUE + i] = static_cast<uint8_t>(PAL16_YELLOW + i);
+		}
+
+		trn[0] = 0;
+		trn[255] = 0;
+		return trn;
+	}();
+	return Table.data();
+}
+
 } // namespace devilution

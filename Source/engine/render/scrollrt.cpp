@@ -34,8 +34,10 @@
 #include "hwcursor.hpp"
 #include "init.h"
 #include "inv.h"
+#include "levels/trigs.h"
 #include "lighting.h"
 #include "minitext.h"
+#include "misdat.h"
 #include "missiles.h"
 #include "net/realm_client.h"
 #include "nthread.h"
@@ -344,6 +346,28 @@ void DrawMissile(const Surface &out, Point tilePosition, Point targetBufferPosit
 	for (auto it = range.first; it != range.second; it++) {
 		DrawMissilePrivate(out, *it->second, targetBufferPosition, pre);
 	}
+}
+
+void DrawReliquaryGoldenPortal(const Surface &out, Point tilePosition, Point targetBufferPosition)
+{
+	const bool isTownPortal = (leveltype == DTYPE_TOWN && IsReliquaryPortalOpenInTown() && tilePosition == kTristramReliquaryPortalPos);
+	const bool isReliquaryReturn = (!setlevel && currlevel == kReliquaryLevel1 && InDungeonBounds(ReliquaryReturnPortalPos) && tilePosition == ReliquaryReturnPortalPos);
+	if (!isTownPortal && !isReliquaryReturn)
+		return;
+
+	const MissileFileData &portalData = GetMissileSpriteData(MissileGraphicID::TownPortal);
+	const OptionalClxSpriteList sprites = portalData.spritesForDirection(0);
+	if (!sprites)
+		return;
+
+	const uint8_t frameCount = portalData.animLen(0);
+	if (frameCount == 0)
+		return;
+
+	const uint32_t frame = (SDL_GetTicks() / 50U) % frameCount;
+	const int width2 = CalculateWidth2(portalData.animWidth);
+	const Point renderPosition { targetBufferPosition - Displacement { width2, 0 } };
+	ClxDrawTRN(out, renderPosition, (*sprites)[frame], GetReliquaryGoldenPortalTRN());
 }
 
 struct KadisFuryArcVisual {
@@ -1014,6 +1038,7 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		DrawMonsterHelper(out, tilePosition, targetBufferPosition);
 	}
 	DrawMissile(out, tilePosition, targetBufferPosition, false);
+	DrawReliquaryGoldenPortal(out, tilePosition, targetBufferPosition);
 	DrawObject(out, tilePosition, targetBufferPosition, false);
 	if (leveltype == DTYPE_CATHEDRAL && dPiece[tilePosition.x][tilePosition.y] == 269) {
 		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);

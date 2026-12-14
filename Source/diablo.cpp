@@ -51,6 +51,7 @@
 #include "levels/drlg_l3.h"
 #include "levels/drlg_l4.h"
 #include "levels/gendung.h"
+#include "levels/reliquary_patrol.h"
 #include "levels/setmaps.h"
 #include "levels/themes.h"
 #include "levels/town.h"
@@ -3016,6 +3017,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	ClearFloatingNumbers();
 	ResetKadisFuryArcCooldowns();
 	ClearKadisFuryArcVisuals();
+	ResetReliquaryPatrols();
 	OnWeatherLevelLoad(firstflag, leveltype);
 	OnDayNightLevelEnter(firstflag, leveltype);
 	if (gbIsClosedRealm)
@@ -3172,6 +3174,9 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				IncProgress();
 				LoadLevel();
 				IncProgress();
+			}
+			if (IsReliquaryLevel(currlevel)) {
+				InitReliquaryFloorPatrols(glSeedTbl[currlevel]);
 			}
 		} else {
 			for (int i = 0; i < MAXDUNX; i++) { // NOLINT(modernize-loop-convert)
