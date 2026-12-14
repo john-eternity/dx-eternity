@@ -11,7 +11,7 @@ Back-ported from DevilutionX 1.5.5 patch:
 - Prevented attacking already-dead monsters
 - Fixed **Auto Refill Belt** behavior and made player **Ears** usable
 - Guarded against local single-player/open-multiplayer stash corruption
-- Enabled `Ctrl +  scroll` wheel for map zoom
+- Enabled `Ctrl +  Scroll` wheel for map zoom
 
 -->
 
