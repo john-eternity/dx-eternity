@@ -657,9 +657,6 @@ void DeltaImportData(_cmd_id cmd, uint32_t recvOffset)
 
 size_t OnLevelData(int pnum, const TCmd *pCmd, size_t remBytes)
 {
-	if (gbIsClosedRealm) {
-		return 0;
-	}
 	if (remBytes < sizeof(TCmdPlrInfoHdr)) {
 		return 0;
 	}
@@ -2249,13 +2246,22 @@ size_t OnSpawnItem(const TCmd *pCmd, size_t pnum)
 
 	if (gbBufferMsgs == 1) {
 		SendPacket(pnum, &message, sizeof(message));
-	} else if (IsPItemValid(message, player)) {
-		Player &player = Players[pnum];
-		if (player.isOnActiveLevel() && &player != MyPlayer) {
-			SyncDropItem(message);
+	} else {
+		bool valid = IsPItemValid(message, player);
+		if (!valid && gbIsClosedRealm && InDungeonBounds({ message.x, message.y })) {
+			const auto idx = static_cast<_item_indexes>(SDL_SwapLE16(message.def.wIndx));
+			if (idx >= 0 && idx <= IDI_LAST && AllItemsList[static_cast<size_t>(idx)].iName != nullptr) {
+				valid = true;
+			}
 		}
-		PutItemRecord(SDL_SwapLE32(message.def.dwSeed), SDL_SwapLE16(message.def.wCI), static_cast<_item_indexes>(SDL_SwapLE16(message.def.wIndx)));
-		DeltaPutItem(message, { message.x, message.y }, player);
+		if (valid) {
+			Player &mutPlayer = Players[pnum];
+			if (mutPlayer.isOnActiveLevel() && &mutPlayer != MyPlayer) {
+				SyncDropItem(message);
+			}
+			PutItemRecord(SDL_SwapLE32(message.def.dwSeed), SDL_SwapLE16(message.def.wCI), static_cast<_item_indexes>(SDL_SwapLE16(message.def.wIndx)));
+			DeltaPutItem(message, { message.x, message.y }, mutPlayer);
+		}
 	}
 
 	return sizeof(message);
@@ -2958,6 +2964,19 @@ void DeltaAddItem(int ii)
 	}
 }
 
+void DeltaPutDroppedItem(const Item &item, Point position, const Player &player)
+{
+	if (!gbIsMultiplayer)
+		return;
+
+	TCmdPItem message {};
+	message.bCmd = TCmdPItem::DroppedItem;
+	message.x = position.x;
+	message.y = position.y;
+	PrepareItemForNetwork(item, message);
+	DeltaPutItem(message, position, player);
+}
+
 void DeltaSaveLevel()
 {
 	if (!gbIsMultiplayer)
@@ -3105,6 +3124,8 @@ void DeltaLoadLevel()
 			}
 		}
 		if (deltaLevel.item[i].bCmd == TCmdPItem::DroppedItem) {
+			if (ActiveItemCount >= MAXITEMS)
+				break;
 			int ii = AllocateItem();
 			auto &item = Items[ii];
 			RecreateItem(*MyPlayer, deltaLevel.item[i], item);

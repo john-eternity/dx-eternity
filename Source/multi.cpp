@@ -920,9 +920,7 @@ bool multi_handle_delta()
 	for (size_t i = 0; i < Players.size(); i++) {
 		if (sgbSendDeltaTbl[i]) {
 			sgbSendDeltaTbl[i] = false;
-			if (!gbIsClosedRealm) {
-				DeltaExportData(i);
-			}
+			DeltaExportData(i);
 		}
 	}
 
