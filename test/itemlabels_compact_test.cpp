@@ -277,7 +277,7 @@ TEST_F(ItemLabelsCompactTest, CompactFormattingForPotionsScrollsBooksGoldAndElix
 	EXPECT_EQ(fullManaFmt.kind, GroundItemLabelKind::PotionIcon);
 	EXPECT_EQ(fullManaFmt.iconCursId, static_cast<int>(ICURS_POTION_OF_FULL_MANA)); // 0 must be preserved!
 
-	// Scrolls -> InlineIconText with original scroll icon + abbreviated spell name.
+	// Scrolls -> InlineIconText with original scroll icon (13x13) + abbreviated spell name.
 	Item scrollTp = MakeItemFromAllItems(IDI_HEAL);
 	scrollTp._iMiscId = IMISC_SCROLL;
 	scrollTp._iCurs = ICURS_SCROLL_OF;
@@ -285,6 +285,10 @@ TEST_F(ItemLabelsCompactTest, CompactFormattingForPotionsScrollsBooksGoldAndElix
 	const FormattedGroundItemLabel scrollTpFmt = FormatGroundItemLabel(scrollTp);
 	EXPECT_EQ(scrollTpFmt.kind, GroundItemLabelKind::InlineIconText);
 	EXPECT_EQ(scrollTpFmt.iconCursId, static_cast<int>(ICURS_SCROLL_OF));
+	EXPECT_EQ(scrollTpFmt.maxIconWidth, kInlineIconMaxWidth);
+	EXPECT_EQ(scrollTpFmt.maxIconHeight, kInlineIconMaxHeight);
+	EXPECT_EQ(scrollTpFmt.maxIconWidth, 13);
+	EXPECT_EQ(scrollTpFmt.maxIconHeight, 13);
 	EXPECT_EQ(scrollTpFmt.text, "TP");
 
 	Item scrollId = scrollTp;
@@ -292,6 +296,8 @@ TEST_F(ItemLabelsCompactTest, CompactFormattingForPotionsScrollsBooksGoldAndElix
 	const FormattedGroundItemLabel scrollIdFmt = FormatGroundItemLabel(scrollId);
 	EXPECT_EQ(scrollIdFmt.kind, GroundItemLabelKind::InlineIconText);
 	EXPECT_EQ(scrollIdFmt.iconCursId, static_cast<int>(ICURS_SCROLL_OF));
+	EXPECT_EQ(scrollIdFmt.maxIconWidth, 13);
+	EXPECT_EQ(scrollIdFmt.maxIconHeight, 13);
 	EXPECT_EQ(scrollIdFmt.text, "ID");
 
 	Item scrollFb = scrollTp;
@@ -300,9 +306,11 @@ TEST_F(ItemLabelsCompactTest, CompactFormattingForPotionsScrollsBooksGoldAndElix
 	const FormattedGroundItemLabel scrollFbFmt = FormatGroundItemLabel(scrollFb);
 	EXPECT_EQ(scrollFbFmt.kind, GroundItemLabelKind::InlineIconText);
 	EXPECT_EQ(scrollFbFmt.iconCursId, static_cast<int>(ICURS_SCROLL_OF));
+	EXPECT_EQ(scrollFbFmt.maxIconWidth, 13);
+	EXPECT_EQ(scrollFbFmt.maxIconHeight, 13);
 	EXPECT_EQ(scrollFbFmt.text, "Fireball");
 
-	// Books -> InlineIconText with original book icon + spell name (no "Book of " prefix).
+	// Books -> InlineIconText with +25% larger original book icon (16x16) + spell name (no "Book of " prefix).
 	Item bookFb = MakeItemFromAllItems(IDI_BOOK1);
 	bookFb._iMiscId = IMISC_BOOK;
 	bookFb._iCurs = ICURS_BOOK_RED;
@@ -310,6 +318,10 @@ TEST_F(ItemLabelsCompactTest, CompactFormattingForPotionsScrollsBooksGoldAndElix
 	const FormattedGroundItemLabel bookFbFmt = FormatGroundItemLabel(bookFb);
 	EXPECT_EQ(bookFbFmt.kind, GroundItemLabelKind::InlineIconText);
 	EXPECT_EQ(bookFbFmt.iconCursId, static_cast<int>(ICURS_BOOK_RED));
+	EXPECT_EQ(bookFbFmt.maxIconWidth, kBookIconMaxWidth);
+	EXPECT_EQ(bookFbFmt.maxIconHeight, kBookIconMaxHeight);
+	EXPECT_EQ(bookFbFmt.maxIconWidth, 16);
+	EXPECT_EQ(bookFbFmt.maxIconHeight, 16);
 	EXPECT_EQ(bookFbFmt.text, "Fireball");
 
 	// Gold -> "<N>g".
@@ -319,14 +331,40 @@ TEST_F(ItemLabelsCompactTest, CompactFormattingForPotionsScrollsBooksGoldAndElix
 	EXPECT_EQ(gold420Fmt.kind, GroundItemLabelKind::Text);
 	EXPECT_EQ(gold420Fmt.text, "420g");
 
-	// Elixirs -> InlineIconText with elixir icon + compact stat label.
-	Item elixStr = MakeItemFromAllItems(IDI_HEAL);
-	elixStr._iMiscId = IMISC_ELIXSTR;
-	elixStr._iCurs = ICURS_ELIXIR_OF_STRENGTH;
-	const FormattedGroundItemLabel elixStrFmt = FormatGroundItemLabel(elixStr);
-	EXPECT_EQ(elixStrFmt.kind, GroundItemLabelKind::InlineIconText);
-	EXPECT_EQ(elixStrFmt.iconCursId, static_cast<int>(ICURS_ELIXIR_OF_STRENGTH));
-	EXPECT_EQ(elixStrFmt.text, "Str Elixir");
+	// Stat Elixirs -> icon-only compact pills (PotionIcon, 16x16) with ultra-short fallback text.
+	struct StatElixirCase {
+		item_misc_id miscId;
+		int cursId;
+		const char *fallbackText;
+	};
+	const std::array<StatElixirCase, 4> statElixirs { {
+	    { IMISC_ELIXSTR, ICURS_ELIXIR_OF_STRENGTH, "STR" },
+	    { IMISC_ELIXMAG, ICURS_ELIXIR_OF_MAGIC, "MAG" },
+	    { IMISC_ELIXDEX, ICURS_ELIXIR_OF_DEXTERITY, "DEX" },
+	    { IMISC_ELIXVIT, ICURS_ELIXIR_OF_VITALITY, "VIT" },
+	} };
+	for (const StatElixirCase &tc : statElixirs) {
+		Item elix = MakeItemFromAllItems(IDI_HEAL);
+		elix._iMiscId = tc.miscId;
+		elix._iCurs = tc.cursId;
+		const FormattedGroundItemLabel elixFmt = FormatGroundItemLabel(elix);
+		EXPECT_EQ(elixFmt.kind, GroundItemLabelKind::PotionIcon);
+		EXPECT_EQ(elixFmt.iconCursId, tc.cursId);
+		EXPECT_EQ(elixFmt.maxIconWidth, kPotionIconMaxWidth);
+		EXPECT_EQ(elixFmt.maxIconHeight, kPotionIconMaxHeight);
+		EXPECT_EQ(elixFmt.text, tc.fallbackText);
+	}
+
+	// Spectral Elixir -> remains InlineIconText ("Spectral") so it stays unmistakably distinct.
+	Item specElix = MakeItemFromAllItems(IDI_HEAL);
+	specElix._iMiscId = IMISC_SPECELIX;
+	specElix._iCurs = ICURS_SPECTRAL_ELIXIR;
+	const FormattedGroundItemLabel specElixFmt = FormatGroundItemLabel(specElix);
+	EXPECT_EQ(specElixFmt.kind, GroundItemLabelKind::InlineIconText);
+	EXPECT_EQ(specElixFmt.iconCursId, static_cast<int>(ICURS_SPECTRAL_ELIXIR));
+	EXPECT_EQ(specElixFmt.maxIconWidth, kInlineIconMaxWidth);
+	EXPECT_EQ(specElixFmt.maxIconHeight, kInlineIconMaxHeight);
+	EXPECT_EQ(specElixFmt.text, "Spectral");
 }
 
 TEST_F(ItemLabelsCompactTest, SpriteCropAndNearestNeighborFitPreservesPaletteAndBounds)
@@ -437,6 +475,56 @@ TEST_F(ItemLabelsCompactTest, HeadlessFallbackRenderHitboxesAndHoverHighlight)
 	EXPECT_TRUE(IsItemLabelHighlighted());
 	EXPECT_EQ(pcursitem, 0);
 	EXPECT_EQ(cursPosition, Items[0].position);
+}
+
+TEST_F(ItemLabelsCompactTest, BookHeightAndStatElixirPillBounds)
+{
+	SetItemLabelMode(ItemLabelMode::Filtered);
+
+	Items[0] = MakeItemFromAllItems(IDI_BOOK1);
+	Items[0]._iMiscId = IMISC_BOOK;
+	Items[0]._iCurs = ICURS_BOOK_RED;
+	Items[0]._iSpell = SpellID::Fireball;
+	Items[0].position = { 20, 20 };
+
+	const std::array<std::pair<item_misc_id, int>, 4> statElixirs { {
+	    { IMISC_ELIXSTR, ICURS_ELIXIR_OF_STRENGTH },
+	    { IMISC_ELIXMAG, ICURS_ELIXIR_OF_MAGIC },
+	    { IMISC_ELIXDEX, ICURS_ELIXIR_OF_DEXTERITY },
+	    { IMISC_ELIXVIT, ICURS_ELIXIR_OF_VITALITY },
+	} };
+	for (size_t i = 0; i < statElixirs.size(); ++i) {
+		Items[i + 1] = MakeItemFromAllItems(IDI_HEAL);
+		Items[i + 1]._iMiscId = statElixirs[i].first;
+		Items[i + 1]._iCurs = statElixirs[i].second;
+		Items[i + 1].position = { static_cast<int>(21 + i), 20 };
+	}
+
+	OwnedSurface surface { 640, 480 };
+	ASSERT_NE(surface.surface, nullptr);
+
+	for (int id = 0; id < 5; ++id) {
+		AddItemToLabelQueue(id, { 120 + id * 80, 240 });
+	}
+	MousePosition = { 0, 0 };
+	DrawItemNameLabels(surface);
+
+	const auto &rects = GetLastRenderedItemLabelRects();
+	ASSERT_EQ(rects.size(), 5U);
+
+	// Book label height cleanly fits within [16, 18] px.
+	EXPECT_EQ(rects[0].itemId, 0);
+	EXPECT_GE(rects[0].bounds.size.height, kMinGroundLabelHeight);
+	EXPECT_LE(rects[0].bounds.size.height, 18);
+
+	// All 4 stat elixirs render as compact <= 24 px pills.
+	for (size_t i = 1; i <= 4; ++i) {
+		EXPECT_EQ(rects[i].itemId, static_cast<int>(i));
+		EXPECT_GE(rects[i].bounds.size.width, kMinGroundLabelWidth);
+		EXPECT_LE(rects[i].bounds.size.width, 24);
+		EXPECT_GE(rects[i].bounds.size.height, kMinGroundLabelHeight);
+		EXPECT_LE(rects[i].bounds.size.height, 18);
+	}
 }
 
 TEST_F(ItemLabelsCompactTest, ZeroProtocolAndBuildVersionDrift)
