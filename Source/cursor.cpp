@@ -167,6 +167,7 @@ void FreeCursor()
 {
 	pCursCels = std::nullopt;
 	pCursCels2 = std::nullopt;
+	ClearItemLabelIconCache();
 	ClearCursor();
 }
 
@@ -179,6 +180,13 @@ ClxSprite GetInvItemSprite(int cursId)
 	if (pCursCels2 && cursId <= InvItems1Size + InvItems2Size)
 		return (*pCursCels2)[cursId - InvItems1Size - 1];
 	return (*pCursCels)[FallbackClassicInvCursId(cursId) - 1];
+}
+
+std::optional<ClxSprite> TryGetInvItemSprite(int cursId)
+{
+	if (!pCursCels)
+		return std::nullopt;
+	return GetInvItemSprite(cursId);
 }
 
 size_t GetNumInvItems()
