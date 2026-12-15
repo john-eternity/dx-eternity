@@ -17,6 +17,7 @@
 #include "levels/drlg_l1.h"
 #include "levels/gendung.h"
 #include "levels/reliquary_patrol.h"
+#include "engine/sound.h"
 #include "levels/reliquary_wfc.h"
 #include "levels/trigs.h"
 #include "lighting.h"
@@ -345,6 +346,8 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 		uint64_t floatingWallStubsSum = 0;
 		uint64_t floatingBookcasesSum = 0;
 		uint64_t sarcClearanceViolationsSum = 0;
+		uint64_t unanchoredGratesSum = 0;
+		uint64_t floatingFlamesSum = 0;
 		double elapsedMs = 0.0;
 	};
 
@@ -514,31 +517,86 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 				}
 			}
 
-			// P2C Invariant 3: Strict Sarcophagus Clearance (cheb >= 3 world tiles from altars, bookcases, lecterns, and all other containers).
+			// P2D Invariant 3: Universal Sarcophagus Clearance (cheb >= 4 world tiles from EVERY other prop, cheb >= 2 from every door/grate).
 			for (size_t i = 0; i < props.size(); ++i) {
 				if (props[i].objId != OBJ_SARC)
 					continue;
 				for (size_t j = 0; j < props.size(); ++j) {
 					if (i == j)
 						continue;
-					const _object_id other = props[j].objId;
-					const bool sensitive = (other == OBJ_ALTBOY
-					    || other == OBJ_BOOKSHELF
-					    || other == OBJ_BOOKSHELFR
-					    || other == OBJ_BOOK2L
-					    || other == OBJ_BOOK2R
-					    || other == OBJ_SARC
-					    || other == OBJ_CHEST1
-					    || other == OBJ_CHEST2
-					    || other == OBJ_CHEST3);
-					if (!sensitive)
-						continue;
 					const int cheb = TestChebyshev(props[i].worldTile, props[j].worldTile);
-					if (cheb < 3) {
+					if (cheb < 4) {
 						sum.sarcClearanceViolationsSum++;
-						EXPECT_GE(cheb, 3) << "Sarcophagus too close to objId=" << static_cast<int>(other)
+						EXPECT_GE(cheb, 4) << "Sarcophagus too close to objId=" << static_cast<int>(props[j].objId)
 						                   << " cheb=" << cheb << " lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 					}
+				}
+				for (int dy = -2; dy <= 2; ++dy) {
+					for (int dx = -2; dx <= 2; ++dx) {
+						const Point adj = props[i].worldTile + Displacement { dx, dy };
+						const int amx = (adj.x - 16) / 2;
+						const int amy = (adj.y - 16) / 2;
+						if (amx >= 0 && amx < DMAXX && amy >= 0 && amy < DMAXY) {
+							const uint8_t t = dungeon[amx][amy];
+							if (IsCathedralDoorMegaTile(t) || IsCathedralGrateMegaTile(t)) {
+								sum.sarcClearanceViolationsSum++;
+								EXPECT_FALSE(IsCathedralDoorMegaTile(t) || IsCathedralGrateMegaTile(t))
+								    << "Sarcophagus within cheb 2 of door/grate lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+							}
+						}
+					}
+				}
+			}
+
+			// P2D Invariant 4: Zero Freestanding / Unanchored Iron Grate Runs (both outer ends of every H/V grate run must be solid wall or door).
+			auto isGrateAnchor = [](uint8_t t) {
+				return !IsCathedralWalkableMegaTile(t) && t != 15;
+			};
+			for (int my = 1; my < DMAXY - 1; ++my) {
+				int mx = 1;
+				while (mx < DMAXX - 1) {
+					if (dungeon[mx][my] != 36) { // kTileHFence
+						mx++;
+						continue;
+					}
+					const int x0 = mx;
+					while (mx < DMAXX - 1 && dungeon[mx][my] == 36)
+						mx++;
+					const int x1 = mx - 1;
+					if (!isGrateAnchor(dungeon[x0 - 1][my]) || !isGrateAnchor(dungeon[x1 + 1][my])) {
+						sum.unanchoredGratesSum++;
+						EXPECT_TRUE(isGrateAnchor(dungeon[x0 - 1][my]) && isGrateAnchor(dungeon[x1 + 1][my]))
+						    << "Unanchored H-grate run x=" << x0 << ".." << x1 << " y=" << my << " lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					}
+				}
+			}
+			for (int mx = 1; mx < DMAXX - 1; ++mx) {
+				int my = 1;
+				while (my < DMAXY - 1) {
+					if (dungeon[mx][my] != 35) { // kTileVFence
+						my++;
+						continue;
+					}
+					const int y0 = my;
+					while (my < DMAXY - 1 && dungeon[mx][my] == 35)
+						my++;
+					const int y1 = my - 1;
+					if (!isGrateAnchor(dungeon[mx][y0 - 1]) || !isGrateAnchor(dungeon[mx][y1 + 1])) {
+						sum.unanchoredGratesSum++;
+						EXPECT_TRUE(isGrateAnchor(dungeon[mx][y0 - 1]) && isGrateAnchor(dungeon[mx][y1 + 1]))
+						    << "Unanchored V-grate run x=" << mx << " y=" << y0 << ".." << y1 << " lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					}
+				}
+			}
+
+			// P2D Invariant 5: Zero Floating Flame-Without-Torch Props (no bare OBJ_L1LIGHT / OBJ_TORCHL / OBJ_TORCHR on plain floor).
+			for (size_t i = 0; i < props.size(); ++i) {
+				const _object_id id = props[i].objId;
+				if (id == OBJ_L1LIGHT || id == OBJ_TORCHL || id == OBJ_TORCHR) {
+					sum.floatingFlamesSum++;
+					EXPECT_NE(id, OBJ_L1LIGHT);
+					EXPECT_NE(id, OBJ_TORCHL);
+					EXPECT_NE(id, OBJ_TORCHR);
 				}
 			}
 
@@ -657,10 +715,10 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	const double l1Ratio = l1PlayableMean / vanillaCathedralMean;
 	const double l2Ratio = l2PlayableMean / vanillaCathedralMean;
 
-	std::printf("\n=== RELIQUARY PHASE 2C 1,000-SEED METRICS SUMMARY ===\n");
+	std::printf("\n=== RELIQUARY PHASE 2D 1,000-SEED METRICS SUMMARY ===\n");
 	std::printf("Vanilla Cathedral Baseline (100 L1 + 100 L2): L1=%.1f, L2=%.1f, Mean=%.1f walkable mega-tiles\n",
 	    vanillaL1Mean, vanillaL2Mean, vanillaCathedralMean);
-	std::printf("Reliquary L1 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, floatingWalls=%llu, floatingBookcases=%llu, sarcClearanceViol=%llu, time=%.1fms\n",
+	std::printf("Reliquary L1 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, floatingWalls=%llu, floatingBookcases=%llu, sarcClearanceViol=%llu, unanchoredGrates=%llu, floatingFlames=%llu, time=%.1fms\n",
 	    l1FallbackPct, l1.fallbacks, static_cast<double>(l1.retriesSum) / kSweepSeeds,
 	    l1PlayableMean, l1Ratio, l1SolidPct, l1.worstFeaturelessSq,
 	    static_cast<double>(l1.grateSum) / kSweepSeeds,
@@ -671,6 +729,8 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	    static_cast<unsigned long long>(l1.floatingWallStubsSum),
 	    static_cast<unsigned long long>(l1.floatingBookcasesSum),
 	    static_cast<unsigned long long>(l1.sarcClearanceViolationsSum),
+	    static_cast<unsigned long long>(l1.unanchoredGratesSum),
+	    static_cast<unsigned long long>(l1.floatingFlamesSum),
 	    l1.elapsedMs);
 	std::printf("  L1 Avg Props: bookcases=%.1f, lecterns=%.1f, tortures=%.1f, braziers=%.1f, torches=%.1f, containers=%.1f\n",
 	    static_cast<double>(l1.bookcasesSum) / kSweepSeeds,
@@ -679,7 +739,7 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	    static_cast<double>(l1.braziersSum) / kSweepSeeds,
 	    static_cast<double>(l1.torchesSum) / kSweepSeeds,
 	    static_cast<double>(l1.containersSum) / kSweepSeeds);
-	std::printf("Reliquary L2 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, floatingWalls=%llu, floatingBookcases=%llu, sarcClearanceViol=%llu, time=%.1fms\n",
+	std::printf("Reliquary L2 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, floatingWalls=%llu, floatingBookcases=%llu, sarcClearanceViol=%llu, unanchoredGrates=%llu, floatingFlames=%llu, time=%.1fms\n",
 	    l2FallbackPct, l2.fallbacks, static_cast<double>(l2.retriesSum) / kSweepSeeds,
 	    l2PlayableMean, l2Ratio, l2SolidPct, l2.worstFeaturelessSq,
 	    static_cast<double>(l2.grateSum) / kSweepSeeds,
@@ -690,6 +750,8 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	    static_cast<unsigned long long>(l2.floatingWallStubsSum),
 	    static_cast<unsigned long long>(l2.floatingBookcasesSum),
 	    static_cast<unsigned long long>(l2.sarcClearanceViolationsSum),
+	    static_cast<unsigned long long>(l2.unanchoredGratesSum),
+	    static_cast<unsigned long long>(l2.floatingFlamesSum),
 	    l2.elapsedMs);
 	std::printf("  L2 Avg Props: altars=%.1f, mcircles=%.1f, braziers=%.1f, torches=%.1f, bookcases=%.1f, containers=%.1f\n\n",
 	    static_cast<double>(l2.altarsSum) / kSweepSeeds,
@@ -717,6 +779,10 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	EXPECT_EQ(l2.floatingBookcasesSum, 0U);
 	EXPECT_EQ(l1.sarcClearanceViolationsSum, 0U);
 	EXPECT_EQ(l2.sarcClearanceViolationsSum, 0U);
+	EXPECT_EQ(l1.unanchoredGratesSum, 0U);
+	EXPECT_EQ(l2.unanchoredGratesSum, 0U);
+	EXPECT_EQ(l1.floatingFlamesSum, 0U);
+	EXPECT_EQ(l2.floatingFlamesSum, 0U);
 }
 
 TEST_F(ReliquaryWfcTest, BitExactSeedDeterminism32Seeds)
@@ -966,6 +1032,20 @@ TEST_F(ReliquaryWfcTest, AsciiFloorplanDump3L1And3L2)
 		EXPECT_NE(ascii.find('F'), std::string::npos);
 		EXPECT_NE(ascii.find('S'), std::string::npos);
 	}
+}
+
+TEST_F(ReliquaryWfcTest, ReliquaryMusicTrackResolution)
+{
+	currlevel = kReliquaryLevel1;
+	EXPECT_EQ(GetLevelMusic(DTYPE_CATHEDRAL), TMUSIC_RELIQUARY);
+	EXPECT_STREQ(GetMusicTrackPath(TMUSIC_RELIQUARY), "music\\reliquary.mp3");
+
+	currlevel = kReliquaryLevel2;
+	EXPECT_EQ(GetLevelMusic(DTYPE_CATHEDRAL), TMUSIC_RELIQUARY);
+
+	currlevel = 1;
+	EXPECT_EQ(GetLevelMusic(DTYPE_CATHEDRAL), TMUSIC_CATHEDRAL);
+	EXPECT_STREQ(GetMusicTrackPath(TMUSIC_CATHEDRAL), "music\\dlvla.wav");
 }
 
 } // namespace

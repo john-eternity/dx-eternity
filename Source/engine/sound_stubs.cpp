@@ -1,5 +1,6 @@
 // Stubbed implementations of sound functions for the NOSOUND mode.
 #include "engine/sound.h"
+#include "levels/gendung.h"
 
 namespace devilution {
 
@@ -36,7 +37,43 @@ void music_mute() { }
 void music_unmute() { }
 void sound_set_window_focused(bool /*focused*/) { }
 bool sound_is_window_focused() { return true; }
-_music_id GetLevelMusic(dungeon_type /*dungeonType*/) { return TMUSIC_TOWN; }
+_music_id GetLevelMusic(dungeon_type dungeonType)
+{
+	switch (dungeonType) {
+	case DTYPE_TOWN:
+		return TMUSIC_TOWN;
+	case DTYPE_CATHEDRAL:
+		return IsReliquaryLevel(currlevel) ? TMUSIC_RELIQUARY : TMUSIC_CATHEDRAL;
+	case DTYPE_CATACOMBS:
+		return TMUSIC_CATACOMBS;
+	case DTYPE_CAVES:
+		return TMUSIC_CAVES;
+	case DTYPE_HELL:
+		return TMUSIC_HELL;
+	case DTYPE_NEST:
+		return TMUSIC_NEST;
+	case DTYPE_CRYPT:
+		return TMUSIC_CRYPT;
+	default:
+		return TMUSIC_INTRO;
+	}
+}
+const char *GetMusicTrackPath(_music_id nTrack)
+{
+	static constexpr const char *kTrackPaths[NUM_MUSIC] = {
+		"music\\dtowne.wav",
+		"music\\dlvla.wav",
+		"music\\dlvlb.wav",
+		"music\\dlvlc.wav",
+		"music\\dlvld.wav",
+		"music\\dlvlf.wav",
+		"music\\dlvle.wav",
+		"music\\dintro.wav",
+		"music\\lobby.mp3",
+		"music\\reliquary.mp3",
+	};
+	return (nTrack < NUM_MUSIC) ? kTrackPaths[nTrack] : "";
+}
 // clang-format on
 
 } // namespace devilution

@@ -3154,7 +3154,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				IncProgress();
 				InitMonsters();
 				InitItems();
-				CreateThemeRooms();
+				if (!IsReliquaryLevel(currlevel))
+					CreateThemeRooms();
 				IncProgress();
 				[[maybe_unused]] uint32_t mid3Seed = GetLCGEngineState();
 				InitMissiles();

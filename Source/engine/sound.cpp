@@ -31,6 +31,7 @@
 #include "engine/assets.hpp"
 #include "engine/audio_config_utils.hpp"
 #include "init.h"
+#include "levels/gendung.h"
 #include "options.h"
 #include "utils/log.hpp"
 #include "utils/math.h"
@@ -750,6 +751,7 @@ const char *const SpawnMusicTracks[NUM_MUSIC] = {
 	"music\\dlvle.wav",
 	"music\\sintro.wav",
 	"music\\lobby.mp3",
+	"music\\reliquary.mp3",
 };
 /** Maps from track ID to track name. */
 const char *const MusicTracks[NUM_MUSIC] = {
@@ -762,6 +764,7 @@ const char *const MusicTracks[NUM_MUSIC] = {
 	"music\\dlvle.wav",
 	"music\\dintro.wav",
 	"music\\lobby.mp3",
+	"music\\reliquary.mp3",
 };
 
 int CapVolume(int volume)
@@ -1125,7 +1128,7 @@ _music_id GetLevelMusic(dungeon_type dungeonType)
 	case DTYPE_TOWN:
 		return TMUSIC_TOWN;
 	case DTYPE_CATHEDRAL:
-		return TMUSIC_CATHEDRAL;
+		return IsReliquaryLevel(currlevel) ? TMUSIC_RELIQUARY : TMUSIC_CATHEDRAL;
 	case DTYPE_CATACOMBS:
 		return TMUSIC_CATACOMBS;
 	case DTYPE_CAVES:
@@ -1139,6 +1142,13 @@ _music_id GetLevelMusic(dungeon_type dungeonType)
 	default:
 		return TMUSIC_INTRO;
 	}
+}
+
+const char *GetMusicTrackPath(_music_id nTrack)
+{
+	if (nTrack >= NUM_MUSIC)
+		return "";
+	return MusicTracks[nTrack];
 }
 
 void music_stop()
@@ -1340,8 +1350,16 @@ void music_start(_music_id nTrack)
 #endif
 	music.SetVoicePriority(OpenAlVoicePriority::Music);
 	if (!LoadAudioFile(trackPath, stream, /*errorDialog=*/false, music)) {
-		music_stop();
-		return;
+		if (nTrack == TMUSIC_RELIQUARY) {
+			const char *fallbackPath = HaveSpawn() ? SpawnMusicTracks[TMUSIC_CATHEDRAL] : MusicTracks[TMUSIC_CATHEDRAL];
+			if (!LoadAudioFile(fallbackPath, stream, /*errorDialog=*/false, music)) {
+				music_stop();
+				return;
+			}
+		} else {
+			music_stop();
+			return;
+		}
 	}
 
 	music.SetVoicePriority(OpenAlVoicePriority::Music);

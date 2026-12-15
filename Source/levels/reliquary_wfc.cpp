@@ -1027,7 +1027,10 @@ bool AddReliquaryProp(Point megaTile, Displacement worldSubOffset, _object_id ob
 		const ReliquaryPropPlacement &existing = gReliquaryProps[i];
 		if (existing.worldTile == worldPos)
 			return false;
-		if ((newIsContainer && isClearanceSensitiveObj(existing.objId))
+		if (objId == OBJ_SARC || existing.objId == OBJ_SARC) {
+			if (ChebyshevDist(worldPos, existing.worldTile) < 4)
+				return false;
+		} else if ((newIsContainer && isClearanceSensitiveObj(existing.objId))
 		    || (newIsSensitive && isContainerObj(existing.objId))) {
 			if (ChebyshevDist(worldPos, existing.worldTile) < 3)
 				return false;
@@ -1035,13 +1038,19 @@ bool AddReliquaryProp(Point megaTile, Displacement worldSubOffset, _object_id ob
 	}
 
 	if (objId == OBJ_SARC) {
-		constexpr Displacement kOrthoDirs[4] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-		for (const Displacement &d : kOrthoDirs) {
-			const Point adj = worldPos + d;
-			const int amx = (adj.x - 16) / 2;
-			const int amy = (adj.y - 16) / 2;
-			if (amx >= 0 && amx < DMAXX && amy >= 0 && amy < DMAXY && IsCathedralDoorMegaTile(dungeon[amx][amy]))
-				return false;
+		if (dungeon[megaTile.x][megaTile.y] == kTilePillar)
+			return false;
+		for (int dy = -2; dy <= 2; ++dy) {
+			for (int dx = -2; dx <= 2; ++dx) {
+				const Point adj = worldPos + Displacement { dx, dy };
+				const int amx = (adj.x - 16) / 2;
+				const int amy = (adj.y - 16) / 2;
+				if (amx >= 0 && amx < DMAXX && amy >= 0 && amy < DMAXY) {
+					const uint8_t t = dungeon[amx][amy];
+					if (IsCathedralDoorMegaTile(t) || IsCathedralGrateMegaTile(t))
+						return false;
+				}
+			}
 		}
 	}
 
@@ -1467,9 +1476,13 @@ bool MaterializeAndValidate(
 		Protected.set(23, ky0 + 5);
 		Protected.set(25, ky0 + 5);
 
-		// L1 2nd Cloister core: iron grate divider (no 2x1 floating wall stub).
-		stampGrate({ 22, sy0 + 2 }, true);
-		stampGrate({ 23, sy0 + 2 }, true);
+		// L1 2nd Cloister core: symmetric pillar pair at dx=3 (zero freestanding 2-tile iron grate bars).
+		dungeon[22][sy0 + 2] = kTileFloor;
+		dungeon[23][sy0 + 2] = kTileFloor;
+		dungeon[21][sy0 + 2] = kTilePillar;
+		dungeon[24][sy0 + 2] = kTilePillar;
+		Protected.set(21, sy0 + 2);
+		Protected.set(24, sy0 + 2);
 	} else {
 		// L2 Arch-Warden Sanctum West Approach Wall (x=27): double doors + + flanking iron grates = =!
 		stampDoor({ 27, 18 }, false);
@@ -1477,11 +1490,19 @@ bool MaterializeAndValidate(
 		stampGrate({ 27, 20 }, false);
 		stampDoor({ 27, 21 }, false);
 
-		// L2 Twin Cloister cores: iron grate dividers (no 2x1 floating wall stubs).
-		stampGrate({ 13, 6 }, true);
-		stampGrate({ 14, 6 }, true);
-		stampGrate({ 13, 33 }, true);
-		stampGrate({ 14, 33 }, true);
+		// L2 Twin Cloister cores: symmetric pillar pairs at dx=3 (zero freestanding 2-tile iron grate bars).
+		dungeon[13][6] = kTileFloor;
+		dungeon[14][6] = kTileFloor;
+		dungeon[12][6] = kTilePillar;
+		dungeon[15][6] = kTilePillar;
+		Protected.set(12, 6);
+		Protected.set(15, 6);
+		dungeon[13][33] = kTileFloor;
+		dungeon[14][33] = kTileFloor;
+		dungeon[12][33] = kTilePillar;
+		dungeon[15][33] = kTilePillar;
+		Protected.set(12, 33);
+		Protected.set(15, 33);
 	}
 
 	// 4d. WFC Grate-Gallery Seam Grates (only where Floor is on both sides & not touching protected vaults).
@@ -1489,6 +1510,54 @@ bool MaterializeAndValidate(
 		if (!Protected.test(sg.mega.x, sg.mega.y)) {
 			stampGrate(sg.mega, sg.horizontal);
 		}
+	}
+
+	// 4e. Post-Grate Anchor Pass: revert any horizontal or vertical grate run not solidly anchored on BOTH outer ends.
+	auto isGrateAnchor = [](uint8_t t) {
+		return !IsCathedralWalkableMegaTile(t) && t != kTilePillar;
+	};
+	for (int pass = 0; pass < 4; ++pass) {
+		bool reverted = false;
+		// Check horizontal grate runs (kTileHFence).
+		for (int my = 1; my < DMAXY - 1; ++my) {
+			int mx = 1;
+			while (mx < DMAXX - 1) {
+				if (dungeon[mx][my] != kTileHFence) {
+					mx++;
+					continue;
+				}
+				const int x0 = mx;
+				while (mx < DMAXX - 1 && dungeon[mx][my] == kTileHFence)
+					mx++;
+				const int x1 = mx - 1;
+				if (!isGrateAnchor(dungeon[x0 - 1][my]) || !isGrateAnchor(dungeon[x1 + 1][my])) {
+					for (int x = x0; x <= x1; ++x)
+						dungeon[x][my] = kTileFloor;
+					reverted = true;
+				}
+			}
+		}
+		// Check vertical grate runs (kTileVFence).
+		for (int mx = 1; mx < DMAXX - 1; ++mx) {
+			int my = 1;
+			while (my < DMAXY - 1) {
+				if (dungeon[mx][my] != kTileVFence) {
+					my++;
+					continue;
+				}
+				const int y0 = my;
+				while (my < DMAXY - 1 && dungeon[mx][my] == kTileVFence)
+					my++;
+				const int y1 = my - 1;
+				if (!isGrateAnchor(dungeon[mx][y0 - 1]) || !isGrateAnchor(dungeon[mx][y1 + 1])) {
+					for (int y = y0; y <= y1; ++y)
+						dungeon[mx][y] = kTileFloor;
+					reverted = true;
+				}
+			}
+		}
+		if (!reverted)
+			break;
 	}
 
 	// -------------------------------------------------------------------------
@@ -1570,8 +1639,8 @@ bool MaterializeAndValidate(
 	// -------------------------------------------------------------------------
 	// 8. Emit Deterministic Set-Piece & Curated Ambient WFC Props!
 	// -------------------------------------------------------------------------
-	// 8a. Sealed Reliquary Gallery Alcove Containers (BOTH L1 & L2, 6 alcoves: alternating OBJ_SARC & OBJ_CHEST1..3).
-	constexpr std::array<_object_id, 4> kVaultContainers = { OBJ_SARC, OBJ_CHEST1, OBJ_CHEST2, OBJ_CHEST3 };
+	// 8a. Sealed Reliquary Gallery Alcove Containers (BOTH L1 & L2, 6 alcoves: compact OBJ_CHEST2 & OBJ_CHEST3 — zero giant sarcophagi in tight 1x2 alcoves).
+	constexpr std::array<_object_id, 2> kVaultContainers = { OBJ_CHEST2, OBJ_CHEST3 };
 	size_t containerIdx = 0;
 	for (int cx : { 3, 5, 7 }) {
 		const int x0 = cx * kStride + 1;
@@ -1607,20 +1676,20 @@ bool MaterializeAndValidate(
 		AddReliquaryProp({ 29, ky0 }, { 1, 0 }, OBJ_TORTURE3, ReliquaryPropCategory::Torture, true);
 		AddReliquaryProp({ 28, ky0 + 1 }, { 0, 0 }, OBJ_TORTURE4, ReliquaryPropCategory::Torture, true);
 		AddReliquaryProp({ 29, ky0 + 1 }, { 1, 1 }, OBJ_TORTURE5, ReliquaryPropCategory::Torture, true);
-		// Central Sealed Inner Vault single centerpiece sarcophagus (no overlapping chest on the same 1x1 mega-tile).
-		AddReliquaryProp({ 24, ky0 + 4 }, { 0, 0 }, OBJ_SARC, ReliquaryPropCategory::VaultContainer, true);
+		// Central Sealed Inner Vault centerpiece royal chest (fits cleanly inside 1x1 grated vault without crowding grates/door).
+		AddReliquaryProp({ 24, ky0 + 4 }, { 0, 0 }, OBJ_CHEST3, ReliquaryPropCategory::VaultContainer, true);
 	} else {
-		// 8d. Set Piece #3: Arch-Warden Sanctum furnishings (Altar, 2 Magic Circles, 4 Framing Braziers).
+		// 8d. Set Piece #3: Arch-Warden Sanctum furnishings (Altar, 2 Magic Circles, 4 Framing Candelabra — self-contained OBJ_CANDLE2, zero floating bare flames!).
 		AddReliquaryProp({ 37, 19 }, { 1, 0 }, OBJ_ALTBOY, ReliquaryPropCategory::Altar, true);
 		AddReliquaryProp({ 33, 18 }, { 0, 0 }, OBJ_MCIRCLE1, ReliquaryPropCategory::MagicCircle, true);
 		AddReliquaryProp({ 33, 21 }, { 0, 1 }, OBJ_MCIRCLE2, ReliquaryPropCategory::MagicCircle, true);
-		AddReliquaryProp({ 30, 17 }, { 0, 0 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, true);
-		AddReliquaryProp({ 36, 17 }, { 1, 0 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, true);
-		AddReliquaryProp({ 30, 22 }, { 0, 1 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, true);
-		AddReliquaryProp({ 36, 22 }, { 1, 1 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ 30, 17 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ 36, 17 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ 30, 22 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ 36, 22 }, { 1, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 	}
 
-	// 8e. Curated Ambient WFC Wing Props (true dead-end alcoves, brazier chambers, colonnade wall torches; zero bookshelves, zero on patrol loops/exclusion).
+	// 8e. Curated Ambient WFC Wing Props (true dead-end alcoves with compact chests, standing candelabra; zero bookshelves, zero bare floating flames, zero on patrol loops/exclusion).
 	size_t setPieceProps = gReliquaryPropCount;
 	size_t ambientProps = 0;
 	for (int cy = 0; cy < kChunkH && ambientProps < 18; ++cy) {
@@ -1640,7 +1709,7 @@ bool MaterializeAndValidate(
 				continue;
 
 			if (mod == M_BRAZIER_CHAMBER) {
-				if (AddReliquaryProp({ mx0, my0 }, { 1, 1 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, false))
+				if (AddReliquaryProp({ mx0, my0 }, { 1, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, false))
 					ambientProps++;
 			} else if (kModules[mod].isAlcove) {
 				// Verify the chunk is STILL a true dead-end alcove AFTER StitchChunkSeams() (exactly 1 open seam).
@@ -1672,20 +1741,19 @@ bool MaterializeAndValidate(
 				if (solidAdj < 2)
 					continue;
 
-				// Floor-standing props ONLY (never OBJ_BOOKSHELF/OBJ_BOOKSHELFR in ambient WFC wings!).
-				const _object_id nicheObj = ((cx + cy) % 2 == 0) ? OBJ_CHEST1 : OBJ_SARC;
+				// Compact floor-standing chests ONLY (never OBJ_BOOKSHELF/OBJ_BOOKSHELFR or giant OBJ_SARC in tight 2x2 alcoves!).
+				const _object_id nicheObj = ((cx + cy) % 2 == 0) ? OBJ_CHEST1 : OBJ_CHEST2;
 				if (AddReliquaryProp(nicheMega, { 0, 0 }, nicheObj, ReliquaryPropCategory::VaultContainer, false))
 					ambientProps++;
 			} else if (kModules[mod].isColonnade && ((cx + cy) % 2 == 0)) {
-				const _object_id torchObj = (mod == M_COLONNADE_NS) ? OBJ_TORCHL : OBJ_TORCHR;
-				if (AddReliquaryProp({ mx0, my0 }, { 0, 0 }, torchObj, ReliquaryPropCategory::Torch, false))
+				if (AddReliquaryProp({ mx0, my0 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, false))
 					ambientProps++;
 			}
 		}
 	}
 
-	// 8f. Break up any 6x6 featureless open WFC junction (created when 2e removed 1x1 wall stubs) with a centered Cathedral brazier.
-	for (int iter = 0; iter < 6; ++iter) {
+	// 8f. Break up any 6x6 featureless open WFC junction (created when 2e removed 1x1 wall stubs) with a centered standing candelabrum.
+	for (int iter = 0; iter < 8; ++iter) {
 		std::array<std::array<int, DMAXY>, DMAXX> sqDp {};
 		Point worstPos { -1, -1 };
 		int worstVal = 0;
@@ -1711,7 +1779,7 @@ bool MaterializeAndValidate(
 		if (worstVal <= 5)
 			break;
 		const Point centerMega { worstPos.x - worstVal / 2, worstPos.y - worstVal / 2 };
-		if (!AddReliquaryProp(centerMega, { 1, 1 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, false))
+		if (!AddReliquaryProp(centerMega, { 1, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, false))
 			break;
 	}
 
@@ -2211,7 +2279,7 @@ void GenerateReliquaryLevel(uint32_t seed, lvl_entry entry)
 	const bool isL2 = (currlevel == kReliquaryLevel2);
 
 	// Target open wing chunks for ~740-840 playable mega-tiles (1.20x-1.37x Cathedral) & >=45% solid/wall/grate.
-	const int targetOpenWingChunks = isL2 ? 42 : 44;
+	const int targetOpenWingChunks = isL2 ? 42 : 46;
 
 	for (uint32_t retry = 0; retry < kReliquaryWfcMaxRetries; ++retry) {
 		const uint32_t attemptSeed = seed ^ (retry * 0x9E3779B9U) ^ (isL2 ? 0x52454C32U : 0x52454C31U);
