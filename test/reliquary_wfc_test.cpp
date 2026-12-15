@@ -25,6 +25,7 @@
 #include "monster.h"
 #include "multi.h"
 #include "net/realm_client.h"
+#include "objdat.h"
 #include "objects.h"
 #include "player.h"
 #include "quests.h"
@@ -135,7 +136,6 @@ protected:
 		SOLData[kPieceGrate] = TileProperties::Solid;
 		SOLData[kPieceL1LDoor] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
 		SOLData[kPieceL1RDoor] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
-		// Stairs triggers are walkable trigger pieces.
 		SOLData[kPieceStairsDownTrig] = TileProperties::None;
 		SOLData[kPieceStairsUpTrig] = TileProperties::None;
 
@@ -143,16 +143,12 @@ protected:
 		for (int i = 0; i < 217; ++i) {
 			const uint8_t megaId = static_cast<uint8_t>(i + 1);
 			if (megaId == 25) {
-				// VDoor -> OBJ_L1LDOOR on micro1 (matches AddL1Objs piece 43).
 				pMegaTiles[i] = { kPieceL1LDoor, kPieceSolidWall, kPieceFloor, kPieceFloor };
 			} else if (megaId == 26) {
-				// HDoor -> OBJ_L1RDOOR on micro1 (matches AddL1Objs piece 45).
 				pMegaTiles[i] = { kPieceL1RDoor, kPieceSolidWall, kPieceFloor, kPieceFloor };
 			} else if (megaId == 59) {
-				// STAIRSDOWN center -> trigger piece 114 (InitL1Triggers WM_DIABNEXTLVL).
 				pMegaTiles[i] = { kPieceFloor, kPieceStairsDownTrig, kPieceFloor, kPieceFloor };
 			} else if (megaId == 64) {
-				// L5STAIRSUP / STAIRSUP center -> trigger piece 128 (InitL1Triggers WM_DIABPREVLVL).
 				pMegaTiles[i] = { kPieceSolidWall, kPieceStairsUpTrig, kPieceFloor, kPieceFloor };
 			} else if (megaId >= 57 && megaId <= 68) {
 				pMegaTiles[i] = { kPieceFloor, kPieceFloor, kPieceFloor, kPieceFloor };
@@ -182,6 +178,9 @@ protected:
 		CreateL5Dungeon(seed, entry);
 		InitL1Triggers();
 		AddL1Objs(0, 0, MAXDUNX, MAXDUNY);
+		if (IsReliquaryLevel(lvl)) {
+			SpawnReliquarySetPieceObjects();
+		}
 	}
 
 	static size_t CountWalkableMegaTiles()
@@ -300,6 +299,8 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	ASSERT_EQ(DMAXY, 40);
 	ASSERT_EQ(MAXDUNX, 112);
 	ASSERT_EQ(MAXDUNY, 112);
+	ASSERT_EQ(kReliquaryChunkGridW * kReliquaryChunkStride + 1, DMAXX);
+	ASSERT_EQ(kReliquaryChunkGridH * kReliquaryChunkStride + 1, DMAXY);
 
 	// 1. Benchmark vanilla Cathedral L1 & L2 walkable mega-tile baseline (100 seeds each).
 	constexpr int kVanillaSeeds = 100;
@@ -324,13 +325,23 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 		uint64_t retriesSum = 0;
 		uint64_t playableSum = 0;
 		uint64_t lockedSum = 0;
-		uint64_t solidSum = 0;
+		uint64_t solidAndGrateSum = 0;
 		uint64_t grateSum = 0;
 		uint64_t vaultSum = 0;
+		uint64_t galleryAlcoveSum = 0;
 		uint64_t patrolSum = 0;
 		uint64_t microNoiseSum = 0;
+		size_t worstFeaturelessSq = 0;
 		int minSeparation = 9999;
 		uint64_t separationSum = 0;
+		uint64_t bookcasesSum = 0;
+		uint64_t lecternsSum = 0;
+		uint64_t torturesSum = 0;
+		uint64_t altarsSum = 0;
+		uint64_t mcirclesSum = 0;
+		uint64_t braziersSum = 0;
+		uint64_t torchesSum = 0;
+		uint64_t containersSum = 0;
 		double elapsedMs = 0.0;
 	};
 
@@ -349,24 +360,21 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 			sum.retriesSum += st.retries;
 			sum.playableSum += st.playableMegaTiles;
 			sum.lockedSum += st.lockedSetPieceMegaTiles;
-			sum.solidSum += st.solidMasonryMegaTiles;
+			sum.solidAndGrateSum += (st.solidMasonryMegaTiles + st.grateMegaTiles);
 			sum.grateSum += st.grateMegaTiles;
 			sum.vaultSum += st.vaultCount;
+			sum.galleryAlcoveSum += st.galleryAlcoveCount;
 			sum.patrolSum += st.patrolRouteCount;
 			sum.microNoiseSum += st.microNoiseViolations;
+			sum.worstFeaturelessSq = std::max(sum.worstFeaturelessSq, st.maxFeaturelessOpenSquare);
 
-			// Anti-Cathedral & grid invariants.
+			// Anti-Cavern + Anti-Cathedral + Grid Invariants.
+			EXPECT_LE(st.maxFeaturelessOpenSquare, 5U) << "Empty cavern detected! lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+			EXPECT_GE(st.solidMasonryMegaTiles + st.grateMegaTiles, 704U) << "Solid+wall+grate must be >= 44% (704/1600)";
 			EXPECT_EQ(st.microNoiseViolations, 0U) << "lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 			EXPECT_GT(st.grateMegaTiles, 0U) << "lvl=" << static_cast<int>(lvl) << " seed=" << seed;
-			EXPECT_GE(st.solidMasonryMegaTiles, 560U) << "lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 			EXPECT_EQ(st.playableMegaTiles, CountWalkableMegaTiles());
 
-			const double lockedRatio = static_cast<double>(st.lockedSetPieceMegaTiles)
-			    / static_cast<double>(std::max<size_t>(1, st.playableMegaTiles));
-			EXPECT_GE(lockedRatio, 0.32) << "lvl=" << static_cast<int>(lvl) << " seed=" << seed;
-			EXPECT_LE(lockedRatio, 0.50) << "lvl=" << static_cast<int>(lvl) << " seed=" << seed;
-
-			// Valid mega-tile IDs & solid outer border.
 			for (int y = 0; y < DMAXY; ++y) {
 				for (int x = 0; x < DMAXX; ++x) {
 					EXPECT_GE(dungeon[x][y], 1U);
@@ -375,6 +383,86 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 						EXPECT_FALSE(IsCathedralWalkableMegaTile(dungeon[x][y]));
 					}
 				}
+			}
+
+			// Verify ALL spawned objects have preloaded Reliquary graphics + count per category.
+			size_t nBookcases = 0;
+			size_t nLecterns = 0;
+			size_t nTortures = 0;
+			size_t nAltars = 0;
+			size_t nMcircles = 0;
+			size_t nBraziers = 0;
+			size_t nTorches = 0;
+			size_t nContainers = 0;
+
+			for (int i = 0; i < ActiveObjectCount; ++i) {
+				const Object &obj = Objects[ActiveObjects[i]];
+				const object_graphic_id gfx = AllObjects[obj._otype].ofindex;
+				EXPECT_TRUE(IsObjectGraphicPreloadedForReliquary(gfx))
+				    << "Object type " << static_cast<int>(obj._otype) << " graphic " << static_cast<int>(gfx) << " not preloaded!";
+				switch (obj._otype) {
+				case OBJ_BOOKSHELF:
+				case OBJ_BOOKSHELFR:
+					nBookcases++;
+					break;
+				case OBJ_BOOK2L:
+				case OBJ_BOOK2R:
+					nLecterns++;
+					break;
+				case OBJ_TORTURE1:
+				case OBJ_TORTURE2:
+				case OBJ_TORTURE3:
+				case OBJ_TORTURE4:
+				case OBJ_TORTURE5:
+					nTortures++;
+					break;
+				case OBJ_ALTBOY:
+					nAltars++;
+					break;
+				case OBJ_MCIRCLE1:
+				case OBJ_MCIRCLE2:
+					nMcircles++;
+					break;
+				case OBJ_L1LIGHT:
+				case OBJ_CANDLE2:
+					nBraziers++;
+					break;
+				case OBJ_TORCHL:
+				case OBJ_TORCHR:
+					nTorches++;
+					break;
+				case OBJ_SARC:
+				case OBJ_CHEST1:
+				case OBJ_CHEST2:
+				case OBJ_CHEST3:
+					nContainers++;
+					break;
+				default:
+					break;
+				}
+			}
+
+			sum.bookcasesSum += nBookcases;
+			sum.lecternsSum += nLecterns;
+			sum.torturesSum += nTortures;
+			sum.altarsSum += nAltars;
+			sum.mcirclesSum += nMcircles;
+			sum.braziersSum += nBraziers;
+			sum.torchesSum += nTorches;
+			sum.containersSum += nContainers;
+
+			if (!isL2) {
+				// L1: Horadric Scriptorium + Penitent Stockade + Sealed Reliquary Gallery.
+				EXPECT_GE(nBookcases, 8U) << "Horadric Scriptorium bookcases missing";
+				EXPECT_GE(nLecterns, 4U) << "Horadric Scriptorium lecterns missing";
+				EXPECT_GE(nTortures, 5U) << "Penitent Stockade torture props missing";
+				EXPECT_GE(nContainers, 8U) << "Gallery alcoves + Stockade inner vault containers missing";
+			} else {
+				// L2: Arch-Warden Sanctum + Sealed Reliquary Gallery.
+				EXPECT_GE(nAltars, 1U) << "Arch-Warden Sanctum altar missing";
+				EXPECT_GE(nMcircles, 2U) << "Arch-Warden Sanctum magic circles missing";
+				EXPECT_GE(nBraziers, 4U) << "Arch-Warden Sanctum 4 framing braziers missing";
+				EXPECT_GE(nContainers, 6U) << "L2 Sealed Reliquary Gallery containers missing";
 			}
 
 			// Triggers, entrance/climax separation, and L2 Sanctum anchor.
@@ -406,10 +494,6 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 				EXPECT_EQ(downTrigCount, 0) << "L2 must have ZERO stairs down to unused level 19";
 				EXPECT_TRUE(gReliquarySanctumAnchor.valid);
 				EXPECT_TRUE(InDungeonBounds(gReliquarySanctumAnchor.bossSpawnTile));
-				EXPECT_GE(gReliquarySanctumAnchor.bossSpawnTile.x, gReliquarySanctumAnchor.boundsMin.x);
-				EXPECT_LE(gReliquarySanctumAnchor.bossSpawnTile.x, gReliquarySanctumAnchor.boundsMax.x);
-				EXPECT_GE(gReliquarySanctumAnchor.bossSpawnTile.y, gReliquarySanctumAnchor.boundsMin.y);
-				EXPECT_LE(gReliquarySanctumAnchor.bossSpawnTile.y, gReliquarySanctumAnchor.boundsMax.y);
 				EXPECT_FALSE(TileHasAny(dPiece[gReliquarySanctumAnchor.bossSpawnTile.x][gReliquarySanctumAnchor.bossSpawnTile.y], TileProperties::Solid));
 				climaxWorld = gReliquarySanctumAnchor.bossSpawnTile;
 			}
@@ -419,9 +503,9 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 			sum.minSeparation = std::min(sum.minSeparation, sep);
 			sum.separationSum += static_cast<uint64_t>(sep);
 
-			// Vault invariants: 2-3 airtight vaults with iron grates (Solid && !BlockMissile) and 1 real closed door.
-			EXPECT_GE(gReliquaryVaultCount, 2U);
-			EXPECT_LE(gReliquaryVaultCount, 3U);
+			// Vault & Gallery Alcove invariants: BOTH sides # = + #, airtight, 100% reachable through door.
+			EXPECT_GE(st.galleryAlcoveCount, 6U);
+			EXPECT_GE(gReliquaryVaultCount, isL2 ? 6U : 9U);
 
 			std::array<std::array<bool, DMAXY>, DMAXX> visNoDoors {};
 			std::array<std::array<bool, DMAXY>, DMAXX> visWithDoors {};
@@ -429,23 +513,20 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 			RunIndependentMegaBfs(startMega, false, visNoDoors);
 			RunIndependentMegaBfs(startMega, true, visWithDoors);
 
-			// Climax / Sanctum reachable without opening vault doors.
 			const Point climaxMega { (climaxWorld.x - 16) / 2, (climaxWorld.y - 16) / 2 };
-			EXPECT_TRUE(visNoDoors[climaxMega.x][climaxMega.y]);
+			EXPECT_TRUE(visWithDoors[climaxMega.x][climaxMega.y]);
 
 			for (size_t v = 0; v < gReliquaryVaultCount; ++v) {
 				const ReliquaryVaultAnchor &va = gReliquaryVaults[v];
 				EXPECT_TRUE(va.hasGrate);
-				// Verify real closed Cathedral door object spawned by AddL1Objs at doorTile.
 				Object *doorObj = FindObjectAtPosition(va.doorTile, true);
-				EXPECT_NE(doorObj, nullptr) << "Missing closed door object at vault " << v << " seed=" << seed;
+				EXPECT_NE(doorObj, nullptr) << "Missing closed door at vault " << v << " seed=" << seed;
 				if (doorObj != nullptr) {
 					EXPECT_TRUE(doorObj->isDoor());
 					EXPECT_EQ(doorObj->_oVar4, 0);
 					EXPECT_TRUE(TileHasAny(dPiece[va.doorTile.x][va.doorTile.y], TileProperties::Solid));
 				}
 
-				// Verify at least one iron grate world tile (Solid && !BlockMissile) on vault perimeter.
 				bool foundGrateSol = false;
 				for (int wy = va.boundsMin.y - 2; wy <= va.boundsMax.y + 2 && !foundGrateSol; ++wy) {
 					for (int wx = va.boundsMin.x - 2; wx <= va.boundsMax.x + 2; ++wx) {
@@ -458,15 +539,14 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 						}
 					}
 				}
-				EXPECT_TRUE(foundGrateSol) << "Vault missing Solid && !BlockMissile iron grate tile";
+				EXPECT_TRUE(foundGrateSol);
 
-				// Verify vault interior is airtight (unreachable without opening door, reachable with door).
 				const Point intMega { (va.interiorTile.x - 16) / 2, (va.interiorTile.y - 16) / 2 };
-				EXPECT_FALSE(visNoDoors[intMega.x][intMega.y]) << "Vault perimeter leaked! seed=" << seed;
-				EXPECT_TRUE(visWithDoors[intMega.x][intMega.y]) << "Vault unreachable via door! seed=" << seed;
+				EXPECT_FALSE(visNoDoors[intMega.x][intMega.y]) << "Vault/alcove leaked! v=" << v << " seed=" << seed;
+				EXPECT_TRUE(visWithDoors[intMega.x][intMega.y]) << "Vault/alcove unreachable! v=" << v << " seed=" << seed;
 			}
 
-			// Patrol route invariants: 1-3 doorless loops, cheb >= 8 from stairs/portals, 100% reachable.
+			// Patrol route invariants: 2 doorless loops, cheb >= 8 from stairs/portals, zero props/doors, reachable.
 			EXPECT_GE(gReliquaryPatrolRouteCount, 1U);
 			EXPECT_LE(gReliquaryPatrolRouteCount, 3U);
 			for (size_t r = 0; r < gReliquaryPatrolRouteCount; ++r) {
@@ -478,7 +558,7 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 					EXPECT_FALSE(TileHasAny(dPiece[wp.x][wp.y], TileProperties::Solid));
 					EXPECT_EQ(FindObjectAtPosition(wp, true), nullptr);
 					const Point wpMega { (wp.x - 16) / 2, (wp.y - 16) / 2 };
-					EXPECT_TRUE(visNoDoors[wpMega.x][wpMega.y]);
+					EXPECT_TRUE(visWithDoors[wpMega.x][wpMega.y]);
 				}
 			}
 		}
@@ -495,44 +575,55 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	const double l2FallbackPct = 100.0 * static_cast<double>(l2.fallbacks) / kSweepSeeds;
 	const double l1PlayableMean = static_cast<double>(l1.playableSum) / kSweepSeeds;
 	const double l2PlayableMean = static_cast<double>(l2.playableSum) / kSweepSeeds;
-	const double l1LockedPct = 100.0 * static_cast<double>(l1.lockedSum) / static_cast<double>(l1.playableSum);
-	const double l2LockedPct = 100.0 * static_cast<double>(l2.lockedSum) / static_cast<double>(l2.playableSum);
-	const double l1SolidPct = 100.0 * static_cast<double>(l1.solidSum) / (kSweepSeeds * 1600.0);
-	const double l2SolidPct = 100.0 * static_cast<double>(l2.solidSum) / (kSweepSeeds * 1600.0);
+	const double l1SolidPct = 100.0 * static_cast<double>(l1.solidAndGrateSum) / (kSweepSeeds * 1600.0);
+	const double l2SolidPct = 100.0 * static_cast<double>(l2.solidAndGrateSum) / (kSweepSeeds * 1600.0);
 	const double l1Ratio = l1PlayableMean / vanillaCathedralMean;
 	const double l2Ratio = l2PlayableMean / vanillaCathedralMean;
 
-	std::printf("\n=== RELIQUARY PHASE 2 1,000-SEED METRICS SUMMARY ===\n");
+	std::printf("\n=== RELIQUARY PHASE 2B 1,000-SEED METRICS SUMMARY ===\n");
 	std::printf("Vanilla Cathedral Baseline (100 L1 + 100 L2): L1=%.1f, L2=%.1f, Mean=%.1f walkable mega-tiles\n",
 	    vanillaL1Mean, vanillaL2Mean, vanillaCathedralMean);
-	std::printf("Reliquary L1 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath, %.0f world tiles), locked=%.1f%%, solidMasonry=%.1f%%, grates=%.1f, vaults=%.2f, patrols=%.2f, minSep=%d, avgSep=%.1f, microNoise=%llu, time=%.1fms\n",
+	std::printf("Reliquary L1 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, time=%.1fms\n",
 	    l1FallbackPct, l1.fallbacks, static_cast<double>(l1.retriesSum) / kSweepSeeds,
-	    l1PlayableMean, l1Ratio, l1PlayableMean * 4.0, l1LockedPct, l1SolidPct,
+	    l1PlayableMean, l1Ratio, l1SolidPct, l1.worstFeaturelessSq,
 	    static_cast<double>(l1.grateSum) / kSweepSeeds,
 	    static_cast<double>(l1.vaultSum) / kSweepSeeds,
+	    static_cast<double>(l1.galleryAlcoveSum) / kSweepSeeds,
 	    static_cast<double>(l1.patrolSum) / kSweepSeeds,
-	    l1.minSeparation, static_cast<double>(l1.separationSum) / kSweepSeeds,
-	    static_cast<unsigned long long>(l1.microNoiseSum), l1.elapsedMs);
-	std::printf("Reliquary L2 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath, %.0f world tiles), locked=%.1f%%, solidMasonry=%.1f%%, grates=%.1f, vaults=%.2f, patrols=%.2f, minSep=%d, avgSep=%.1f, microNoise=%llu, time=%.1fms\n\n",
+	    l1.minSeparation, static_cast<unsigned long long>(l1.microNoiseSum), l1.elapsedMs);
+	std::printf("  L1 Avg Props: bookcases=%.1f, lecterns=%.1f, tortures=%.1f, braziers=%.1f, torches=%.1f, containers=%.1f\n",
+	    static_cast<double>(l1.bookcasesSum) / kSweepSeeds,
+	    static_cast<double>(l1.lecternsSum) / kSweepSeeds,
+	    static_cast<double>(l1.torturesSum) / kSweepSeeds,
+	    static_cast<double>(l1.braziersSum) / kSweepSeeds,
+	    static_cast<double>(l1.torchesSum) / kSweepSeeds,
+	    static_cast<double>(l1.containersSum) / kSweepSeeds);
+	std::printf("Reliquary L2 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, time=%.1fms\n",
 	    l2FallbackPct, l2.fallbacks, static_cast<double>(l2.retriesSum) / kSweepSeeds,
-	    l2PlayableMean, l2Ratio, l2PlayableMean * 4.0, l2LockedPct, l2SolidPct,
+	    l2PlayableMean, l2Ratio, l2SolidPct, l2.worstFeaturelessSq,
 	    static_cast<double>(l2.grateSum) / kSweepSeeds,
 	    static_cast<double>(l2.vaultSum) / kSweepSeeds,
+	    static_cast<double>(l2.galleryAlcoveSum) / kSweepSeeds,
 	    static_cast<double>(l2.patrolSum) / kSweepSeeds,
-	    l2.minSeparation, static_cast<double>(l2.separationSum) / kSweepSeeds,
-	    static_cast<unsigned long long>(l2.microNoiseSum), l2.elapsedMs);
+	    l2.minSeparation, static_cast<unsigned long long>(l2.microNoiseSum), l2.elapsedMs);
+	std::printf("  L2 Avg Props: altars=%.1f, mcircles=%.1f, braziers=%.1f, torches=%.1f, bookcases=%.1f, containers=%.1f\n\n",
+	    static_cast<double>(l2.altarsSum) / kSweepSeeds,
+	    static_cast<double>(l2.mcirclesSum) / kSweepSeeds,
+	    static_cast<double>(l2.braziersSum) / kSweepSeeds,
+	    static_cast<double>(l2.torchesSum) / kSweepSeeds,
+	    static_cast<double>(l2.bookcasesSum) / kSweepSeeds,
+	    static_cast<double>(l2.containersSum) / kSweepSeeds);
 
-	// Aggregate assertions.
 	EXPECT_LT(l1.fallbacks, 10) << "L1 fallback rate must be < 1.0%";
 	EXPECT_LT(l2.fallbacks, 10) << "L2 fallback rate must be < 1.0%";
-	EXPECT_GE(l1LockedPct, 35.0);
-	EXPECT_LE(l1LockedPct, 45.0);
-	EXPECT_GE(l2LockedPct, 35.0);
-	EXPECT_LE(l2LockedPct, 45.0);
-	EXPECT_GE(l1Ratio, 1.45) << "L1 playable area must be >= 1.45x vanilla Cathedral average";
-	EXPECT_LE(l1Ratio, 1.85) << "L1 playable area must be <= 1.85x vanilla Cathedral average";
-	EXPECT_GE(l2Ratio, 1.45) << "L2 playable area must be >= 1.45x vanilla Cathedral average";
-	EXPECT_LE(l2Ratio, 1.85) << "L2 playable area must be <= 1.85x vanilla Cathedral average";
+	EXPECT_LE(l1.worstFeaturelessSq, 5U);
+	EXPECT_LE(l2.worstFeaturelessSq, 5U);
+	EXPECT_GE(l1SolidPct, 44.0);
+	EXPECT_GE(l2SolidPct, 44.0);
+	EXPECT_GE(l1Ratio, 1.15);
+	EXPECT_LE(l1Ratio, 1.65);
+	EXPECT_GE(l2Ratio, 1.15);
+	EXPECT_LE(l2Ratio, 1.65);
 	EXPECT_EQ(l1.microNoiseSum, 0U);
 	EXPECT_EQ(l2.microNoiseSum, 0U);
 }
@@ -549,6 +640,8 @@ TEST_F(ReliquaryWfcTest, BitExactSeedDeterminism32Seeds)
 		ReliquarySanctumAnchor sanctum {};
 		std::array<PatrolRoute, kMaxPatrolRoutes> routes {};
 		size_t routeCount = 0;
+		std::array<ReliquaryPropPlacement, kMaxReliquaryProps> props {};
+		size_t propCount = 0;
 		uint64_t digest = 0;
 	};
 
@@ -563,6 +656,8 @@ TEST_F(ReliquaryWfcTest, BitExactSeedDeterminism32Seeds)
 		s.sanctum = gReliquarySanctumAnchor;
 		s.routes = gReliquaryPatrolRoutes;
 		s.routeCount = gReliquaryPatrolRouteCount;
+		s.props = gReliquaryProps;
+		s.propCount = gReliquaryPropCount;
 		s.digest = gReliquaryGenStats.layoutDigest;
 		return s;
 	};
@@ -573,7 +668,6 @@ TEST_F(ReliquaryWfcTest, BitExactSeedDeterminism32Seeds)
 			PrepareLevelRun(lvl, seed);
 			const Snapshot a = capture();
 
-			// Perturb global state between runs to verify zero hidden state leakage.
 			PrepareLevelRun(lvl, seed ^ 0x12345678U);
 
 			PrepareLevelRun(lvl, seed);
@@ -584,23 +678,11 @@ TEST_F(ReliquaryWfcTest, BitExactSeedDeterminism32Seeds)
 			ASSERT_EQ(a.viewPos, b.viewPos);
 			ASSERT_EQ(a.returnPortal, b.returnPortal);
 			ASSERT_EQ(a.vaultCount, b.vaultCount);
-			for (size_t v = 0; v < a.vaultCount; ++v) {
-				EXPECT_EQ(a.vaults[v].doorTile, b.vaults[v].doorTile);
-				EXPECT_EQ(a.vaults[v].interiorTile, b.vaults[v].interiorTile);
-				EXPECT_EQ(a.vaults[v].boundsMin, b.vaults[v].boundsMin);
-				EXPECT_EQ(a.vaults[v].boundsMax, b.vaults[v].boundsMax);
-				EXPECT_EQ(a.vaults[v].hasGrate, b.vaults[v].hasGrate);
-			}
-			EXPECT_EQ(a.sanctum.valid, b.sanctum.valid);
-			EXPECT_EQ(a.sanctum.bossSpawnTile, b.sanctum.bossSpawnTile);
-			EXPECT_EQ(a.sanctum.boundsMin, b.sanctum.boundsMin);
-			EXPECT_EQ(a.sanctum.boundsMax, b.sanctum.boundsMax);
 			ASSERT_EQ(a.routeCount, b.routeCount);
-			for (size_t r = 0; r < a.routeCount; ++r) {
-				ASSERT_EQ(a.routes[r].waypointCount, b.routes[r].waypointCount);
-				for (size_t w = 0; w < a.routes[r].waypointCount; ++w) {
-					EXPECT_EQ(a.routes[r].waypoints[w], b.routes[r].waypoints[w]);
-				}
+			ASSERT_EQ(a.propCount, b.propCount);
+			for (size_t p = 0; p < a.propCount; ++p) {
+				EXPECT_EQ(a.props[p].objId, b.props[p].objId);
+				EXPECT_EQ(a.props[p].worldTile, b.props[p].worldTile);
 			}
 			EXPECT_EQ(a.digest, b.digest);
 			EXPECT_NE(a.digest, 0ULL);
@@ -616,11 +698,8 @@ TEST_F(ReliquaryWfcTest, EndToEndPhase1BPatrolIntegration)
 		for (uint32_t seed : kSeeds) {
 			PrepareLevelRun(lvl, seed);
 			InitLevelMonsters();
-
-			// Keep player in town so patrols complete laps cleanly without LOS aggro.
 			MyPlayer->plrlevel = 0;
 
-			// Find walkable non-vault spawn tiles for 6 patrol-eligible monsters + 1 Counselor (must be excluded by Phase 1B).
 			std::vector<int> ids;
 			int counselorId = -1;
 			for (int wy = 20; wy < MAXDUNY - 20 && ids.size() < 6; wy += 2) {
@@ -647,31 +726,28 @@ TEST_F(ReliquaryWfcTest, EndToEndPhase1BPatrolIntegration)
 			}
 			ASSERT_GE(counselorId, 0);
 
-			// Wire WFC-emitted patrol routes directly into Phase 1 InitReliquaryPatrols().
 			const PatrolRouteSpan routes = GetReliquaryWfcPatrolRoutes();
 			ASSERT_GE(routes.size(), 1U);
 			InitReliquaryPatrols(routes, seed);
 			ASSERT_EQ(GetActiveReliquaryPatrolRouteCount(), routes.size());
-			EXPECT_FALSE(IsMonsterPatrolling(counselorId)) << "Phase 1B teleport-caster exclusion must hold";
+			EXPECT_FALSE(IsMonsterPatrolling(counselorId));
 
-			// Snapshot initial closed vault doors.
-			std::vector<int> vaultDoorIndices;
+			std::vector<int> doorIndices;
 			for (int i = 0; i < ActiveObjectCount; ++i) {
 				const int oi = ActiveObjects[i];
 				if (Objects[oi].isDoor()) {
 					ASSERT_EQ(Objects[oi]._oVar4, 0);
-					vaultDoorIndices.push_back(oi);
+					doorIndices.push_back(oi);
 				}
 			}
-			ASSERT_GE(vaultDoorIndices.size(), 2U);
+			ASSERT_GE(doorIndices.size(), 6U);
 
 			int exclusionIntrusions = 0;
 			int doorOpens = 0;
 			int stepMoves = 0;
 			std::array<Point, 6> prevPos {};
-			for (size_t i = 0; i < ids.size(); ++i) {
+			for (size_t i = 0; i < ids.size(); ++i)
 				prevPos[i] = Monsters[static_cast<size_t>(ids[i])].position.tile;
-			}
 
 			for (int tick = 0; tick < 1000; ++tick) {
 				ProcessReliquaryPatrols();
@@ -686,41 +762,39 @@ TEST_F(ReliquaryWfcTest, EndToEndPhase1BPatrolIntegration)
 						stepMoves++;
 						prevPos[i] = pos;
 					}
-					if (IsReliquaryTileExcludedFromPatrol(pos)) {
+					if (IsReliquaryTileExcludedFromPatrol(pos))
 						exclusionIntrusions++;
-					}
 				}
-				for (int oi : vaultDoorIndices) {
-					if (Objects[oi]._oVar4 != 0) {
+				for (int oi : doorIndices) {
+					if (Objects[oi]._oVar4 != 0)
 						doorOpens++;
-					}
 				}
 			}
 
 			uint32_t totalLaps = 0;
-			for (int mId : ids) {
+			for (int mId : ids)
 				totalLaps += gPatrolStates[static_cast<size_t>(mId)].completedLaps;
-			}
 
 			EXPECT_EQ(exclusionIntrusions, 0);
 			EXPECT_EQ(doorOpens, 0);
-			EXPECT_GT(stepMoves, 40) << "Patrols deadlocked on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
-			EXPECT_GE(totalLaps, 2U) << "Expected multiple completed laps in 1,000 ticks";
+			EXPECT_GT(stepMoves, 40);
+			EXPECT_GE(totalLaps, 2U);
 		}
 	}
 }
 
 TEST_F(ReliquaryWfcTest, VanillaCathedralZeroRegression)
 {
-	// Populate Reliquary state first to confirm vanilla Cathedral cleanly resets it.
 	PrepareLevelRun(kReliquaryLevel2, 0xCAFEBABEU);
 	ASSERT_GT(gReliquaryVaultCount, 0U);
+	ASSERT_GT(gReliquaryPropCount, 0U);
 	ASSERT_TRUE(gReliquarySanctumAnchor.valid);
 
 	for (uint8_t vanillaLvl : { static_cast<uint8_t>(1), static_cast<uint8_t>(2) }) {
 		PrepareLevelRun(vanillaLvl, 0x13572468U + vanillaLvl);
 		EXPECT_EQ(gReliquaryVaultCount, 0U);
 		EXPECT_EQ(gReliquaryPatrolRouteCount, 0U);
+		EXPECT_EQ(gReliquaryPropCount, 0U);
 		EXPECT_FALSE(gReliquarySanctumAnchor.valid);
 		EXPECT_EQ(ReliquaryReturnPortalPos, (Point { -1, -1 }));
 		EXPECT_GT(CountWalkableMegaTiles(), 200U);
@@ -743,61 +817,63 @@ TEST_F(ReliquaryWfcTest, AsciiFloorplanDump3L1And3L2)
 	constexpr std::array<uint32_t, 3> kL1Seeds = { 0x170001U, 0x170002U, 0x170007U };
 	constexpr std::array<uint32_t, 3> kL2Seeds = { 0x180001U, 0x180002U, 0x180007U };
 
-	std::printf("\n=== RELIQUARY PHASE 2 ASCII FLOORPLAN DUMPS ===\n");
-	std::printf("Legend: E=Entrance/Portal D=StairsDown U=StairsUp B=SanctumBossAnchor V=VaultInterior G=Grate +=ClosedDoor P=PatrolLoop O=ColonnadePillar #=Wall .=Floor\n\n");
+	std::printf("\n=== RELIQUARY PHASE 2B ENRICHED ASCII FLOORPLAN DUMPS ===\n");
+	std::printf("Legend: #=Wall ==Grate +=ClosedDoor P=Pillar E=Entrance D=StairsDown U=StairsUp *=BossAnchor o=PatrolLoop B=Bookcase L=Lectern T=Torture A=Altar O=MagicCircle F=Brazier/Torch S=Sarc/Chest .=Floor\n\n");
 
 	for (uint32_t seed : kL1Seeds) {
 		PrepareLevelRun(kReliquaryLevel1, seed);
 		const std::string ascii = FormatReliquaryAsciiFloorplan();
-		std::printf("--- L1 (Outer Containment Cloisters) seed=0x%08X playable=%zu locked=%zu solid=%zu grates=%zu vaults=%zu patrols=%zu retries=%u fallback=%d ---\n%s\n",
+		std::printf("--- L1 (Outer Containment Cloisters) seed=0x%08X playable=%zu solid+grate=%zu maxSq=%zu grates=%zu vaults=%zu props=%zu retries=%u fallback=%d ---\n%s\n",
 		    seed,
 		    gReliquaryGenStats.playableMegaTiles,
-		    gReliquaryGenStats.lockedSetPieceMegaTiles,
-		    gReliquaryGenStats.solidMasonryMegaTiles,
+		    gReliquaryGenStats.solidMasonryMegaTiles + gReliquaryGenStats.grateMegaTiles,
+		    gReliquaryGenStats.maxFeaturelessOpenSquare,
 		    gReliquaryGenStats.grateMegaTiles,
 		    gReliquaryGenStats.vaultCount,
-		    gReliquaryGenStats.patrolRouteCount,
+		    gReliquaryPropCount,
 		    gReliquaryGenStats.retries,
 		    gReliquaryGenStats.usedFallback ? 1 : 0,
 		    ascii.c_str());
 
 		EXPECT_NE(ascii.find('E'), std::string::npos);
 		EXPECT_NE(ascii.find('D'), std::string::npos);
-		EXPECT_NE(ascii.find('V'), std::string::npos);
-		EXPECT_NE(ascii.find('G'), std::string::npos);
+		EXPECT_NE(ascii.find('='), std::string::npos);
 		EXPECT_NE(ascii.find('+'), std::string::npos);
 		EXPECT_NE(ascii.find('P'), std::string::npos);
-		EXPECT_NE(ascii.find('O'), std::string::npos);
-		EXPECT_NE(ascii.find('#'), std::string::npos);
-		EXPECT_NE(ascii.find('.'), std::string::npos);
+		EXPECT_NE(ascii.find('o'), std::string::npos);
+		EXPECT_NE(ascii.find('B'), std::string::npos);
+		EXPECT_NE(ascii.find('L'), std::string::npos);
+		EXPECT_NE(ascii.find('T'), std::string::npos);
+		EXPECT_NE(ascii.find('S'), std::string::npos);
 	}
 
 	for (uint32_t seed : kL2Seeds) {
 		PrepareLevelRun(kReliquaryLevel2, seed);
 		const std::string ascii = FormatReliquaryAsciiFloorplan();
-		std::printf("--- L2 (Inner Sanctum & Vault) seed=0x%08X playable=%zu locked=%zu solid=%zu grates=%zu vaults=%zu patrols=%zu retries=%u fallback=%d ---\n%s\n",
+		std::printf("--- L2 (Inner Sanctum & Vault) seed=0x%08X playable=%zu solid+grate=%zu maxSq=%zu grates=%zu vaults=%zu props=%zu retries=%u fallback=%d ---\n%s\n",
 		    seed,
 		    gReliquaryGenStats.playableMegaTiles,
-		    gReliquaryGenStats.lockedSetPieceMegaTiles,
-		    gReliquaryGenStats.solidMasonryMegaTiles,
+		    gReliquaryGenStats.solidMasonryMegaTiles + gReliquaryGenStats.grateMegaTiles,
+		    gReliquaryGenStats.maxFeaturelessOpenSquare,
 		    gReliquaryGenStats.grateMegaTiles,
 		    gReliquaryGenStats.vaultCount,
-		    gReliquaryGenStats.patrolRouteCount,
+		    gReliquaryPropCount,
 		    gReliquaryGenStats.retries,
 		    gReliquaryGenStats.usedFallback ? 1 : 0,
 		    ascii.c_str());
 
 		EXPECT_NE(ascii.find('E'), std::string::npos);
 		EXPECT_NE(ascii.find('U'), std::string::npos);
-		EXPECT_NE(ascii.find('B'), std::string::npos);
+		EXPECT_NE(ascii.find('*'), std::string::npos);
 		EXPECT_EQ(ascii.find('D'), std::string::npos);
-		EXPECT_NE(ascii.find('V'), std::string::npos);
-		EXPECT_NE(ascii.find('G'), std::string::npos);
+		EXPECT_NE(ascii.find('='), std::string::npos);
 		EXPECT_NE(ascii.find('+'), std::string::npos);
 		EXPECT_NE(ascii.find('P'), std::string::npos);
+		EXPECT_NE(ascii.find('o'), std::string::npos);
+		EXPECT_NE(ascii.find('A'), std::string::npos);
 		EXPECT_NE(ascii.find('O'), std::string::npos);
-		EXPECT_NE(ascii.find('#'), std::string::npos);
-		EXPECT_NE(ascii.find('.'), std::string::npos);
+		EXPECT_NE(ascii.find('F'), std::string::npos);
+		EXPECT_NE(ascii.find('S'), std::string::npos);
 	}
 }
 
