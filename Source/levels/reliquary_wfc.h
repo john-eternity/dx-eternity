@@ -132,6 +132,12 @@ PatrolRouteSpan GetReliquaryWfcPatrolRoutes();
 /** Returns a span over the deterministic set-piece + ambient prop placements for this floor. */
 ReliquaryPropSpan GetReliquaryPropPlacements();
 
+/** Returns the deterministic L2 Arch-Warden Sanctum boss anchor (valid on currlevel == 18). */
+inline const ReliquarySanctumAnchor &GetReliquarySanctumAnchor()
+{
+	return gReliquarySanctumAnchor;
+}
+
 /**
  * @brief Returns true if random Cathedral barrels/sarcophagi/wall traps must not spawn on
  * this world tile (protects doorless patrol cloisters, set pieces, vault doorways/interiors,

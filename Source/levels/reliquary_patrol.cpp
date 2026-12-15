@@ -342,6 +342,18 @@ void InitReliquaryPatrols(PatrolRouteSpan routes, uint32_t seed)
 		candidates.push_back(mId);
 	}
 
+	auto patrolPriority = [](int mId) -> int {
+		const _monster_id t = Monsters[static_cast<size_t>(mId)].type().type;
+		if (t == MT_HOLOWONE || t == MT_UDEDBLRG)
+			return 0;
+		if (t == MT_PAINMSTR || t == MT_REDDTH)
+			return 1;
+		return 2;
+	};
+	std::stable_sort(candidates.begin(), candidates.end(), [&](int a, int b) {
+		return patrolPriority(a) < patrolPriority(b);
+	});
+
 	size_t nextCandidate = 0;
 	for (size_t r = 0; r < gActivePatrolRouteCount; ++r) {
 		const size_t remaining = candidates.size() - nextCandidate;
