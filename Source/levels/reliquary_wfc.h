@@ -152,6 +152,13 @@ bool IsReliquaryClutterForbiddenTile(Point worldTile);
 bool IsReliquaryVaultInteriorTile(Point worldTile);
 
 /**
+ * @brief Returns true if worldTile is walkably reachable from the floor entrance
+ * (ReliquaryReturnPortalPos on L1, L2 Stairs-Up walkable landing on L2) via open floors
+ * and openable doors without crossing solid walls, iron grates, or perimeter wall voids.
+ */
+bool IsReliquaryTileReachableFromEntrance(Point worldTile);
+
+/**
  * @brief Returns true if the given object_graphic_id is explicitly preloaded by
  * InitObjectGFX() on Reliquary floors (17-18) so set-piece & ambient props never render null.
  */

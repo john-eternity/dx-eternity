@@ -31,6 +31,7 @@
 #include "engine/random.hpp"
 #include "levels/crypt.h"
 #include "levels/gendung.h"
+#include "objects.h"
 
 namespace devilution {
 
@@ -282,6 +283,9 @@ Bitset2d<DMAXX, DMAXY> gPatrolLoopMega;
 Bitset2d<DMAXX, DMAXY> gLockedPlayableMega;
 Bitset2d<DMAXX, DMAXY> gPropOccupiedMega;
 Bitset2d<DMAXX, DMAXY> gSanctumOrVestibuleMega;
+Bitset2d<MAXDUNX, MAXDUNY> gReachableFromEntranceWorld;
+bool gReachableFromEntranceComputed = false;
+Point gReliquaryEntranceWorldTile { -1, -1 };
 
 struct VaultRecordPlan {
 	Point doorMega { -1, -1 };
@@ -1609,6 +1613,10 @@ bool MaterializeAndValidate(
 	if (ChebyshevDist(entranceWorldRef, exitWorldRef) < 36)
 		return false;
 
+	gReliquaryEntranceWorldTile = entranceWorldRef;
+	gReachableFromEntranceWorld.reset();
+	gReachableFromEntranceComputed = false;
+
 	// -------------------------------------------------------------------------
 	// 6. Stamp Rhythmic Symmetrical Colonnade Pillars (all-or-nothing pairs).
 	// -------------------------------------------------------------------------
@@ -2162,6 +2170,9 @@ void ResetReliquaryWfcState()
 	gLockedPlayableMega.reset();
 	gPropOccupiedMega.reset();
 	gSanctumOrVestibuleMega.reset();
+	gReachableFromEntranceWorld.reset();
+	gReachableFromEntranceComputed = false;
+	gReliquaryEntranceWorldTile = { -1, -1 };
 }
 
 PatrolRouteSpan GetReliquaryWfcPatrolRoutes()
@@ -2206,6 +2217,81 @@ bool IsReliquaryVaultInteriorTile(Point worldTile)
 		}
 	}
 	return false;
+}
+
+bool IsReliquaryTileReachableFromEntrance(Point worldTile)
+{
+	if (!InDungeonBounds(worldTile))
+		return false;
+
+	if (!gReachableFromEntranceComputed) {
+		gReachableFromEntranceWorld.reset();
+		gReachableFromEntranceComputed = true;
+
+		auto isWorldTileTraversable = [](Point p) {
+			if (!InDungeonBounds(p))
+				return false;
+			if (p.x < 16 || p.x >= 96 || p.y < 16 || p.y >= 96)
+				return false;
+			const int mx = (p.x - 16) / 2;
+			const int my = (p.y - 16) / 2;
+			if (mx <= 0 || mx >= DMAXX - 1 || my <= 0 || my >= DMAXY - 1)
+				return false;
+			const uint8_t megaTile = dungeon[mx][my];
+			if (IsCathedralGrateMegaTile(megaTile) || IsCathedralSolidMasonryMegaTile(megaTile))
+				return false;
+			if (IsCathedralDoorMegaTile(megaTile))
+				return true;
+			if (Object *obj = FindObjectAtPosition(p, true); obj != nullptr && obj->isDoor())
+				return true;
+			const int piece = dPiece[p.x][p.y];
+			if (piece == 0)
+				return false;
+			return !TileHasAny(piece, TileProperties::Solid);
+		};
+
+		const Point seed = InDungeonBounds(gReliquaryEntranceWorldTile)
+		    ? gReliquaryEntranceWorldTile
+		    : (InDungeonBounds(ReliquaryReturnPortalPos) ? ReliquaryReturnPortalPos : ViewPosition);
+
+		Point start { -1, -1 };
+		if (InDungeonBounds(seed)) {
+			if (isWorldTileTraversable(seed)) {
+				start = seed;
+			} else {
+				for (int r = 1; r <= 2 && !InDungeonBounds(start); ++r) {
+					for (int dy = -r; dy <= r && !InDungeonBounds(start); ++dy) {
+						for (int dx = -r; dx <= r && !InDungeonBounds(start); ++dx) {
+							const Point cand = seed + Displacement { dx, dy };
+							if (isWorldTileTraversable(cand))
+								start = cand;
+						}
+					}
+				}
+			}
+		}
+
+		if (InDungeonBounds(start)) {
+			std::queue<Point> q;
+			gReachableFromEntranceWorld.set(start.x, start.y);
+			q.push(start);
+			while (!q.empty()) {
+				const Point cur = q.front();
+				q.pop();
+				for (int d = 0; d < 4; ++d) {
+					const Point next { cur.x + kDirDx[d], cur.y + kDirDy[d] };
+					if (!InDungeonBounds(next) || gReachableFromEntranceWorld.test(next.x, next.y))
+						continue;
+					if (!isWorldTileTraversable(next))
+						continue;
+					gReachableFromEntranceWorld.set(next.x, next.y);
+					q.push(next);
+				}
+			}
+		}
+	}
+
+	return gReachableFromEntranceWorld.test(worldTile.x, worldTile.y);
 }
 
 bool IsObjectGraphicPreloadedForReliquary(object_graphic_id gfxId)

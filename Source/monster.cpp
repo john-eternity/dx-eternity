@@ -352,6 +352,8 @@ void PlaceGroup(size_t typeIndex, unsigned num, Monster *leader = nullptr, bool 
 		for (unsigned try2 = 0; j < num && try2 < 100; xp += Displacement(static_cast<Direction>(GenerateRnd(8))).deltaX, yp += Displacement(static_cast<Direction>(GenerateRnd(8))).deltaX) { /// BUGFIX: `yp += Point.y`
 			if (!CanPlaceMonster({ xp, yp })
 			    || IsInCrypt4SanctuaryExclusionZone({ xp, yp })
+			    || (IsReliquaryLevel(currlevel) && leader != nullptr && leader->isUnique()
+			        && (IsReliquaryVaultInteriorTile({ xp, yp }) || !IsReliquaryTileReachableFromEntrance({ xp, yp })))
 			    || (dTransVal[xp][yp] != dTransVal[x1][y1])
 			    || (leashed && (abs(xp - x1) >= 4 || abs(yp - y1) >= 4))) {
 				try2++;
@@ -1252,13 +1254,19 @@ bool IsValidReliquaryRoamingUniqueTile(Point position)
 {
 	if (!CanPlaceMonster(position))
 		return false;
+	const int megaX = (position.x - 16) / 2;
+	const int megaY = (position.y - 16) / 2;
+	if (megaX < 2 || megaX > 37 || megaY < 2 || megaY > 37)
+		return false;
 	if (IsReliquaryTileExcludedFromPatrol(position))
 		return false;
 	if (IsReliquaryVaultInteriorTile(position))
 		return false;
+	if (!IsReliquaryTileReachableFromEntrance(position))
+		return false;
 	if (dObject[position.x][position.y] != 0)
 		return false;
-	return CountReliquaryWalkableNeighbors(position) >= 2;
+	return CountReliquaryWalkableNeighbors(position) >= 3;
 }
 
 Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
@@ -1322,7 +1330,8 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 				return InDungeonBounds(cand)
 				    && CanPlaceMonster(cand)
 				    && dObject[cand.x][cand.y] == 0
-				    && CountReliquaryWalkableNeighbors(cand) >= 2;
+				    && IsReliquaryTileReachableFromEntrance(cand)
+				    && CountReliquaryWalkableNeighbors(cand) >= 3;
 			};
 			if (isUnpinnedSanctumTile(anchor.bossSpawnTile))
 				return anchor.bossSpawnTile;
@@ -1346,7 +1355,7 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 						if (std::max(std::abs(dx), std::abs(dy)) != radius)
 							continue;
 						const Point cand = anchor.bossSpawnTile + Displacement { dx, dy };
-						if (InDungeonBounds(cand) && CanPlaceMonster(cand))
+						if (InDungeonBounds(cand) && CanPlaceMonster(cand) && IsReliquaryTileReachableFromEntrance(cand))
 							return cand;
 					}
 				}
@@ -1360,7 +1369,7 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 
 	if (IsReliquaryLevel(currlevel) && uniqindex != UniqueMonsterType::ArchWardenKellas) {
 		for (int attempt = 0; attempt < 4000; ++attempt) {
-			const Point candidate = Point { GenerateRnd(80), GenerateRnd(80) } + Displacement { 16, 16 };
+			const Point candidate = Point { GenerateRnd(72), GenerateRnd(72) } + Displacement { 20, 20 };
 			if (!IsValidReliquaryRoamingUniqueTile(candidate))
 				continue;
 
@@ -1368,7 +1377,9 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 				int openInBox = 0;
 				for (int x = candidate.x - 3; x < candidate.x + 3; ++x) {
 					for (int y = candidate.y - 3; y < candidate.y + 3; ++y) {
-						if (InDungeonBounds({ x, y }) && CanPlaceMonster({ x, y }) && !IsReliquaryVaultInteriorTile({ x, y })) {
+						if (InDungeonBounds({ x, y }) && CanPlaceMonster({ x, y })
+						    && !IsReliquaryVaultInteriorTile({ x, y })
+						    && IsReliquaryTileReachableFromEntrance({ x, y })) {
 							openInBox++;
 						}
 					}
@@ -1378,8 +1389,8 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 			}
 			return candidate;
 		}
-		for (int y = 16; y < 96; ++y) {
-			for (int x = 16; x < 96; ++x) {
+		for (int y = 20; y < 92; ++y) {
+			for (int x = 20; x < 92; ++x) {
 				if (IsValidReliquaryRoamingUniqueTile({ x, y }))
 					return { x, y };
 			}

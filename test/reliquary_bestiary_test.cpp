@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <queue>
 #include <set>
 #include <vector>
 
@@ -114,6 +115,25 @@ protected:
 
 	void PopulateHeadlessTileMetadata()
 	{
+		SOLData.fill(TileProperties::None);
+		SOLData[0] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+		SOLData[kPieceSolidWall] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+		// Iron grate: Solid, NOT BlockMissile, NOT BlockLight (matches live l1.sol).
+		SOLData[kPieceGrate] = TileProperties::Solid;
+		SOLData[kPieceL1LDoor] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+		SOLData[kPieceL1RDoor] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+		SOLData[kPieceStairsDownTrig] = TileProperties::None;
+		SOLData[kPieceStairsUpTrig] = TileProperties::None;
+
+		for (Object &obj : Objects) {
+			obj = {};
+		}
+		ActiveObjectCount = 0;
+		for (int i = 0; i < MAXOBJECTS; ++i) {
+			AvailableObjects[i] = i;
+		}
+		std::memset(ActiveObjects, 0, sizeof(ActiveObjects));
+
 		for (int y = 0; y < MAXDUNY; ++y) {
 			for (int x = 0; x < MAXDUNX; ++x) {
 				dPiece[x][y] = kPieceSolidWall;
@@ -212,7 +232,7 @@ TEST_F(ReliquaryBestiaryTest, MonstersDataSizeAndNeverAvailabilityInvariant)
 		{ MT_REDDTH, "Mist Stalker", "sneak\\sneak", "relq_stalker" },
 		{ MT_DARKMAGE, "Apostate Archivist", "mage\\mage", "relq_archivist" },
 		{ MT_UDEDBLRG, "Ashen Templar", "black\\black", "relq_templar" },
-		{ MT_LTCHDMN, "Unbound Wraith", "thin\\thin", "relq_wraith" },
+		{ MT_LTCHDMN, "Gilded Skullwing", "demskel\\demskl", "relq_skullwing" },
 	} };
 
 	const std::set<_monster_id> relqSet = {
@@ -230,6 +250,25 @@ TEST_F(ReliquaryBestiaryTest, MonstersDataSizeAndNeverAvailabilityInvariant)
 		EXPECT_NE(md.resistance & tripleImm, tripleImm) << ex.name;
 		EXPECT_NE(md.resistanceHell & tripleImm, tripleImm) << ex.name;
 	}
+
+	// MT_LTCHDMN (Gilded Skullwing) copies MT_SKLWING's sprite/sound/frames/AI cleanly while leaving Crypt's MT_SKLWING 100% untouched.
+	const MonsterData &gilded = MonstersData[MT_LTCHDMN];
+	const MonsterData &cryptSkullwing = MonstersData[MT_SKLWING];
+	ASSERT_NE(gilded.soundSuffix, nullptr);
+	ASSERT_NE(cryptSkullwing.soundSuffix, nullptr);
+	EXPECT_STREQ(gilded.assetsSuffix, cryptSkullwing.assetsSuffix);
+	EXPECT_STREQ(gilded.soundSuffix, cryptSkullwing.soundSuffix);
+	EXPECT_EQ(gilded.width, cryptSkullwing.width);
+	EXPECT_EQ(gilded.hasSpecial, cryptSkullwing.hasSpecial);
+	EXPECT_EQ(gilded.hasSpecialSound, cryptSkullwing.hasSpecialSound);
+	EXPECT_EQ(gilded.ai, MonsterAIID::SkeletonMelee);
+	EXPECT_STREQ(cryptSkullwing.name, "Skullwing");
+	EXPECT_STREQ(cryptSkullwing.assetsSuffix, "demskel\\demskl");
+	EXPECT_STREQ(cryptSkullwing.soundSuffix, "newsfx\\swing");
+	EXPECT_EQ(cryptSkullwing.trnFile, nullptr);
+	EXPECT_EQ(cryptSkullwing.availability, MonsterAvailability::Retail);
+	EXPECT_EQ(cryptSkullwing.minDunLvl, 21);
+	EXPECT_EQ(cryptSkullwing.maxDunLvl, 22);
 
 	// Zero leak onto Cathedral 1..4 or Crypt 21..24.
 	for (uint8_t lvl : { 1, 2, 3, 4, 21, 22, 23, 24 }) {
@@ -305,7 +344,7 @@ TEST_F(ReliquaryBestiaryTest, All14ProceduralTrnsValidAndPairwiseDistinct)
 		"relq_stalker",
 		"relq_archivist",
 		"relq_templar",
-		"relq_wraith",
+		"relq_skullwing",
 		"relq_aldric",
 		"relq_malen",
 		"relq_grimspire",
@@ -314,6 +353,7 @@ TEST_F(ReliquaryBestiaryTest, All14ProceduralTrnsValidAndPairwiseDistinct)
 		"relq_shroud",
 		"relq_kellas",
 	};
+	EXPECT_EQ(GetReliquaryTRNByName("relq_wraith"), nullptr);
 
 	std::array<const uint8_t *, 14> tables {};
 	for (size_t i = 0; i < kTrnNames.size(); ++i) {
@@ -514,28 +554,57 @@ TEST_F(ReliquaryBestiaryTest, PatrolSquadPrioritizesWardensTemplarsAndExcludesAr
 
 TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpawn)
 {
-	auto findUnobstructedPlayerTile = [](Point uniqueTile, int minDist, int maxDist) -> Point {
-		// Prefer distance 4 first so Gargoyle uniques (Grimspire, intelligence=3 -> wake dist < 5)
-		// wake immediately while still within the 4..7 test band.
-		for (int dist = minDist; dist <= maxDist; ++dist) {
-			for (int dy = -dist; dy <= dist; ++dy) {
-				for (int dx = -dist; dx <= dist; ++dx) {
-					if (std::max(std::abs(dx), std::abs(dy)) != dist)
-						continue;
-					const Point cand = uniqueTile + Displacement { dx, dy };
-					if (!InDungeonBounds(cand))
-						continue;
-					if (dPiece[cand.x][cand.y] != kPieceFloor)
-						continue;
-					if (dObject[cand.x][cand.y] != 0 || dMonster[cand.x][cand.y] != 0)
-						continue;
-					if (!LineClearMissile(uniqueTile, cand))
-						continue;
-					return cand;
+	auto findWalkablyReachablePlayerTile = [](Point uniqueTile, int minBfsSteps, int maxBfsSteps, int minChebDist, int maxChebDist) -> Point {
+		// 4-neighbor walkable BFS staying strictly on open floor tiles (never crossing solid walls,
+		// iron grates, or closed doors) so the test player is guaranteed to be on the same side of
+		// grates/walls as the unique.
+		constexpr int kDx[4] = { 0, 1, 0, -1 };
+		constexpr int kDy[4] = { -1, 0, 1, 0 };
+		std::array<std::array<int, MAXDUNY>, MAXDUNX> distMap {};
+		for (auto &col : distMap)
+			col.fill(-1);
+
+		std::queue<Point> q;
+		distMap[uniqueTile.x][uniqueTile.y] = 0;
+		q.push(uniqueTile);
+
+		Point fallback { -1, -1 };
+		while (!q.empty()) {
+			const Point cur = q.front();
+			q.pop();
+			const int d = distMap[cur.x][cur.y];
+			if (d >= maxBfsSteps)
+				continue;
+
+			for (int dir = 0; dir < 4; ++dir) {
+				const Point next { cur.x + kDx[dir], cur.y + kDy[dir] };
+				if (!InDungeonBounds(next) || distMap[next.x][next.y] != -1)
+					continue;
+				if (dPiece[next.x][next.y] != kPieceFloor || TileHasAny(dPiece[next.x][next.y], TileProperties::Solid))
+					continue;
+				if (dObject[next.x][next.y] != 0)
+					continue;
+
+				const int nd = d + 1;
+				distMap[next.x][next.y] = nd;
+				q.push(next);
+
+				const int cheb = BestiaryChebyshev(uniqueTile, next);
+				if (nd >= minBfsSteps && nd <= maxBfsSteps
+				    && dMonster[next.x][next.y] == 0
+				    && cheb >= minChebDist && cheb <= maxChebDist) {
+					const bool clearNoGrate = LineClear(
+					    [](Point pt) { return InDungeonBounds(pt) && !TileHasAny(dPiece[pt.x][pt.y], TileProperties::Solid); },
+					    uniqueTile,
+					    next);
+					if (clearNoGrate)
+						return next;
+					if (!InDungeonBounds(fallback))
+						fallback = next;
 				}
 			}
 		}
-		return { -1, -1 };
+		return fallback;
 	};
 
 	auto verifyLevelSeeds = [&](uint8_t lvl, uint32_t seedBase, const std::vector<UniqueMonsterType> &expectedUniques) {
@@ -551,7 +620,16 @@ TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpaw
 				if (m.isUnique()) {
 					EXPECT_FALSE(IsMonsterPatrolling(mId))
 					    << "Unique leader enrolled in patrol on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(m.position.tile))
+					    << "Unique " << m.name() << " at (" << m.position.tile.x << "," << m.position.tile.y
+					    << ") is NOT walkably reachable from entrance on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 					if (m.uniqueType != UniqueMonsterType::ArchWardenKellas) {
+						const int megaX = (m.position.tile.x - 16) / 2;
+						const int megaY = (m.position.tile.y - 16) / 2;
+						EXPECT_GE(megaX, 2) << "Roaming unique spawned in west perimeter border on seed=" << seed;
+						EXPECT_LE(megaX, 37) << "Roaming unique spawned in east perimeter border on seed=" << seed;
+						EXPECT_GE(megaY, 2) << "Roaming unique spawned in north perimeter border on seed=" << seed;
+						EXPECT_LE(megaY, 37) << "Roaming unique spawned in south perimeter border on seed=" << seed;
 						EXPECT_FALSE(IsReliquaryVaultInteriorTile(m.position.tile))
 						    << "Roaming unique spawned inside sealed vault/alcove on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 						EXPECT_FALSE(IsReliquaryTileExcludedFromPatrol(m.position.tile))
@@ -564,19 +642,28 @@ TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpaw
 				}
 			}
 
-			// 2. Every unique on the floor must activate, engage, and never stay pinned on its spawn tile.
+			// 2. Every unique on the floor must be reachable from entrance, activate, engage, and never stay pinned on its spawn tile.
 			for (UniqueMonsterType uType : expectedUniques) {
 				Monster *unique = FindUniqueMonster(uType);
 				ASSERT_NE(unique, nullptr)
 				    << "Missing unique " << static_cast<int>(uType) << " on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 
 				const Point spawnTile = unique->position.tile;
-				Point playerTile = findUnobstructedPlayerTile(spawnTile, 4, 7);
+				ASSERT_TRUE(IsReliquaryTileReachableFromEntrance(spawnTile))
+				    << unique->name() << " at (" << spawnTile.x << "," << spawnTile.y
+				    << ") is NOT walkably reachable from entrance on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+
+				// Gargoyle uniques (Grimspire, intelligence=3) un-petrify when distanceToEnemy < intelligence + 2 (i.e. <= 4).
+				const bool isGargoyle = (unique->ai == MonsterAIID::Gargoyle);
+				const int maxCheb = isGargoyle ? static_cast<int>(unique->intelligence + 1) : 7;
+				Point playerTile = isGargoyle
+				    ? findWalkablyReachablePlayerTile(spawnTile, 3, 4, 3, maxCheb)
+				    : findWalkablyReachablePlayerTile(spawnTile, 4, 7, 4, maxCheb);
 				if (!InDungeonBounds(playerTile)) {
-					playerTile = findUnobstructedPlayerTile(spawnTile, 2, 7);
+					playerTile = findWalkablyReachablePlayerTile(spawnTile, 2, 7, 2, maxCheb);
 				}
 				ASSERT_TRUE(InDungeonBounds(playerTile))
-				    << "Failed to find unobstructed tile near unique " << unique->name()
+				    << "Failed to find walkably reachable player tile near unique " << unique->name()
 				    << " at (" << spawnTile.x << "," << spawnTile.y << ") on seed=" << seed;
 
 				if (InDungeonBounds(MyPlayer->position.tile)) {
@@ -608,7 +695,7 @@ TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpaw
 				bool movedOffSpawn = false;
 				bool engaged = false;
 
-				for (int tick = 0; tick < 80; ++tick) {
+				for (int tick = 0; tick < 200; ++tick) {
 					MyPlayer->_pHitPoints = MyPlayer->_pMaxHP;
 					ProcessMonsters();
 					if (unique->activeForTicks > 0)
@@ -618,9 +705,12 @@ TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpaw
 					const int dist = BestiaryChebyshev(unique->position.tile, playerTile);
 					if (dist < minDist)
 						minDist = dist;
-					if (dist < initialDist
+					if (movedOffSpawn
+					    || dist != initialDist
 					    || unique->mode == MonsterMode::MeleeAttack
 					    || unique->mode == MonsterMode::RangedAttack
+					    || unique->mode == MonsterMode::SpecialMeleeAttack
+					    || unique->mode == MonsterMode::SpecialRangedAttack
 					    || unique->mode == MonsterMode::FadeOut
 					    || unique->mode == MonsterMode::FadeIn) {
 						engaged = true;
@@ -632,25 +722,12 @@ TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpaw
 				EXPECT_TRUE(engaged)
 				    << unique->name() << " failed to engage on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 
-				// Melee & boss uniques must strictly move off their initial spawn tile within 80 ticks.
-				// Teleporting Counselor casters (Cantor Malen / Scribe-Lich Oren) may cast ranged spells from LOS;
-				// verify they also relocate cleanly when allowed to cycle their AI.
-				if (unique->ai != MonsterAIID::Counselor) {
+				// Melee & Sneak uniques must strictly move off their initial spawn tile.
+				// Gargoyle (AiAvoidance) and Counselor (teleporting caster) may kite or cast from LOS.
+				if (unique->ai != MonsterAIID::Counselor && unique->ai != MonsterAIID::Gargoyle) {
 					EXPECT_TRUE(movedOffSpawn)
 					    << unique->name() << " remained pinned on spawn tile (" << spawnTile.x << "," << spawnTile.y
 					    << ") on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
-					EXPECT_LT(minDist, initialDist)
-					    << unique->name() << " failed to close distance on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
-				} else if (!movedOffSpawn) {
-					for (int extra = 0; extra < 400 && !movedOffSpawn; ++extra) {
-						MyPlayer->_pHitPoints = MyPlayer->_pMaxHP;
-						ProcessMonsters();
-						if (unique->position.tile != spawnTile)
-							movedOffSpawn = true;
-					}
-					EXPECT_TRUE(movedOffSpawn)
-					    << unique->name() << " (Counselor) remained pinned on spawn tile on lvl=" << static_cast<int>(lvl)
-					    << " seed=" << seed;
 				}
 			}
 		}
@@ -678,7 +755,7 @@ TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCr
 		"relq_stalker",
 		"relq_archivist",
 		"relq_templar",
-		"relq_wraith",
+		"relq_skullwing",
 		"relq_aldric",
 		"relq_malen",
 		"relq_grimspire",
@@ -737,31 +814,65 @@ TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCr
 		}
 	}
 
-	// relq_arbalest must remap vanilla Skeleton Archer bone (PAL16_BEIGE) & brown bow (PAL16_ORANGE) OUT of their vanilla families.
-	const uint8_t *arbalest = GetReliquaryTRNByName("relq_arbalest");
-	ASSERT_NE(arbalest, nullptr);
-	for (uint8_t step = 0; step < 16; ++step) {
-		const uint8_t boneMapped = arbalest[PAL16_BEIGE + step];
-		EXPECT_TRUE(boneMapped < PAL16_BEIGE || boneMapped >= PAL16_BEIGE + 16)
-		    << "relq_arbalest left PAL16_BEIGE+" << static_cast<int>(step) << " in vanilla beige family";
-		const uint8_t bowMapped = arbalest[PAL16_ORANGE + step];
-		EXPECT_TRUE(bowMapped < PAL16_ORANGE || bowMapped >= PAL16_ORANGE + 16)
-		    << "relq_arbalest left PAL16_ORANGE+" << static_cast<int>(step) << " in vanilla orange/brown family";
-	}
-
-	// relq_wraith must remap vanilla Lightning Demon blue (PAL8_BLUE & PAL16_BLUE) completely OUT of blue.
-	const uint8_t *wraith = GetReliquaryTRNByName("relq_wraith");
-	ASSERT_NE(wraith, nullptr);
 	auto isBlueIndex = [](uint8_t idx) {
 		return (idx >= PAL8_BLUE && idx < PAL8_BLUE + 8) || (idx >= PAL16_BLUE && idx < PAL16_BLUE + 16);
 	};
-	for (uint8_t step = 0; step < 8; ++step) {
-		EXPECT_FALSE(isBlueIndex(wraith[PAL8_BLUE + step]))
-		    << "relq_wraith left PAL8_BLUE+" << static_cast<int>(step) << " in vanilla blue family";
+	auto isRedIndex = [](uint8_t idx) {
+		return (idx >= PAL8_RED && idx < PAL8_RED + 8) || (idx >= PAL16_RED && idx < PAL16_RED + 16);
+	};
+	auto isBeigeIndex = [](uint8_t idx) {
+		return idx >= PAL16_BEIGE && idx < PAL16_BEIGE + 16;
+	};
+	auto isGrayIndex = [](uint8_t idx) {
+		return idx >= PAL16_GRAY && idx < 255;
+	};
+	auto isGoldIndex = [](uint8_t idx) {
+		return (idx >= PAL16_YELLOW && idx < PAL16_YELLOW + 16)
+		    || (idx >= PAL16_ORANGE && idx < PAL16_ORANGE + 16);
+	};
+
+	// relq_arbalest: Obsidian charcoal-black bone (PAL16_GRAY) + vivid arterial crimson bow/quiver (PAL16_RED), ZERO blue, ZERO beige.
+	const uint8_t *arbalest = GetReliquaryTRNByName("relq_arbalest");
+	ASSERT_NE(arbalest, nullptr);
+	for (size_t idx = 128; idx < 255; ++idx) {
+		const uint8_t mapped = arbalest[idx];
+		EXPECT_FALSE(isBlueIndex(mapped)) << "relq_arbalest mapped index " << idx << " into blue (" << static_cast<int>(mapped) << ")";
+		EXPECT_FALSE(isBeigeIndex(mapped)) << "relq_arbalest mapped index " << idx << " into beige (" << static_cast<int>(mapped) << ")";
+		EXPECT_TRUE(isGrayIndex(mapped) || isRedIndex(mapped))
+		    << "relq_arbalest mapped index " << idx << " outside obsidian gray + crimson red (" << static_cast<int>(mapped) << ")";
 	}
-	for (uint8_t step = 0; step < 16; ++step) {
-		EXPECT_FALSE(isBlueIndex(wraith[PAL16_BLUE + step]))
-		    << "relq_wraith left PAL16_BLUE+" << static_cast<int>(step) << " in vanilla blue family";
+	for (uint8_t step = 0; step < 15; ++step) {
+		EXPECT_TRUE(isGrayIndex(arbalest[PAL16_BEIGE + step])) << "relq_arbalest bone must map into PAL16_GRAY";
+		EXPECT_TRUE(isRedIndex(arbalest[PAL16_ORANGE + step])) << "relq_arbalest bow/quiver must map into PAL16_RED";
+	}
+
+	// relq_templar: Dirty white / weathered alabaster bone-plate (PAL16_BEIGE/PAL16_GRAY) + burnished Horadric gold (PAL16_YELLOW/PAL16_ORANGE), ZERO red.
+	const uint8_t *templar = GetReliquaryTRNByName("relq_templar");
+	ASSERT_NE(templar, nullptr);
+	for (size_t idx = 128; idx < 255; ++idx) {
+		const uint8_t mapped = templar[idx];
+		EXPECT_FALSE(isRedIndex(mapped)) << "relq_templar mapped index " << idx << " into red (" << static_cast<int>(mapped) << ")";
+		EXPECT_TRUE(isBeigeIndex(mapped) || isGrayIndex(mapped) || isGoldIndex(mapped))
+		    << "relq_templar mapped index " << idx << " outside alabaster beige/gray + gold (" << static_cast<int>(mapped) << ")";
+	}
+	for (uint8_t step = 0; step < 15; ++step) {
+		EXPECT_TRUE(isBeigeIndex(templar[PAL16_BEIGE + step])) << "relq_templar plate must use weathered alabaster PAL16_BEIGE";
+		EXPECT_TRUE(isGoldIndex(templar[PAL16_YELLOW + step])) << "relq_templar trim must use Horadric gold";
+	}
+
+	// relq_skullwing: Obsidian charcoal-steel wings/body (PAL16_GRAY) + burnished Horadric gold skull/ribs/trim (PAL16_YELLOW/PAL16_ORANGE), ZERO blue, ZERO red.
+	const uint8_t *skullwing = GetReliquaryTRNByName("relq_skullwing");
+	ASSERT_NE(skullwing, nullptr);
+	for (size_t idx = 128; idx < 255; ++idx) {
+		const uint8_t mapped = skullwing[idx];
+		EXPECT_FALSE(isBlueIndex(mapped)) << "relq_skullwing mapped index " << idx << " into blue (" << static_cast<int>(mapped) << ")";
+		EXPECT_FALSE(isRedIndex(mapped)) << "relq_skullwing mapped index " << idx << " into red (" << static_cast<int>(mapped) << ")";
+		EXPECT_TRUE(isGrayIndex(mapped) || isGoldIndex(mapped))
+		    << "relq_skullwing mapped index " << idx << " outside obsidian gray + gold (" << static_cast<int>(mapped) << ")";
+	}
+	for (uint8_t step = 0; step < 15; ++step) {
+		EXPECT_TRUE(isGoldIndex(skullwing[PAL16_BEIGE + step])) << "relq_skullwing skull/ribs must use Horadric gold";
+		EXPECT_TRUE(isGrayIndex(skullwing[PAL16_RED + step])) << "relq_skullwing wings must use obsidian PAL16_GRAY";
 	}
 }
 

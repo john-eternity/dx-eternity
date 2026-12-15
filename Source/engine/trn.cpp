@@ -1194,20 +1194,20 @@ const uint8_t *GetReliquaryTRNByName(string_view trnName)
 		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> forged steel edges
 		    },
 		},
-		// 2. relq_arbalest (Reliquary Arbalest, MT_PAINMSTR): Steel-Slate / Cold Iron-Blue Skeleton & Deep Arterial Crimson Bow/Quiver
+		// 2. relq_arbalest (Reliquary Arbalest, MT_PAINMSTR): Obsidian Charcoal-Black Bone & Vivid Arterial Crimson-Red Bow/Quiver
 		{
 		    "relq_arbalest",
 		    {
-		        Ramp16(PAL16_BLUE, 2),   // PAL8_BLUE   -> cold iron-blue shadow
-		        Ramp16(PAL16_RED, 1),    // PAL8_RED    -> deep arterial crimson fletching
-		        Ramp16(PAL16_GRAY, 0),   // PAL8_YELLOW -> bright steel-slate bone
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep obsidian charcoal bone shadow
+		        Ramp16(PAL16_RED, 0),    // PAL8_RED    -> vivid arterial crimson fletching
+		        Ramp16(PAL16_GRAY, 1),   // PAL8_YELLOW -> obsidian charcoal bone highlight
 		        Ramp16(PAL16_RED, 1),    // PAL8_ORANGE -> arterial crimson bow fittings
-		        Ramp16(PAL16_BLUE, 1),   // PAL16_BEIGE -> cold iron-blue skeleton bone (out of vanilla beige)
-		        Ramp16(PAL16_BLUE, 2),   // PAL16_BLUE  -> deep iron-blue joints
-		        Ramp16(PAL16_GRAY, 0),   // PAL16_YELLOW -> pale steel-slate highlight
-		        Ramp16(PAL16_RED, 1),    // PAL16_ORANGE -> deep arterial crimson bow/quiver (out of vanilla brown)
-		        Ramp16(PAL16_RED, 0),    // PAL16_RED   -> vivid arterial crimson trim
-		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> steel-slate skull/ribs
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_BEIGE -> obsidian charcoal-black skeleton bone (zero blue, zero beige)
+		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> deep obsidian joints (zero blue)
+		        Ramp16(PAL16_RED, 0),    // PAL16_YELLOW -> vivid arterial crimson trim glint
+		        Ramp16(PAL16_RED, 1),    // PAL16_ORANGE -> vivid arterial crimson bow/quiver (out of vanilla brown)
+		        Ramp16(PAL16_RED, 2),    // PAL16_RED   -> deep arterial crimson quiver shadow
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY  -> obsidian charcoal skull/ribs
 		    },
 		},
 		// 3. relq_stonekin (Vigilant Stonekin, MT_REALWEAV): Carved Weathered Basalt & Warm Burnt-Amber Eyes/Claws
@@ -1258,36 +1258,36 @@ const uint8_t *GetReliquaryTRNByName(string_view trnName)
 		        Ramp16(PAL16_BLUE, 3),   // PAL16_GRAY  -> deep sapphire hood
 		    },
 		},
-		// 6. relq_templar (Ashen Templar, MT_UDEDBLRG): Ashen Gunmetal Plate & Rich Oxblood-Crimson Sash
+		// 6. relq_templar (Ashen Templar, MT_UDEDBLRG): Dirty White / Weathered Alabaster Bone-Plate & Burnished Horadric Gold Trim/Sash
 		{
 		    "relq_templar",
 		    {
-		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep ashen recess
-		        Ramp16(PAL16_RED, 1),    // PAL8_RED    -> rich oxblood-crimson sash
-		        Ramp16(PAL16_RED, 0),    // PAL8_YELLOW -> crimson heraldry
-		        Ramp16(PAL16_GRAY, 2),   // PAL8_ORANGE -> ashen gunmetal plate
-		        Ramp16(PAL16_GRAY, 2),   // PAL16_BEIGE -> ashen iron greaves
-		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> deep gunmetal shadow
-		        Ramp16(PAL16_RED, 0),    // PAL16_YELLOW -> bright crimson trim glint
-		        Ramp16(PAL16_RED, 2),    // PAL16_ORANGE -> oxblood surcoat
-		        Ramp16(PAL16_RED, 1),    // PAL16_RED   -> rich oxblood-crimson
-		        Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY  -> ashen obsidian steel
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> dark armor creases for crisp silhouette against L2 Alabaster
+		        Ramp16(PAL16_YELLOW, 1), // PAL8_RED    -> burnished Horadric gold sash
+		        Ramp16(PAL16_YELLOW, 0), // PAL8_YELLOW -> bright Horadric gold trim
+		        Ramp16(PAL16_BEIGE, 1),  // PAL8_ORANGE -> dirty-white weathered alabaster plate
+		        Ramp16(PAL16_BEIGE, 1),  // PAL16_BEIGE -> weathered alabaster bone-plate
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_BLUE  -> dark steel armor recesses/creases
+		        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> burnished Horadric gold heraldry
+		        Ramp16(PAL16_ORANGE, 1), // PAL16_ORANGE -> antique Horadric gold trim/sash
+		        Ramp16(PAL16_BEIGE, 2),  // PAL16_RED   -> weathered bone-plate midtone (zero red)
+		        Ramp16(PAL16_GRAY, 0),   // PAL16_GRAY  -> light weathered alabaster plate edges
 		    },
 		},
-		// 7. relq_wraith (Unbound Wraith, MT_LTCHDMN): Burnished Crimson-Ember & Antique Gold / Warm Ash Wraith
+		// 7. relq_skullwing (Gilded Skullwing, MT_LTCHDMN): Obsidian Charcoal-Steel Wings/Body & Burnished Horadric Gold Skull/Ribs/Trim
 		{
-		    "relq_wraith",
+		    "relq_skullwing",
 		    {
-		        Ramp16(PAL16_RED, 0),    // PAL8_BLUE   -> vivid burnished crimson-ember core (out of vanilla blue)
-		        Ramp16(PAL16_RED, 1),    // PAL8_RED    -> crimson-ember body
-		        Ramp16(PAL16_YELLOW, 0), // PAL8_YELLOW -> antique gold wisp
-		        Ramp16(PAL16_RED, 1),    // PAL8_ORANGE -> crimson-ember aura
-		        Ramp16(PAL16_YELLOW, 1), // PAL16_BEIGE -> antique gold shroud
-		        Ramp16(PAL16_RED, 1),    // PAL16_BLUE  -> burnished crimson-ember body (out of vanilla blue)
-		        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> luminous antique gold rim
-		        Ramp16(PAL16_RED, 2),    // PAL16_ORANGE -> deep ember trail
-		        Ramp16(PAL16_RED, 2),    // PAL16_RED   -> deep crimson shadow
-		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> warm ash edges
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep obsidian wing shadow
+		        Ramp16(PAL16_GRAY, 2),   // PAL8_RED    -> obsidian charcoal-steel wing membrane
+		        Ramp16(PAL16_YELLOW, 0), // PAL8_YELLOW -> burnished Horadric gold skull/trim highlight
+		        Ramp16(PAL16_ORANGE, 0), // PAL8_ORANGE -> gilded gold ribs/crest
+		        Ramp16(PAL16_YELLOW, 1), // PAL16_BEIGE -> burnished Horadric gold skull & ribs
+		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> obsidian charcoal-steel body recess
+		        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> bright Horadric gold trim
+		        Ramp16(PAL16_ORANGE, 1), // PAL16_ORANGE -> antique Horadric gold fittings
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_RED   -> obsidian charcoal-steel wings
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> readable obsidian steel wing edges
 		    },
 		},
 		// 8. relq_aldric (Sir Aldric the Unrelieved, Unique MT_HOLOWONE): Gilded Relic-Bronze Plate & Crisp Ivory Trim
