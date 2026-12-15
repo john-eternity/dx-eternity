@@ -2196,6 +2196,18 @@ bool IsReliquaryClutterForbiddenTile(Point worldTile)
 	return false;
 }
 
+bool IsReliquaryVaultInteriorTile(Point worldTile)
+{
+	for (size_t i = 0; i < gReliquaryVaultCount; ++i) {
+		const ReliquaryVaultAnchor &va = gReliquaryVaults[i];
+		if (worldTile.x >= va.boundsMin.x && worldTile.x <= va.boundsMax.x
+		    && worldTile.y >= va.boundsMin.y && worldTile.y <= va.boundsMax.y) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool IsObjectGraphicPreloadedForReliquary(object_graphic_id gfxId)
 {
 	switch (gfxId) {

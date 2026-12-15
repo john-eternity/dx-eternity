@@ -1178,147 +1178,147 @@ const uint8_t *GetReliquaryTRNByName(string_view trnName)
 	// Each table is pairwise distinct, preserves 0..127 identity + index 0/255 == 0, and maintains sharp
 	// silhouette contrast against both L1 Weathered Kiln-Fired Brick and L2 Luminous Weathered Alabaster.
 	static constexpr std::array<ReliquaryTrnEntry, 14> kReliquaryTrns = { {
-		// 1. relq_warden (Oathbound Warden, MT_HOLOWONE): Deep Charcoal Iron Plate & Oxidized Verdigris-Teal Trim
+		// 1. relq_warden (Oathbound Warden, MT_HOLOWONE): Forged Charcoal-Steel Plate & Oxidized Verdigris-Teal Trim
 		{
 		    "relq_warden",
 		    {
-		        Ramp16(PAL16_BLUE, 6),   // PAL8_BLUE   -> deep oxidized teal shadow
-		        Ramp16(PAL16_GRAY, 4),   // PAL8_RED    -> charcoal iron plate
-		        Ramp16(PAL16_BLUE, 3),   // PAL8_YELLOW -> verdigris-teal trim
-		        Ramp16(PAL16_GRAY, 3),   // PAL8_ORANGE -> dark forged steel
-		        Ramp16(PAL16_GRAY, 3),   // PAL16_BEIGE -> smoked iron armor
-		        Ramp16(PAL16_BLUE, 5),   // PAL16_BLUE  -> oxidized teal heraldry
-		        Ramp16(PAL16_BLUE, 2),   // PAL16_YELLOW -> verdigris highlight
-		        Ramp16(PAL16_GRAY, 4),   // PAL16_ORANGE -> charcoal iron midtone
-		        Ramp16(PAL16_GRAY, 5),   // PAL16_RED   -> deep gunmetal plate
-		        Ramp16(PAL16_GRAY, 3),   // PAL16_GRAY  -> dark steel edges
+		        Ramp16(PAL16_BLUE, 2),   // PAL8_BLUE   -> oxidized teal shadow
+		        Ramp16(PAL16_GRAY, 2),   // PAL8_RED    -> forged charcoal-steel plate
+		        Ramp16(PAL16_BLUE, 1),   // PAL8_YELLOW -> verdigris-teal trim
+		        Ramp16(PAL16_GRAY, 1),   // PAL8_ORANGE -> forged steel highlight
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE -> smoked steel armor
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_BLUE  -> oxidized teal heraldry
+		        Ramp16(PAL16_BLUE, 0),   // PAL16_YELLOW -> bright verdigris highlight
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_ORANGE -> charcoal iron midtone
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_RED   -> gunmetal plate
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> forged steel edges
 		    },
 		},
-		// 2. relq_arbalest (Reliquary Arbalest, MT_PAINMSTR): Bleached Reliquary Bone & Tarnished Dark-Bronze Bow/Trim
+		// 2. relq_arbalest (Reliquary Arbalest, MT_PAINMSTR): Steel-Slate / Cold Iron-Blue Skeleton & Deep Arterial Crimson Bow/Quiver
 		{
 		    "relq_arbalest",
 		    {
-		        Ramp16(PAL16_ORANGE, 6), // PAL8_BLUE   -> tarnished dark-bronze shadow
-		        Ramp16(PAL16_ORANGE, 4), // PAL8_RED    -> aged bronze bow limb
-		        Ramp16(PAL16_BEIGE, 0),  // PAL8_YELLOW -> bleached ivory bone
-		        Ramp16(PAL16_ORANGE, 5), // PAL8_ORANGE -> tarnished bronze fittings
-		        Ramp16(PAL16_BEIGE, -1), // PAL16_BEIGE -> crisp bleached bone
-		        Ramp16(PAL16_ORANGE, 5), // PAL16_BLUE  -> dark bronze armor accents
-		        Ramp16(PAL16_BEIGE, 0),  // PAL16_YELLOW -> pale bone highlight
-		        Ramp16(PAL16_ORANGE, 4), // PAL16_ORANGE -> burnished bronze bow
-		        Ramp16(PAL16_ORANGE, 6), // PAL16_RED   -> aged bronze leather
-		        Ramp16(PAL16_BEIGE, 1),  // PAL16_GRAY  -> weathered bone skull/ribs
+		        Ramp16(PAL16_BLUE, 2),   // PAL8_BLUE   -> cold iron-blue shadow
+		        Ramp16(PAL16_RED, 1),    // PAL8_RED    -> deep arterial crimson fletching
+		        Ramp16(PAL16_GRAY, 0),   // PAL8_YELLOW -> bright steel-slate bone
+		        Ramp16(PAL16_RED, 1),    // PAL8_ORANGE -> arterial crimson bow fittings
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_BEIGE -> cold iron-blue skeleton bone (out of vanilla beige)
+		        Ramp16(PAL16_BLUE, 2),   // PAL16_BLUE  -> deep iron-blue joints
+		        Ramp16(PAL16_GRAY, 0),   // PAL16_YELLOW -> pale steel-slate highlight
+		        Ramp16(PAL16_RED, 1),    // PAL16_ORANGE -> deep arterial crimson bow/quiver (out of vanilla brown)
+		        Ramp16(PAL16_RED, 0),    // PAL16_RED   -> vivid arterial crimson trim
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> steel-slate skull/ribs
 		    },
 		},
-		// 3. relq_stonekin (Vigilant Stonekin, MT_REALWEAV): Carved Obsidian Basalt & Muted Burnt-Amber Eyes/Claws
+		// 3. relq_stonekin (Vigilant Stonekin, MT_REALWEAV): Carved Weathered Basalt & Warm Burnt-Amber Eyes/Claws
 		{
 		    "relq_stonekin",
 		    {
-		        Ramp16(PAL16_GRAY, 5),   // PAL8_BLUE   -> deep basalt crevice
-		        Ramp16(PAL16_ORANGE, 3), // PAL8_RED    -> muted burnt-amber eyes/claws
-		        Ramp16(PAL16_ORANGE, 2), // PAL8_YELLOW -> warm amber glint
-		        Ramp16(PAL16_GRAY, 4),   // PAL8_ORANGE -> carved basalt stone
-		        Ramp16(PAL16_GRAY, 4),   // PAL16_BEIGE -> dark basalt hide
-		        Ramp16(PAL16_GRAY, 5),   // PAL16_BLUE  -> obsidian basalt shadow
-		        Ramp16(PAL16_ORANGE, 3), // PAL16_YELLOW -> burnt-amber accent
-		        Ramp16(PAL16_GRAY, 3),   // PAL16_ORANGE -> chiseled granite wing
-		        Ramp16(PAL16_ORANGE, 4), // PAL16_RED   -> amber claw/eye ember
-		        Ramp16(PAL16_GRAY, 4),   // PAL16_GRAY  -> dark obsidian stone
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep basalt crevice
+		        Ramp16(PAL16_ORANGE, 1), // PAL8_RED    -> warm burnt-amber eyes/claws
+		        Ramp16(PAL16_ORANGE, 0), // PAL8_YELLOW -> bright amber glint
+		        Ramp16(PAL16_GRAY, 2),   // PAL8_ORANGE -> carved basalt stone
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_BEIGE -> weathered basalt hide
+		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> basalt shadow
+		        Ramp16(PAL16_ORANGE, 1), // PAL16_YELLOW -> burnt-amber accent
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_ORANGE -> chiseled granite wing
+		        Ramp16(PAL16_ORANGE, 2), // PAL16_RED   -> amber claw/eye ember
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY  -> carved basalt stone
 		    },
 		},
 		// 4. relq_stalker (Mist Stalker, MT_REDDTH): Cold Crypt-Slate Cloak & Pale Fog Mantle
 		{
 		    "relq_stalker",
 		    {
-		        Ramp16(PAL16_BLUE, 4),   // PAL8_BLUE   -> cold slate cloak shadow
-		        Ramp16(PAL16_GRAY, 2),   // PAL8_RED    -> pale fog mantle
+		        Ramp16(PAL16_BLUE, 3),   // PAL8_BLUE   -> cold slate cloak shadow
+		        Ramp16(PAL16_GRAY, 1),   // PAL8_RED    -> pale fog mantle
 		        Ramp16(PAL16_GRAY, 0),   // PAL8_YELLOW -> mist-silver trim
-		        Ramp16(PAL16_BLUE, 3),   // PAL8_ORANGE -> slate-blue hide
-		        Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE -> pale fog shroud
-		        Ramp16(PAL16_BLUE, 3),   // PAL16_BLUE  -> cold crypt-slate cloak
+		        Ramp16(PAL16_BLUE, 2),   // PAL8_ORANGE -> slate-blue hide
+		        Ramp16(PAL16_GRAY, 0),   // PAL16_BEIGE -> pale fog shroud
+		        Ramp16(PAL16_BLUE, 2),   // PAL16_BLUE  -> cold crypt-slate cloak
 		        Ramp16(PAL16_GRAY, 0),   // PAL16_YELLOW -> pale mist highlight
-		        Ramp16(PAL16_BLUE, 4),   // PAL16_ORANGE -> deep slate shadow
-		        Ramp16(PAL16_GRAY, 2),   // PAL16_RED   -> ash-fog limbs
-		        Ramp16(PAL16_BLUE, 2),   // PAL16_GRAY  -> cool mist steel
+		        Ramp16(PAL16_BLUE, 2),   // PAL16_ORANGE -> slate shadow
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_RED   -> ash-fog limbs
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_GRAY  -> cool mist steel
 		    },
 		},
-		// 5. relq_archivist (Apostate Archivist, MT_DARKMAGE): Deep Horadric Sapphire-Indigo Robes & Aged Gold Stole
+		// 5. relq_archivist (Apostate Archivist, MT_DARKMAGE): Horadric Sapphire-Indigo Robes & Aged Gold Stole
 		{
 		    "relq_archivist",
 		    {
-		        Ramp16(PAL16_BLUE, 2),   // PAL8_BLUE   -> Horadric sapphire-indigo
-		        Ramp16(PAL16_BLUE, 4),   // PAL8_RED    -> deep indigo robes
-		        Ramp16(PAL16_YELLOW, 2), // PAL8_YELLOW -> aged Horadric gold stole
-		        Ramp16(PAL16_YELLOW, 4), // PAL8_ORANGE -> antique gold embroidery
-		        Ramp16(PAL16_BLUE, 3),   // PAL16_BEIGE -> sapphire robe folds
-		        Ramp16(PAL16_BLUE, 1),   // PAL16_BLUE  -> luminous Horadric sapphire
-		        Ramp16(PAL16_YELLOW, 2), // PAL16_YELLOW -> aged gold clasp/runes
-		        Ramp16(PAL16_YELLOW, 3), // PAL16_ORANGE -> burnished gold trim
-		        Ramp16(PAL16_BLUE, 3),   // PAL16_RED   -> deep indigo mantle
-		        Ramp16(PAL16_BLUE, 4),   // PAL16_GRAY  -> dark sapphire hood
+		        Ramp16(PAL16_BLUE, 1),   // PAL8_BLUE   -> Horadric sapphire-indigo
+		        Ramp16(PAL16_BLUE, 2),   // PAL8_RED    -> sapphire-indigo robes
+		        Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW -> aged Horadric gold stole
+		        Ramp16(PAL16_YELLOW, 2), // PAL8_ORANGE -> antique gold embroidery
+		        Ramp16(PAL16_BLUE, 2),   // PAL16_BEIGE -> sapphire robe folds
+		        Ramp16(PAL16_BLUE, 0),   // PAL16_BLUE  -> luminous Horadric sapphire
+		        Ramp16(PAL16_YELLOW, 1), // PAL16_YELLOW -> aged gold clasp/runes
+		        Ramp16(PAL16_YELLOW, 1), // PAL16_ORANGE -> burnished gold trim
+		        Ramp16(PAL16_BLUE, 2),   // PAL16_RED   -> indigo mantle
+		        Ramp16(PAL16_BLUE, 3),   // PAL16_GRAY  -> deep sapphire hood
 		    },
 		},
-		// 6. relq_templar (Ashen Templar, MT_UDEDBLRG): Charred Soot-Black Plate & Deep Oxblood-Crimson Sash
+		// 6. relq_templar (Ashen Templar, MT_UDEDBLRG): Ashen Gunmetal Plate & Rich Oxblood-Crimson Sash
 		{
 		    "relq_templar",
 		    {
-		        Ramp16(PAL16_GRAY, 6),   // PAL8_BLUE   -> soot-black recess
-		        Ramp16(PAL16_RED, 4),    // PAL8_RED    -> deep oxblood-crimson sash
-		        Ramp16(PAL16_RED, 3),    // PAL8_YELLOW -> dark crimson heraldry
-		        Ramp16(PAL16_GRAY, 5),   // PAL8_ORANGE -> charred black plate
-		        Ramp16(PAL16_GRAY, 5),   // PAL16_BEIGE -> charred iron greaves
-		        Ramp16(PAL16_GRAY, 6),   // PAL16_BLUE  -> deep soot shadow
-		        Ramp16(PAL16_RED, 2),    // PAL16_YELLOW -> crimson trim glint
-		        Ramp16(PAL16_RED, 4),    // PAL16_ORANGE -> oxblood surcoat
-		        Ramp16(PAL16_RED, 3),    // PAL16_RED   -> deep oxblood-crimson
-		        Ramp16(PAL16_GRAY, 5),   // PAL16_GRAY  -> charred obsidian steel
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep ashen recess
+		        Ramp16(PAL16_RED, 1),    // PAL8_RED    -> rich oxblood-crimson sash
+		        Ramp16(PAL16_RED, 0),    // PAL8_YELLOW -> crimson heraldry
+		        Ramp16(PAL16_GRAY, 2),   // PAL8_ORANGE -> ashen gunmetal plate
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_BEIGE -> ashen iron greaves
+		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> deep gunmetal shadow
+		        Ramp16(PAL16_RED, 0),    // PAL16_YELLOW -> bright crimson trim glint
+		        Ramp16(PAL16_RED, 2),    // PAL16_ORANGE -> oxblood surcoat
+		        Ramp16(PAL16_RED, 1),    // PAL16_RED   -> rich oxblood-crimson
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY  -> ashen obsidian steel
 		    },
 		},
-		// 7. relq_wraith (Unbound Wraith, MT_LTCHDMN): Spectral Ice-Cobalt & Pale Frost Shroud
+		// 7. relq_wraith (Unbound Wraith, MT_LTCHDMN): Burnished Crimson-Ember & Antique Gold / Warm Ash Wraith
 		{
 		    "relq_wraith",
 		    {
-		        Ramp16(PAL16_BLUE, 0),   // PAL8_BLUE   -> vivid spectral ice-cobalt
-		        Ramp16(PAL16_BLUE, 1),   // PAL8_RED    -> cobalt wraith body
-		        Ramp16(PAL16_GRAY, -1),  // PAL8_YELLOW -> pale frost wisp
-		        Ramp16(PAL16_BLUE, 0),   // PAL8_ORANGE -> bright ice-cobalt aura
-		        Ramp16(PAL16_BLUE, -1),  // PAL16_BEIGE -> pale frost shroud
-		        Ramp16(PAL16_BLUE, 0),   // PAL16_BLUE  -> pure ice-cobalt core
-		        Ramp16(PAL16_GRAY, 0),   // PAL16_YELLOW -> frost rim light
-		        Ramp16(PAL16_BLUE, 1),   // PAL16_ORANGE -> glacial cobalt trail
-		        Ramp16(PAL16_BLUE, 2),   // PAL16_RED   -> deep cobalt shadow
-		        Ramp16(PAL16_BLUE, -1),  // PAL16_GRAY  -> pale frost edges
+		        Ramp16(PAL16_RED, 0),    // PAL8_BLUE   -> vivid burnished crimson-ember core (out of vanilla blue)
+		        Ramp16(PAL16_RED, 1),    // PAL8_RED    -> crimson-ember body
+		        Ramp16(PAL16_YELLOW, 0), // PAL8_YELLOW -> antique gold wisp
+		        Ramp16(PAL16_RED, 1),    // PAL8_ORANGE -> crimson-ember aura
+		        Ramp16(PAL16_YELLOW, 1), // PAL16_BEIGE -> antique gold shroud
+		        Ramp16(PAL16_RED, 1),    // PAL16_BLUE  -> burnished crimson-ember body (out of vanilla blue)
+		        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> luminous antique gold rim
+		        Ramp16(PAL16_RED, 2),    // PAL16_ORANGE -> deep ember trail
+		        Ramp16(PAL16_RED, 2),    // PAL16_RED   -> deep crimson shadow
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> warm ash edges
 		    },
 		},
-		// 8. relq_aldric (Sir Aldric the Unrelieved, Unique MT_HOLOWONE): Gilded Relic-Bronze Plate & Ivory Trim
+		// 8. relq_aldric (Sir Aldric the Unrelieved, Unique MT_HOLOWONE): Gilded Relic-Bronze Plate & Crisp Ivory Trim
 		{
 		    "relq_aldric",
 		    {
-		        Ramp16(PAL16_ORANGE, 3), // PAL8_BLUE   -> warm bronze shadow
-		        Ramp16(PAL16_ORANGE, 2), // PAL8_RED    -> gilded relic-bronze plate
+		        Ramp16(PAL16_ORANGE, 2), // PAL8_BLUE   -> warm bronze shadow
+		        Ramp16(PAL16_ORANGE, 1), // PAL8_RED    -> gilded relic-bronze plate
 		        Ramp16(PAL16_BEIGE, -1), // PAL8_YELLOW -> crisp ivory trim
-		        Ramp16(PAL16_YELLOW, 2), // PAL8_ORANGE -> gilded bronze crest
-		        Ramp16(PAL16_ORANGE, 2), // PAL16_BEIGE -> relic-bronze armor
+		        Ramp16(PAL16_YELLOW, 1), // PAL8_ORANGE -> gilded bronze crest
+		        Ramp16(PAL16_ORANGE, 1), // PAL16_BEIGE -> relic-bronze armor
 		        Ramp16(PAL16_BEIGE, 0),  // PAL16_BLUE  -> ivory heraldic sash
 		        Ramp16(PAL16_BEIGE, -1), // PAL16_YELLOW -> bright ivory trim
-		        Ramp16(PAL16_YELLOW, 2), // PAL16_ORANGE -> gilded plate highlight
-		        Ramp16(PAL16_ORANGE, 3), // PAL16_RED   -> burnished bronze plate
-		        Ramp16(PAL16_ORANGE, 1), // PAL16_GRAY  -> gilded relic steel
+		        Ramp16(PAL16_YELLOW, 1), // PAL16_ORANGE -> gilded plate highlight
+		        Ramp16(PAL16_ORANGE, 2), // PAL16_RED   -> burnished bronze plate
+		        Ramp16(PAL16_ORANGE, 0), // PAL16_GRAY  -> gilded relic steel
 		    },
 		},
-		// 9. relq_malen (Cantor Malen, Unique MT_DARKMAGE): Deep Ecclesiastical Violet-Plum Robes & Silver Trim
+		// 9. relq_malen (Cantor Malen, Unique MT_DARKMAGE): Ecclesiastical Crimson-Plum Robes & Gleaming Silver Trim
 		{
 		    "relq_malen",
 		    {
-		        Ramp16(PAL16_RED, 5),    // PAL8_BLUE   -> deep plum-violet shadow
-		        Ramp16(PAL16_RED, 3),    // PAL8_RED    -> ecclesiastical plum robe
+		        Ramp16(PAL16_RED, 3),    // PAL8_BLUE   -> deep plum shadow
+		        Ramp16(PAL16_RED, 2),    // PAL8_RED    -> ecclesiastical plum robe
 		        Ramp16(PAL16_GRAY, 0),   // PAL8_YELLOW -> bright silver trim
 		        Ramp16(PAL16_GRAY, 1),   // PAL8_ORANGE -> silver embroidery
-		        Ramp16(PAL16_RED, 4),    // PAL16_BEIGE -> plum-crimson vestments
-		        Ramp16(PAL16_RED, 5),    // PAL16_BLUE  -> deep violet-plum cowl
+		        Ramp16(PAL16_RED, 2),    // PAL16_BEIGE -> plum-crimson vestments
+		        Ramp16(PAL16_RED, 2),    // PAL16_BLUE  -> ecclesiastical plum cowl
 		        Ramp16(PAL16_GRAY, -1),  // PAL16_YELLOW -> gleaming silver runes
 		        Ramp16(PAL16_GRAY, 1),   // PAL16_ORANGE -> silver stole
-		        Ramp16(PAL16_RED, 4),    // PAL16_RED   -> rich ecclesiastical plum
+		        Ramp16(PAL16_RED, 2),    // PAL16_RED   -> rich ecclesiastical plum
 		        Ramp16(PAL16_GRAY, 0),   // PAL16_GRAY  -> silver edging
 		    },
 		},
@@ -1327,78 +1327,78 @@ const uint8_t *GetReliquaryTRNByName(string_view trnName)
 		    "relq_grimspire",
 		    {
 		        Ramp16(PAL16_BLUE, 3),   // PAL8_BLUE   -> deep copper-patina shadow
-		        Ramp16(PAL16_ORANGE, 2), // PAL8_RED    -> raw tarnished copper veins
-		        Ramp16(PAL16_BLUE, 1),   // PAL8_YELLOW -> bright verdigris patina
-		        Ramp16(PAL16_BLUE, 2),   // PAL8_ORANGE -> oxidized verdigris stone
-		        Ramp16(PAL16_BLUE, 2),   // PAL16_BEIGE -> patina-coated hide
-		        Ramp16(PAL16_BLUE, 4),   // PAL16_BLUE  -> deep verdigris recess
-		        Ramp16(PAL16_ORANGE, 1), // PAL16_YELLOW -> burnished copper claws
-		        Ramp16(PAL16_BLUE, 2),   // PAL16_ORANGE -> oxidized patina wings
-		        Ramp16(PAL16_ORANGE, 3), // PAL16_RED   -> aged copper highlights
-		        Ramp16(PAL16_BLUE, 1),   // PAL16_GRAY  -> verdigris edges
+		        Ramp16(PAL16_ORANGE, 1), // PAL8_RED    -> raw tarnished copper veins
+		        Ramp16(PAL16_BLUE, 0),   // PAL8_YELLOW -> bright verdigris patina
+		        Ramp16(PAL16_BLUE, 1),   // PAL8_ORANGE -> oxidized verdigris stone
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_BEIGE -> patina-coated hide
+		        Ramp16(PAL16_BLUE, 3),   // PAL16_BLUE  -> deep verdigris recess
+		        Ramp16(PAL16_ORANGE, 0), // PAL16_YELLOW -> burnished copper claws
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_ORANGE -> oxidized patina wings
+		        Ramp16(PAL16_ORANGE, 2), // PAL16_RED   -> aged copper highlights
+		        Ramp16(PAL16_BLUE, 0),   // PAL16_GRAY  -> verdigris edges
 		    },
 		},
-		// 11. relq_vane (Inquisitor Vane, Unique MT_UDEDBLRG): Abyssal Blackened Steel & Cold Sea-Steel Trim
+		// 11. relq_vane (Inquisitor Vane, Unique MT_UDEDBLRG): Tempered Dark-Steel Plate & Cold Sea-Steel Trim
 		{
 		    "relq_vane",
 		    {
-		        Ramp16(PAL16_BLUE, 6),   // PAL8_BLUE   -> abyssal sea-black shadow
-		        Ramp16(PAL16_GRAY, 6),   // PAL8_RED    -> blackened steel plate
-		        Ramp16(PAL16_BLUE, 1),   // PAL8_YELLOW -> cold sea-steel trim
-		        Ramp16(PAL16_GRAY, 5),   // PAL8_ORANGE -> dark tempered steel
-		        Ramp16(PAL16_GRAY, 6),   // PAL16_BEIGE -> abyssal blackened plate
-		        Ramp16(PAL16_BLUE, 2),   // PAL16_BLUE  -> cold sea-steel sash
+		        Ramp16(PAL16_BLUE, 3),   // PAL8_BLUE   -> deep sea-steel shadow
+		        Ramp16(PAL16_GRAY, 2),   // PAL8_RED    -> dark tempered steel plate
+		        Ramp16(PAL16_BLUE, 0),   // PAL8_YELLOW -> bright cold sea-steel trim
+		        Ramp16(PAL16_GRAY, 2),   // PAL8_ORANGE -> tempered steel
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_BEIGE -> darkened steel plate
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_BLUE  -> cold sea-steel sash
 		        Ramp16(PAL16_BLUE, 0),   // PAL16_YELLOW -> bright sea-steel edge
-		        Ramp16(PAL16_GRAY, 5),   // PAL16_ORANGE -> blackened armor plates
-		        Ramp16(PAL16_BLUE, 4),   // PAL16_RED   -> deep steel-blue mantle
-		        Ramp16(PAL16_BLUE, 2),   // PAL16_GRAY  -> sea-steel pauldrons
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_ORANGE -> darkened armor plates
+		        Ramp16(PAL16_BLUE, 2),   // PAL16_RED   -> steel-blue mantle
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_GRAY  -> sea-steel pauldrons
 		    },
 		},
-		// 12. relq_oren (Scribe-Lich Oren, Unique MT_DARKMAGE): Pitch Funerary Black Robes & Warm Parchment-Gold Runes
+		// 12. relq_oren (Scribe-Lich Oren, Unique MT_DARKMAGE): Charcoal Funerary Robes & Warm Parchment-Gold Runes
 		{
 		    "relq_oren",
 		    {
-		        Ramp16(PAL16_GRAY, 7),   // PAL8_BLUE   -> pitch funerary shadow
-		        Ramp16(PAL16_GRAY, 6),   // PAL8_RED    -> pitch black robes
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep funerary shadow
+		        Ramp16(PAL16_GRAY, 2),   // PAL8_RED    -> charcoal funerary robes
 		        Ramp16(PAL16_BEIGE, -1), // PAL8_YELLOW -> warm parchment-gold runes
-		        Ramp16(PAL16_YELLOW, 1), // PAL8_ORANGE -> illuminated gold sigils
-		        Ramp16(PAL16_GRAY, 6),   // PAL16_BEIGE -> funerary black cloth
-		        Ramp16(PAL16_GRAY, 7),   // PAL16_BLUE  -> pitch black hood
+		        Ramp16(PAL16_YELLOW, 0), // PAL8_ORANGE -> illuminated gold sigils
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_BEIGE -> funerary charcoal cloth
+		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> deep charcoal hood
 		        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> bright parchment-gold
 		        Ramp16(PAL16_BEIGE, 0),  // PAL16_ORANGE -> aged parchment stole
-		        Ramp16(PAL16_GRAY, 6),   // PAL16_RED   -> pitch black sleeves
-		        Ramp16(PAL16_GRAY, 5),   // PAL16_GRAY  -> charcoal funerary hem
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_RED   -> charcoal sleeves
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_GRAY  -> charcoal funerary hem
 		    },
 		},
-		// 13. relq_shroud (The Pale Shroud, Unique MT_REDDTH): Stark Ash-Silver & Pitch Shadow Monochrome Phantom
+		// 13. relq_shroud (The Pale Shroud, Unique MT_REDDTH): Stark Ash-Silver & Charcoal Shadow Monochrome Phantom
 		{
 		    "relq_shroud",
 		    {
-		        Ramp16(PAL16_GRAY, 7),   // PAL8_BLUE   -> pitch shadow core
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep shadow core
 		        Ramp16(PAL16_GRAY, 0),   // PAL8_RED    -> stark ash-silver cloak
-		        Ramp16(PAL16_GRAY, -2),  // PAL8_YELLOW -> blinding bone-silver edge
-		        Ramp16(PAL16_GRAY, 6),   // PAL8_ORANGE -> pitch monochrome shadow
+		        Ramp16(PAL16_GRAY, -1),  // PAL8_YELLOW -> bright bone-silver edge
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_ORANGE -> charcoal monochrome shadow
 		        Ramp16(PAL16_GRAY, -1),  // PAL16_BEIGE -> stark ash-silver veil
-		        Ramp16(PAL16_GRAY, 7),   // PAL16_BLUE  -> deep pitch shadow
-		        Ramp16(PAL16_GRAY, -2),  // PAL16_YELLOW -> ghost-white highlight
-		        Ramp16(PAL16_GRAY, 5),   // PAL16_ORANGE -> charcoal shadow fold
+		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> deep charcoal shadow
+		        Ramp16(PAL16_GRAY, -1),  // PAL16_YELLOW -> ghost-white highlight
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_ORANGE -> charcoal shadow fold
 		        Ramp16(PAL16_GRAY, 0),   // PAL16_RED   -> ash-silver phantom
 		        Ramp16(PAL16_GRAY, -1),  // PAL16_GRAY  -> crisp silver outline
 		    },
 		},
-		// 14. relq_kellas (Arch-Warden Kellas, L2 Boss MT_SKING): Sovereign Obsidian Royal Armor, Aged Tarnished Horadric Gold Crown/Trim & Stark Ivory Skull/Greatsword
+		// 14. relq_kellas (Arch-Warden Kellas, L2 Boss MT_SKING): Sovereign Dark-Iron Royal Armor, Tarnished Horadric Gold Crown/Trim & Stark Ivory Skull/Greatsword
 		{
 		    "relq_kellas",
 		    {
-		        Ramp16(PAL16_GRAY, 6),   // PAL8_BLUE   -> sovereign obsidian armor shadow
-		        Ramp16(PAL16_GRAY, 5),   // PAL8_RED    -> obsidian royal plate
-		        Ramp16(PAL16_YELLOW, 2), // PAL8_YELLOW -> aged tarnished Horadric gold crown
-		        Ramp16(PAL16_YELLOW, 3), // PAL8_ORANGE -> tarnished gold trim/cape clasp
-		        Ramp16(PAL16_BEIGE, -2), // PAL16_BEIGE -> stark ivory skull & greatsword
-		        Ramp16(PAL16_GRAY, 6),   // PAL16_BLUE  -> obsidian royal armor recesses
-		        Ramp16(PAL16_YELLOW, 1), // PAL16_YELLOW -> sovereign Horadric gold trim
-		        Ramp16(PAL16_YELLOW, 3), // PAL16_ORANGE -> antique tarnished gold fittings
-		        Ramp16(PAL16_GRAY, 5),   // PAL16_RED   -> sovereign obsidian armor body
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> sovereign iron armor shadow
+		        Ramp16(PAL16_GRAY, 2),   // PAL8_RED    -> dark-iron royal plate
+		        Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW -> Horadric gold crown
+		        Ramp16(PAL16_YELLOW, 2), // PAL8_ORANGE -> tarnished gold trim/cape clasp
+		        Ramp16(PAL16_BEIGE, -1), // PAL16_BEIGE -> stark ivory skull & greatsword
+		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> royal armor recesses
+		        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> sovereign Horadric gold trim
+		        Ramp16(PAL16_YELLOW, 2), // PAL16_ORANGE -> antique tarnished gold fittings
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_RED   -> sovereign dark-iron armor body
 		        Ramp16(PAL16_BEIGE, -1), // PAL16_GRAY  -> stark ivory skull/blade edge
 		    },
 		},

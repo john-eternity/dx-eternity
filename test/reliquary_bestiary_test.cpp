@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "diablo.h"
+#include "engine/palette.h"
 #include "engine/random.hpp"
 #include "engine/trn.hpp"
 #include "init.h"
@@ -508,6 +509,259 @@ TEST_F(ReliquaryBestiaryTest, PatrolSquadPrioritizesWardensTemplarsAndExcludesAr
 			const Monster &m = Monsters[static_cast<size_t>(mId)];
 			EXPECT_FALSE(IsReliquaryTileExcludedFromPatrol(m.position.tile));
 		}
+	}
+}
+
+TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpawn)
+{
+	auto findUnobstructedPlayerTile = [](Point uniqueTile, int minDist, int maxDist) -> Point {
+		// Prefer distance 4 first so Gargoyle uniques (Grimspire, intelligence=3 -> wake dist < 5)
+		// wake immediately while still within the 4..7 test band.
+		for (int dist = minDist; dist <= maxDist; ++dist) {
+			for (int dy = -dist; dy <= dist; ++dy) {
+				for (int dx = -dist; dx <= dist; ++dx) {
+					if (std::max(std::abs(dx), std::abs(dy)) != dist)
+						continue;
+					const Point cand = uniqueTile + Displacement { dx, dy };
+					if (!InDungeonBounds(cand))
+						continue;
+					if (dPiece[cand.x][cand.y] != kPieceFloor)
+						continue;
+					if (dObject[cand.x][cand.y] != 0 || dMonster[cand.x][cand.y] != 0)
+						continue;
+					if (!LineClearMissile(uniqueTile, cand))
+						continue;
+					return cand;
+				}
+			}
+		}
+		return { -1, -1 };
+	};
+
+	auto verifyLevelSeeds = [&](uint8_t lvl, uint32_t seedBase, const std::vector<UniqueMonsterType> &expectedUniques) {
+		for (uint32_t s = 0; s < 20; ++s) {
+			const uint32_t seed = seedBase + s;
+			PrepareFullReliquaryFloor(lvl, seed);
+			InitReliquaryPatrols(GetReliquaryWfcPatrolRoutes(), glSeedTbl[lvl]);
+
+			// 1. Patrol engine must NEVER enroll any unique leader OR any unique pack minion.
+			for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+				const int mId = ActiveMonsters[i];
+				const Monster &m = Monsters[static_cast<size_t>(mId)];
+				if (m.isUnique()) {
+					EXPECT_FALSE(IsMonsterPatrolling(mId))
+					    << "Unique leader enrolled in patrol on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					if (m.uniqueType != UniqueMonsterType::ArchWardenKellas) {
+						EXPECT_FALSE(IsReliquaryVaultInteriorTile(m.position.tile))
+						    << "Roaming unique spawned inside sealed vault/alcove on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+						EXPECT_FALSE(IsReliquaryTileExcludedFromPatrol(m.position.tile))
+						    << "Roaming unique spawned inside stair/portal exclusion on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					}
+				}
+				if (m.leaderRelation != LeaderRelation::None) {
+					EXPECT_FALSE(IsMonsterPatrolling(mId))
+					    << "Unique pack minion hijacked into patrol on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+				}
+			}
+
+			// 2. Every unique on the floor must activate, engage, and never stay pinned on its spawn tile.
+			for (UniqueMonsterType uType : expectedUniques) {
+				Monster *unique = FindUniqueMonster(uType);
+				ASSERT_NE(unique, nullptr)
+				    << "Missing unique " << static_cast<int>(uType) << " on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+
+				const Point spawnTile = unique->position.tile;
+				Point playerTile = findUnobstructedPlayerTile(spawnTile, 4, 7);
+				if (!InDungeonBounds(playerTile)) {
+					playerTile = findUnobstructedPlayerTile(spawnTile, 2, 7);
+				}
+				ASSERT_TRUE(InDungeonBounds(playerTile))
+				    << "Failed to find unobstructed tile near unique " << unique->name()
+				    << " at (" << spawnTile.x << "," << spawnTile.y << ") on seed=" << seed;
+
+				if (InDungeonBounds(MyPlayer->position.tile)) {
+					dPlayer[MyPlayer->position.tile.x][MyPlayer->position.tile.y] = 0;
+				}
+				MyPlayer->position.tile = playerTile;
+				MyPlayer->position.future = playerTile;
+				MyPlayer->position.last = playerTile;
+				MyPlayer->_pMaxHP = 2000 << 6;
+				MyPlayer->_pHitPoints = MyPlayer->_pMaxHP;
+				dPlayer[playerTile.x][playerTile.y] = static_cast<int8_t>(MyPlayerId + 1);
+
+				// Refresh visibility and light around the player & unique so AI vision and SneakAi lighting match live play.
+				for (int y = 0; y < MAXDUNY; ++y) {
+					for (int x = 0; x < MAXDUNX; ++x) {
+						dFlags[x][y] &= ~DungeonFlag::Visible;
+					}
+				}
+				DoVision(playerTile, 10, MAP_EXP_NONE, false);
+				for (int y = std::max(0, playerTile.y - 10); y <= std::min(MAXDUNY - 1, playerTile.y + 10); ++y) {
+					for (int x = std::max(0, playerTile.x - 10); x <= std::min(MAXDUNX - 1, playerTile.x + 10); ++x) {
+						dLight[x][y] = 0;
+					}
+				}
+
+				const int initialDist = BestiaryChebyshev(spawnTile, playerTile);
+				int minDist = initialDist;
+				bool everActivated = false;
+				bool movedOffSpawn = false;
+				bool engaged = false;
+
+				for (int tick = 0; tick < 80; ++tick) {
+					MyPlayer->_pHitPoints = MyPlayer->_pMaxHP;
+					ProcessMonsters();
+					if (unique->activeForTicks > 0)
+						everActivated = true;
+					if (unique->position.tile != spawnTile)
+						movedOffSpawn = true;
+					const int dist = BestiaryChebyshev(unique->position.tile, playerTile);
+					if (dist < minDist)
+						minDist = dist;
+					if (dist < initialDist
+					    || unique->mode == MonsterMode::MeleeAttack
+					    || unique->mode == MonsterMode::RangedAttack
+					    || unique->mode == MonsterMode::FadeOut
+					    || unique->mode == MonsterMode::FadeIn) {
+						engaged = true;
+					}
+				}
+
+				EXPECT_TRUE(everActivated)
+				    << unique->name() << " failed to activate on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+				EXPECT_TRUE(engaged)
+				    << unique->name() << " failed to engage on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+
+				// Melee & boss uniques must strictly move off their initial spawn tile within 80 ticks.
+				// Teleporting Counselor casters (Cantor Malen / Scribe-Lich Oren) may cast ranged spells from LOS;
+				// verify they also relocate cleanly when allowed to cycle their AI.
+				if (unique->ai != MonsterAIID::Counselor) {
+					EXPECT_TRUE(movedOffSpawn)
+					    << unique->name() << " remained pinned on spawn tile (" << spawnTile.x << "," << spawnTile.y
+					    << ") on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					EXPECT_LT(minDist, initialDist)
+					    << unique->name() << " failed to close distance on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+				} else if (!movedOffSpawn) {
+					for (int extra = 0; extra < 400 && !movedOffSpawn; ++extra) {
+						MyPlayer->_pHitPoints = MyPlayer->_pMaxHP;
+						ProcessMonsters();
+						if (unique->position.tile != spawnTile)
+							movedOffSpawn = true;
+					}
+					EXPECT_TRUE(movedOffSpawn)
+					    << unique->name() << " (Counselor) remained pinned on spawn tile on lvl=" << static_cast<int>(lvl)
+					    << " seed=" << seed;
+				}
+			}
+		}
+	};
+
+	verifyLevelSeeds(kReliquaryLevel1, 0x00171000U, {
+	                                                   UniqueMonsterType::ReliquaryAldric,
+	                                                   UniqueMonsterType::ReliquaryMalen,
+	                                                   UniqueMonsterType::ReliquaryGrimspire,
+	                                               });
+	verifyLevelSeeds(kReliquaryLevel2, 0x00181000U, {
+	                                                   UniqueMonsterType::ReliquaryVane,
+	                                                   UniqueMonsterType::ReliquaryOren,
+	                                                   UniqueMonsterType::ReliquaryPaleShroud,
+	                                                   UniqueMonsterType::ArchWardenKellas,
+	                                               });
+}
+
+TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCrushedBlack)
+{
+	constexpr std::array<const char *, 14> kTrnNames = {
+		"relq_warden",
+		"relq_arbalest",
+		"relq_stonekin",
+		"relq_stalker",
+		"relq_archivist",
+		"relq_templar",
+		"relq_wraith",
+		"relq_aldric",
+		"relq_malen",
+		"relq_grimspire",
+		"relq_vane",
+		"relq_oren",
+		"relq_shroud",
+		"relq_kellas",
+	};
+
+	constexpr std::array<uint8_t, 10> kSpriteRampBases = {
+		PAL8_BLUE,
+		PAL8_RED,
+		PAL8_YELLOW,
+		PAL8_ORANGE,
+		PAL16_BEIGE,
+		PAL16_BLUE,
+		PAL16_YELLOW,
+		PAL16_ORANGE,
+		PAL16_RED,
+		PAL16_GRAY,
+	};
+
+	std::array<const uint8_t *, 14> tables {};
+	for (size_t i = 0; i < kTrnNames.size(); ++i) {
+		tables[i] = GetReliquaryTRNByName(kTrnNames[i]);
+		ASSERT_NE(tables[i], nullptr) << "Missing procedural TRN: " << kTrnNames[i];
+		EXPECT_EQ(tables[i][0], 0U) << kTrnNames[i] << " must preserve transparent index 0";
+		EXPECT_EQ(tables[i][255], 0U) << kTrnNames[i] << " must map index 255 -> 0";
+		for (size_t idx = 1; idx < 128; ++idx) {
+			EXPECT_EQ(tables[i][idx], static_cast<uint8_t>(idx)) << kTrnNames[i] << " modified non-sprite index " << idx;
+		}
+
+		// Prevent pitch-black corpses under L1 dLight: bright ramp head (step 0..3) of every 128..254 ramp
+		// must NEVER collapse into the darkest bottom 4 shades (offset 12..15) of a 16-color ramp or index 0.
+		for (uint8_t base : kSpriteRampBases) {
+			for (uint8_t step = 0; step < 4; ++step) {
+				const uint8_t mapped = tables[i][static_cast<size_t>(base) + step];
+				EXPECT_NE(mapped, 0U) << kTrnNames[i] << " crushed bright step " << static_cast<int>(step)
+				                      << " of ramp " << static_cast<int>(base) << " to index 0";
+				if (mapped >= PAL16_BEIGE && mapped < 255) {
+					const uint8_t offsetIn16 = static_cast<uint8_t>((mapped - PAL16_BEIGE) % 16);
+					EXPECT_LT(offsetIn16, 12U)
+					    << kTrnNames[i] << " collapsed bright step " << static_cast<int>(step)
+					    << " of ramp " << static_cast<int>(base) << " into bottom-4 dark shade (offset "
+					    << static_cast<int>(offsetIn16) << ", idx " << static_cast<int>(mapped) << ")";
+				}
+			}
+		}
+	}
+
+	// All 14 TRNs must be pairwise distinct.
+	for (size_t i = 0; i < tables.size(); ++i) {
+		for (size_t j = i + 1; j < tables.size(); ++j) {
+			EXPECT_NE(std::memcmp(tables[i], tables[j], 256), 0)
+			    << "Duplicate procedural TRN between " << kTrnNames[i] << " and " << kTrnNames[j];
+		}
+	}
+
+	// relq_arbalest must remap vanilla Skeleton Archer bone (PAL16_BEIGE) & brown bow (PAL16_ORANGE) OUT of their vanilla families.
+	const uint8_t *arbalest = GetReliquaryTRNByName("relq_arbalest");
+	ASSERT_NE(arbalest, nullptr);
+	for (uint8_t step = 0; step < 16; ++step) {
+		const uint8_t boneMapped = arbalest[PAL16_BEIGE + step];
+		EXPECT_TRUE(boneMapped < PAL16_BEIGE || boneMapped >= PAL16_BEIGE + 16)
+		    << "relq_arbalest left PAL16_BEIGE+" << static_cast<int>(step) << " in vanilla beige family";
+		const uint8_t bowMapped = arbalest[PAL16_ORANGE + step];
+		EXPECT_TRUE(bowMapped < PAL16_ORANGE || bowMapped >= PAL16_ORANGE + 16)
+		    << "relq_arbalest left PAL16_ORANGE+" << static_cast<int>(step) << " in vanilla orange/brown family";
+	}
+
+	// relq_wraith must remap vanilla Lightning Demon blue (PAL8_BLUE & PAL16_BLUE) completely OUT of blue.
+	const uint8_t *wraith = GetReliquaryTRNByName("relq_wraith");
+	ASSERT_NE(wraith, nullptr);
+	auto isBlueIndex = [](uint8_t idx) {
+		return (idx >= PAL8_BLUE && idx < PAL8_BLUE + 8) || (idx >= PAL16_BLUE && idx < PAL16_BLUE + 16);
+	};
+	for (uint8_t step = 0; step < 8; ++step) {
+		EXPECT_FALSE(isBlueIndex(wraith[PAL8_BLUE + step]))
+		    << "relq_wraith left PAL8_BLUE+" << static_cast<int>(step) << " in vanilla blue family";
+	}
+	for (uint8_t step = 0; step < 16; ++step) {
+		EXPECT_FALSE(isBlueIndex(wraith[PAL16_BLUE + step]))
+		    << "relq_wraith left PAL16_BLUE+" << static_cast<int>(step) << " in vanilla blue family";
 	}
 }
 

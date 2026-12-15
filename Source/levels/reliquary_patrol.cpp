@@ -33,7 +33,7 @@ bool CanMonsterPatrol(const Monster &m)
 {
 	if (m.hitPoints <= 0 || m.mode == MonsterMode::Death || m.mode == MonsterMode::SpecialStand || m.isInvalid)
 		return false;
-	if (m.isPlayerMinion() || m.isUnique() || (m.flags & MFLAG_HIDDEN) != 0)
+	if (m.isPlayerMinion() || m.isUnique() || m.leaderRelation != LeaderRelation::None || (m.flags & MFLAG_HIDDEN) != 0)
 		return false;
 	if (m.position.tile == Point { 1, 0 })
 		return false;

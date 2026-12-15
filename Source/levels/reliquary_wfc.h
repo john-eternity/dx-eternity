@@ -146,6 +146,12 @@ inline const ReliquarySanctumAnchor &GetReliquarySanctumAnchor()
 bool IsReliquaryClutterForbiddenTile(Point worldTile);
 
 /**
+ * @brief Returns true if worldTile lies inside any sealed Reliquary vault or Gallery alcove
+ * behind a closed door (used to keep roaming uniques out of sealed vaults/alcoves).
+ */
+bool IsReliquaryVaultInteriorTile(Point worldTile);
+
+/**
  * @brief Returns true if the given object_graphic_id is explicitly preloaded by
  * InitObjectGFX() on Reliquary floors (17-18) so set-piece & ambient props never render null.
  */

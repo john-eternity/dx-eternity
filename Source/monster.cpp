@@ -1215,6 +1215,52 @@ void PlaceCrypt4Venomfletch(Point andarielPos, std::optional<Point> malakorPos)
 
 std::optional<Point> GetDefilerSpawnPosition();
 
+int CountReliquaryWalkableNeighbors(Point position)
+{
+	constexpr std::array<Direction, 8> kDirs = {
+		Direction::North,
+		Direction::NorthEast,
+		Direction::East,
+		Direction::SouthEast,
+		Direction::South,
+		Direction::SouthWest,
+		Direction::West,
+		Direction::NorthWest,
+	};
+
+	int openNeighbors = 0;
+	for (Direction dir : kDirs) {
+		const Point nb = position + dir;
+		if (!InDungeonBounds(nb) || dPlayer[nb.x][nb.y] != 0 || dMonster[nb.x][nb.y] != 0 || !IsTileWalkable(nb))
+			continue;
+		if (dir == Direction::East && IsTileSolid(position + Direction::SouthEast))
+			continue;
+		if (dir == Direction::West && IsTileSolid(position + Direction::SouthWest))
+			continue;
+		if (dir == Direction::North
+		    && (IsTileSolid(position + Direction::NorthEast) || IsTileSolid(position + Direction::NorthWest)))
+			continue;
+		if (dir == Direction::South
+		    && (IsTileSolid(position + Direction::SouthWest) || IsTileSolid(position + Direction::SouthEast)))
+			continue;
+		openNeighbors++;
+	}
+	return openNeighbors;
+}
+
+bool IsValidReliquaryRoamingUniqueTile(Point position)
+{
+	if (!CanPlaceMonster(position))
+		return false;
+	if (IsReliquaryTileExcludedFromPatrol(position))
+		return false;
+	if (IsReliquaryVaultInteriorTile(position))
+		return false;
+	if (dObject[position.x][position.y] != 0)
+		return false;
+	return CountReliquaryWalkableNeighbors(position) >= 2;
+}
+
 Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 {
 	if (setlevel) {
@@ -1272,7 +1318,13 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 	case UniqueMonsterType::ArchWardenKellas: {
 		const ReliquarySanctumAnchor &anchor = GetReliquarySanctumAnchor();
 		if (anchor.valid) {
-			if (InDungeonBounds(anchor.bossSpawnTile) && CanPlaceMonster(anchor.bossSpawnTile))
+			auto isUnpinnedSanctumTile = [](Point cand) {
+				return InDungeonBounds(cand)
+				    && CanPlaceMonster(cand)
+				    && dObject[cand.x][cand.y] == 0
+				    && CountReliquaryWalkableNeighbors(cand) >= 2;
+			};
+			if (isUnpinnedSanctumTile(anchor.bossSpawnTile))
 				return anchor.bossSpawnTile;
 			for (int radius = 1; radius <= 6; ++radius) {
 				for (int dy = -radius; dy <= radius; ++dy) {
@@ -1283,7 +1335,7 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 						if (cand.x < anchor.boundsMin.x || cand.x > anchor.boundsMax.x
 						    || cand.y < anchor.boundsMin.y || cand.y > anchor.boundsMax.y)
 							continue;
-						if (InDungeonBounds(cand) && CanPlaceMonster(cand))
+						if (isUnpinnedSanctumTile(cand))
 							return cand;
 					}
 				}
@@ -1304,6 +1356,34 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 	}
 	default:
 		break;
+	}
+
+	if (IsReliquaryLevel(currlevel) && uniqindex != UniqueMonsterType::ArchWardenKellas) {
+		for (int attempt = 0; attempt < 4000; ++attempt) {
+			const Point candidate = Point { GenerateRnd(80), GenerateRnd(80) } + Displacement { 16, 16 };
+			if (!IsValidReliquaryRoamingUniqueTile(candidate))
+				continue;
+
+			if (attempt < 1000) {
+				int openInBox = 0;
+				for (int x = candidate.x - 3; x < candidate.x + 3; ++x) {
+					for (int y = candidate.y - 3; y < candidate.y + 3; ++y) {
+						if (InDungeonBounds({ x, y }) && CanPlaceMonster({ x, y }) && !IsReliquaryVaultInteriorTile({ x, y })) {
+							openInBox++;
+						}
+					}
+				}
+				if (openInBox < 9)
+					continue;
+			}
+			return candidate;
+		}
+		for (int y = 16; y < 96; ++y) {
+			for (int x = 16; x < 96; ++x) {
+				if (IsValidReliquaryRoamingUniqueTile({ x, y }))
+					return { x, y };
+			}
+		}
 	}
 
 	Point position;
@@ -1327,8 +1407,7 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 		}
 	} while (!CanPlaceMonster(position)
 	    || (uniqindex != UniqueMonsterType::Andariel && IsInCrypt4SanctuaryExclusionZone(position))
-	    || IsInCryptStairExclusionZone(position)
-	    || (IsReliquaryLevel(currlevel) && uniqindex != UniqueMonsterType::ArchWardenKellas && IsReliquaryTileExcludedFromPatrol(position)));
+	    || IsInCryptStairExclusionZone(position));
 
 	return position;
 }
