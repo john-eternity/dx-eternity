@@ -3904,7 +3904,6 @@ void InitObjects()
 			if (IsReliquaryLevel(currlevel)) {
 				AddL1Objs(0, 0, MAXDUNX, MAXDUNY);
 				SpawnReliquarySetPieceObjects();
-				InitRndLocBigObj(4, 8, OBJ_SARC);
 				InitRndBarrels();
 			} else {
 				if (Quests[Q_BUTCHER].IsAvailable())

@@ -771,7 +771,7 @@ void BuildDeterministicMacroFallback(const FloorBlueprint &bp, ChunkSolveResult 
 	out = {};
 	for (int cy = 0; cy < kChunkH; ++cy) {
 		for (int cx = 0; cx < kChunkW; ++cx) {
-			const bool isH = (cy == 0 || cy == 4 || cy == 8 || cy == 12);
+			const bool isH = (cy == 0 || cy == 4 || cy == 8 || cy == 12) && cx <= 10;
 			const bool isV = (cx == 0 || cx == 6 || cx == 10);
 			if (bp.isPinned[cx][cy]) {
 				out.mod[cx][cy] = bp.isLockedSolid[cx][cy] ? M_SOLID_MASONRY : M_CROSS_GALLERY;
@@ -1008,9 +1008,41 @@ bool AddReliquaryProp(Point megaTile, Displacement worldSubOffset, _object_id ob
 	if (!InDungeonBounds(worldPos))
 		return false;
 
+	auto isContainerObj = [](_object_id id) {
+		return id == OBJ_SARC || id == OBJ_CHEST1 || id == OBJ_CHEST2 || id == OBJ_CHEST3;
+	};
+	auto isClearanceSensitiveObj = [&](_object_id id) {
+		return isContainerObj(id)
+		    || id == OBJ_ALTBOY
+		    || id == OBJ_BOOKSHELF
+		    || id == OBJ_BOOKSHELFR
+		    || id == OBJ_BOOK2L
+		    || id == OBJ_BOOK2R;
+	};
+
+	const bool newIsContainer = isContainerObj(objId);
+	const bool newIsSensitive = isClearanceSensitiveObj(objId);
+
 	for (size_t i = 0; i < gReliquaryPropCount; ++i) {
-		if (gReliquaryProps[i].worldTile == worldPos)
+		const ReliquaryPropPlacement &existing = gReliquaryProps[i];
+		if (existing.worldTile == worldPos)
 			return false;
+		if ((newIsContainer && isClearanceSensitiveObj(existing.objId))
+		    || (newIsSensitive && isContainerObj(existing.objId))) {
+			if (ChebyshevDist(worldPos, existing.worldTile) < 3)
+				return false;
+		}
+	}
+
+	if (objId == OBJ_SARC) {
+		constexpr Displacement kOrthoDirs[4] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		for (const Displacement &d : kOrthoDirs) {
+			const Point adj = worldPos + d;
+			const int amx = (adj.x - 16) / 2;
+			const int amy = (adj.y - 16) / 2;
+			if (amx >= 0 && amx < DMAXX && amy >= 0 && amy < DMAXY && IsCathedralDoorMegaTile(dungeon[amx][amy]))
+				return false;
+		}
 	}
 
 	gReliquaryProps[gReliquaryPropCount++] = { objId, worldPos, cat, isSetPiece };
@@ -1293,6 +1325,56 @@ bool MaterializeAndValidate(
 	}
 
 	// -------------------------------------------------------------------------
+	// 2e. Eliminate WFC chunk-corner & isolated 1x1 wall stubs (outside locked set-piece shells/cores).
+	// -------------------------------------------------------------------------
+	for (int cy = 0; cy < kChunkH - 1; ++cy) {
+		for (int cx = 0; cx < kChunkW - 1; ++cx) {
+			const int ix = cx * kStride + 3;
+			const int iy = cy * kStride + 3;
+			if (ix <= 0 || ix >= DMAXX - 1 || iy <= 0 || iy >= DMAXY - 1)
+				continue;
+			if (Protected.test(ix, iy) || DungeonMask.test(ix, iy))
+				continue;
+			int openCard = 0;
+			if (DungeonMask.test(ix - 1, iy))
+				openCard++;
+			if (DungeonMask.test(ix + 1, iy))
+				openCard++;
+			if (DungeonMask.test(ix, iy - 1))
+				openCard++;
+			if (DungeonMask.test(ix, iy + 1))
+				openCard++;
+			if (openCard >= 3)
+				DungeonMask.set(ix, iy);
+		}
+	}
+
+	for (int pass = 0; pass < 8; ++pass) {
+		bool changed = false;
+		for (int y = 1; y < DMAXY - 1; ++y) {
+			for (int x = 1; x < DMAXX - 1; ++x) {
+				if (DungeonMask.test(x, y) || Protected.test(x, y))
+					continue;
+				int openCard = 0;
+				if (DungeonMask.test(x - 1, y))
+					openCard++;
+				if (DungeonMask.test(x + 1, y))
+					openCard++;
+				if (DungeonMask.test(x, y - 1))
+					openCard++;
+				if (DungeonMask.test(x, y + 1))
+					openCard++;
+				if (openCard >= 3) {
+					DungeonMask.set(x, y);
+					changed = true;
+				}
+			}
+		}
+		if (!changed)
+			break;
+	}
+
+	// -------------------------------------------------------------------------
 	// 3. Build Cathedral l1.til Base Walls (MakeDmt + FixTilesPatterns).
 	// -------------------------------------------------------------------------
 	ReliquaryBuildBaseWallsFromMask();
@@ -1322,9 +1404,11 @@ bool MaterializeAndValidate(
 	if (!bp.isL2) {
 		stampGrate({ 2, 15 }, true);
 		stampGrate({ 3, 15 }, true);
+		stampGrate({ 4, 15 }, true);
 	}
 	stampGrate({ 2, 24 }, true);
 	stampGrate({ 3, 24 }, true);
+	stampGrate({ 4, 24 }, true);
 
 	// 4b. Sealed Reliquary Gallery BOTH-SIDES # = + # (grate + single closed door per alcove).
 	for (int cx : { 3, 5, 7 }) {
@@ -1382,12 +1466,22 @@ bool MaterializeAndValidate(
 		Protected.set(25, ky0 + 3);
 		Protected.set(23, ky0 + 5);
 		Protected.set(25, ky0 + 5);
+
+		// L1 2nd Cloister core: iron grate divider (no 2x1 floating wall stub).
+		stampGrate({ 22, sy0 + 2 }, true);
+		stampGrate({ 23, sy0 + 2 }, true);
 	} else {
 		// L2 Arch-Warden Sanctum West Approach Wall (x=27): double doors + + flanking iron grates = =!
 		stampDoor({ 27, 18 }, false);
 		stampGrate({ 27, 19 }, false);
 		stampGrate({ 27, 20 }, false);
 		stampDoor({ 27, 21 }, false);
+
+		// L2 Twin Cloister cores: iron grate dividers (no 2x1 floating wall stubs).
+		stampGrate({ 13, 6 }, true);
+		stampGrate({ 14, 6 }, true);
+		stampGrate({ 13, 33 }, true);
+		stampGrate({ 14, 33 }, true);
 	}
 
 	// 4d. WFC Grate-Gallery Seam Grates (only where Floor is on both sides & not touching protected vaults).
@@ -1457,6 +1551,7 @@ bool MaterializeAndValidate(
 		TryPlaceSymmetricPillarPair({ 6, sy0 + 2 }, { 12, sy0 + 2 });
 		TryPlaceSymmetricPillarPair({ 6, sy0 + 5 }, { 12, sy0 + 5 });
 		// L1 Guarded Stairwell framing pillars.
+		TryPlaceSymmetricPillarPair({ 28, 17 }, { 28, 22 });
 		TryPlaceSymmetricPillarPair({ 32, 17 }, { 32, 22 });
 		TryPlaceSymmetricPillarPair({ 37, 17 }, { 37, 22 });
 	} else {
@@ -1485,11 +1580,18 @@ bool MaterializeAndValidate(
 	}
 
 	if (!bp.isL2) {
-		// 8b. Set Piece #1: Horadric Scriptorium furnishings (8 bookcases, 4 lecterns, 2 candelabra).
+		// 8b. Set Piece #1: Horadric Scriptorium furnishings (8 wall-backed bookcases, 4 lecterns, 2 candelabra).
 		const int sy0 = bp.scriptoriumY0;
+		// West solid backdrop wall (x = 3 is solid masonry at dy = 1,2,5,6; grates are at dy = 3,4): OBJ_BOOKSHELF faces SE.
 		for (int dy : { 1, 2, 5, 6 }) {
 			AddReliquaryProp({ 4, sy0 + dy }, { 0, 0 }, OBJ_BOOKSHELF, ReliquaryPropCategory::Bookcase, true);
-			AddReliquaryProp({ 14, sy0 + dy }, { 1, 0 }, OBJ_BOOKSHELFR, ReliquaryPropCategory::Bookcase, true);
+		}
+		// North solid backdrop wall (y = sy0 - 1 is solid masonry at these x positions; avoids grates & doors): OBJ_BOOKSHELFR faces SW.
+		const std::array<int, 4> northBookcaseXs = bp.flipY
+		    ? std::array<int, 4> { 5, 6, 12, 13 }
+		    : std::array<int, 4> { 7, 8, 10, 13 };
+		for (int mx : northBookcaseXs) {
+			AddReliquaryProp({ mx, sy0 }, { 0, 0 }, OBJ_BOOKSHELFR, ReliquaryPropCategory::Bookcase, true);
 		}
 		AddReliquaryProp({ 8, sy0 + 2 }, { 0, 0 }, OBJ_BOOK2L, ReliquaryPropCategory::Lectern, true);
 		AddReliquaryProp({ 10, sy0 + 2 }, { 1, 0 }, OBJ_BOOK2R, ReliquaryPropCategory::Lectern, true);
@@ -1505,9 +1607,8 @@ bool MaterializeAndValidate(
 		AddReliquaryProp({ 29, ky0 }, { 1, 0 }, OBJ_TORTURE3, ReliquaryPropCategory::Torture, true);
 		AddReliquaryProp({ 28, ky0 + 1 }, { 0, 0 }, OBJ_TORTURE4, ReliquaryPropCategory::Torture, true);
 		AddReliquaryProp({ 29, ky0 + 1 }, { 1, 1 }, OBJ_TORTURE5, ReliquaryPropCategory::Torture, true);
-		// Central Sealed Inner Vault container(s).
+		// Central Sealed Inner Vault single centerpiece sarcophagus (no overlapping chest on the same 1x1 mega-tile).
 		AddReliquaryProp({ 24, ky0 + 4 }, { 0, 0 }, OBJ_SARC, ReliquaryPropCategory::VaultContainer, true);
-		AddReliquaryProp({ 24, ky0 + 4 }, { 1, 1 }, OBJ_CHEST3, ReliquaryPropCategory::VaultContainer, true);
 	} else {
 		// 8d. Set Piece #3: Arch-Warden Sanctum furnishings (Altar, 2 Magic Circles, 4 Framing Braziers).
 		AddReliquaryProp({ 37, 19 }, { 1, 0 }, OBJ_ALTBOY, ReliquaryPropCategory::Altar, true);
@@ -1519,7 +1620,7 @@ bool MaterializeAndValidate(
 		AddReliquaryProp({ 36, 22 }, { 1, 1 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, true);
 	}
 
-	// 8e. Curated Ambient WFC Wing Props (alcoves, brazier chambers, colonnade wall torches; zero on patrol loops/exclusion).
+	// 8e. Curated Ambient WFC Wing Props (true dead-end alcoves, brazier chambers, colonnade wall torches; zero bookshelves, zero on patrol loops/exclusion).
 	size_t setPieceProps = gReliquaryPropCount;
 	size_t ambientProps = 0;
 	for (int cy = 0; cy < kChunkH && ambientProps < 18; ++cy) {
@@ -1542,15 +1643,38 @@ bool MaterializeAndValidate(
 				if (AddReliquaryProp({ mx0, my0 }, { 1, 1 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, false))
 					ambientProps++;
 			} else if (kModules[mod].isAlcove) {
-				const _object_id nicheObj = ((cx + cy) % 3 == 0) ? OBJ_BOOKSHELF : (((cx + cy) % 3 == 1) ? OBJ_CHEST1 : OBJ_SARC);
-				const ReliquaryPropCategory nicheCat = (nicheObj == OBJ_BOOKSHELF)
-				    ? ReliquaryPropCategory::Bookcase
-				    : ReliquaryPropCategory::VaultContainer;
+				// Verify the chunk is STILL a true dead-end alcove AFTER StitchChunkSeams() (exactly 1 open seam).
+				int openSeams = 0;
+				if (cy > 0 && solved.seamS[cx][cy - 1] == S_OPEN)
+					openSeams++;
+				if (cy + 1 < kChunkH && solved.seamS[cx][cy] == S_OPEN)
+					openSeams++;
+				if (cx > 0 && solved.seamE[cx - 1][cy] == S_OPEN)
+					openSeams++;
+				if (cx + 1 < kChunkW && solved.seamE[cx][cy] == S_OPEN)
+					openSeams++;
+				if (openSeams != 1)
+					continue;
+
 				const Point nicheMega = (mod == M_ALCOVE_N) ? Point { mx0, my0 + 1 }
 				    : (mod == M_ALCOVE_S)                   ? Point { mx0, my0 }
 				    : (mod == M_ALCOVE_E)                   ? Point { mx0, my0 }
 				                                            : Point { mx0 + 1, my0 };
-				if (AddReliquaryProp(nicheMega, { 0, 0 }, nicheObj, nicheCat, false))
+				int solidAdj = 0;
+				if (IsCathedralSolidMasonryMegaTile(dungeon[nicheMega.x - 1][nicheMega.y]))
+					solidAdj++;
+				if (IsCathedralSolidMasonryMegaTile(dungeon[nicheMega.x + 1][nicheMega.y]))
+					solidAdj++;
+				if (IsCathedralSolidMasonryMegaTile(dungeon[nicheMega.x][nicheMega.y - 1]))
+					solidAdj++;
+				if (IsCathedralSolidMasonryMegaTile(dungeon[nicheMega.x][nicheMega.y + 1]))
+					solidAdj++;
+				if (solidAdj < 2)
+					continue;
+
+				// Floor-standing props ONLY (never OBJ_BOOKSHELF/OBJ_BOOKSHELFR in ambient WFC wings!).
+				const _object_id nicheObj = ((cx + cy) % 2 == 0) ? OBJ_CHEST1 : OBJ_SARC;
+				if (AddReliquaryProp(nicheMega, { 0, 0 }, nicheObj, ReliquaryPropCategory::VaultContainer, false))
 					ambientProps++;
 			} else if (kModules[mod].isColonnade && ((cx + cy) % 2 == 0)) {
 				const _object_id torchObj = (mod == M_COLONNADE_NS) ? OBJ_TORCHL : OBJ_TORCHR;
@@ -1558,6 +1682,37 @@ bool MaterializeAndValidate(
 					ambientProps++;
 			}
 		}
+	}
+
+	// 8f. Break up any 6x6 featureless open WFC junction (created when 2e removed 1x1 wall stubs) with a centered Cathedral brazier.
+	for (int iter = 0; iter < 6; ++iter) {
+		std::array<std::array<int, DMAXY>, DMAXX> sqDp {};
+		Point worstPos { -1, -1 };
+		int worstVal = 0;
+		for (int my = 0; my < DMAXY; ++my) {
+			for (int mx = 0; mx < DMAXX; ++mx) {
+				const uint8_t t = dungeon[mx][my];
+				if (IsCathedralWalkableMegaTile(t)
+				    && !gSanctumOrVestibuleMega.test(mx, my)
+				    && !gPropOccupiedMega.test(mx, my)
+				    && t != kTilePillar) {
+					const int left = (mx > 0) ? sqDp[mx - 1][my] : 0;
+					const int up = (my > 0) ? sqDp[mx][my - 1] : 0;
+					const int diag = (mx > 0 && my > 0) ? sqDp[mx - 1][my - 1] : 0;
+					const int val = 1 + std::min({ left, up, diag });
+					sqDp[mx][my] = val;
+					if (val > worstVal) {
+						worstVal = val;
+						worstPos = { mx, my };
+					}
+				}
+			}
+		}
+		if (worstVal <= 5)
+			break;
+		const Point centerMega { worstPos.x - worstVal / 2, worstPos.y - worstVal / 2 };
+		if (!AddReliquaryProp(centerMega, { 1, 1 }, OBJ_L1LIGHT, ReliquaryPropCategory::Brazier, false))
+			break;
 	}
 
 	// -------------------------------------------------------------------------
@@ -1794,6 +1949,19 @@ bool MaterializeAndValidate(
 				doorPositions.push_back({ mx, my });
 			} else if (IsCathedralSolidMasonryMegaTile(t)) {
 				solidMasonryMega++;
+				if (t != kTilePillar && mx > 0 && mx < DMAXX - 1 && my > 0 && my < DMAXY - 1) {
+					int walkCard = 0;
+					if (IsCathedralWalkableMegaTile(dungeon[mx - 1][my]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx + 1][my]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx][my - 1]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx][my + 1]))
+						walkCard++;
+					if (walkCard >= 3)
+						microNoise++;
+				}
 			}
 			if (t == kTilePillar) {
 				pillarPositions.push_back({ mx, my });
@@ -1944,7 +2112,20 @@ bool IsReliquaryClutterForbiddenTile(Point worldTile)
 	const int my = (worldTile.y - 16) / 2;
 	if (mx < 0 || mx >= DMAXX || my < 0 || my >= DMAXY)
 		return true;
-	return gClutterForbiddenMega.test(mx, my) || gPropOccupiedMega.test(mx, my);
+	for (int dy = -1; dy <= 1; ++dy) {
+		for (int dx = -1; dx <= 1; ++dx) {
+			const int nx = mx + dx;
+			const int ny = my + dy;
+			if (nx < 0 || nx >= DMAXX || ny < 0 || ny >= DMAXY)
+				continue;
+			if (gClutterForbiddenMega.test(nx, ny)
+			    || gPropOccupiedMega.test(nx, ny)
+			    || IsCathedralDoorMegaTile(dungeon[nx][ny])) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 bool IsObjectGraphicPreloadedForReliquary(object_graphic_id gfxId)
@@ -2030,7 +2211,7 @@ void GenerateReliquaryLevel(uint32_t seed, lvl_entry entry)
 	const bool isL2 = (currlevel == kReliquaryLevel2);
 
 	// Target open wing chunks for ~740-840 playable mega-tiles (1.20x-1.37x Cathedral) & >=45% solid/wall/grate.
-	const int targetOpenWingChunks = isL2 ? 60 : 54;
+	const int targetOpenWingChunks = isL2 ? 42 : 44;
 
 	for (uint32_t retry = 0; retry < kReliquaryWfcMaxRetries; ++retry) {
 		const uint32_t attemptSeed = seed ^ (retry * 0x9E3779B9U) ^ (isL2 ? 0x52454C32U : 0x52454C31U);

@@ -342,6 +342,9 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 		uint64_t braziersSum = 0;
 		uint64_t torchesSum = 0;
 		uint64_t containersSum = 0;
+		uint64_t floatingWallStubsSum = 0;
+		uint64_t floatingBookcasesSum = 0;
+		uint64_t sarcClearanceViolationsSum = 0;
 		double elapsedMs = 0.0;
 	};
 
@@ -456,13 +459,87 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 				EXPECT_GE(nBookcases, 8U) << "Horadric Scriptorium bookcases missing";
 				EXPECT_GE(nLecterns, 4U) << "Horadric Scriptorium lecterns missing";
 				EXPECT_GE(nTortures, 5U) << "Penitent Stockade torture props missing";
-				EXPECT_GE(nContainers, 8U) << "Gallery alcoves + Stockade inner vault containers missing";
+				EXPECT_GE(nContainers, 7U) << "Gallery alcoves (6) + Stockade inner vault (1) containers missing";
 			} else {
 				// L2: Arch-Warden Sanctum + Sealed Reliquary Gallery.
 				EXPECT_GE(nAltars, 1U) << "Arch-Warden Sanctum altar missing";
 				EXPECT_GE(nMcircles, 2U) << "Arch-Warden Sanctum magic circles missing";
 				EXPECT_GE(nBraziers, 4U) << "Arch-Warden Sanctum 4 framing braziers missing";
 				EXPECT_GE(nContainers, 6U) << "L2 Sealed Reliquary Gallery containers missing";
+			}
+
+			// P2C Invariant 1: Zero Floating 1x1 Wall Pieces (no non-pillar, non-grate, non-door solid masonry with >= 3 walkable cardinal neighbors).
+			for (int my = 1; my < DMAXY - 1; ++my) {
+				for (int mx = 1; mx < DMAXX - 1; ++mx) {
+					const uint8_t t = dungeon[mx][my];
+					if (t == 15 || IsCathedralWalkableMegaTile(t) || IsCathedralGrateMegaTile(t) || IsCathedralDoorMegaTile(t))
+						continue;
+					int walkCard = 0;
+					if (IsCathedralWalkableMegaTile(dungeon[mx - 1][my]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx + 1][my]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx][my - 1]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx][my + 1]))
+						walkCard++;
+					if (walkCard >= 3) {
+						sum.floatingWallStubsSum++;
+						EXPECT_LT(walkCard, 3) << "Floating 1x1 wall stub at (" << mx << "," << my << ") lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					}
+				}
+			}
+
+			const auto props = GetReliquaryPropPlacements();
+
+			// P2C Invariant 2: Zero Floating / Unbacked Bookshelves (OBJ_BOOKSHELF backed by x-1 solid wall, OBJ_BOOKSHELFR backed by y-1 solid wall).
+			for (size_t i = 0; i < props.size(); ++i) {
+				const ReliquaryPropPlacement &p = props[i];
+				if (p.objId == OBJ_BOOKSHELF || p.objId == OBJ_BOOKSHELFR) {
+					const Point backWorld = (p.objId == OBJ_BOOKSHELF)
+					    ? Point { p.worldTile.x - 1, p.worldTile.y }
+					    : Point { p.worldTile.x, p.worldTile.y - 1 };
+					const int bmx = (backWorld.x - 16) / 2;
+					const int bmy = (backWorld.y - 16) / 2;
+					const bool validSolidBack = (bmx >= 0 && bmx < DMAXX && bmy >= 0 && bmy < DMAXY)
+					    && !IsCathedralWalkableMegaTile(dungeon[bmx][bmy])
+					    && !IsCathedralGrateMegaTile(dungeon[bmx][bmy])
+					    && !IsCathedralDoorMegaTile(dungeon[bmx][bmy])
+					    && dungeon[bmx][bmy] != 15;
+					if (!validSolidBack) {
+						sum.floatingBookcasesSum++;
+						EXPECT_TRUE(validSolidBack) << "Unbacked bookshelf objId=" << static_cast<int>(p.objId)
+						                            << " at world (" << p.worldTile.x << "," << p.worldTile.y << ") lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					}
+				}
+			}
+
+			// P2C Invariant 3: Strict Sarcophagus Clearance (cheb >= 3 world tiles from altars, bookcases, lecterns, and all other containers).
+			for (size_t i = 0; i < props.size(); ++i) {
+				if (props[i].objId != OBJ_SARC)
+					continue;
+				for (size_t j = 0; j < props.size(); ++j) {
+					if (i == j)
+						continue;
+					const _object_id other = props[j].objId;
+					const bool sensitive = (other == OBJ_ALTBOY
+					    || other == OBJ_BOOKSHELF
+					    || other == OBJ_BOOKSHELFR
+					    || other == OBJ_BOOK2L
+					    || other == OBJ_BOOK2R
+					    || other == OBJ_SARC
+					    || other == OBJ_CHEST1
+					    || other == OBJ_CHEST2
+					    || other == OBJ_CHEST3);
+					if (!sensitive)
+						continue;
+					const int cheb = TestChebyshev(props[i].worldTile, props[j].worldTile);
+					if (cheb < 3) {
+						sum.sarcClearanceViolationsSum++;
+						EXPECT_GE(cheb, 3) << "Sarcophagus too close to objId=" << static_cast<int>(other)
+						                   << " cheb=" << cheb << " lvl=" << static_cast<int>(lvl) << " seed=" << seed;
+					}
+				}
 			}
 
 			// Triggers, entrance/climax separation, and L2 Sanctum anchor.
@@ -580,17 +657,21 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	const double l1Ratio = l1PlayableMean / vanillaCathedralMean;
 	const double l2Ratio = l2PlayableMean / vanillaCathedralMean;
 
-	std::printf("\n=== RELIQUARY PHASE 2B 1,000-SEED METRICS SUMMARY ===\n");
+	std::printf("\n=== RELIQUARY PHASE 2C 1,000-SEED METRICS SUMMARY ===\n");
 	std::printf("Vanilla Cathedral Baseline (100 L1 + 100 L2): L1=%.1f, L2=%.1f, Mean=%.1f walkable mega-tiles\n",
 	    vanillaL1Mean, vanillaL2Mean, vanillaCathedralMean);
-	std::printf("Reliquary L1 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, time=%.1fms\n",
+	std::printf("Reliquary L1 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, floatingWalls=%llu, floatingBookcases=%llu, sarcClearanceViol=%llu, time=%.1fms\n",
 	    l1FallbackPct, l1.fallbacks, static_cast<double>(l1.retriesSum) / kSweepSeeds,
 	    l1PlayableMean, l1Ratio, l1SolidPct, l1.worstFeaturelessSq,
 	    static_cast<double>(l1.grateSum) / kSweepSeeds,
 	    static_cast<double>(l1.vaultSum) / kSweepSeeds,
 	    static_cast<double>(l1.galleryAlcoveSum) / kSweepSeeds,
 	    static_cast<double>(l1.patrolSum) / kSweepSeeds,
-	    l1.minSeparation, static_cast<unsigned long long>(l1.microNoiseSum), l1.elapsedMs);
+	    l1.minSeparation, static_cast<unsigned long long>(l1.microNoiseSum),
+	    static_cast<unsigned long long>(l1.floatingWallStubsSum),
+	    static_cast<unsigned long long>(l1.floatingBookcasesSum),
+	    static_cast<unsigned long long>(l1.sarcClearanceViolationsSum),
+	    l1.elapsedMs);
 	std::printf("  L1 Avg Props: bookcases=%.1f, lecterns=%.1f, tortures=%.1f, braziers=%.1f, torches=%.1f, containers=%.1f\n",
 	    static_cast<double>(l1.bookcasesSum) / kSweepSeeds,
 	    static_cast<double>(l1.lecternsSum) / kSweepSeeds,
@@ -598,14 +679,18 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	    static_cast<double>(l1.braziersSum) / kSweepSeeds,
 	    static_cast<double>(l1.torchesSum) / kSweepSeeds,
 	    static_cast<double>(l1.containersSum) / kSweepSeeds);
-	std::printf("Reliquary L2 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, time=%.1fms\n",
+	std::printf("Reliquary L2 (1000 seeds): fallback=%.2f%% (%d/1000), avgRetries=%.2f, playable=%.1f (%.2fx Cath), solid+wall+grate=%.1f%%, worstOpenSq=%zu, grates=%.1f, vaults=%.2f (gallery=%.1f), patrols=%.2f, minSep=%d, microNoise=%llu, floatingWalls=%llu, floatingBookcases=%llu, sarcClearanceViol=%llu, time=%.1fms\n",
 	    l2FallbackPct, l2.fallbacks, static_cast<double>(l2.retriesSum) / kSweepSeeds,
 	    l2PlayableMean, l2Ratio, l2SolidPct, l2.worstFeaturelessSq,
 	    static_cast<double>(l2.grateSum) / kSweepSeeds,
 	    static_cast<double>(l2.vaultSum) / kSweepSeeds,
 	    static_cast<double>(l2.galleryAlcoveSum) / kSweepSeeds,
 	    static_cast<double>(l2.patrolSum) / kSweepSeeds,
-	    l2.minSeparation, static_cast<unsigned long long>(l2.microNoiseSum), l2.elapsedMs);
+	    l2.minSeparation, static_cast<unsigned long long>(l2.microNoiseSum),
+	    static_cast<unsigned long long>(l2.floatingWallStubsSum),
+	    static_cast<unsigned long long>(l2.floatingBookcasesSum),
+	    static_cast<unsigned long long>(l2.sarcClearanceViolationsSum),
+	    l2.elapsedMs);
 	std::printf("  L2 Avg Props: altars=%.1f, mcircles=%.1f, braziers=%.1f, torches=%.1f, bookcases=%.1f, containers=%.1f\n\n",
 	    static_cast<double>(l2.altarsSum) / kSweepSeeds,
 	    static_cast<double>(l2.mcirclesSum) / kSweepSeeds,
@@ -626,6 +711,12 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	EXPECT_LE(l2Ratio, 1.65);
 	EXPECT_EQ(l1.microNoiseSum, 0U);
 	EXPECT_EQ(l2.microNoiseSum, 0U);
+	EXPECT_EQ(l1.floatingWallStubsSum, 0U);
+	EXPECT_EQ(l2.floatingWallStubsSum, 0U);
+	EXPECT_EQ(l1.floatingBookcasesSum, 0U);
+	EXPECT_EQ(l2.floatingBookcasesSum, 0U);
+	EXPECT_EQ(l1.sarcClearanceViolationsSum, 0U);
+	EXPECT_EQ(l2.sarcClearanceViolationsSum, 0U);
 }
 
 TEST_F(ReliquaryWfcTest, BitExactSeedDeterminism32Seeds)
