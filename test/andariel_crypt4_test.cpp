@@ -207,12 +207,12 @@ TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 	EXPECT_EQ(andariel.customArmorClass, 90);
 	EXPECT_EQ(andariel.mtalkmsg, TEXT_NONE);
 
-	// Sentinel must sit at the end of UniqueMonstersData ([115], after [101..114] Crypt uniques).
+	// Sentinel must sit at the end of UniqueMonstersData ([122], after [101..114] Crypt uniques and [115..121] Reliquary uniques).
 	size_t sentinelIdx = 0;
 	while (UniqueMonstersData[sentinelIdx].mtype != MT_INVALID) {
 		++sentinelIdx;
 	}
-	EXPECT_EQ(sentinelIdx, 115U);
+	EXPECT_EQ(sentinelIdx, 122U);
 	EXPECT_EQ(UniqueMonstersData[sentinelIdx].mtype, MT_INVALID);
 	EXPECT_EQ(UniqueMonstersData[sentinelIdx].mName, nullptr);
 }

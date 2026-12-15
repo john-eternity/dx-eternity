@@ -31,6 +31,7 @@
 #include "levels/crypt.h"
 #include "levels/drlg_l4.h"
 #include "levels/reliquary_patrol.h"
+#include "levels/reliquary_wfc.h"
 #include "levels/themes.h"
 #include "levels/trigs.h"
 #include "lighting.h"
@@ -1268,6 +1269,39 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 			return *defilerPos;
 		}
 		break;
+	case UniqueMonsterType::ArchWardenKellas: {
+		const ReliquarySanctumAnchor &anchor = GetReliquarySanctumAnchor();
+		if (anchor.valid) {
+			if (InDungeonBounds(anchor.bossSpawnTile) && CanPlaceMonster(anchor.bossSpawnTile))
+				return anchor.bossSpawnTile;
+			for (int radius = 1; radius <= 6; ++radius) {
+				for (int dy = -radius; dy <= radius; ++dy) {
+					for (int dx = -radius; dx <= radius; ++dx) {
+						if (std::max(std::abs(dx), std::abs(dy)) != radius)
+							continue;
+						const Point cand = anchor.bossSpawnTile + Displacement { dx, dy };
+						if (cand.x < anchor.boundsMin.x || cand.x > anchor.boundsMax.x
+						    || cand.y < anchor.boundsMin.y || cand.y > anchor.boundsMax.y)
+							continue;
+						if (InDungeonBounds(cand) && CanPlaceMonster(cand))
+							return cand;
+					}
+				}
+			}
+			for (int radius = 1; radius <= 12; ++radius) {
+				for (int dy = -radius; dy <= radius; ++dy) {
+					for (int dx = -radius; dx <= radius; ++dx) {
+						if (std::max(std::abs(dx), std::abs(dy)) != radius)
+							continue;
+						const Point cand = anchor.bossSpawnTile + Displacement { dx, dy };
+						if (InDungeonBounds(cand) && CanPlaceMonster(cand))
+							return cand;
+					}
+				}
+			}
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -1293,7 +1327,8 @@ Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
 		}
 	} while (!CanPlaceMonster(position)
 	    || (uniqindex != UniqueMonsterType::Andariel && IsInCrypt4SanctuaryExclusionZone(position))
-	    || IsInCryptStairExclusionZone(position));
+	    || IsInCryptStairExclusionZone(position)
+	    || (IsReliquaryLevel(currlevel) && uniqindex != UniqueMonsterType::ArchWardenKellas && IsReliquaryTileExcludedFromPatrol(position)));
 
 	return position;
 }
@@ -2505,6 +2540,13 @@ Monster *AddSkeleton(Point position, Direction dir, bool inMap)
 
 void SpawnSkeleton(Point position, Direction dir)
 {
+	if (IsReliquaryLevel(currlevel)) {
+		const size_t templarType = GetMonsterTypeIndex(MT_UDEDBLRG);
+		if (templarType < LevelMonsterTypeCount) {
+			AddMonster(position, dir, templarType, true);
+		}
+		return;
+	}
 	Monster *skeleton = AddSkeleton(position, dir, true);
 	if (skeleton != nullptr)
 		StartSpecialStand(*skeleton, dir);
@@ -5132,6 +5174,13 @@ void PlaceUniqueMonsters()
 
 		PlaceUniqueMonst(uniqueType, minionType, 8);
 	}
+
+	if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2) {
+		const size_t kellasType = GetMonsterTypeIndex(MT_SKING);
+		if (kellasType < LevelMonsterTypeCount) {
+			PlaceUniqueMonst(UniqueMonsterType::ArchWardenKellas, kellasType, 0);
+		}
+	}
 }
 
 void InitTRNForUniqueMonster(Monster &monster)
@@ -5159,6 +5208,15 @@ void InitTRNForUniqueMonster(Monster &monster)
 		std::copy_n(GetVenomfletchTRN(), 256, trn.get());
 		monster.uniqueMonsterTRN = std::move(trn);
 		return;
+	}
+	const char *trnName = UniqueMonstersData[static_cast<size_t>(monster.uniqueType)].mTrnName;
+	if (trnName != nullptr) {
+		if (const uint8_t *relqTrn = GetReliquaryTRNByName(trnName); relqTrn != nullptr) {
+			auto trn = std::make_unique<uint8_t[]>(256);
+			std::copy_n(relqTrn, 256, trn.get());
+			monster.uniqueMonsterTRN = std::move(trn);
+			return;
+		}
 	}
 	char filestr[64];
 	*BufCopy(filestr, R"(monsters\monsters\)", UniqueMonstersData[static_cast<size_t>(monster.uniqueType)].mTrnName, ".trn") = '\0';
@@ -5299,6 +5357,23 @@ void GetLevelMTypes()
 		AddMonsterType(MT_ADVOCATE, PLACE_SCATTER);
 		AddMonsterType(MT_RBLACK, PLACE_SCATTER);
 		AddMonsterType(MT_DIABLO, PLACE_SPECIAL);
+		return;
+	}
+
+	if (IsReliquaryLevel(currlevel)) {
+		if (currlevel == kReliquaryLevel1) {
+			AddMonsterType(MT_HOLOWONE, PLACE_SCATTER);
+			AddMonsterType(MT_PAINMSTR, PLACE_SCATTER);
+			AddMonsterType(MT_REALWEAV, PLACE_SCATTER);
+			AddMonsterType(MT_REDDTH, PLACE_SCATTER);
+			AddMonsterType(MT_DARKMAGE, PLACE_SCATTER);
+		} else {
+			AddMonsterType(MT_UDEDBLRG, PLACE_SCATTER);
+			AddMonsterType(MT_REDDTH, PLACE_SCATTER);
+			AddMonsterType(MT_DARKMAGE, PLACE_SCATTER);
+			AddMonsterType(MT_LTCHDMN, PLACE_SCATTER);
+			AddMonsterType(MT_SKING, PLACE_UNIQUE);
+		}
 		return;
 	}
 
@@ -5711,7 +5786,11 @@ void InitMonsterGFX(CMonster &monsterType)
 	} else if (const uint8_t *variantTrn = GetDungeonMonsterVariantTRN(leveltype, mtype); variantTrn != nullptr) {
 		ApplyMonsterTRN(monsterType, variantTrn);
 	} else if (monsterData.trnFile != nullptr) {
-		InitMonsterTRN(monsterType);
+		if (const uint8_t *relqTrn = GetReliquaryTRNByName(monsterData.trnFile); relqTrn != nullptr) {
+			ApplyMonsterTRN(monsterType, relqTrn);
+		} else {
+			InitMonsterTRN(monsterType);
+		}
 	}
 
 	if (IsAnyOf(mtype, MT_NMAGMA, MT_YMAGMA, MT_BMAGMA, MT_WMAGMA) || monsterData.ai == MonsterAIID::Magma)

@@ -43,6 +43,7 @@ const uint8_t *GetDefilerFirePuddleTRN();
 /** Direction index in TownPortal CL2 for the steady continuous open swirling vortex (0 = open/close transition). */
 constexpr uint8_t kReliquaryGoldenPortalAnimDir = 1;
 const uint8_t *GetReliquaryGoldenPortalTRN();
+const uint8_t *GetReliquaryTRNByName(string_view trnName);
 std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player);
 std::optional<SplitClassTRN> GetSplitClassTRN(Player &player, bool isDeath);
 

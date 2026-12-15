@@ -71,6 +71,13 @@ enum class UniqueMonsterType : uint8_t {
 	Defiler,
 	NaKrul,
 	Andariel = 100,
+	ReliquaryAldric = 115,
+	ReliquaryMalen = 116,
+	ReliquaryGrimspire = 117,
+	ReliquaryVane = 118,
+	ReliquaryOren = 119,
+	ReliquaryPaleShroud = 120,
+	ArchWardenKellas = 121,
 	None = static_cast<uint8_t>(-1),
 };
 
@@ -355,6 +362,18 @@ struct Monster { // note: missing field _mAFNum
 				return 37000;
 			case DIFF_TORMENT:
 				return 48000;
+			}
+		}
+		if (uniqueType == UniqueMonsterType::ArchWardenKellas) {
+			switch (difficulty) {
+			case DIFF_NORMAL:
+				return 6500;
+			case DIFF_NIGHTMARE:
+				return 16000;
+			case DIFF_HELL:
+				return 32000;
+			case DIFF_TORMENT:
+				return 42000;
 			}
 		}
 
