@@ -12,6 +12,7 @@
 #include "engine/rectangle.hpp"
 #include "levels/crypt.h"
 #include "levels/gendung.h"
+#include "levels/reliquary_wfc.h"
 #include "player.h"
 #include "quests.h"
 #include "utils/bitset2d.hpp"
@@ -1559,9 +1560,49 @@ void UpdateCrypt4AndarielSanctuaryCenter()
 	}
 }
 
+uint8_t GetCathedralBaseTileType(uint8_t tileId)
+{
+	if (tileId >= sizeof(BaseTypes))
+		return 0;
+	return BaseTypes[tileId];
+}
+
+void ReliquaryBuildBaseWallsFromMask()
+{
+	InitDungeonFlags();
+	MakeDmt();
+	FixTilesPatterns();
+}
+
+void ReliquaryApplyCathedralPolish()
+{
+	FloodTransparencyValues(Floor);
+
+	for (int j = 0; j < DMAXY; j++) {
+		for (int i = 0; i < DMAXX; i++) {
+			if (dungeon[i][j] == EntranceStairs) {
+				int xx = 2 * i + 16;
+				int yy = 2 * j + 16;
+				DRLG_CopyTrans(xx, yy + 1, xx, yy);
+				DRLG_CopyTrans(xx + 1, yy + 1, xx + 1, yy);
+			}
+		}
+	}
+
+	FixTransparency();
+	FixDirtTiles();
+	FixCornerTiles();
+	Substitution();
+	ApplyShadowsPatterns();
+	FillFloor();
+
+	memcpy(pdungeon, dungeon, sizeof(pdungeon));
+}
+
 void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 {
 	SetRndSeed(rseed);
+	ResetReliquaryWfcState();
 
 	UberRow = 0;
 	UberCol = 0;
@@ -1571,7 +1612,11 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 	AndarielSanctuaryWorldCenter = { -1, -1 };
 	AndarielSanctuaryWorldBounds = {};
 
-	GenerateLevel(entry);
+	if (IsReliquaryLevel(currlevel)) {
+		GenerateReliquaryLevel(rseed, entry);
+	} else {
+		GenerateLevel(entry);
+	}
 
 	Pass3();
 

@@ -28,6 +28,7 @@
 #include "inv_iterators.hpp"
 #include "levels/crypt.h"
 #include "levels/drlg_l4.h"
+#include "levels/reliquary_wfc.h"
 #include "levels/setmaps.h"
 #include "levels/themes.h"
 #include "lighting.h"
@@ -334,6 +335,8 @@ bool RndLocOk(int xp, int yp)
 		return false;
 	if (IsInsideCrypt4AndarielPentagramBox({ xp, yp }))
 		return false;
+	if (IsReliquaryLevel(currlevel) && IsReliquaryClutterForbiddenTile({ xp, yp }))
+		return false;
 	if (TileHasAny(dPiece[xp][yp], TileProperties::Solid))
 		return false;
 	return IsNoneOf(leveltype, DTYPE_CATHEDRAL, DTYPE_CRYPT) || dPiece[xp][yp] <= 125 || dPiece[xp][yp] >= 143;
@@ -346,6 +349,8 @@ bool CanPlaceWallTrap(int xp, int yp)
 	if (TileContainsSetPiece({ xp, yp }))
 		return false;
 	if (IsInsideCrypt4AndarielPentagramBox({ xp, yp }))
+		return false;
+	if (IsReliquaryLevel(currlevel) && IsReliquaryClutterForbiddenTile({ xp, yp }))
 		return false;
 
 	return TileHasAny(dPiece[xp][yp], TileProperties::Trap);
@@ -3767,6 +3772,14 @@ void InitObjectGFX()
 		}
 	}
 
+	if (IsReliquaryLevel(currlevel)) {
+		for (const ObjectData &objectData : AllObjects) {
+			if (objectData.ofindex != OFILE_NULL && IsObjectGraphicPreloadedForReliquary(objectData.ofindex)) {
+				filesWidths[objectData.ofindex] = objectData.animWidth;
+			}
+		}
+	}
+
 	LoadLevelObjects(filesWidths);
 }
 
@@ -3789,6 +3802,37 @@ void AddL1Objs(int x1, int y1, int x2, int y2)
 				AddObject(OBJ_L1LDOOR, { i, j });
 			if (pn == 45 || pn == 55)
 				AddObject(OBJ_L1RDOOR, { i, j });
+		}
+	}
+}
+
+void SpawnReliquarySetPieceObjects()
+{
+	const ReliquaryPropSpan props = GetReliquaryPropPlacements();
+	for (size_t i = 0; i < props.size(); ++i) {
+		const ReliquaryPropPlacement &prop = props[i];
+		const Point pos = prop.worldTile;
+		if (prop.objId == OBJ_NULL || !InDungeonBounds(pos))
+			continue;
+		if (TileHasAny(dPiece[pos.x][pos.y], TileProperties::Solid))
+			continue;
+		if (dPiece[pos.x][pos.y] == 114 || dPiece[pos.x][pos.y] == 128)
+			continue;
+		if (pos == ReliquaryReturnPortalPos)
+			continue;
+		if (dObject[pos.x][pos.y] != 0 || dMonster[pos.x][pos.y] != 0)
+			continue;
+
+		Object *obj = AddObject(prop.objId, pos);
+		if (obj == nullptr)
+			continue;
+
+		if (prop.objId == OBJ_BOOK2L || prop.objId == OBJ_BOOK2R) {
+			// Keep Scriptorium lecterns purely architectural (never trigger vanilla quest state).
+			obj->_oSelFlag = 0;
+		} else if (prop.objId == OBJ_MCIRCLE1 || prop.objId == OBJ_MCIRCLE2) {
+			// Keep Sanctum ritual circles reactive without triggering Q_BETRAYER teleport.
+			obj->_oVar5 = 0;
 		}
 	}
 }
@@ -3857,15 +3901,21 @@ void InitObjects()
 		if (currlevel == 4 || currlevel == 8 || currlevel == 12)
 			AddStoryBooks();
 		if (leveltype == DTYPE_CATHEDRAL) {
-			if (Quests[Q_BUTCHER].IsAvailable())
-				AddTortures();
-			if (Quests[Q_PWATER].IsAvailable())
-				AddCandles();
-			if (Quests[Q_LTBANNER].IsAvailable())
-				AddObject(OBJ_SIGNCHEST, SetPiece.position.megaToWorld() + Displacement { 10, 3 });
-			InitRndLocBigObj(10, 15, OBJ_SARC);
-			AddL1Objs(0, 0, MAXDUNX, MAXDUNY);
-			InitRndBarrels();
+			if (IsReliquaryLevel(currlevel)) {
+				AddL1Objs(0, 0, MAXDUNX, MAXDUNY);
+				SpawnReliquarySetPieceObjects();
+				InitRndBarrels();
+			} else {
+				if (Quests[Q_BUTCHER].IsAvailable())
+					AddTortures();
+				if (Quests[Q_PWATER].IsAvailable())
+					AddCandles();
+				if (Quests[Q_LTBANNER].IsAvailable())
+					AddObject(OBJ_SIGNCHEST, SetPiece.position.megaToWorld() + Displacement { 10, 3 });
+				InitRndLocBigObj(10, 15, OBJ_SARC);
+				AddL1Objs(0, 0, MAXDUNX, MAXDUNY);
+				InitRndBarrels();
+			}
 		}
 		if (leveltype == DTYPE_CATACOMBS) {
 			if (Quests[Q_ROCK].IsAvailable())

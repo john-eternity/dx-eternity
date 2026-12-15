@@ -29,6 +29,7 @@ enum _music_id : uint8_t {
 	TMUSIC_CRYPT,
 	TMUSIC_INTRO,
 	TMUSIC_LOBBY,
+	TMUSIC_RELIQUARY,
 	NUM_MUSIC,
 };
 
@@ -119,6 +120,7 @@ std::unique_ptr<TSnd> sound_file_load_weather_loop(const char *path);
 void snd_init();
 void snd_deinit();
 _music_id GetLevelMusic(dungeon_type dungeonType);
+const char *GetMusicTrackPath(_music_id nTrack);
 void music_stop();
 void music_start(_music_id nTrack);
 bool music_start_lobby(bool resumeWithFadeIn = false);

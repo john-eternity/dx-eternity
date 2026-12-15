@@ -52,6 +52,7 @@
 #include "levels/drlg_l4.h"
 #include "levels/gendung.h"
 #include "levels/reliquary_patrol.h"
+#include "levels/reliquary_wfc.h"
 #include "levels/setmaps.h"
 #include "levels/themes.h"
 #include "levels/town.h"
@@ -3018,6 +3019,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	ResetKadisFuryArcCooldowns();
 	ClearKadisFuryArcVisuals();
 	ResetReliquaryPatrols();
+	ResetReliquaryWfcState();
 	OnWeatherLevelLoad(firstflag, leveltype);
 	OnDayNightLevelEnter(firstflag, leveltype);
 	if (gbIsClosedRealm)
@@ -3152,7 +3154,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				IncProgress();
 				InitMonsters();
 				InitItems();
-				CreateThemeRooms();
+				if (!IsReliquaryLevel(currlevel))
+					CreateThemeRooms();
 				IncProgress();
 				[[maybe_unused]] uint32_t mid3Seed = GetLCGEngineState();
 				InitMissiles();
@@ -3176,7 +3179,12 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				IncProgress();
 			}
 			if (IsReliquaryLevel(currlevel)) {
-				InitReliquaryFloorPatrols(glSeedTbl[currlevel]);
+				const PatrolRouteSpan wfcRoutes = GetReliquaryWfcPatrolRoutes();
+				if (!wfcRoutes.empty()) {
+					InitReliquaryPatrols(wfcRoutes, glSeedTbl[currlevel]);
+				} else {
+					InitReliquaryFloorPatrols(glSeedTbl[currlevel]);
+				}
 			}
 		} else {
 			for (int i = 0; i < MAXDUNX; i++) { // NOLINT(modernize-loop-convert)
