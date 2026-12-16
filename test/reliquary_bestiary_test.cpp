@@ -149,20 +149,37 @@ protected:
 			for (int mx = 0; mx < DMAXX; ++mx) {
 				const uint8_t t = dungeon[mx][my];
 				const Point base = Point { mx, my }.megaToWorld();
-				uint16_t piece = kPieceSolidWall;
+				const uint8_t baseType = GetCathedralBaseTileType(t);
 				if (IsCathedralWalkableMegaTile(t)) {
-					piece = kPieceFloor;
+					for (int dy = 0; dy < 2; ++dy)
+						for (int dx = 0; dx < 2; ++dx)
+							dPiece[base.x + dx][base.y + dy] = kPieceFloor;
 				} else if (IsCathedralGrateMegaTile(t)) {
-					piece = kPieceGrate;
+					for (int dy = 0; dy < 2; ++dy)
+						for (int dx = 0; dx < 2; ++dx)
+							dPiece[base.x + dx][base.y + dy] = kPieceGrate;
 				} else if (t == 25) {
-					piece = kPieceL1LDoor;
+					for (int dy = 0; dy < 2; ++dy)
+						for (int dx = 0; dx < 2; ++dx)
+							dPiece[base.x + dx][base.y + dy] = kPieceL1LDoor;
 				} else if (t == 26) {
-					piece = kPieceL1RDoor;
-				}
-				for (int dy = 0; dy < 2; ++dy) {
-					for (int dx = 0; dx < 2; ++dx) {
-						dPiece[base.x + dx][base.y + dy] = piece;
-					}
+					for (int dy = 0; dy < 2; ++dy)
+						for (int dx = 0; dx < 2; ++dx)
+							dPiece[base.x + dx][base.y + dy] = kPieceL1RDoor;
+				} else if (baseType == 1) {
+					dPiece[base.x + 0][base.y + 0] = kPieceSolidWall;
+					dPiece[base.x + 1][base.y + 0] = kPieceFloor;
+					dPiece[base.x + 0][base.y + 1] = kPieceSolidWall;
+					dPiece[base.x + 1][base.y + 1] = kPieceFloor;
+				} else if (baseType == 2) {
+					dPiece[base.x + 0][base.y + 0] = kPieceSolidWall;
+					dPiece[base.x + 1][base.y + 0] = kPieceSolidWall;
+					dPiece[base.x + 0][base.y + 1] = kPieceFloor;
+					dPiece[base.x + 1][base.y + 1] = kPieceFloor;
+				} else {
+					for (int dy = 0; dy < 2; ++dy)
+						for (int dx = 0; dx < 2; ++dx)
+							dPiece[base.x + dx][base.y + dy] = kPieceSolidWall;
 				}
 			}
 		}
@@ -858,6 +875,30 @@ TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCr
 	for (uint8_t step = 0; step < 15; ++step) {
 		EXPECT_TRUE(isBeigeIndex(templar[PAL16_BEIGE + step])) << "relq_templar plate must use weathered alabaster PAL16_BEIGE";
 		EXPECT_TRUE(isGoldIndex(templar[PAL16_YELLOW + step])) << "relq_templar trim must use Horadric gold";
+	}
+
+	auto isOrangeIndex = [](uint8_t idx) {
+		return (idx >= PAL8_ORANGE && idx < PAL8_ORANGE + 8) || (idx >= PAL16_ORANGE && idx < PAL16_ORANGE + 16);
+	};
+	auto isYellowIndex = [](uint8_t idx) {
+		return (idx >= PAL8_YELLOW && idx < PAL8_YELLOW + 8) || (idx >= PAL16_YELLOW && idx < PAL16_YELLOW + 16);
+	};
+
+	// relq_aldric: Polished silver-steel armor (PAL16_GRAY) + royal Horadric sapphire surcoat/shield (PAL16_BLUE) + burnished gold trim (PAL16_YELLOW), ZERO red, ZERO orange.
+	const uint8_t *aldric = GetReliquaryTRNByName("relq_aldric");
+	ASSERT_NE(aldric, nullptr);
+	for (size_t idx = 128; idx < 255; ++idx) {
+		const uint8_t mapped = aldric[idx];
+		EXPECT_FALSE(isRedIndex(mapped)) << "relq_aldric mapped index " << idx << " into red (" << static_cast<int>(mapped) << ")";
+		EXPECT_FALSE(isOrangeIndex(mapped)) << "relq_aldric mapped index " << idx << " into orange (" << static_cast<int>(mapped) << ")";
+		EXPECT_TRUE(isGrayIndex(mapped) || isBlueIndex(mapped) || isYellowIndex(mapped))
+		    << "relq_aldric mapped index " << idx << " outside silver-steel + royal sapphire + gold (" << static_cast<int>(mapped) << ")";
+	}
+	for (uint8_t step = 0; step < 15; ++step) {
+		EXPECT_TRUE(isGrayIndex(aldric[PAL16_BEIGE + step])) << "relq_aldric plate must use polished silver-steel PAL16_GRAY";
+		EXPECT_TRUE(isGrayIndex(aldric[PAL16_GRAY + step])) << "relq_aldric armor edges must use polished silver-steel PAL16_GRAY";
+		EXPECT_TRUE(isBlueIndex(aldric[PAL16_BLUE + step])) << "relq_aldric surcoat/shield must use royal Horadric sapphire PAL16_BLUE";
+		EXPECT_TRUE(isYellowIndex(aldric[PAL16_YELLOW + step])) << "relq_aldric crest/trim must use burnished gold PAL16_YELLOW";
 	}
 
 	// relq_skullwing: Obsidian charcoal-steel wings/body (PAL16_GRAY) + burnished Horadric gold skull/ribs/trim (PAL16_YELLOW/PAL16_ORANGE), ZERO blue, ZERO red.

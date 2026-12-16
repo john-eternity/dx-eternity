@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include <queue>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -157,6 +158,12 @@ protected:
 				pMegaTiles[i] = { kPieceGrate, kPieceGrate, kPieceFloor, kPieceFloor };
 			} else if (IsCathedralWalkableMegaTile(megaId)) {
 				pMegaTiles[i] = { kPieceFloor, kPieceFloor, kPieceFloor, kPieceFloor };
+			} else if (GetCathedralBaseTileType(megaId) == 1) {
+				// kTileVWall: solid NW wall on micro1/micro3, walkable floor on micro2/micro4 (matches l1.til).
+				pMegaTiles[i] = { kPieceSolidWall, kPieceFloor, kPieceSolidWall, kPieceFloor };
+			} else if (GetCathedralBaseTileType(megaId) == 2) {
+				// kTileHWall: solid NE wall on micro1/micro2, walkable floor on micro3/micro4 (matches l1.til).
+				pMegaTiles[i] = { kPieceSolidWall, kPieceSolidWall, kPieceFloor, kPieceFloor };
 			} else {
 				pMegaTiles[i] = { kPieceSolidWall, kPieceSolidWall, kPieceSolidWall, kPieceSolidWall };
 			}
@@ -409,6 +416,8 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 				switch (obj._otype) {
 				case OBJ_BOOKSHELF:
 				case OBJ_BOOKSHELFR:
+				case OBJ_BOOKCASEL:
+				case OBJ_BOOKCASER:
 					nBookcases++;
 					break;
 				case OBJ_BOOK2L:
@@ -495,23 +504,28 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 
 			const auto props = GetReliquaryPropPlacements();
 
-			// P2C Invariant 2: Zero Floating / Unbacked Bookshelves (OBJ_BOOKSHELF backed by x-1 solid wall, OBJ_BOOKSHELFR backed by y-1 solid wall).
+			// P2C/P3C Invariant 2: Zero Floating / Mid-Room Bookshelves (world sub-tile strictly flush against solid backing wall at distance == 1).
 			for (size_t i = 0; i < props.size(); ++i) {
 				const ReliquaryPropPlacement &p = props[i];
-				if (p.objId == OBJ_BOOKSHELF || p.objId == OBJ_BOOKSHELFR) {
-					const Point backWorld = (p.objId == OBJ_BOOKSHELF)
+				if (p.objId == OBJ_BOOKSHELF || p.objId == OBJ_BOOKSHELFR
+				    || p.objId == OBJ_BOOKCASEL || p.objId == OBJ_BOOKCASER) {
+					const bool leftWallFacingSE = (p.objId == OBJ_BOOKSHELF || p.objId == OBJ_BOOKCASEL);
+					const Point backWorld = leftWallFacingSE
 					    ? Point { p.worldTile.x - 1, p.worldTile.y }
 					    : Point { p.worldTile.x, p.worldTile.y - 1 };
 					const int bmx = (backWorld.x - 16) / 2;
 					const int bmy = (backWorld.y - 16) / 2;
-					const bool validSolidBack = (bmx >= 0 && bmx < DMAXX && bmy >= 0 && bmy < DMAXY)
+					const bool validSolidBack = InDungeonBounds(backWorld)
+					    && TileHasAny(dPiece[backWorld.x][backWorld.y], TileProperties::Solid)
+					    && !TileHasAny(dPiece[p.worldTile.x][p.worldTile.y], TileProperties::Solid)
+					    && (bmx >= 0 && bmx < DMAXX && bmy >= 0 && bmy < DMAXY)
 					    && !IsCathedralWalkableMegaTile(dungeon[bmx][bmy])
 					    && !IsCathedralGrateMegaTile(dungeon[bmx][bmy])
 					    && !IsCathedralDoorMegaTile(dungeon[bmx][bmy])
 					    && dungeon[bmx][bmy] != 15;
 					if (!validSolidBack) {
 						sum.floatingBookcasesSum++;
-						EXPECT_TRUE(validSolidBack) << "Unbacked bookshelf objId=" << static_cast<int>(p.objId)
+						EXPECT_TRUE(validSolidBack) << "Unbacked/mid-room bookshelf objId=" << static_cast<int>(p.objId)
 						                            << " at world (" << p.worldTile.x << "," << p.worldTile.y << ") lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 					}
 				}
@@ -1046,6 +1060,172 @@ TEST_F(ReliquaryWfcTest, ReliquaryMusicTrackResolution)
 	currlevel = 1;
 	EXPECT_EQ(GetLevelMusic(DTYPE_CATHEDRAL), TMUSIC_CATHEDRAL);
 	EXPECT_STREQ(GetMusicTrackPath(TMUSIC_CATHEDRAL), "music\\dlvla.wav");
+}
+
+TEST_F(ReliquaryWfcTest, MacroLayoutDiversityAndNonCollinearRouting)
+{
+	auto worldQuadrant = [](Point w) -> int {
+		const int east = (w.x >= 56) ? 1 : 0;
+		const int south = (w.y >= 56) ? 2 : 0;
+		return east | south; // 0=NW, 1=NE, 2=SW, 3=SE
+	};
+	auto vectorOctant = [](Point from, Point to) -> int {
+		const int dx = to.x - from.x;
+		const int dy = to.y - from.y;
+		const int east = (dx >= 0) ? 1 : 0;
+		const int south = (dy >= 0) ? 2 : 0;
+		return east | south; // 0=NW, 1=NE, 2=SW, 3=SE
+	};
+	auto hasSolidAlongStraightLine = [](Point a, Point b) -> bool {
+		int x0 = a.x;
+		int y0 = a.y;
+		const int x1 = b.x;
+		const int y1 = b.y;
+		const int dx = std::abs(x1 - x0);
+		const int sx = (x0 < x1) ? 1 : -1;
+		const int dy = -std::abs(y1 - y0);
+		const int sy = (y0 < y1) ? 1 : -1;
+		int err = dx + dy;
+		while (true) {
+			if ((x0 != a.x || y0 != a.y) && (x0 != x1 || y0 != y1)) {
+				if (InDungeonBounds({ x0, y0 }) && TileHasAny(dPiece[x0][y0], TileProperties::Solid))
+					return true;
+			}
+			if (x0 == x1 && y0 == y1)
+				break;
+			const int e2 = 2 * err;
+			if (e2 >= dy) {
+				err += dy;
+				x0 += sx;
+			}
+			if (e2 <= dx) {
+				err += dx;
+				y0 += sy;
+			}
+		}
+		return false;
+	};
+
+	constexpr int kSeeds = 100;
+	std::array<int, 4> l1QuadCounts {};
+	std::array<int, 4> l2QuadCounts {};
+	std::set<int> l1Quads;
+	std::set<int> l1Vecs;
+	std::set<std::pair<int, int>> l1Anchors;
+	std::set<int> l2Quads;
+	std::set<int> l2Vecs;
+	std::set<std::pair<int, int>> l2Anchors;
+
+	for (int s = 0; s < kSeeds; ++s) {
+		const uint32_t l1Seed = 0x3C170000U + static_cast<uint32_t>(s) * 2654435761U;
+		PrepareLevelRun(kReliquaryLevel1, l1Seed, ENTRY_MAIN);
+		Point l1StairsWorld { -1, -1 };
+		for (int t = 0; t < numtrigs; ++t) {
+			if (trigs[t]._tmsg == WM_DIABNEXTLVL) {
+				l1StairsWorld = trigs[t].position;
+				break;
+			}
+		}
+		ASSERT_TRUE(InDungeonBounds(l1StairsWorld));
+		ASSERT_TRUE(InDungeonBounds(ReliquaryReturnPortalPos));
+		const int q1 = worldQuadrant(l1StairsWorld);
+		l1QuadCounts[static_cast<size_t>(q1)]++;
+		l1Quads.insert(q1);
+		l1Vecs.insert(vectorOctant(ReliquaryReturnPortalPos, l1StairsWorld));
+		l1Anchors.insert({ (l1StairsWorld.x - 16) / 2, (l1StairsWorld.y - 16) / 2 });
+		EXPECT_TRUE(hasSolidAlongStraightLine(ReliquaryReturnPortalPos, l1StairsWorld))
+		    << "L1 straight-line corridor from entrance to stairs down detected on seed=" << l1Seed;
+
+		const uint32_t l2Seed = 0x3C180000U + static_cast<uint32_t>(s) * 2654435761U;
+		PrepareLevelRun(kReliquaryLevel2, l2Seed, ENTRY_MAIN);
+		ASSERT_TRUE(gReliquarySanctumAnchor.valid);
+		const Point bossWorld = gReliquarySanctumAnchor.bossSpawnTile;
+		ASSERT_TRUE(InDungeonBounds(bossWorld));
+		const int q2 = worldQuadrant(bossWorld);
+		l2QuadCounts[static_cast<size_t>(q2)]++;
+		l2Quads.insert(q2);
+		l2Vecs.insert(vectorOctant(ViewPosition, bossWorld));
+		l2Anchors.insert({ (bossWorld.x - 16) / 2, (bossWorld.y - 16) / 2 });
+		EXPECT_TRUE(hasSolidAlongStraightLine(ViewPosition, bossWorld))
+		    << "L2 straight-line corridor from stairs up to Arch-Warden Sanctum detected on seed=" << l2Seed;
+	}
+
+	std::printf("\n=== RELQ-P3C MACRO LAYOUT QUADRANT DISTRIBUTION (100 L1 + 100 L2 SEEDS) ===\n");
+	std::printf("L1 Stairs-Down Quadrants: NW=%d, NE=%d, SW=%d, SE=%d (distinct anchors=%zu, distinct vectors=%zu)\n",
+	    l1QuadCounts[0], l1QuadCounts[1], l1QuadCounts[2], l1QuadCounts[3], l1Anchors.size(), l1Vecs.size());
+	std::printf("L2 Sanctum Boss Quadrants: NW=%d, NE=%d, SW=%d, SE=%d (distinct anchors=%zu, distinct vectors=%zu)\n\n",
+	    l2QuadCounts[0], l2QuadCounts[1], l2QuadCounts[2], l2QuadCounts[3], l2Anchors.size(), l2Vecs.size());
+
+	EXPECT_GE(l1Quads.size(), 3U);
+	EXPECT_GE(l1Anchors.size(), 3U);
+	EXPECT_GE(l1Vecs.size(), 3U);
+	EXPECT_GE(l2Quads.size(), 3U);
+	EXPECT_GE(l2Anchors.size(), 3U);
+	EXPECT_GE(l2Vecs.size(), 3U);
+}
+
+TEST_F(ReliquaryWfcTest, ScriptoriumBookcasesFlushFilledAndLit)
+{
+	MakeLightTable();
+
+	std::set<int> coveredLayouts;
+	for (uint32_t s = 0; s < 32; ++s) {
+		const uint32_t seed = 0x5B00C000U + s;
+		InitLighting();
+		std::memset(dLight, 15, sizeof(dLight));
+		std::memset(dPreLight, 15, sizeof(dPreLight));
+		PrepareLevelRun(kReliquaryLevel1, seed, ENTRY_MAIN);
+
+		int westCount = 0;
+		int northCount = 0;
+		for (int i = 0; i < ActiveObjectCount; ++i) {
+			const Object &obj = Objects[ActiveObjects[i]];
+			EXPECT_NE(obj._otype, OBJ_BOOKSHELF) << "Empty OBJ_BOOKSHELF must not be spawned in Scriptorium";
+			EXPECT_NE(obj._otype, OBJ_BOOKSHELFR) << "Empty OBJ_BOOKSHELFR must not be spawned in Scriptorium";
+			if (obj._otype != OBJ_BOOKCASEL && obj._otype != OBJ_BOOKCASER)
+				continue;
+
+			const bool isLeft = (obj._otype == OBJ_BOOKCASEL);
+			if (isLeft) {
+				westCount++;
+				EXPECT_EQ(obj._oAnimFrame, 3) << "OBJ_BOOKCASEL must render book-filled frame 3";
+			} else {
+				northCount++;
+				EXPECT_EQ(obj._oAnimFrame, 4) << "OBJ_BOOKCASER must render book-filled frame 4";
+			}
+			EXPECT_TRUE(obj._oPreFlag) << "Scriptorium bookcase must have _oPreFlag=true";
+			EXPECT_EQ(obj._oSelFlag, 0) << "Scriptorium bookcase must stay permanently filled (non-lootable)";
+
+			const Point pos = obj.position;
+			const Point back = isLeft ? Point { pos.x - 1, pos.y } : Point { pos.x, pos.y - 1 };
+			const Point front = isLeft ? Point { pos.x + 1, pos.y } : Point { pos.x, pos.y + 1 };
+
+			// Strictly flush against solid wall at distance == 1 world sub-tile (ZERO walkable gap behind!).
+			ASSERT_TRUE(InDungeonBounds(back));
+			ASSERT_TRUE(InDungeonBounds(front));
+			EXPECT_TRUE(TileHasAny(dPiece[back.x][back.y], TileProperties::Solid))
+			    << "Bookcase at (" << pos.x << "," << pos.y << ") has walkable gap at back (" << back.x << "," << back.y << ") on seed=" << seed;
+			EXPECT_FALSE(TileHasAny(dPiece[pos.x][pos.y], TileProperties::Solid))
+			    << "Bookcase tile (" << pos.x << "," << pos.y << ") must be walkable wall-flush sub-tile";
+
+			// Unobstructed front floor tile.
+			EXPECT_FALSE(TileHasAny(dPiece[front.x][front.y], TileProperties::Solid))
+			    << "Bookcase front (" << front.x << "," << front.y << ") blocked by solid tile on seed=" << seed;
+			EXPECT_EQ(dObject[front.x][front.y], 0)
+			    << "Bookcase front (" << front.x << "," << front.y << ") obstructed by another object on seed=" << seed;
+
+			// Clearly lit (dLight < 15) under Scriptorium candelabra illumination.
+			EXPECT_LT(static_cast<int>(dLight[pos.x][pos.y]), 15)
+			    << "Bookcase at (" << pos.x << "," << pos.y << ") is pitch-black (dLight=15) on seed=" << seed;
+		}
+
+		EXPECT_EQ(westCount, 4) << "Expected 4 West-wall OBJ_BOOKCASEL in Scriptorium on seed=" << seed;
+		EXPECT_EQ(northCount, 4) << "Expected 4 North-wall OBJ_BOOKCASER in Scriptorium on seed=" << seed;
+
+		const int quad = ((ReliquaryReturnPortalPos.x >= 56) ? 1 : 0) | ((ReliquaryReturnPortalPos.y >= 56) ? 2 : 0);
+		coveredLayouts.insert(quad);
+	}
+	EXPECT_EQ(coveredLayouts.size(), 4U) << "ScriptoriumBookcasesFlushFilledAndLit must cover all 4 macro layouts";
 }
 
 } // namespace

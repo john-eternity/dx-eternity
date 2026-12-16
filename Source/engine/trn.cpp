@@ -1290,20 +1290,20 @@ const uint8_t *GetReliquaryTRNByName(string_view trnName)
 		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> readable obsidian steel wing edges
 		    },
 		},
-		// 8. relq_aldric (Sir Aldric the Unrelieved, Unique MT_HOLOWONE): Gilded Relic-Bronze Plate & Crisp Ivory Trim
+		// 8. relq_aldric (Sir Aldric the Unrelieved, Unique MT_HOLOWONE): Polished Silver-Steel Plate, Royal Horadric Sapphire Surcoat/Shield & Burnished Gold Trim
 		{
 		    "relq_aldric",
 		    {
-		        Ramp16(PAL16_ORANGE, 2), // PAL8_BLUE   -> warm bronze shadow
-		        Ramp16(PAL16_ORANGE, 1), // PAL8_RED    -> gilded relic-bronze plate
-		        Ramp16(PAL16_BEIGE, -1), // PAL8_YELLOW -> crisp ivory trim
-		        Ramp16(PAL16_YELLOW, 1), // PAL8_ORANGE -> gilded bronze crest
-		        Ramp16(PAL16_ORANGE, 1), // PAL16_BEIGE -> relic-bronze armor
-		        Ramp16(PAL16_BEIGE, 0),  // PAL16_BLUE  -> ivory heraldic sash
-		        Ramp16(PAL16_BEIGE, -1), // PAL16_YELLOW -> bright ivory trim
-		        Ramp16(PAL16_YELLOW, 1), // PAL16_ORANGE -> gilded plate highlight
-		        Ramp16(PAL16_ORANGE, 2), // PAL16_RED   -> burnished bronze plate
-		        Ramp16(PAL16_ORANGE, 0), // PAL16_GRAY  -> gilded relic steel
+		        Ramp16(PAL16_BLUE, 2),   // PAL8_BLUE   -> royal sapphire surcoat shadow
+		        Ramp16(PAL16_GRAY, 1),   // PAL8_RED    -> polished silver-steel armor plate
+		        Ramp16(PAL16_YELLOW, 0), // PAL8_YELLOW -> bright burnished Horadric gold trim/crest
+		        Ramp16(PAL16_YELLOW, 1), // PAL8_ORANGE -> burnished gold pauldron accents
+		        Ramp16(PAL16_GRAY, 0),   // PAL16_BEIGE -> bright polished silver-steel plate highlights
+		        Ramp16(PAL16_BLUE, 0),   // PAL16_BLUE  -> royal Horadric sapphire/cobalt surcoat, shield field & plume
+		        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> bright burnished Horadric gold crest & trim
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_ORANGE -> royal cobalt shield/tabard midtone
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_RED   -> tempered steel plate creases & midtones
+		        Ramp16(PAL16_GRAY, 0),   // PAL16_GRAY  -> gleaming silver-steel armor edges & blade
 		    },
 		},
 		// 9. relq_malen (Cantor Malen, Unique MT_DARKMAGE): Ecclesiastical Crimson-Plum Robes & Gleaming Silver Trim

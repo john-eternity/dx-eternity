@@ -3830,6 +3830,9 @@ void SpawnReliquarySetPieceObjects()
 		if (prop.objId == OBJ_BOOK2L || prop.objId == OBJ_BOOK2R) {
 			// Keep Scriptorium lecterns purely architectural (never trigger vanilla quest state).
 			obj->_oSelFlag = 0;
+		} else if (prop.objId == OBJ_BOOKCASEL || prop.objId == OBJ_BOOKCASER) {
+			// Keep Scriptorium bookcases permanently book-filled (frames 3/4) and architectural (non-lootable).
+			obj->_oSelFlag = 0;
 		} else if (prop.objId == OBJ_MCIRCLE1 || prop.objId == OBJ_MCIRCLE2) {
 			// Keep Sanctum ritual circles reactive without triggering Q_BETRAYER teleport.
 			obj->_oVar5 = 0;

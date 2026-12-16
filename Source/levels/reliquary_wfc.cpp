@@ -301,7 +301,9 @@ struct PatrolLoopPlan {
 
 struct FloorBlueprint {
 	bool isL2 = false;
-	bool flipY = false;
+	uint8_t layoutId = 0;       // 0=NW->SE, 1=SW->NE, 2=NE->SW, 3=SE->NW
+	bool entranceEast = false;  // false: West entrance (0,1); true: East entrance (2,3)
+	bool entranceSouth = false; // false: North entrance (0,2); true: South entrance (1,3)
 
 	std::array<std::array<BlueprintZone, kChunkH>, kChunkW> zone {};
 	std::array<std::array<uint32_t, kChunkH>, kChunkW> initialDomain {};
@@ -314,10 +316,50 @@ struct FloorBlueprint {
 	std::vector<VaultRecordPlan> vaultPlans;
 	std::vector<PatrolLoopPlan> patrolPlans;
 
-	// Key anchor chunk / mega coordinates.
-	Point entranceChunk { 2, 6 };
-	int scriptoriumY0 = 4;
-	int stockadeY0 = 28;
+	// Key dynamic anchor chunk / mega coordinates derived from layoutId.
+	Point entranceChunk { 1, 2 };
+
+	// Entrance Vestibule (2x3 chunks -> 5x8 mega-tiles).
+	int vestCx0 = 0;
+	int vestCy0 = 1;
+	int vestX0 = 1;
+	int vestY0 = 4;
+
+	// Central Spine + Sealed Reliquary Gallery (cy = 5..7).
+	int spineStartCx = 2;
+	int spineEndCx = 8;
+	std::array<int, 3> galleryAlcoveCxs { 3, 5, 7 };
+	std::array<int, 4> spineCrossCxs { 2, 4, 6, 8 };
+
+	// Vertical dogleg transept columns connecting Entrance <-> Spine and Spine <-> Climax.
+	int entTranseptCx = 2;
+	int climaxTranseptCx = 9;
+
+	// Climax Set Piece (L1 Guarded Stairwell 3x3 chunks = 8x8 mega; L2 Sanctum 4x3 chunks = 11x8 mega).
+	int climaxCx0 = 10;
+	int climaxCy0 = 9;
+	int climaxX0 = 31;
+	int climaxY0 = 28;
+
+	// L1 Horadric Scriptorium (4x3 chunks = 11x8 mega) & Penitent Stockade (4x3 chunks = 11x8 mega).
+	int scrCx0 = 1;
+	int scrCy0 = 9;
+	int scrX0 = 4;
+	int scrY0 = 28;
+	bool scrDoorsSouth = false;
+
+	int stkCx0 = 7;
+	int stkCy0 = 1;
+	int stkX0 = 22;
+	int stkY0 = 4;
+	bool stkDoorsSouth = true;
+
+	// L1 2nd Patrol Cloister (3x2 chunks = 8x5 mega).
+	int l1CloisterCx0 = 3;
+	int l1CloisterCy0 = 1;
+	int l1CloisterX0 = 10;
+	int l1CloisterY0 = 4;
+	bool l1CloisterNorth = true;
 };
 
 uint32_t MaskWithEdge(int dir, EdgeSocket required)
@@ -366,9 +408,61 @@ void BuildStage1Blueprint(FloorBlueprint &bp, bool isL2, uint32_t attemptSeed)
 {
 	bp = {};
 	bp.isL2 = isL2;
-	bp.flipY = ((attemptSeed & 1U) != 0U);
-	bp.scriptoriumY0 = bp.flipY ? 28 : 4;
-	bp.stockadeY0 = bp.flipY ? 4 : 28;
+
+	// Deterministically select one of 4 diagonal Entrance -> Climax quadrant macro layouts:
+	//   0: NW -> SE,  1: SW -> NE,  2: NE -> SW,  3: SE -> NW
+	const uint32_t h = attemptSeed ^ (attemptSeed >> 16U) ^ (attemptSeed >> 8U);
+	bp.layoutId = static_cast<uint8_t>(h & 3U);
+	bp.entranceEast = ((bp.layoutId & 2U) != 0U);
+	bp.entranceSouth = ((bp.layoutId & 1U) != 0U);
+
+	// Entrance Vestibule (2x3 chunks = 5x8 mega).
+	bp.vestCx0 = bp.entranceEast ? 11 : 0;
+	bp.vestCy0 = bp.entranceSouth ? 9 : 1;
+	bp.vestX0 = bp.vestCx0 * kStride + 1;
+	bp.vestY0 = bp.vestCy0 * kStride + 1;
+	bp.entranceChunk = { bp.entranceEast ? 10 : 2, 6 };
+
+	// Central Axial Spine + Sealed Reliquary Gallery (cy = 5..7).
+	if (!bp.entranceEast) {
+		bp.spineStartCx = 2;
+		bp.spineEndCx = isL2 ? 8 : 9;
+		bp.galleryAlcoveCxs = { 3, 5, 7 };
+		bp.spineCrossCxs = { 2, 4, 6, 8 };
+		bp.entTranseptCx = 2;
+		bp.climaxTranseptCx = isL2 ? 8 : 9;
+		bp.climaxCx0 = isL2 ? 9 : 10;
+	} else {
+		bp.spineStartCx = isL2 ? 4 : 3;
+		bp.spineEndCx = 10;
+		bp.galleryAlcoveCxs = { 5, 7, 9 };
+		bp.spineCrossCxs = { 4, 6, 8, 10 };
+		bp.entTranseptCx = 10;
+		bp.climaxTranseptCx = isL2 ? 4 : 3;
+		bp.climaxCx0 = 0;
+	}
+	bp.climaxCy0 = bp.entranceSouth ? 1 : 9;
+	bp.climaxX0 = bp.climaxCx0 * kStride + 1;
+	bp.climaxY0 = bp.climaxCy0 * kStride + 1;
+
+	// L1 wing set pieces in the two quadrants opposite Entrance & Climax.
+	bp.scrCx0 = bp.entranceEast ? 8 : 1;
+	bp.scrCy0 = bp.entranceSouth ? 1 : 9;
+	bp.scrX0 = bp.scrCx0 * kStride + 1;
+	bp.scrY0 = bp.scrCy0 * kStride + 1;
+	bp.scrDoorsSouth = bp.entranceSouth;
+
+	bp.stkCx0 = bp.entranceEast ? 2 : 7;
+	bp.stkCy0 = bp.entranceSouth ? 9 : 1;
+	bp.stkX0 = bp.stkCx0 * kStride + 1;
+	bp.stkY0 = bp.stkCy0 * kStride + 1;
+	bp.stkDoorsSouth = !bp.entranceSouth;
+
+	bp.l1CloisterCx0 = bp.entranceEast ? 7 : 3;
+	bp.l1CloisterCy0 = bp.entranceSouth ? 10 : 1;
+	bp.l1CloisterX0 = bp.l1CloisterCx0 * kStride + 1;
+	bp.l1CloisterY0 = bp.l1CloisterCy0 * kStride + 1;
+	bp.l1CloisterNorth = !bp.entranceSouth;
 
 	// Default blueprint zones & full domains on 13x13 chunk grid.
 	for (int cy = 0; cy < kChunkH; ++cy) {
@@ -394,142 +488,136 @@ void BuildStage1Blueprint(FloorBlueprint &bp, bool isL2, uint32_t attemptSeed)
 		bp.initialDomain[kChunkW - 1][cy] &= MaskWithEdge(kDirE, S_SOLID);
 	}
 
-	// 1. Entrance Vestibule: cx=0..1, cy=5..7.
-	for (int cx = 0; cx <= 1; ++cx) {
-		for (int cy = 5; cy <= 7; ++cy) {
-			PinSetPieceChunk(bp, cx, cy, true);
+	// 1. Entrance Vestibule (2x3 chunks in selected Entrance quadrant).
+	for (int dx = 0; dx < 2; ++dx) {
+		for (int dy = 0; dy < 3; ++dy) {
+			PinSetPieceChunk(bp, bp.vestCx0 + dx, bp.vestCy0 + dy, true);
 		}
 	}
 	if (isL2) {
-		// Solid Dirt behind L2 L5STAIRSUP at (2, 14).
-		PinSetPieceChunk(bp, 0, 4, false);
-		PinSetPieceChunk(bp, 1, 4, false);
-		// Open south flanking grate viewing gallery.
-		RequireOpenWfcChunk(bp, 0, 8);
-		RequireOpenWfcChunk(bp, 1, 8);
+		// Solid Dirt directly North of L2 Vestibule for L5STAIRSUP miniset.
+		PinSetPieceChunk(bp, bp.vestCx0, bp.vestCy0 - 1, false);
+		PinSetPieceChunk(bp, bp.vestCx0 + 1, bp.vestCy0 - 1, false);
+		// Open South flanking grate viewing gallery outside Vestibule.
+		RequireOpenWfcChunk(bp, bp.vestCx0, bp.vestCy0 + 3);
+		RequireOpenWfcChunk(bp, bp.vestCx0 + 1, bp.vestCy0 + 3);
 	} else {
-		// Open BOTH north & south flanking grate viewing galleries around L1 Vestibule.
-		RequireOpenWfcChunk(bp, 0, 4);
-		RequireOpenWfcChunk(bp, 1, 4);
-		RequireOpenWfcChunk(bp, 0, 8);
-		RequireOpenWfcChunk(bp, 1, 8);
+		// Open BOTH North & South flanking grate viewing galleries around L1 Vestibule.
+		RequireOpenWfcChunk(bp, bp.vestCx0, bp.vestCy0 - 1);
+		RequireOpenWfcChunk(bp, bp.vestCx0 + 1, bp.vestCy0 - 1);
+		RequireOpenWfcChunk(bp, bp.vestCx0, bp.vestCy0 + 3);
+		RequireOpenWfcChunk(bp, bp.vestCx0 + 1, bp.vestCy0 + 3);
 	}
 
-	// 2. Central Axial Spine + Sealed Reliquary Gallery (BOTH L1 & L2):
-	//    Spine hallway cy=6; North alcoves at cx={3,5,7}, cy=5; South alcoves at cx={3,5,7}, cy=7.
-	const int spineEndCx = isL2 ? 8 : 9;
-	for (int cx = 2; cx <= spineEndCx; ++cx) {
+	// 2. Central Axial Spine + Sealed Reliquary Gallery (cy = 5..7) + Dogleg Transepts!
+	for (int cx = bp.spineStartCx; cx <= bp.spineEndCx; ++cx) {
 		PinSetPieceChunk(bp, cx, 6, true);
 	}
-	for (int cx : { 3, 5, 7 }) {
+	for (int cx : bp.galleryAlcoveCxs) {
 		PinSetPieceChunk(bp, cx, 5, false); // Airtight alcove stamped explicitly in Stage 3.
 		PinSetPieceChunk(bp, cx, 7, false);
 	}
-	// Spine cross-passage chunks linking spine to North & South WFC wings.
-	for (int cx : { 2, 4, 6, 8 }) {
+	for (int cx : bp.spineCrossCxs) {
 		PinSetPieceChunk(bp, cx, 5, true);
 		PinSetPieceChunk(bp, cx, 7, true);
 		RequireOpenWfcChunk(bp, cx, 4);
 		RequireOpenWfcChunk(bp, cx, 8);
 	}
-	if (!isL2) {
-		PinSetPieceChunk(bp, 9, 5, true);
-		PinSetPieceChunk(bp, 9, 7, true);
+
+	// Vertical dogleg transept: Entrance Vestibule <-> Central Spine.
+	const int entTrY0 = std::min(bp.vestCy0 + 1, 6);
+	const int entTrY1 = std::max(bp.vestCy0 + 1, 6);
+	for (int cy = entTrY0; cy <= entTrY1; ++cy) {
+		PinSetPieceChunk(bp, bp.entTranseptCx, cy, true);
 	}
 
-	// 3. Floor Climax Set Piece:
+	// Vertical dogleg transept: Central Spine <-> Climax Set Piece.
+	const int cliTrY0 = std::min(isL2 ? bp.climaxCy0 : (bp.climaxCy0 + 1), 6);
+	const int cliTrY1 = std::max(isL2 ? (bp.climaxCy0 + 2) : (bp.climaxCy0 + 1), 6);
+	for (int cy = cliTrY0; cy <= cliTrY1; ++cy) {
+		PinSetPieceChunk(bp, bp.climaxTranseptCx, cy, true);
+	}
+
+	// 3. Floor Climax Set Piece (opposite diagonal quadrant from Entrance).
+	const int climaxW = isL2 ? 4 : 3;
+	for (int dx = 0; dx < climaxW; ++dx) {
+		for (int dy = 0; dy < 3; ++dy) {
+			PinSetPieceChunk(bp, bp.climaxCx0 + dx, bp.climaxCy0 + dy, true);
+		}
+	}
 	if (!isL2) {
-		// L1 Guarded Stairwell: cx=10..12, cy=5..7.
-		for (int cx = 10; cx <= 12; ++cx) {
-			for (int cy = 5; cy <= 7; ++cy) {
-				PinSetPieceChunk(bp, cx, cy, true);
-			}
-		}
-		// Ensure north & south wing access around stairwell.
-		RequireOpenWfcChunk(bp, 10, 4);
-		RequireOpenWfcChunk(bp, 10, 8);
-	} else {
-		// L2 Arch-Warden Sanctum: cx=9..12, cy=5..7.
-		for (int cx = 9; cx <= 12; ++cx) {
-			for (int cy = 5; cy <= 7; ++cy) {
-				PinSetPieceChunk(bp, cx, cy, true);
-			}
-		}
+		// Ensure wing access adjacent to Guarded Stairwell.
+		const int stairLinkCx = bp.entranceEast ? (bp.climaxCx0 + 2) : bp.climaxCx0;
+		const int stairLinkCy = bp.entranceSouth ? 4 : 8;
+		RequireOpenWfcChunk(bp, stairLinkCx, stairLinkCy);
 	}
 
 	// 4. L1 Hand-Authored Wing Set Pieces vs L2 Twin Guard Cloisters:
 	if (!isL2) {
-		const int scrCy0 = bp.flipY ? 9 : 1;
-		const int stkCy0 = bp.flipY ? 1 : 9;
-
-		// Set Piece #1: Horadric Scriptorium (cx=1..4, cy=scrCy0..scrCy0+2).
-		for (int cx = 1; cx <= 4; ++cx) {
+		// Set Piece #1: Horadric Scriptorium (4x3 chunks).
+		for (int dx = 0; dx < 4; ++dx) {
 			for (int dy = 0; dy < 3; ++dy) {
-				PinSetPieceChunk(bp, cx, scrCy0 + dy, false); // Stamped explicitly in Stage 3.
+				PinSetPieceChunk(bp, bp.scrCx0 + dx, bp.scrCy0 + dy, false); // Stamped explicitly in Stage 3.
 			}
 		}
 		// Require open perimeter galleries around Scriptorium grates & double entry doors.
-		const int scrOuterCy = bp.flipY ? 12 : 0;
-		const int scrDoorCy = bp.flipY ? 8 : 4;
-		RequireOpenWfcChunk(bp, 1, scrOuterCy);
-		RequireOpenWfcChunk(bp, 3, scrOuterCy);
-		RequireOpenWfcChunk(bp, 0, scrCy0 + 1);
-		RequireOpenWfcChunk(bp, 5, scrCy0 + 1);
-		RequireOpenWfcChunk(bp, 2, scrDoorCy);
-		RequireOpenWfcChunk(bp, 3, scrDoorCy);
+		const int scrOuterCy = bp.scrDoorsSouth ? 0 : 12;
+		const int scrDoorCy = bp.scrDoorsSouth ? 4 : 8;
+		RequireOpenWfcChunk(bp, bp.scrCx0, scrOuterCy);
+		RequireOpenWfcChunk(bp, bp.scrCx0 + 2, scrOuterCy);
+		RequireOpenWfcChunk(bp, bp.scrCx0 - 1, bp.scrCy0 + 1);
+		RequireOpenWfcChunk(bp, bp.scrCx0 + 4, bp.scrCy0 + 1);
+		RequireOpenWfcChunk(bp, bp.scrCx0 + 1, scrDoorCy);
+		RequireOpenWfcChunk(bp, bp.scrCx0 + 2, scrDoorCy);
 
-		// Set Piece #2: Penitent Stockade (cx=6..9, cy=stkCy0..stkCy0+2).
-		for (int cx = 6; cx <= 9; ++cx) {
+		// Set Piece #2: Penitent Stockade (4x3 chunks).
+		for (int dx = 0; dx < 4; ++dx) {
 			for (int dy = 0; dy < 3; ++dy) {
-				PinSetPieceChunk(bp, cx, stkCy0 + dy, false); // Stamped explicitly in Stage 3.
+				PinSetPieceChunk(bp, bp.stkCx0 + dx, bp.stkCy0 + dy, false); // Stamped explicitly in Stage 3.
 			}
 		}
-		const int stkDoorCy = bp.flipY ? 4 : 8;
-		RequireOpenWfcChunk(bp, 7, stkDoorCy);
-		RequireOpenWfcChunk(bp, 8, stkDoorCy);
+		const int stkDoorCy = bp.stkDoorsSouth ? 4 : 8;
+		RequireOpenWfcChunk(bp, bp.stkCx0 + 1, stkDoorCy);
+		RequireOpenWfcChunk(bp, bp.stkCx0 + 2, stkDoorCy);
 
-		// L1 2nd Doorless Patrol Cloister in the opposite wing from Stockade (cx=6..8, cy=scrCy0..scrCy0+1).
-		for (int cx = 6; cx <= 8; ++cx) {
+		// L1 2nd Doorless Patrol Cloister (3x2 chunks).
+		for (int dx = 0; dx < 3; ++dx) {
 			for (int dy = 0; dy < 2; ++dy) {
-				PinSetPieceChunk(bp, cx, scrCy0 + dy, true);
+				PinSetPieceChunk(bp, bp.l1CloisterCx0 + dx, bp.l1CloisterCy0 + dy, true);
 			}
 		}
-		// Patrol buffer zone around the cloister.
-		for (int cx = 5; cx <= 9; ++cx) {
-			for (int cy = std::max(0, scrCy0 - 1); cy <= std::min(kChunkH - 1, scrCy0 + 2); ++cy) {
+		for (int cx = std::max(0, bp.l1CloisterCx0 - 1); cx <= std::min(kChunkW - 1, bp.l1CloisterCx0 + 3); ++cx) {
+			for (int cy = std::max(0, bp.l1CloisterCy0 - 1); cy <= std::min(kChunkH - 1, bp.l1CloisterCy0 + 2); ++cy) {
 				if (!bp.isPinned[cx][cy])
 					bp.zone[cx][cy] = ZONE_PATROL_BUFFER;
 			}
 		}
-		RequireOpenWfcChunk(bp, 6, scrDoorCy);
+		const int clLinkCy = bp.l1CloisterNorth ? 3 : 9;
+		RequireOpenWfcChunk(bp, bp.l1CloisterCx0 + 1, clLinkCy);
 	} else {
-		// L2 Twin Symmetrical Doorless Patrol Cloisters (cx=3..5, cy=1..2 and cy=10..11).
-		for (int cx = 3; cx <= 5; ++cx) {
+		// L2 Twin Symmetrical Doorless Patrol Cloisters (cx=5..7, cy=1..2 and cy=10..11 — clear of all 4 corners!).
+		for (int cx = 5; cx <= 7; ++cx) {
 			PinSetPieceChunk(bp, cx, 1, true);
 			PinSetPieceChunk(bp, cx, 2, true);
 			PinSetPieceChunk(bp, cx, 10, true);
 			PinSetPieceChunk(bp, cx, 11, true);
 		}
-		for (int cx = 2; cx <= 6; ++cx) {
+		for (int cx = 4; cx <= 8; ++cx) {
 			for (int cy : { 0, 3, 9, 12 }) {
 				if (!bp.isPinned[cx][cy])
 					bp.zone[cx][cy] = ZONE_PATROL_BUFFER;
 			}
 		}
-		// Symmetrical carved-masonry structural piers in the East wings (prevent >5x5 empty caverns).
-		PinSetPieceChunk(bp, 7, 2, false);
-		PinSetPieceChunk(bp, 10, 2, false);
-		PinSetPieceChunk(bp, 7, 10, false);
-		PinSetPieceChunk(bp, 10, 10, false);
+		// Symmetrical carved-masonry structural piers in the two free quadrants (anti-cavern framing).
+		const int freeEntSideCx = bp.entranceEast ? 10 : 2;
+		const int freeCliSideCx = bp.entranceEast ? 2 : 10;
+		PinSetPieceChunk(bp, freeEntSideCx, bp.climaxCy0 + 1, false);
+		PinSetPieceChunk(bp, freeCliSideCx, bp.vestCy0 + 1, false);
 
-		RequireOpenWfcChunk(bp, 4, 3);
-		RequireOpenWfcChunk(bp, 4, 9);
-		RequireOpenWfcChunk(bp, 1, 2);
-		RequireOpenWfcChunk(bp, 1, 10);
-		RequireOpenWfcChunk(bp, 8, 2);
-		RequireOpenWfcChunk(bp, 8, 10);
-		RequireOpenWfcChunk(bp, 11, 2);
-		RequireOpenWfcChunk(bp, 11, 10);
+		RequireOpenWfcChunk(bp, 6, 3);
+		RequireOpenWfcChunk(bp, 6, 9);
+		RequireOpenWfcChunk(bp, bp.entranceEast ? 11 : 1, bp.climaxCy0 + 1);
+		RequireOpenWfcChunk(bp, bp.entranceEast ? 1 : 11, bp.vestCy0 + 1);
 	}
 }
 
@@ -775,8 +863,8 @@ void BuildDeterministicMacroFallback(const FloorBlueprint &bp, ChunkSolveResult 
 	out = {};
 	for (int cy = 0; cy < kChunkH; ++cy) {
 		for (int cx = 0; cx < kChunkW; ++cx) {
-			const bool isH = (cy == 0 || cy == 4 || cy == 8 || cy == 12) && cx <= 10;
-			const bool isV = (cx == 0 || cx == 6 || cx == 10);
+			const bool isH = (cy == 4 || cy == 8);
+			const bool isV = (cx == 6);
 			if (bp.isPinned[cx][cy]) {
 				out.mod[cx][cy] = bp.isLockedSolid[cx][cy] ? M_SOLID_MASONRY : M_CROSS_GALLERY;
 			} else if (isH && isV) {
@@ -823,32 +911,37 @@ void StitchChunkSeams(const FloorBlueprint &bp, ChunkSolveResult &res)
 			res.seamS[cx][cy - 1] = s;
 	};
 
-	// Explicitly open spine cross-passage seams into cy=4 and cy=8 at cx={2,4,6,8} (and L1 stairwell cx=10).
-	for (int cx : { 2, 4, 6, 8 }) {
+	// Explicitly open spine cross-passage seams into cy=4 and cy=8.
+	for (int cx : bp.spineCrossCxs) {
 		if (kModules[res.mod[cx][4]].walkable)
 			res.seamS[cx][4] = S_OPEN;
 		if (kModules[res.mod[cx][8]].walkable)
 			res.seamS[cx][7] = S_OPEN;
 	}
 	if (!bp.isL2) {
-		if (kModules[res.mod[10][4]].walkable)
-			res.seamS[10][4] = S_OPEN;
-		if (kModules[res.mod[10][8]].walkable)
-			res.seamS[10][7] = S_OPEN;
-		// Connect L1 2nd Patrol Cloister (cx=6..8, cy=1..2 or cy=9..10) to wing corridor.
-		if (!bp.flipY) {
-			if (kModules[res.mod[6][3]].walkable)
-				res.seamS[6][2] = S_OPEN;
+		const int stairLinkCx = bp.entranceEast ? (bp.climaxCx0 + 2) : bp.climaxCx0;
+		if (bp.entranceSouth) {
+			if (kModules[res.mod[stairLinkCx][4]].walkable)
+				res.seamS[stairLinkCx][3] = S_OPEN;
 		} else {
-			if (kModules[res.mod[6][8]].walkable)
-				res.seamS[6][8] = S_OPEN;
+			if (kModules[res.mod[stairLinkCx][8]].walkable)
+				res.seamS[stairLinkCx][8] = S_OPEN;
+		}
+		// Connect L1 2nd Patrol Cloister to its adjacent wing corridor.
+		const int clLinkCx = bp.l1CloisterCx0 + 1;
+		if (bp.l1CloisterNorth) {
+			if (kModules[res.mod[clLinkCx][3]].walkable)
+				res.seamS[clLinkCx][2] = S_OPEN;
+		} else {
+			if (kModules[res.mod[clLinkCx][9]].walkable)
+				res.seamS[clLinkCx][9] = S_OPEN;
 		}
 	} else {
-		// Connect L2 Twin Symmetrical Guard Cloisters (cy=1..2 and cy=10..11) to wing corridors.
-		if (kModules[res.mod[4][3]].walkable)
-			res.seamS[4][2] = S_OPEN;
-		if (kModules[res.mod[4][9]].walkable)
-			res.seamS[4][9] = S_OPEN;
+		// Connect L2 Twin Symmetrical Guard Cloisters (cx=5..7, cy=1..2 and cy=10..11) to wing corridors.
+		if (kModules[res.mod[6][3]].walkable)
+			res.seamS[6][2] = S_OPEN;
+		if (kModules[res.mod[6][9]].walkable)
+			res.seamS[6][9] = S_OPEN;
 	}
 
 	auto runSeamBfs = [&](std::array<std::array<bool, kChunkH>, kChunkW> &vis) {
@@ -876,6 +969,14 @@ void StitchChunkSeams(const FloorBlueprint &bp, ChunkSolveResult &res)
 
 	std::array<std::array<bool, kChunkH>, kChunkW> vis {};
 	runSeamBfs(vis);
+
+	auto isSpineCrossCx = [&](int x) {
+		for (int c : bp.spineCrossCxs) {
+			if (c == x)
+				return true;
+		}
+		return false;
+	};
 
 	// Connect any unreached required open chunk via shortest path through non-locked-solid chunks.
 	for (const Point &req : bp.requiredOpenChunks) {
@@ -906,15 +1007,23 @@ void StitchChunkSeams(const FloorBlueprint &bp, ChunkSolveResult &res)
 					continue;
 				// Never carve through sealed set-piece exterior walls.
 				if (bp.isSetPieceChunk[p.x][p.y] != bp.isSetPieceChunk[nx][ny]) {
-					const bool allowedSpineCross = ((p.y == 4 && ny == 5) || (p.y == 5 && ny == 4)
-					    || (p.y == 7 && ny == 8) || (p.y == 8 && ny == 7))
-					    && (p.x == 2 || p.x == 4 || p.x == 6 || p.x == 8 || (!bp.isL2 && p.x == 10));
-					const bool allowedCloisterLink = (bp.isL2 && ((p.y == 2 && ny == 3) || (p.y == 3 && ny == 2)
-					    || (p.y == 9 && ny == 10) || (p.y == 10 && ny == 9)) && p.x >= 3 && p.x <= 5);
-					const bool allowedL1CloisterLink = (!bp.isL2 && p.x >= 6 && p.x <= 8
+					const bool allowedSpineCross = (p.x == nx) && isSpineCrossCx(p.x)
+					    && ((p.y == 4 && ny == 5) || (p.y == 5 && ny == 4)
+					        || (p.y == 7 && ny == 8) || (p.y == 8 && ny == 7));
+					const bool allowedL2CloisterLink = (bp.isL2 && p.x == nx && p.x >= 5 && p.x <= 7
 					    && ((p.y == 2 && ny == 3) || (p.y == 3 && ny == 2)
 					        || (p.y == 9 && ny == 10) || (p.y == 10 && ny == 9)));
-					if (!allowedSpineCross && !allowedCloisterLink && !allowedL1CloisterLink)
+					const bool allowedL1CloisterLink = (!bp.isL2 && p.x == nx
+					    && p.x >= bp.l1CloisterCx0 && p.x <= bp.l1CloisterCx0 + 2
+					    && (bp.l1CloisterNorth
+					            ? ((p.y == 2 && ny == 3) || (p.y == 3 && ny == 2))
+					            : ((p.y == 9 && ny == 10) || (p.y == 10 && ny == 9))));
+					const int stairLinkCx = bp.entranceEast ? (bp.climaxCx0 + 2) : bp.climaxCx0;
+					const bool allowedStairLink = (!bp.isL2 && p.x == nx && p.x == stairLinkCx
+					    && (bp.entranceSouth
+					            ? ((p.y == 3 && ny == 4) || (p.y == 4 && ny == 3))
+					            : ((p.y == 8 && ny == 9) || (p.y == 9 && ny == 8))));
+					if (!allowedSpineCross && !allowedL2CloisterLink && !allowedL1CloisterLink && !allowedStairLink)
 						continue;
 				}
 				seen[nx][ny] = true;
@@ -1020,6 +1129,8 @@ bool AddReliquaryProp(Point megaTile, Displacement worldSubOffset, _object_id ob
 		    || id == OBJ_ALTBOY
 		    || id == OBJ_BOOKSHELF
 		    || id == OBJ_BOOKSHELFR
+		    || id == OBJ_BOOKCASEL
+		    || id == OBJ_BOOKCASER
 		    || id == OBJ_BOOK2L
 		    || id == OBJ_BOOK2R;
 	};
@@ -1185,34 +1296,48 @@ bool MaterializeAndValidate(
 	// -------------------------------------------------------------------------
 	// 2. Stamp All Pre-Authored Macro Set Pieces into DungeonMask!
 	// -------------------------------------------------------------------------
-	// 2a. Entrance Vestibule: x=1..5, y=16..23 (+ east spine exit x=6, y=19..20).
-	setFloorRect(1, 16, 5, 23, true, true);
-	setFloorRect(6, 19, 6, 20, true, true);
-	for (int y = 16; y <= 23; ++y)
-		for (int x = 1; x <= 5; ++x)
+	// 2a. Entrance Vestibule (5x8 mega in selected Entrance quadrant) + Dogleg Entrance Transept.
+	const int vx0 = bp.vestX0;
+	const int vy0 = bp.vestY0;
+	setFloorRect(vx0, vy0, vx0 + 4, vy0 + 7, true, true);
+	const int vestExitX = bp.entranceEast ? (vx0 - 1) : (vx0 + 5);
+	setFloorRect(vestExitX, vy0 + 3, vestExitX, vy0 + 4, true, true);
+	for (int y = vy0; y <= vy0 + 7; ++y)
+		for (int x = vx0; x <= vx0 + 4; ++x)
 			gSanctumOrVestibuleMega.set(x, y);
 	if (bp.isL2) {
-		// Guarantee pure Dirt at y=13..14, x=1..5 and HWall at y=15, x=1..5 for L5STAIRSUP.
-		clearRect(1, 13, 5, 15, true);
+		// Guarantee pure Dirt at vy0-3..vy0-2 and HWall at vy0-1 for L5STAIRSUP.
+		clearRect(vx0, vy0 - 3, vx0 + 4, vy0 - 1, true);
 	}
 
+	// Vertical dogleg transept connecting Entrance Vestibule to Central Spine (y=19..20).
+	const int entTrX0 = bp.entTranseptCx * kStride + 1;
+	setFloorRect(entTrX0, std::min(vy0 + 3, 19), entTrX0 + 1, std::max(vy0 + 4, 20), true, true);
+
 	// 2b. Set Piece #4: Sealed Reliquary Gallery (Central Axial Spine + 6 BOTH-SIDES # = + # Alcoves).
-	const int spineEndX = bp.isL2 ? 26 : 30;
-	setFloorRect(7, 19, spineEndX, 20, true, true);
-	// Spine cross-passages at cx={2,4,6,8} (x=7..8, 13..14, 19..20, 25..26) connecting cy=5..7 to wings.
-	for (int cx : { 2, 4, 6, 8 }) {
+	const int spineX0 = bp.spineStartCx * kStride + 1;
+	const int spineX1 = bp.spineEndCx * kStride + 2;
+	setFloorRect(spineX0, 19, spineX1, 20, true, true);
+	// Spine cross-passages connecting cy=5..7 to North & South WFC wings.
+	for (int cx : bp.spineCrossCxs) {
 		const int x0 = cx * kStride + 1;
 		setFloorRect(x0, 15, x0 + 1, 18, true, true);
 		setFloorRect(x0, 21, x0 + 1, 24, true, true);
 	}
+
+	// Vertical dogleg transept connecting Central Spine (y=19..20) to Climax Set Piece.
+	const int cliTrX0 = bp.climaxTranseptCx * kStride + 1;
 	if (!bp.isL2) {
-		// Connect spine into Guarded Stairwell cleanly at x=28..30.
-		setFloorRect(28, 16, 29, 23, true, true);
-		setFloorRect(30, 19, 30, 20, true, true);
+		setFloorRect(cliTrX0, std::min(bp.climaxY0 + 3, 19), cliTrX0 + 1, std::max(bp.climaxY0 + 4, 20), true, true);
+		const int stairEntryX = bp.entranceEast ? (bp.climaxX0 + 8) : (bp.climaxX0 - 1);
+		setFloorRect(stairEntryX, bp.climaxY0 + 3, stairEntryX, bp.climaxY0 + 4, true, true);
+	} else {
+		// Wide approach hall outside Sanctum double doors + flanking grates (y = climaxY0+1..climaxY0+6).
+		setFloorRect(cliTrX0, std::min(bp.climaxY0 + 1, 19), cliTrX0 + 1, std::max(bp.climaxY0 + 6, 20), true, true);
 	}
 
-	// Stamp 6 Sealed Reliquary Gallery Alcoves (3 North at y=16..17, 3 South at y=22..23) at cx={3,5,7}.
-	for (int cx : { 3, 5, 7 }) {
+	// Stamp 6 Sealed Reliquary Gallery Alcoves (3 North at y=16..17, 3 South at y=22..23).
+	for (int cx : bp.galleryAlcoveCxs) {
 		const int x0 = cx * kStride + 1;
 		// North alcove: solid walls x0-1, x0+2, y=15, y=18; interior x0..x0+1, y=16..17.
 		clearRect(x0 - 1, 15, x0 + 2, 18, true);
@@ -1226,96 +1351,106 @@ bool MaterializeAndValidate(
 	}
 
 	// 2c. Floor Climax Set Piece (L1 Guarded Stairwell vs L2 Arch-Warden Sanctum).
+	const int cx0 = bp.climaxX0;
+	const int cy0 = bp.climaxY0;
 	if (!bp.isL2) {
-		// L1 Guarded Stairwell: x=31..38, y=16..23.
-		setFloorRect(31, 16, 38, 23, true, true);
+		// L1 Guarded Stairwell (8x8 mega).
+		setFloorRect(cx0, cy0, cx0 + 7, cy0 + 7, true, true);
 	} else {
-		// L2 Set Piece #3: Arch-Warden Sanctum (x=28..38, y=16..23) with stepped outer corners!
-		clearRect(27, 15, 38, 24, true);
-		setFloorRect(28, 16, 38, 23, true, true);
+		// L2 Set Piece #3: Arch-Warden Sanctum (11x8 mega) with stepped outer corners!
+		const int wallMinX = bp.entranceEast ? cx0 : (cx0 - 1);
+		const int wallMaxX = bp.entranceEast ? (cx0 + 11) : (cx0 + 10);
+		clearRect(wallMinX, cy0 - 1, wallMaxX, cy0 + 8, true);
+		setFloorRect(cx0, cy0, cx0 + 10, cy0 + 7, true, true);
 		// Stepped corner solid masonry (# # # corners, # # upper/lower flanks).
-		clearRect(28, 16, 29, 16, true);
-		clearRect(28, 17, 28, 17, true);
-		clearRect(37, 16, 38, 16, true);
-		clearRect(38, 17, 38, 17, true);
-		clearRect(28, 23, 29, 23, true);
-		clearRect(28, 22, 28, 22, true);
-		clearRect(37, 23, 38, 23, true);
-		clearRect(38, 22, 38, 22, true);
-		for (int y = 16; y <= 23; ++y)
-			for (int x = 28; x <= 38; ++x)
+		clearRect(cx0, cy0, cx0 + 1, cy0, true);
+		clearRect(cx0, cy0 + 1, cx0, cy0 + 1, true);
+		clearRect(cx0 + 9, cy0, cx0 + 10, cy0, true);
+		clearRect(cx0 + 10, cy0 + 1, cx0 + 10, cy0 + 1, true);
+		clearRect(cx0, cy0 + 7, cx0 + 1, cy0 + 7, true);
+		clearRect(cx0, cy0 + 6, cx0, cy0 + 6, true);
+		clearRect(cx0 + 9, cy0 + 7, cx0 + 10, cy0 + 7, true);
+		clearRect(cx0 + 10, cy0 + 6, cx0 + 10, cy0 + 6, true);
+		for (int y = cy0; y <= cy0 + 7; ++y)
+			for (int x = cx0; x <= cx0 + 10; ++x)
 				gSanctumOrVestibuleMega.set(x, y);
-		// Ensure spine approach outside West wall (x=25..26, y=17..22) is wide open for double doors + grates.
-		setFloorRect(25, 17, 26, 22, true, true);
 	}
 
 	// 2d. L1 Horadric Scriptorium + Penitent Stockade + 2nd Cloister OR L2 Twin Guard Cloisters.
 	if (!bp.isL2) {
-		// Set Piece #1: Horadric Scriptorium (x=4..14, y=scriptoriumY0..scriptoriumY0+7; walls at x=3,15, y0-1, y0+8).
-		const int sy0 = bp.scriptoriumY0;
-		clearRect(3, sy0 - 1, 15, sy0 + 8, true);
-		setFloorRect(4, sy0, 14, sy0 + 7, true, true);
-		// Ensure open corridors outside Scriptorium double doors & grates.
-		const int sDoorY = bp.flipY ? (sy0 - 1) : (sy0 + 8);
-		const int sOutDoorY = bp.flipY ? (sy0 - 2) : (sy0 + 9);
-		setFloorRect(7, std::min(sOutDoorY, bp.flipY ? 25 : 13), 11, std::max(sOutDoorY, bp.flipY ? 26 : 14), false, true);
-		// Outer grate corridor (y=1..2 if North, y=37..38 if South) and side grate corridors (x=1..2 and x=16..17).
-		const int sOuterY0 = bp.flipY ? 37 : 1;
-		setFloorRect(4, sOuterY0, 14, sOuterY0 + 1, false, false);
-		setFloorRect(1, sy0 + 2, 2, sy0 + 5, false, false);
-		setFloorRect(16, sy0 + 2, 17, sy0 + 5, false, false);
-		(void)sDoorY;
+		// Set Piece #1: Horadric Scriptorium (11x8 interior; walls at sx0-1, sx0+11, sy0-1, sy0+8).
+		const int sx0 = bp.scrX0;
+		const int sy0 = bp.scrY0;
+		clearRect(sx0 - 1, sy0 - 1, sx0 + 11, sy0 + 8, true);
+		setFloorRect(sx0, sy0, sx0 + 10, sy0 + 7, true, true);
+		// Ensure open corridors outside Scriptorium double doors & grates (full room width/height so backing walls stay clean kTileVWall/kTileHWall).
+		const int sOutY0 = bp.scrDoorsSouth ? 13 : 25;
+		setFloorRect(sx0, sOutY0, sx0 + 10, sOutY0 + 1, false, true);
+		const int sOuterY0 = bp.scrDoorsSouth ? 1 : 37;
+		setFloorRect(sx0, sOuterY0, sx0 + 10, sOuterY0 + 1, false, false);
+		setFloorRect(sx0 - 3, sy0, sx0 - 2, sy0 + 7, false, false);
+		setFloorRect(sx0 + 12, sy0, sx0 + 13, sy0 + 7, false, false);
 
-		// Set Piece #2: Penitent Stockade (x=19..29, y=stockadeY0..stockadeY0+7; walls at x=18,30, y0-1, y0+8).
-		const int ky0 = bp.stockadeY0;
-		clearRect(18, ky0 - 1, 30, ky0 + 8, true);
-		setFloorRect(19, ky0, 29, ky0 + 7, true, true);
+		// Set Piece #2: Penitent Stockade (11x8 interior; walls at kx0-1, kx0+11, ky0-1, ky0+8).
+		const int kx0 = bp.stkX0;
+		const int ky0 = bp.stkY0;
+		clearRect(kx0 - 1, ky0 - 1, kx0 + 11, ky0 + 8, true);
+		setFloorRect(kx0, ky0, kx0 + 10, ky0 + 7, true, true);
+		const int kOutY0 = bp.stkDoorsSouth ? 13 : 25;
+		setFloorRect(kx0 + 2, kOutY0, kx0 + 8, kOutY0 + 1, false, true);
 
-		// NW Torture Cell: interior x=19..20, y=ky0..ky0+1; walls x=21 (y=ky0..ky0+2), y=ky0+2 (x=19..21).
-		clearRect(21, ky0, 21, ky0 + 2, true);
-		clearRect(19, ky0 + 2, 21, ky0 + 2, true);
-		bp.vaultPlans.push_back({ { 20, ky0 + 2 }, { 19, ky0 + 2 }, { 19, ky0 }, { 20, ky0 + 1 }, false });
+		// NW Torture Cell: interior kx0..kx0+1, ky0..ky0+1; walls kx0+2, ky0+2.
+		clearRect(kx0 + 2, ky0, kx0 + 2, ky0 + 2, true);
+		clearRect(kx0, ky0 + 2, kx0 + 2, ky0 + 2, true);
+		bp.vaultPlans.push_back({ { kx0 + 1, ky0 + 2 }, { kx0, ky0 + 2 }, { kx0, ky0 }, { kx0 + 1, ky0 + 1 }, false });
 
-		// NE Torture Cell: interior x=28..29, y=ky0..ky0+1; walls x=27 (y=ky0..ky0+2), y=ky0+2 (x=27..29).
-		clearRect(27, ky0, 27, ky0 + 2, true);
-		clearRect(27, ky0 + 2, 29, ky0 + 2, true);
-		bp.vaultPlans.push_back({ { 28, ky0 + 2 }, { 29, ky0 + 2 }, { 28, ky0 }, { 29, ky0 + 1 }, false });
+		// NE Torture Cell: interior kx0+9..kx0+10, ky0..ky0+1; walls kx0+8, ky0+2.
+		clearRect(kx0 + 8, ky0, kx0 + 8, ky0 + 2, true);
+		clearRect(kx0 + 8, ky0 + 2, kx0 + 10, ky0 + 2, true);
+		bp.vaultPlans.push_back({ { kx0 + 9, ky0 + 2 }, { kx0 + 10, ky0 + 2 }, { kx0 + 9, ky0 }, { kx0 + 10, ky0 + 1 }, false });
 
-		// Central Sealed Inner Vault: x=23..25, y=ky0+3..ky0+5 (3x3 block, center (24, ky0+4) interior!).
-		clearRect(23, ky0 + 3, 25, ky0 + 5, true);
-		setFloorRect(24, ky0 + 4, 24, ky0 + 4, true, true);
-		bp.vaultPlans.push_back({ { 24, ky0 + 5 }, { 24, ky0 + 3 }, { 24, ky0 + 4 }, { 24, ky0 + 4 }, false });
+		// Central Sealed Inner Vault: kx0+4..kx0+6, ky0+3..ky0+5 (3x3 block, center (kx0+5, ky0+4) interior!).
+		clearRect(kx0 + 4, ky0 + 3, kx0 + 6, ky0 + 5, true);
+		setFloorRect(kx0 + 5, ky0 + 4, kx0 + 5, ky0 + 4, true, true);
+		bp.vaultPlans.push_back({ { kx0 + 5, ky0 + 5 }, { kx0 + 5, ky0 + 3 }, { kx0 + 5, ky0 + 4 }, { kx0 + 5, ky0 + 4 }, false });
 
-		// Stockade Patrol Loop circling the Central Vault: corners (22, ky0+1), (26, ky0+1), (26, ky0+7), (22, ky0+7).
+		// Stockade Patrol Loop circling the Central Vault.
 		PatrolLoopPlan stkLoop;
 		stkLoop.cornersMega = { {
-		    { 22, ky0 + 1 },
-		    { 26, ky0 + 1 },
-		    { 26, ky0 + 7 },
-		    { 22, ky0 + 7 },
+		    { kx0 + 3, ky0 + 1 },
+		    { kx0 + 7, ky0 + 1 },
+		    { kx0 + 7, ky0 + 7 },
+		    { kx0 + 3, ky0 + 7 },
 		} };
 		bp.patrolPlans.push_back(stkLoop);
 
-		// L1 2nd Doorless Patrol Cloister in opposite wing: cx=6..8, cy=scrCy0..scrCy0+1 -> x=19..26, y=sy0..sy0+4.
-		setFloorRect(19, sy0, 26, sy0 + 4, true, true);
-		clearRect(22, sy0 + 2, 23, sy0 + 2, true); // Solid carved masonry core!
+		// L1 2nd Doorless Patrol Cloister (8x5 mega) + guaranteed 2-wide entry corridor to spine cross-passage.
+		const int clx0 = bp.l1CloisterX0;
+		const int cly0 = bp.l1CloisterY0;
+		setFloorRect(clx0, cly0, clx0 + 7, cly0 + 4, true, true);
+		clearRect(clx0 + 3, cly0 + 2, clx0 + 4, cly0 + 2, true); // Solid carved masonry core!
+		if (bp.l1CloisterNorth) {
+			setFloorRect(clx0 + 3, 9, clx0 + 4, 14, true, true);
+		} else {
+			setFloorRect(clx0 + 3, 25, clx0 + 4, 30, true, true);
+		}
 		PatrolLoopPlan wingLoop;
 		wingLoop.cornersMega = { {
-		    { 20, sy0 + 1 },
-		    { 25, sy0 + 1 },
-		    { 25, sy0 + 3 },
-		    { 20, sy0 + 3 },
+		    { clx0 + 1, cly0 + 1 },
+		    { clx0 + 6, cly0 + 1 },
+		    { clx0 + 6, cly0 + 3 },
+		    { clx0 + 1, cly0 + 3 },
 		} };
 		bp.patrolPlans.push_back(wingLoop);
 	} else {
-		// L2 Twin Symmetrical Doorless Patrol Cloisters (North x=10..17, y=4..8; South x=10..17, y=31..35).
-		setFloorRect(10, 4, 17, 8, true, true);
-		clearRect(13, 6, 14, 6, true);
-		bp.patrolPlans.push_back({ { { { 11, 5 }, { 16, 5 }, { 16, 7 }, { 11, 7 } } } });
+		// L2 Twin Symmetrical Doorless Patrol Cloisters (North x=16..23, y=4..8; South x=16..23, y=31..35).
+		setFloorRect(16, 4, 23, 8, true, true);
+		clearRect(19, 6, 20, 6, true);
+		bp.patrolPlans.push_back({ { { { 17, 5 }, { 22, 5 }, { 22, 7 }, { 17, 7 } } } });
 
-		setFloorRect(10, 31, 17, 35, true, true);
-		clearRect(13, 33, 14, 33, true);
-		bp.patrolPlans.push_back({ { { { 11, 32 }, { 16, 32 }, { 16, 34 }, { 11, 34 } } } });
+		setFloorRect(16, 31, 23, 35, true, true);
+		clearRect(19, 33, 20, 33, true);
+		bp.patrolPlans.push_back({ { { { 17, 32 }, { 22, 32 }, { 22, 34 }, { 17, 34 } } } });
 	}
 
 	// Mark patrol loop lanes in gPatrolLoopMega & gClutterForbiddenMega.
@@ -1415,16 +1550,16 @@ bool MaterializeAndValidate(
 
 	// 4a. Entrance Vestibule flanking iron grates.
 	if (!bp.isL2) {
-		stampGrate({ 2, 15 }, true);
-		stampGrate({ 3, 15 }, true);
-		stampGrate({ 4, 15 }, true);
+		stampGrate({ vx0 + 1, vy0 - 1 }, true);
+		stampGrate({ vx0 + 2, vy0 - 1 }, true);
+		stampGrate({ vx0 + 3, vy0 - 1 }, true);
 	}
-	stampGrate({ 2, 24 }, true);
-	stampGrate({ 3, 24 }, true);
-	stampGrate({ 4, 24 }, true);
+	stampGrate({ vx0 + 1, vy0 + 8 }, true);
+	stampGrate({ vx0 + 2, vy0 + 8 }, true);
+	stampGrate({ vx0 + 3, vy0 + 8 }, true);
 
 	// 4b. Sealed Reliquary Gallery BOTH-SIDES # = + # (grate + single closed door per alcove).
-	for (int cx : { 3, 5, 7 }) {
+	for (int cx : bp.galleryAlcoveCxs) {
 		const int x0 = cx * kStride + 1;
 		// North alcove spine wall y=18: x0=grate, x0+1=door.
 		stampGrate({ x0, 18 }, true);
@@ -1440,73 +1575,78 @@ bool MaterializeAndValidate(
 
 	// 4c. L1 Scriptorium & Stockade doors/grates OR L2 Arch-Warden Sanctum double approach doors/grates.
 	if (!bp.isL2) {
-		const int sy0 = bp.scriptoriumY0;
-		const int sOuterWallY = bp.flipY ? (sy0 + 8) : (sy0 - 1);
-		const int sDoorWallY = bp.flipY ? (sy0 - 1) : (sy0 + 8);
-		// Scriptorium north/outer grates = =, east/west grates =, south/spine double sealed doors + +.
-		stampGrate({ 5, sOuterWallY }, true);
-		stampGrate({ 6, sOuterWallY }, true);
-		stampGrate({ 11, sOuterWallY }, true);
-		stampGrate({ 12, sOuterWallY }, true);
-		stampGrate({ 3, sy0 + 3 }, false);
-		stampGrate({ 3, sy0 + 4 }, false);
-		stampGrate({ 15, sy0 + 3 }, false);
-		stampGrate({ 15, sy0 + 4 }, false);
-		stampDoor({ 8, sDoorWallY }, true);
-		stampDoor({ 10, sDoorWallY }, true);
-		Protected.set(9, sDoorWallY);
+		const int sx0 = bp.scrX0;
+		const int sy0 = bp.scrY0;
+		const int sOuterWallY = bp.scrDoorsSouth ? (sy0 - 1) : (sy0 + 8);
+		const int sDoorWallY = bp.scrDoorsSouth ? (sy0 + 8) : (sy0 - 1);
+		// Scriptorium outer grates = =, east/west grates =, spine-facing double sealed doors + +.
+		stampGrate({ sx0 + 1, sOuterWallY }, true);
+		stampGrate({ sx0 + 2, sOuterWallY }, true);
+		stampGrate({ sx0 + 7, sOuterWallY }, true);
+		stampGrate({ sx0 + 8, sOuterWallY }, true);
+		stampGrate({ sx0 - 1, sy0 + 3 }, false);
+		stampGrate({ sx0 - 1, sy0 + 4 }, false);
+		stampGrate({ sx0 + 11, sy0 + 3 }, false);
+		stampGrate({ sx0 + 11, sy0 + 4 }, false);
+		stampDoor({ sx0 + 4, sDoorWallY }, true);
+		stampDoor({ sx0 + 6, sDoorWallY }, true);
+		Protected.set(sx0 + 5, sDoorWallY);
 
 		// Penitent Stockade entry door + flanking grates, NW/NE torture cell grates+doors, Central Vault grates+door.
-		const int ky0 = bp.stockadeY0;
-		const int kDoorWallY = bp.flipY ? (ky0 + 8) : (ky0 - 1);
-		stampDoor({ 24, kDoorWallY }, true);
-		stampGrate({ 22, kDoorWallY }, true);
-		stampGrate({ 26, kDoorWallY }, true);
+		const int kx0 = bp.stkX0;
+		const int ky0 = bp.stkY0;
+		const int kDoorWallY = bp.stkDoorsSouth ? (ky0 + 8) : (ky0 - 1);
+		stampDoor({ kx0 + 5, kDoorWallY }, true);
+		stampGrate({ kx0 + 3, kDoorWallY }, true);
+		stampGrate({ kx0 + 7, kDoorWallY }, true);
 
-		// NW Torture Cell: grate at (19, ky0+2), door at (20, ky0+2).
-		stampGrate({ 19, ky0 + 2 }, true);
-		stampDoor({ 20, ky0 + 2 }, true);
-		// NE Torture Cell: door at (28, ky0+2), grate at (29, ky0+2).
-		stampDoor({ 28, ky0 + 2 }, true);
-		stampGrate({ 29, ky0 + 2 }, true);
+		// NW Torture Cell: grate at (kx0, ky0+2), door at (kx0+1, ky0+2).
+		stampGrate({ kx0, ky0 + 2 }, true);
+		stampDoor({ kx0 + 1, ky0 + 2 }, true);
+		// NE Torture Cell: door at (kx0+9, ky0+2), grate at (kx0+10, ky0+2).
+		stampDoor({ kx0 + 9, ky0 + 2 }, true);
+		stampGrate({ kx0 + 10, ky0 + 2 }, true);
 
 		// Central Sealed Inner Vault (# = # / = S = / # + #).
-		stampGrate({ 24, ky0 + 3 }, true);
-		stampGrate({ 23, ky0 + 4 }, false);
-		stampGrate({ 25, ky0 + 4 }, false);
-		stampDoor({ 24, ky0 + 5 }, true);
-		Protected.set(23, ky0 + 3);
-		Protected.set(25, ky0 + 3);
-		Protected.set(23, ky0 + 5);
-		Protected.set(25, ky0 + 5);
+		stampGrate({ kx0 + 5, ky0 + 3 }, true);
+		stampGrate({ kx0 + 4, ky0 + 4 }, false);
+		stampGrate({ kx0 + 6, ky0 + 4 }, false);
+		stampDoor({ kx0 + 5, ky0 + 5 }, true);
+		Protected.set(kx0 + 4, ky0 + 3);
+		Protected.set(kx0 + 6, ky0 + 3);
+		Protected.set(kx0 + 4, ky0 + 5);
+		Protected.set(kx0 + 6, ky0 + 5);
 
 		// L1 2nd Cloister core: symmetric pillar pair at dx=3 (zero freestanding 2-tile iron grate bars).
-		dungeon[22][sy0 + 2] = kTileFloor;
-		dungeon[23][sy0 + 2] = kTileFloor;
-		dungeon[21][sy0 + 2] = kTilePillar;
-		dungeon[24][sy0 + 2] = kTilePillar;
-		Protected.set(21, sy0 + 2);
-		Protected.set(24, sy0 + 2);
+		const int clx0 = bp.l1CloisterX0;
+		const int cly0 = bp.l1CloisterY0;
+		dungeon[clx0 + 3][cly0 + 2] = kTileFloor;
+		dungeon[clx0 + 4][cly0 + 2] = kTileFloor;
+		dungeon[clx0 + 2][cly0 + 2] = kTilePillar;
+		dungeon[clx0 + 5][cly0 + 2] = kTilePillar;
+		Protected.set(clx0 + 2, cly0 + 2);
+		Protected.set(clx0 + 5, cly0 + 2);
 	} else {
-		// L2 Arch-Warden Sanctum West Approach Wall (x=27): double doors + + flanking iron grates = =!
-		stampDoor({ 27, 18 }, false);
-		stampGrate({ 27, 19 }, false);
-		stampGrate({ 27, 20 }, false);
-		stampDoor({ 27, 21 }, false);
+		// L2 Arch-Warden Sanctum Approach Wall: double doors + + flanking iron grates = =!
+		const int approachWallX = bp.entranceEast ? (cx0 + 11) : (cx0 - 1);
+		stampDoor({ approachWallX, cy0 + 2 }, false);
+		stampGrate({ approachWallX, cy0 + 3 }, false);
+		stampGrate({ approachWallX, cy0 + 4 }, false);
+		stampDoor({ approachWallX, cy0 + 5 }, false);
 
 		// L2 Twin Cloister cores: symmetric pillar pairs at dx=3 (zero freestanding 2-tile iron grate bars).
-		dungeon[13][6] = kTileFloor;
-		dungeon[14][6] = kTileFloor;
-		dungeon[12][6] = kTilePillar;
-		dungeon[15][6] = kTilePillar;
-		Protected.set(12, 6);
-		Protected.set(15, 6);
-		dungeon[13][33] = kTileFloor;
-		dungeon[14][33] = kTileFloor;
-		dungeon[12][33] = kTilePillar;
-		dungeon[15][33] = kTilePillar;
-		Protected.set(12, 33);
-		Protected.set(15, 33);
+		dungeon[19][6] = kTileFloor;
+		dungeon[20][6] = kTileFloor;
+		dungeon[18][6] = kTilePillar;
+		dungeon[21][6] = kTilePillar;
+		Protected.set(18, 6);
+		Protected.set(21, 6);
+		dungeon[19][33] = kTileFloor;
+		dungeon[20][33] = kTileFloor;
+		dungeon[18][33] = kTilePillar;
+		dungeon[21][33] = kTilePillar;
+		Protected.set(18, 33);
+		Protected.set(21, 33);
 	}
 
 	// 4d. WFC Grate-Gallery Seam Grates (only where Floor is on both sides & not touching protected vaults).
@@ -1516,13 +1656,94 @@ bool MaterializeAndValidate(
 		}
 	}
 
-	// 4e. Post-Grate Anchor Pass: revert any horizontal or vertical grate run not solidly anchored on BOTH outer ends.
+	// 4e/4f. Alternating Post-Grate Anchor Pass + 1x1 Wall-Stub Cleanup:
+	// revert any unanchored grate run, then remove any unprotected 1x1 wall stub exposed by that revert.
 	auto isGrateAnchor = [](uint8_t t) {
 		return !IsCathedralWalkableMegaTile(t) && t != kTilePillar;
 	};
+	for (int outer = 0; outer < 3; ++outer) {
+		bool anyChange = false;
+		for (int pass = 0; pass < 4; ++pass) {
+			bool reverted = false;
+			// Check horizontal grate runs (kTileHFence).
+			for (int my = 1; my < DMAXY - 1; ++my) {
+				int mx = 1;
+				while (mx < DMAXX - 1) {
+					if (dungeon[mx][my] != kTileHFence) {
+						mx++;
+						continue;
+					}
+					const int x0 = mx;
+					while (mx < DMAXX - 1 && dungeon[mx][my] == kTileHFence)
+						mx++;
+					const int x1 = mx - 1;
+					if (!isGrateAnchor(dungeon[x0 - 1][my]) || !isGrateAnchor(dungeon[x1 + 1][my])) {
+						for (int x = x0; x <= x1; ++x)
+							dungeon[x][my] = kTileFloor;
+						reverted = true;
+						anyChange = true;
+					}
+				}
+			}
+			// Check vertical grate runs (kTileVFence).
+			for (int mx = 1; mx < DMAXX - 1; ++mx) {
+				int my = 1;
+				while (my < DMAXY - 1) {
+					if (dungeon[mx][my] != kTileVFence) {
+						my++;
+						continue;
+					}
+					const int y0 = my;
+					while (my < DMAXY - 1 && dungeon[mx][my] == kTileVFence)
+						my++;
+					const int y1 = my - 1;
+					if (!isGrateAnchor(dungeon[mx][y0 - 1]) || !isGrateAnchor(dungeon[mx][y1 + 1])) {
+						for (int y = y0; y <= y1; ++y)
+							dungeon[mx][y] = kTileFloor;
+						reverted = true;
+						anyChange = true;
+					}
+				}
+			}
+			if (!reverted)
+				break;
+		}
+
+		for (int pass = 0; pass < 4; ++pass) {
+			bool cleaned = false;
+			for (int my = 1; my < DMAXY - 1; ++my) {
+				for (int mx = 1; mx < DMAXX - 1; ++mx) {
+					if (Protected.test(mx, my))
+						continue;
+					const uint8_t t = dungeon[mx][my];
+					if (t == kTilePillar || IsCathedralWalkableMegaTile(t) || IsCathedralGrateMegaTile(t) || IsCathedralDoorMegaTile(t))
+						continue;
+					int walkCard = 0;
+					if (IsCathedralWalkableMegaTile(dungeon[mx - 1][my]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx + 1][my]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx][my - 1]))
+						walkCard++;
+					if (IsCathedralWalkableMegaTile(dungeon[mx][my + 1]))
+						walkCard++;
+					if (walkCard >= 3) {
+						dungeon[mx][my] = kTileFloor;
+						DungeonMask.set(mx, my);
+						cleaned = true;
+						anyChange = true;
+					}
+				}
+			}
+			if (!cleaned)
+				break;
+		}
+		if (!anyChange)
+			break;
+	}
+	// Final grate-anchor guarantee after any 1x1 wall-stub cleanup.
 	for (int pass = 0; pass < 4; ++pass) {
 		bool reverted = false;
-		// Check horizontal grate runs (kTileHFence).
 		for (int my = 1; my < DMAXY - 1; ++my) {
 			int mx = 1;
 			while (mx < DMAXX - 1) {
@@ -1541,7 +1762,6 @@ bool MaterializeAndValidate(
 				}
 			}
 		}
-		// Check vertical grate runs (kTileVFence).
 		for (int mx = 1; mx < DMAXX - 1; ++mx) {
 			int my = 1;
 			while (my < DMAXY - 1) {
@@ -1571,8 +1791,8 @@ bool MaterializeAndValidate(
 	Point exitWorldRef { -1, -1 };
 	Point stairsDownTriggerWorld { -1, -1 };
 	Point stairsUpTriggerWorld { -1, -1 };
-	const Point l1StairsDownMega { 33, 18 };
-	const Point l2StairsUpMega { 2, 14 };
+	const Point l1StairsDownMega { cx0 + 2, cy0 + 2 };
+	const Point l2StairsUpMega { vx0 + 1, vy0 - 2 };
 
 	if (!bp.isL2) {
 		if (!kReliquaryStairsDown.matches(l1StairsDownMega))
@@ -1582,7 +1802,7 @@ bool MaterializeAndValidate(
 			for (int dx = 0; dx < 4; ++dx)
 				Protected.set(l1StairsDownMega.x + dx, l1StairsDownMega.y + dy);
 
-		const Point portalMega { 2, 19 };
+		const Point portalMega { vx0 + 2, vy0 + 3 };
 		if (dungeon[portalMega.x][portalMega.y] != kTileFloor)
 			return false;
 		Protected.set(portalMega.x, portalMega.y);
@@ -1604,9 +1824,9 @@ bool MaterializeAndValidate(
 		entranceWorldRef = ViewPosition;
 
 		gReliquarySanctumAnchor.valid = true;
-		gReliquarySanctumAnchor.bossSpawnTile = Point { 34, 19 }.megaToWorld();
-		gReliquarySanctumAnchor.boundsMin = Point { 28, 16 }.megaToWorld();
-		gReliquarySanctumAnchor.boundsMax = Point { 38, 23 }.megaToWorld() + Displacement { 1, 1 };
+		gReliquarySanctumAnchor.bossSpawnTile = Point { bp.entranceEast ? (cx0 + 4) : (cx0 + 6), cy0 + 3 }.megaToWorld();
+		gReliquarySanctumAnchor.boundsMin = Point { cx0, cy0 }.megaToWorld();
+		gReliquarySanctumAnchor.boundsMax = Point { cx0 + 10, cy0 + 7 }.megaToWorld() + Displacement { 1, 1 };
 		exitWorldRef = gReliquarySanctumAnchor.bossSpawnTile;
 	}
 
@@ -1622,21 +1842,22 @@ bool MaterializeAndValidate(
 	// -------------------------------------------------------------------------
 	if (!bp.isL2) {
 		// L1 Entrance Vestibule pillars.
-		TryPlaceSymmetricPillarPair({ 4, 17 }, { 4, 22 });
+		const int vestPillarX = bp.entranceEast ? (vx0 + 1) : (vx0 + 3);
+		TryPlaceSymmetricPillarPair({ vestPillarX, vy0 + 1 }, { vestPillarX, vy0 + 6 });
 		// L1 Horadric Scriptorium pillars.
-		const int sy0 = bp.scriptoriumY0;
-		TryPlaceSymmetricPillarPair({ 6, sy0 + 2 }, { 12, sy0 + 2 });
-		TryPlaceSymmetricPillarPair({ 6, sy0 + 5 }, { 12, sy0 + 5 });
+		const int sx0 = bp.scrX0;
+		const int sy0 = bp.scrY0;
+		TryPlaceSymmetricPillarPair({ sx0 + 2, sy0 + 2 }, { sx0 + 8, sy0 + 2 });
+		TryPlaceSymmetricPillarPair({ sx0 + 2, sy0 + 5 }, { sx0 + 8, sy0 + 5 });
 		// L1 Guarded Stairwell framing pillars.
-		TryPlaceSymmetricPillarPair({ 28, 17 }, { 28, 22 });
-		TryPlaceSymmetricPillarPair({ 32, 17 }, { 32, 22 });
-		TryPlaceSymmetricPillarPair({ 37, 17 }, { 37, 22 });
+		TryPlaceSymmetricPillarPair({ cx0 + 1, cy0 + 1 }, { cx0 + 1, cy0 + 6 });
+		TryPlaceSymmetricPillarPair({ cx0 + 6, cy0 + 1 }, { cx0 + 6, cy0 + 6 });
 	} else {
-		// L2 Entrance Vestibule pillars (clear of L5STAIRSUP at y=14..17).
-		TryPlaceSymmetricPillarPair({ 2, 22 }, { 4, 22 });
+		// L2 Entrance Vestibule pillars (clear of L5STAIRSUP at vy0-2..vy0+1).
+		TryPlaceSymmetricPillarPair({ vx0 + 1, vy0 + 6 }, { vx0 + 3, vy0 + 6 });
 		// L2 Arch-Warden Sanctum symmetrical colonnade pillars.
-		TryPlaceSymmetricPillarPair({ 31, 17 }, { 35, 17 });
-		TryPlaceSymmetricPillarPair({ 31, 22 }, { 35, 22 });
+		TryPlaceSymmetricPillarPair({ cx0 + 3, cy0 + 1 }, { cx0 + 7, cy0 + 1 });
+		TryPlaceSymmetricPillarPair({ cx0 + 3, cy0 + 6 }, { cx0 + 7, cy0 + 6 });
 	}
 
 	// -------------------------------------------------------------------------
@@ -1650,51 +1871,66 @@ bool MaterializeAndValidate(
 	// 8a. Sealed Reliquary Gallery Alcove Containers (BOTH L1 & L2, 6 alcoves: compact OBJ_CHEST2 & OBJ_CHEST3 — zero giant sarcophagi in tight 1x2 alcoves).
 	constexpr std::array<_object_id, 2> kVaultContainers = { OBJ_CHEST2, OBJ_CHEST3 };
 	size_t containerIdx = 0;
-	for (int cx : { 3, 5, 7 }) {
+	for (int cx : bp.galleryAlcoveCxs) {
 		const int x0 = cx * kStride + 1;
 		AddReliquaryProp({ x0, 16 }, { 0, 0 }, kVaultContainers[containerIdx++ % kVaultContainers.size()], ReliquaryPropCategory::VaultContainer, true);
 		AddReliquaryProp({ x0, 23 }, { 0, 1 }, kVaultContainers[containerIdx++ % kVaultContainers.size()], ReliquaryPropCategory::VaultContainer, true);
 	}
 
 	if (!bp.isL2) {
-		// 8b. Set Piece #1: Horadric Scriptorium furnishings (8 wall-backed bookcases, 4 lecterns, 2 candelabra).
-		const int sy0 = bp.scriptoriumY0;
-		// West solid backdrop wall (x = 3 is solid masonry at dy = 1,2,5,6; grates are at dy = 3,4): OBJ_BOOKSHELF faces SE.
+		// 8b. Set Piece #1: Horadric Scriptorium furnishings (8 wall-flush book-filled bookcases, 4 lecterns, 5 candelabra).
+		// In Cathedral l1.til:
+		//  - kTileVWall at (sx0-1, y) has solid wall on subX=0 and walkable floor on subX=1 -> world offset {-1, 0} from (sx0, y) sits strictly flush against the solid wall (ZERO walkable gap!).
+		//  - kTileHWall at (x, sy0-1) has solid wall on subY=0 and walkable floor on subY=1 -> world offset {0, -1} from (x, sy0) sits strictly flush against the solid wall (ZERO walkable gap!).
+		// OBJ_BOOKCASEL (frame 3) & OBJ_BOOKCASER (frame 4) render full colorful shelves of books (unlike empty OBJ_BOOKSHELF/OBJ_BOOKSHELFR frames 1 & 2) with _oPreFlag = true.
+		const int sx0 = bp.scrX0;
+		const int sy0 = bp.scrY0;
 		for (int dy : { 1, 2, 5, 6 }) {
-			AddReliquaryProp({ 4, sy0 + dy }, { 0, 0 }, OBJ_BOOKSHELF, ReliquaryPropCategory::Bookcase, true);
+			AddReliquaryProp({ sx0, sy0 + dy }, { -1, 0 }, OBJ_BOOKCASEL, ReliquaryPropCategory::Bookcase, true);
 		}
-		// North solid backdrop wall (y = sy0 - 1 is solid masonry at these x positions; avoids grates & doors): OBJ_BOOKSHELFR faces SW.
-		const std::array<int, 4> northBookcaseXs = bp.flipY
-		    ? std::array<int, 4> { 5, 6, 12, 13 }
-		    : std::array<int, 4> { 7, 8, 10, 13 };
-		for (int mx : northBookcaseXs) {
-			AddReliquaryProp({ mx, sy0 }, { 0, 0 }, OBJ_BOOKSHELFR, ReliquaryPropCategory::Bookcase, true);
+		const std::array<int, 4> northBookcaseDxs = bp.scrDoorsSouth
+		    ? std::array<int, 4> { 3, 4, 6, 9 }
+		    : std::array<int, 4> { 1, 2, 8, 9 };
+		for (int dx : northBookcaseDxs) {
+			AddReliquaryProp({ sx0 + dx, sy0 }, { 0, -1 }, OBJ_BOOKCASER, ReliquaryPropCategory::Bookcase, true);
 		}
-		AddReliquaryProp({ 8, sy0 + 2 }, { 0, 0 }, OBJ_BOOK2L, ReliquaryPropCategory::Lectern, true);
-		AddReliquaryProp({ 10, sy0 + 2 }, { 1, 0 }, OBJ_BOOK2R, ReliquaryPropCategory::Lectern, true);
-		AddReliquaryProp({ 8, sy0 + 5 }, { 0, 1 }, OBJ_BOOK2L, ReliquaryPropCategory::Lectern, true);
-		AddReliquaryProp({ 10, sy0 + 5 }, { 1, 1 }, OBJ_BOOK2R, ReliquaryPropCategory::Lectern, true);
-		AddReliquaryProp({ 9, sy0 + 1 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
-		AddReliquaryProp({ 9, sy0 + 6 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ sx0 + 4, sy0 + 2 }, { 0, 0 }, OBJ_BOOK2L, ReliquaryPropCategory::Lectern, true);
+		AddReliquaryProp({ sx0 + 6, sy0 + 2 }, { 1, 0 }, OBJ_BOOK2R, ReliquaryPropCategory::Lectern, true);
+		AddReliquaryProp({ sx0 + 4, sy0 + 5 }, { 0, 1 }, OBJ_BOOK2L, ReliquaryPropCategory::Lectern, true);
+		AddReliquaryProp({ sx0 + 6, sy0 + 5 }, { 1, 1 }, OBJ_BOOK2R, ReliquaryPropCategory::Lectern, true);
+		// Flanking Scriptorium candelabra (radius 5) within <= 4.2 world tiles of EVERY bookcase so all shelves are clearly lit (dLight < 15).
+		AddReliquaryProp({ sx0 + 1, sy0 + 1 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ sx0 + 1, sy0 + 5 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		if (bp.scrDoorsSouth) {
+			AddReliquaryProp({ sx0 + 4, sy0 + 1 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+			AddReliquaryProp({ sx0 + 7, sy0 + 1 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		} else {
+			AddReliquaryProp({ sx0 + 2, sy0 + 1 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+			AddReliquaryProp({ sx0 + 8, sy0 + 1 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		}
+		AddReliquaryProp({ sx0 + 5, sy0 + 6 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 
 		// 8c. Set Piece #2: Penitent Stockade furnishings (NW/NE torture cells + Central Sealed Inner Vault).
-		const int ky0 = bp.stockadeY0;
-		AddReliquaryProp({ 19, ky0 }, { 0, 0 }, OBJ_TORTURE1, ReliquaryPropCategory::Torture, true);
-		AddReliquaryProp({ 20, ky0 + 1 }, { 1, 0 }, OBJ_TORTURE2, ReliquaryPropCategory::Torture, true);
-		AddReliquaryProp({ 29, ky0 }, { 1, 0 }, OBJ_TORTURE3, ReliquaryPropCategory::Torture, true);
-		AddReliquaryProp({ 28, ky0 + 1 }, { 0, 0 }, OBJ_TORTURE4, ReliquaryPropCategory::Torture, true);
-		AddReliquaryProp({ 29, ky0 + 1 }, { 1, 1 }, OBJ_TORTURE5, ReliquaryPropCategory::Torture, true);
+		const int kx0 = bp.stkX0;
+		const int ky0 = bp.stkY0;
+		AddReliquaryProp({ kx0, ky0 }, { 0, 0 }, OBJ_TORTURE1, ReliquaryPropCategory::Torture, true);
+		AddReliquaryProp({ kx0 + 1, ky0 + 1 }, { 1, 0 }, OBJ_TORTURE2, ReliquaryPropCategory::Torture, true);
+		AddReliquaryProp({ kx0 + 10, ky0 }, { 1, 0 }, OBJ_TORTURE3, ReliquaryPropCategory::Torture, true);
+		AddReliquaryProp({ kx0 + 9, ky0 + 1 }, { 0, 0 }, OBJ_TORTURE4, ReliquaryPropCategory::Torture, true);
+		AddReliquaryProp({ kx0 + 10, ky0 + 1 }, { 1, 1 }, OBJ_TORTURE5, ReliquaryPropCategory::Torture, true);
 		// Central Sealed Inner Vault centerpiece royal chest (fits cleanly inside 1x1 grated vault without crowding grates/door).
-		AddReliquaryProp({ 24, ky0 + 4 }, { 0, 0 }, OBJ_CHEST3, ReliquaryPropCategory::VaultContainer, true);
+		AddReliquaryProp({ kx0 + 5, ky0 + 4 }, { 0, 0 }, OBJ_CHEST3, ReliquaryPropCategory::VaultContainer, true);
 	} else {
 		// 8d. Set Piece #3: Arch-Warden Sanctum furnishings (Altar, 2 Magic Circles, 4 Framing Candelabra — self-contained OBJ_CANDLE2, zero floating bare flames!).
-		AddReliquaryProp({ 37, 19 }, { 1, 0 }, OBJ_ALTBOY, ReliquaryPropCategory::Altar, true);
-		AddReliquaryProp({ 33, 18 }, { 0, 0 }, OBJ_MCIRCLE1, ReliquaryPropCategory::MagicCircle, true);
-		AddReliquaryProp({ 33, 21 }, { 0, 1 }, OBJ_MCIRCLE2, ReliquaryPropCategory::MagicCircle, true);
-		AddReliquaryProp({ 30, 17 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
-		AddReliquaryProp({ 36, 17 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
-		AddReliquaryProp({ 30, 22 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
-		AddReliquaryProp({ 36, 22 }, { 1, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		const Point altarMega = bp.entranceEast ? Point { cx0 + 1, cy0 + 3 } : Point { cx0 + 9, cy0 + 3 };
+		const Displacement altarOff = bp.entranceEast ? Displacement { 0, 0 } : Displacement { 1, 0 };
+		AddReliquaryProp(altarMega, altarOff, OBJ_ALTBOY, ReliquaryPropCategory::Altar, true);
+		AddReliquaryProp({ cx0 + 5, cy0 + 2 }, { 0, 0 }, OBJ_MCIRCLE1, ReliquaryPropCategory::MagicCircle, true);
+		AddReliquaryProp({ cx0 + 5, cy0 + 5 }, { 0, 1 }, OBJ_MCIRCLE2, ReliquaryPropCategory::MagicCircle, true);
+		AddReliquaryProp({ cx0 + 2, cy0 + 1 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ cx0 + 8, cy0 + 1 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ cx0 + 2, cy0 + 6 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ cx0 + 8, cy0 + 6 }, { 1, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 	}
 
 	// 8e. Curated Ambient WFC Wing Props (true dead-end alcoves with compact chests, standing candelabra; zero bookshelves, zero bare floating flames, zero on patrol loops/exclusion).
@@ -2238,7 +2474,7 @@ bool IsReliquaryTileReachableFromEntrance(Point worldTile)
 			if (mx <= 0 || mx >= DMAXX - 1 || my <= 0 || my >= DMAXY - 1)
 				return false;
 			const uint8_t megaTile = dungeon[mx][my];
-			if (IsCathedralGrateMegaTile(megaTile) || IsCathedralSolidMasonryMegaTile(megaTile))
+			if (IsCathedralGrateMegaTile(megaTile))
 				return false;
 			if (IsCathedralDoorMegaTile(megaTile))
 				return true;
@@ -2376,8 +2612,8 @@ void GenerateReliquaryLevel(uint32_t seed, lvl_entry entry)
 	ResetReliquaryWfcState();
 	const bool isL2 = (currlevel == kReliquaryLevel2);
 
-	// Target open wing chunks for ~740-840 playable mega-tiles (1.20x-1.37x Cathedral) & >=45% solid/wall/grate.
-	const int targetOpenWingChunks = isL2 ? 42 : 46;
+	// Target open wing chunks for ~740-820 playable mega-tiles & >=45% solid/wall/grate across all 4 macro layouts.
+	const int targetOpenWingChunks = isL2 ? 34 : 20;
 
 	for (uint32_t retry = 0; retry < kReliquaryWfcMaxRetries; ++retry) {
 		const uint32_t attemptSeed = seed ^ (retry * 0x9E3779B9U) ^ (isL2 ? 0x52454C32U : 0x52454C31U);
