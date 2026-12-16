@@ -1082,6 +1082,8 @@ enum _sfx_id : int16_t {
 	PS_SW_ZAP1,
 	PS_SW_ZAP2,
 	PS_SW_ZAP3,
+	PS_RELQ_JOURNAL_MAGE,
+	PS_RELQ_JOURNAL_MONK,
 	SFX_NONE = -1,
 };
 

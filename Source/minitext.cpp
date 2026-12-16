@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "diablo.h"
 #include "DiabloUI/ui_flags.hpp"
 #include "control.h"
 #include "engine.h"
@@ -15,6 +16,7 @@
 #include "engine/load_cel.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/text_render.hpp"
+#include "levels/reliquary_wfc.h"
 #include "playerdat.hpp"
 #include "textdat.h"
 #include "utils/language.h"
@@ -24,6 +26,55 @@
 namespace devilution {
 
 bool qtextflag;
+
+_sfx_id ResolveReliquaryJournalSfx(HeroClass heroClass)
+{
+	switch (heroClass) {
+	case HeroClass::Warrior:
+	case HeroClass::Barbarian:
+		return PS_WARR7;
+	case HeroClass::Rogue:
+	case HeroClass::Bard:
+		return PS_ROGUE7;
+	case HeroClass::Sorcerer:
+		return PS_RELQ_JOURNAL_MAGE;
+	case HeroClass::Monk:
+		return PS_RELQ_JOURNAL_MONK;
+	}
+	return PS_WARR7;
+}
+
+_speech_id ResolveReliquaryJournalSpeechId(HeroClass heroClass)
+{
+	switch (heroClass) {
+	case HeroClass::Rogue:
+	case HeroClass::Bard:
+		return TEXT_RELIQUARY_ASTRAL_JOURNAL_ROGUE;
+	case HeroClass::Warrior:
+	case HeroClass::Barbarian:
+	case HeroClass::Sorcerer:
+	case HeroClass::Monk:
+		return TEXT_RELIQUARY_ASTRAL_JOURNAL;
+	}
+	return TEXT_RELIQUARY_ASTRAL_JOURNAL;
+}
+
+uint32_t GetReliquaryJournalTargetDurationMs(HeroClass heroClass)
+{
+	switch (heroClass) {
+	case HeroClass::Warrior:
+	case HeroClass::Barbarian:
+		return 31000U;
+	case HeroClass::Rogue:
+	case HeroClass::Bard:
+		return 33000U;
+	case HeroClass::Sorcerer:
+		return 38000U;
+	case HeroClass::Monk:
+		return 33000U;
+	}
+	return 33000U;
+}
 
 namespace {
 
@@ -43,6 +94,38 @@ void LoadText(string_view text)
 {
 	TextLines.clear();
 
+	if (HeadlessMode) {
+		constexpr size_t kHeadlessWrapCols = 36;
+		std::string current;
+		size_t pos = 0;
+		while (pos < text.size()) {
+			if (text[pos] == '\n') {
+				TextLines.push_back(current);
+				current.clear();
+				++pos;
+				continue;
+			}
+			size_t wordEnd = pos;
+			while (wordEnd < text.size() && text[wordEnd] != ' ' && text[wordEnd] != '\n')
+				++wordEnd;
+			const std::string word(text.substr(pos, wordEnd - pos));
+			if (!current.empty() && current.size() + 1 + word.size() > kHeadlessWrapCols) {
+				TextLines.push_back(current);
+				current = word;
+			} else {
+				if (!current.empty())
+					current.push_back(' ');
+				current += word;
+			}
+			pos = wordEnd;
+			if (pos < text.size() && text[pos] == ' ')
+				++pos;
+		}
+		if (!current.empty() || TextLines.empty())
+			TextLines.push_back(current);
+		return;
+	}
+
 	const std::string paragraphs = WordWrapString(text, 543, GameFont30);
 
 	size_t previous = 0;
@@ -58,21 +141,22 @@ void LoadText(string_view text)
 /**
  * @brief Calculate the speed the current text should scroll to match the given audio
  * @param nSFX The index of the sound in the sgSFX table
+ * @param fallbackDurationMs Optional exact target duration in ms when audio is unavailable
  * @return ms/px
  */
-uint32_t CalculateTextSpeed(int nSFX)
+uint32_t CalculateTextSpeed(int nSFX, uint32_t fallbackDurationMs = 0U)
 {
 	const int numLines = TextLines.size();
 
 #ifndef NOSOUND
 	Uint32 sfxFrames = GetSFXLength(nSFX);
 #else
-	// Sound is disabled -- estimate length from the number of lines.
-	Uint32 sfxFrames = static_cast<Uint32>(numLines) * 3000U;
+	// Sound is disabled -- use explicit target duration or estimate from line count.
+	Uint32 sfxFrames = fallbackDurationMs != 0U ? fallbackDurationMs : (static_cast<Uint32>(numLines) * 3000U);
 #endif
 	if (sfxFrames == 0) {
-		// Missing .wav or silent-text fallback: estimate length from line count.
-		sfxFrames = static_cast<Uint32>(numLines) * 3000U;
+		// Missing .wav (e.g. Monk without monk07.wav) or silent-text fallback.
+		sfxFrames = fallbackDurationMs != 0U ? fallbackDurationMs : (static_cast<Uint32>(numLines) * 3000U);
 	}
 
 	uint32_t textHeight = LineHeight * numLines;
@@ -137,37 +221,44 @@ void InitQuestText()
 void InitQTextMsg(_speech_id m)
 {
 	_sfx_id sfxnr = Speeches[m].sfxnr;
+	uint32_t fallbackDurationMs = 0U;
 	const _sfx_id *classSounds = herosounds[static_cast<size_t>(MyPlayer->_pClass)];
-	switch (sfxnr) {
-	case PS_WARR1:
-		sfxnr = classSounds[static_cast<size_t>(HeroSpeech::ChamberOfBoneLore)];
-		break;
-	case PS_WARR10:
-		sfxnr = classSounds[static_cast<size_t>(HeroSpeech::ValorLore)];
-		break;
-	case PS_WARR11:
-		sfxnr = classSounds[static_cast<size_t>(HeroSpeech::HallsOfTheBlindLore)];
-		break;
-	case PS_WARR12:
-		sfxnr = classSounds[static_cast<size_t>(HeroSpeech::WarlordOfBloodLore)];
-		break;
-	case PS_WARR54:
-		sfxnr = classSounds[static_cast<size_t>(HeroSpeech::InSpirituSanctum)];
-		break;
-	case PS_WARR55:
-		sfxnr = classSounds[static_cast<size_t>(HeroSpeech::PraedictumOtium)];
-		break;
-	case PS_WARR56:
-		sfxnr = classSounds[static_cast<size_t>(HeroSpeech::EfficioObitusUtInimicus)];
-		break;
-	default:
-		break;
+	if (m == TEXT_RELIQUARY_ASTRAL_JOURNAL || m == TEXT_RELIQUARY_ASTRAL_JOURNAL_ROGUE) {
+		m = ResolveReliquaryJournalSpeechId(MyPlayer->_pClass);
+		sfxnr = ResolveReliquaryJournalSfx(MyPlayer->_pClass);
+		fallbackDurationMs = GetReliquaryJournalTargetDurationMs(MyPlayer->_pClass);
+	} else {
+		switch (sfxnr) {
+		case PS_WARR1:
+			sfxnr = classSounds[static_cast<size_t>(HeroSpeech::ChamberOfBoneLore)];
+			break;
+		case PS_WARR10:
+			sfxnr = classSounds[static_cast<size_t>(HeroSpeech::ValorLore)];
+			break;
+		case PS_WARR11:
+			sfxnr = classSounds[static_cast<size_t>(HeroSpeech::HallsOfTheBlindLore)];
+			break;
+		case PS_WARR12:
+			sfxnr = classSounds[static_cast<size_t>(HeroSpeech::WarlordOfBloodLore)];
+			break;
+		case PS_WARR54:
+			sfxnr = classSounds[static_cast<size_t>(HeroSpeech::InSpirituSanctum)];
+			break;
+		case PS_WARR55:
+			sfxnr = classSounds[static_cast<size_t>(HeroSpeech::PraedictumOtium)];
+			break;
+		case PS_WARR56:
+			sfxnr = classSounds[static_cast<size_t>(HeroSpeech::EfficioObitusUtInimicus)];
+			break;
+		default:
+			break;
+		}
 	}
 	if (Speeches[m].scrlltxt) {
 		QuestLogIsOpen = false;
 		LoadText(_(Speeches[m].txtstr));
 		qtextflag = true;
-		qtextSpd = CalculateTextSpeed(sfxnr);
+		qtextSpd = CalculateTextSpeed(sfxnr, fallbackDurationMs);
 		ScrollStart = SDL_GetTicks();
 	}
 	PlaySFX(sfxnr);

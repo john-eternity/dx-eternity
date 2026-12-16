@@ -1262,11 +1262,18 @@ bool IsValidReliquaryRoamingUniqueTile(Point position)
 		return false;
 	if (IsReliquaryVaultInteriorTile(position))
 		return false;
+	if (gReliquaryAstralPitAnchor.valid
+	    && position.x >= gReliquaryAstralPitAnchor.alcoveBoundsMin.x - 2
+	    && position.x <= gReliquaryAstralPitAnchor.alcoveBoundsMax.x + 2
+	    && position.y >= gReliquaryAstralPitAnchor.alcoveBoundsMin.y - 2
+	    && position.y <= gReliquaryAstralPitAnchor.alcoveBoundsMax.y + 2) {
+		return false;
+	}
 	if (!IsReliquaryTileReachableFromEntrance(position))
 		return false;
 	if (dObject[position.x][position.y] != 0)
 		return false;
-	return CountReliquaryWalkableNeighbors(position) >= 3;
+	return CountReliquaryWalkableNeighbors(position) >= 6;
 }
 
 Point GetUniqueMonstPosition(UniqueMonsterType uniqindex)
@@ -5978,6 +5985,33 @@ void InitMonsters()
 	if (!setlevel) {
 		if (!gbIsSpawn)
 			PlaceUniqueMonsters();
+		if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && gReliquaryAstralPitAnchor.valid) {
+			const size_t demonType = GetMonsterTypeIndex(MT_LTCHDMN);
+			if (demonType < LevelMonsterTypeCount) {
+				const ReliquaryAstralPitAnchor &pit = GetReliquaryAstralPitAnchor();
+				Point spawnTile { -1, -1 };
+				if (InDungeonBounds(pit.guardianSpawnTile) && CanPlaceMonster(pit.guardianSpawnTile)) {
+					spawnTile = pit.guardianSpawnTile;
+				} else {
+					for (int radius = 1; radius <= 3 && !InDungeonBounds(spawnTile); ++radius) {
+						for (int dy = -radius; dy <= radius && !InDungeonBounds(spawnTile); ++dy) {
+							for (int dx = -radius; dx <= radius && !InDungeonBounds(spawnTile); ++dx) {
+								const Point cand = pit.guardianSpawnTile + Displacement { dx, dy };
+								if (cand.x < pit.pitBoundsMin.x || cand.x > pit.pitBoundsMax.x
+								    || cand.y < pit.pitBoundsMin.y || cand.y > pit.pitBoundsMax.y)
+									continue;
+								if (InDungeonBounds(cand) && CanPlaceMonster(cand)) {
+									spawnTile = cand;
+								}
+							}
+						}
+					}
+				}
+				if (InDungeonBounds(spawnTile)) {
+					AddMonster(spawnTile, Direction::South, demonType, true);
+				}
+			}
+		}
 		int na = 0;
 		for (int s = 16; s < 96; s++) {
 			for (int t = 16; t < 96; t++) {

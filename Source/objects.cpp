@@ -1342,6 +1342,16 @@ void AddPedestalOfBlood(Object &pedestalOfBlood)
 
 void AddStoryBook(Object &storyBook)
 {
+	if (IsReliquaryLevel(currlevel)) {
+		storyBook._oVar1 = 0;
+		storyBook._oVar2 = TEXT_RELIQUARY_ASTRAL_JOURNAL;
+		storyBook._oVar3 = 0;
+		storyBook._oAnimFrame = 1;
+		storyBook._oVar4 = 2;
+		storyBook._oSelFlag = 1;
+		return;
+	}
+
 	SetRndSeed(glSeedTbl[16]);
 
 	storyBook._oVar1 = GenerateRnd(3);
@@ -1755,6 +1765,31 @@ bool AreAllLeversActivated(int leverId)
 	return true;
 }
 
+void UnlockReliquaryAstralPitDoors(bool playSound)
+{
+	const ReliquaryAstralPitAnchor &anchor = GetReliquaryAstralPitAnchor();
+	if (!anchor.valid)
+		return;
+
+	const Point doorTiles[2] = { anchor.pitDoorTile, anchor.havenDoorTile };
+	for (const Point &doorPos : doorTiles) {
+		if (!InDungeonBounds(doorPos))
+			continue;
+		Object *door = FindObjectAtPosition(doorPos, true);
+		if (door == nullptr || !door->isDoor())
+			continue;
+		door->_oSelFlag = 1;
+		if (door->_oVar4 == DOOR_CLOSED) {
+			OpenDoor(*door);
+			if (playSound)
+				PlaySfxLoc(IS_DOOROPEN, door->position);
+		}
+	}
+
+	SetReliquaryAstralPitUnlocked(true);
+	RedoPlayerVision();
+}
+
 void UpdateLeverState(Object &object)
 {
 	if (object._oSelFlag == 0) {
@@ -1763,6 +1798,12 @@ void UpdateLeverState(Object &object)
 
 	object._oSelFlag = 0;
 	object._oAnimFrame++;
+
+	if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2
+	    && gReliquaryAstralPitAnchor.valid && object.position == gReliquaryAstralPitAnchor.leverTile) {
+		UnlockReliquaryAstralPitDoors(true);
+		return;
+	}
 
 	if (currlevel == 16 && !AreAllLeversActivated(object._oVar8))
 		return;
@@ -3568,6 +3609,12 @@ void SyncLever(const Object &lever)
 	if (lever._oSelFlag != 0)
 		return;
 
+	if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2
+	    && gReliquaryAstralPitAnchor.valid && lever.position == gReliquaryAstralPitAnchor.leverTile) {
+		UnlockReliquaryAstralPitDoors(false);
+		return;
+	}
+
 	if (currlevel == 16 && !AreAllLeversActivated(lever._oVar8))
 		return;
 
@@ -3831,12 +3878,38 @@ void SpawnReliquarySetPieceObjects()
 			// Keep Scriptorium lecterns purely architectural (never trigger vanilla quest state).
 			obj->_oSelFlag = 0;
 		} else if (prop.objId == OBJ_BOOKCASEL || prop.objId == OBJ_BOOKCASER) {
-			// Keep Scriptorium bookcases permanently book-filled (frames 3/4) and architectural (non-lootable).
+			// Keep Scriptorium & Protected Haven bookcases permanently book-filled (frames 3/4) and architectural (non-lootable).
 			obj->_oSelFlag = 0;
 		} else if (prop.objId == OBJ_MCIRCLE1 || prop.objId == OBJ_MCIRCLE2) {
-			// Keep Sanctum ritual circles reactive without triggering Q_BETRAYER teleport.
+			// Keep Sanctum & Astral Pit ritual circles reactive without triggering Q_BETRAYER teleport.
 			obj->_oVar5 = 0;
+		} else if (prop.objId == OBJ_DECAP) {
+			// Keep Astral Binding Pit fallen adventurer remains purely decorative (non-lootable, zero walkable softlock).
+			obj->_oSelFlag = 0;
+		} else if (prop.objId == OBJ_STORYBOOK) {
+			// L1 Horadric Scriptorium Narrator Journal pedestal (replayable on re-click).
+			obj->_oVar1 = 0;
+			obj->_oVar2 = TEXT_RELIQUARY_ASTRAL_JOURNAL;
+			obj->_oVar3 = 0;
+			obj->_oAnimFrame = 1;
+			obj->_oVar4 = 2;
+			obj->_oSelFlag = 1;
+		} else if (prop.objId == OBJ_LEVER) {
+			obj->_oSelFlag = 1;
 		}
+	}
+
+	// On L2, seal the two Astral Binding Pit tunnel doors so they can only be opened by pulling the Observation Alcove Switch.
+	if (currlevel == kReliquaryLevel2 && gReliquaryAstralPitAnchor.valid) {
+		const Point sealedDoors[2] = { gReliquaryAstralPitAnchor.pitDoorTile, gReliquaryAstralPitAnchor.havenDoorTile };
+		for (const Point &doorPos : sealedDoors) {
+			if (!InDungeonBounds(doorPos))
+				continue;
+			if (Object *door = FindObjectAtPosition(doorPos, true); door != nullptr && door->isDoor()) {
+				door->_oSelFlag = 0;
+			}
+		}
+		SetReliquaryAstralPitUnlocked(false);
 	}
 }
 
@@ -4966,6 +5039,9 @@ StringOrView Object::name() const
 	case OBJ_PEDESTAL:
 		return _("Pedestal of Blood");
 	case OBJ_STORYBOOK:
+		if (IsReliquaryLevel(currlevel) && _oVar2 == TEXT_RELIQUARY_ASTRAL_JOURNAL)
+			return _("Horadric Journal");
+		[[fallthrough]];
 	case OBJ_L5BOOKS:
 		return _(StoryBookName[_oVar3]);
 	case OBJ_WEAPONRACK:

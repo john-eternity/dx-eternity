@@ -1005,6 +1005,8 @@ TSFX sgSFX[] = {
 /*PS_SW_ZAP1*/           { sfx_MISC,           "sfx\\misc\\sw-zap01.wav",       nullptr },
 /*PS_SW_ZAP2*/           { sfx_MISC,           "sfx\\misc\\sw-zap02.wav",       nullptr },
 /*PS_SW_ZAP3*/           { sfx_MISC,           "sfx\\misc\\sw-zap03.wav",       nullptr },
+/*PS_RELQ_JOURNAL_MAGE*/ { sfx_STREAM | sfx_SORCERER, "sfx\\mage\\mage07.wav",    nullptr },
+/*PS_RELQ_JOURNAL_MONK*/ { sfx_STREAM | sfx_MONK,     "sfx\\monk\\monk07.wav",    nullptr },
 	// clang-format on
 };
 
@@ -1184,6 +1186,38 @@ TSFX *PickSlayerSwingVariantSfx(std::uint32_t nowTickMs)
 	return &sgSFX[PS_SLAYER_SWING_VAR1 + idx];
 }
 
+std::unique_ptr<TSnd> LoadStreamSfxSafe(const TSFX &sfx, bool stream)
+{
+	auto tryPath = [stream](const char *path) -> std::unique_ptr<TSnd> {
+		if (path == nullptr) {
+			return nullptr;
+		}
+		auto snd = sound_file_load(path, stream);
+		if (snd != nullptr && snd->DSB.IsLoaded()) {
+			return snd;
+		}
+		if (std::strchr(path, '\\') != nullptr) {
+			std::string slashPath(path);
+			std::replace(slashPath.begin(), slashPath.end(), '\\', '/');
+			auto slashSnd = sound_file_load(slashPath.c_str(), stream);
+			if (slashSnd != nullptr && slashSnd->DSB.IsLoaded()) {
+				return slashSnd;
+			}
+		}
+		return snd;
+	};
+
+	auto snd = tryPath(sfx.pszName);
+	if ((snd == nullptr || !snd->DSB.IsLoaded()) && &sfx == &sgSFX[PS_RELQ_JOURNAL_MAGE]) {
+		// Fall back to retail diabdat.mpq path if custom sfx/mage/mage07.wav override is not present.
+		auto retailSnd = tryPath("sfx\\sorceror\\mage07.wav");
+		if (retailSnd != nullptr && retailSnd->DSB.IsLoaded()) {
+			return retailSnd;
+		}
+	}
+	return snd;
+}
+
 void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 0, bool isPositional = false, bool applyReverb = false, bool isOccluded = false, int worldX = 0, int worldY = 0)
 {
 	assert(pSFX);
@@ -1194,7 +1228,7 @@ void StreamPlay(TSFX *pSFX, int lVolume, int lPan, int deltaX = 0, int deltaY = 
 		if (lVolume > VOLUME_MAX)
 			lVolume = VOLUME_MAX;
 		if (pSFX->pSnd == nullptr)
-			pSFX->pSnd = sound_file_load(pSFX->pszName, AllowStreaming);
+			pSFX->pSnd = LoadStreamSfxSafe(*pSFX, AllowStreaming);
 		if (pSFX->pSnd != nullptr && pSFX->pSnd->DSB.IsLoaded()) {
 			pSFX->pSnd->DSB.PlayWith3D(lVolume, sound_get_or_set_sound_volume(1), lPan, deltaX, deltaY, isPositional, applyReverb, isOccluded, /*loop=*/false, worldX, worldY);
 			sgpStreamSFX = pSFX;
@@ -1463,6 +1497,10 @@ void stream_stop()
 
 void PlaySFX(_sfx_id psfx)
 {
+	constexpr size_t kNumSfx = sizeof(sgSFX) / sizeof(sgSFX[0]);
+	if (psfx < 0 || static_cast<size_t>(psfx) >= kNumSfx) {
+		return;
+	}
 	psfx = RndSFX(psfx);
 
 	PlaySfxPriv(&sgSFX[psfx], false, { 0, 0 });
@@ -1799,9 +1837,13 @@ void effects_play_sound(_sfx_id id)
 
 int GetSFXLength(int nSFX)
 {
-	if (sgSFX[nSFX].pSnd == nullptr)
-		sgSFX[nSFX].pSnd = sound_file_load(sgSFX[nSFX].pszName,
-		    /*stream=*/AllowStreaming && (sgSFX[nSFX].bFlags & sfx_STREAM) != 0);
+	constexpr size_t kNumSfx = sizeof(sgSFX) / sizeof(sgSFX[0]);
+	if (nSFX < 0 || static_cast<size_t>(nSFX) >= kNumSfx)
+		return 0;
+	if (sgSFX[nSFX].pSnd == nullptr) {
+		const bool stream = AllowStreaming && (sgSFX[nSFX].bFlags & sfx_STREAM) != 0;
+		sgSFX[nSFX].pSnd = LoadStreamSfxSafe(sgSFX[nSFX], stream);
+	}
 	if (sgSFX[nSFX].pSnd == nullptr || !sgSFX[nSFX].pSnd->DSB.IsLoaded())
 		return 0;
 	return sgSFX[nSFX].pSnd->DSB.GetLength();

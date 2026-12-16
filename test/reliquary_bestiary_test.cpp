@@ -917,5 +917,40 @@ TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCr
 	}
 }
 
+TEST_F(ReliquaryBestiaryTest, L2AstralBindingPitGuardianAndRoamingUniqueIsolation)
+{
+	for (uint32_t s = 0; s < 16; ++s) {
+		const uint32_t seed = 0x3D200000U + s * 2654435761U;
+		PrepareFullReliquaryFloor(kReliquaryLevel2, seed);
+
+		const ReliquaryAstralPitAnchor &pit = GetReliquaryAstralPitAnchor();
+		ASSERT_TRUE(pit.valid) << "L2 Astral Pit anchor invalid on seed=" << seed;
+
+		bool foundBoundGuardian = false;
+		for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+			const Monster &m = Monsters[ActiveMonsters[i]];
+			if (m.hitPoints <= 0)
+				continue;
+
+			const Point pos = m.position.tile;
+			const bool inPit = (pos.x >= pit.pitBoundsMin.x && pos.x <= pit.pitBoundsMax.x
+			    && pos.y >= pit.pitBoundsMin.y && pos.y <= pit.pitBoundsMax.y);
+			if (inPit && m.type().type == MT_LTCHDMN) {
+				foundBoundGuardian = true;
+			}
+
+			// All 3 L2 roaming uniques + Arch-Warden Kellas must NEVER be trapped behind the unopened switch!
+			if (m.isUnique()) {
+				EXPECT_FALSE(IsReliquaryAstralPitOrHavenTile(pos))
+				    << "Unique monster spawned trapped inside sealed Astral Pit/Haven on seed=" << seed;
+				EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(pos))
+				    << "Unique monster unreachable from L2 Entrance before switch pull on seed=" << seed;
+			}
+		}
+
+		EXPECT_TRUE(foundBoundGuardian) << "Bound demonic guardian (MT_LTCHDMN) missing inside L2 Astral Binding Pit on seed=" << seed;
+	}
+}
+
 } // namespace
 } // namespace devilution

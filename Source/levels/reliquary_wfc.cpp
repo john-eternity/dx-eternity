@@ -38,6 +38,8 @@ namespace devilution {
 std::array<ReliquaryVaultAnchor, kMaxReliquaryVaults> gReliquaryVaults {};
 size_t gReliquaryVaultCount = 0;
 ReliquarySanctumAnchor gReliquarySanctumAnchor {};
+ReliquaryJournalAnchor gReliquaryJournalAnchor {};
+ReliquaryAstralPitAnchor gReliquaryAstralPitAnchor {};
 std::array<PatrolRoute, kMaxPatrolRoutes> gReliquaryPatrolRoutes {};
 size_t gReliquaryPatrolRouteCount = 0;
 std::array<ReliquaryPropPlacement, kMaxReliquaryProps> gReliquaryProps {};
@@ -360,6 +362,14 @@ struct FloorBlueprint {
 	int l1CloisterX0 = 10;
 	int l1CloisterY0 = 4;
 	bool l1CloisterNorth = true;
+
+	// L2 Astral Binding Pit & Protected Haven (4x3 chunks = 11x8 mega in free opposite-flank wing).
+	int pitCx0 = 9;
+	int pitCy0 = 1;
+	int pitX0 = 28;
+	int pitY0 = 4;
+	bool pitEntrySouth = true;
+	bool pitAlcoveWest = true;
 };
 
 uint32_t MaskWithEdge(int dir, EdgeSocket required)
@@ -463,6 +473,14 @@ void BuildStage1Blueprint(FloorBlueprint &bp, bool isL2, uint32_t attemptSeed)
 	bp.l1CloisterX0 = bp.l1CloisterCx0 * kStride + 1;
 	bp.l1CloisterY0 = bp.l1CloisterCy0 * kStride + 1;
 	bp.l1CloisterNorth = !bp.entranceSouth;
+
+	// L2 Astral Binding Pit & Protected Haven occupies the free Climax-side opposite-Y quadrant (4x3 chunks = 11x8 mega).
+	bp.pitCx0 = bp.entranceEast ? 0 : 9;
+	bp.pitCy0 = bp.vestCy0;
+	bp.pitX0 = bp.pitCx0 * kStride + 1;
+	bp.pitY0 = bp.pitCy0 * kStride + 1;
+	bp.pitEntrySouth = !bp.entranceSouth;
+	bp.pitAlcoveWest = !bp.entranceEast;
 
 	// Default blueprint zones & full domains on 13x13 chunk grid.
 	for (int cy = 0; cy < kChunkH; ++cy) {
@@ -608,16 +626,23 @@ void BuildStage1Blueprint(FloorBlueprint &bp, bool isL2, uint32_t attemptSeed)
 					bp.zone[cx][cy] = ZONE_PATROL_BUFFER;
 			}
 		}
-		// Symmetrical carved-masonry structural piers in the two free quadrants (anti-cavern framing).
+		// Set Piece #5 (L2): The Astral Binding Pit & Protected Haven (4x3 chunks in free opposite-flank quadrant).
+		for (int dx = 0; dx < 4; ++dx) {
+			for (int dy = 0; dy < 3; ++dy) {
+				PinSetPieceChunk(bp, bp.pitCx0 + dx, bp.pitCy0 + dy, false); // Stamped explicitly in Stage 3.
+			}
+		}
+		const int pitAlcoveCx = bp.pitAlcoveWest ? bp.pitCx0 : (bp.pitCx0 + 3);
+		const int pitEntryCy = bp.pitEntrySouth ? 4 : 8;
+		RequireOpenWfcChunk(bp, pitAlcoveCx, pitEntryCy);
+
+		// Carved-masonry structural pier in the remaining free quadrant (anti-cavern framing).
 		const int freeEntSideCx = bp.entranceEast ? 10 : 2;
-		const int freeCliSideCx = bp.entranceEast ? 2 : 10;
 		PinSetPieceChunk(bp, freeEntSideCx, bp.climaxCy0 + 1, false);
-		PinSetPieceChunk(bp, freeCliSideCx, bp.vestCy0 + 1, false);
 
 		RequireOpenWfcChunk(bp, 6, 3);
 		RequireOpenWfcChunk(bp, 6, 9);
 		RequireOpenWfcChunk(bp, bp.entranceEast ? 11 : 1, bp.climaxCy0 + 1);
-		RequireOpenWfcChunk(bp, bp.entranceEast ? 1 : 11, bp.vestCy0 + 1);
 	}
 }
 
@@ -1052,7 +1077,7 @@ void StitchChunkSeams(const FloorBlueprint &bp, ChunkSolveResult &res)
 		}
 	}
 
-	// On L2, bridge disconnected walkable WFC wing components only while open wing chunk count < 62
+	// On L2, bridge disconnected walkable WFC wing components only while open wing chunk count < 50
 	// so L2 stays cleanly within [690, 880] playable mega-tiles without exceeding solid+grate >= 44%.
 	if (bp.isL2) {
 		auto countWalkableChunks = [&]() {
@@ -1063,10 +1088,10 @@ void StitchChunkSeams(const FloorBlueprint &bp, ChunkSolveResult &res)
 						cnt++;
 			return cnt;
 		};
-		for (int pass = 0; pass < 4 && countWalkableChunks() < 62; ++pass) {
+		for (int pass = 0; pass < 4 && countWalkableChunks() < 50; ++pass) {
 			bool bridged = false;
-			for (int cy = 0; cy < kChunkH && countWalkableChunks() < 62; ++cy) {
-				for (int cx = 0; cx < kChunkW && countWalkableChunks() < 62; ++cx) {
+			for (int cy = 0; cy < kChunkH && countWalkableChunks() < 50; ++cy) {
+				for (int cx = 0; cx < kChunkW && countWalkableChunks() < 50; ++cx) {
 					if (bp.isPinned[cx][cy] || vis[cx][cy] || !kModules[res.mod[cx][cy]].walkable)
 						continue;
 					for (int d = 0; d < 4; ++d) {
@@ -1218,6 +1243,8 @@ bool MaterializeAndValidate(
 	gSanctumOrVestibuleMega.reset();
 	gReliquaryProps = {};
 	gReliquaryPropCount = 0;
+	gReliquaryJournalAnchor = {};
+	gReliquaryAstralPitAnchor = {};
 	bp.vaultPlans.clear();
 	bp.patrolPlans.clear();
 
@@ -1451,6 +1478,44 @@ bool MaterializeAndValidate(
 		setFloorRect(16, 31, 23, 35, true, true);
 		clearRect(19, 33, 20, 33, true);
 		bp.patrolPlans.push_back({ { { { 17, 32 }, { 22, 32 }, { 22, 34 }, { 17, 34 } } } });
+
+		// Set Piece #5 (L2): The Astral Binding Pit & Protected Haven (11x8 mega interior: Observation Alcove 2x8 | Pit 4x8 | Protected Haven 3x8).
+		const int px0 = bp.pitX0;
+		const int py0 = bp.pitY0;
+		const int alcoveX0 = bp.pitAlcoveWest ? px0 : (px0 + 9);
+		const int alcovePitWallX = bp.pitAlcoveWest ? (px0 + 2) : (px0 + 8);
+		const int pitMidX0 = bp.pitAlcoveWest ? (px0 + 3) : (px0 + 4);
+		const int pitHavenWallX = bp.pitAlcoveWest ? (px0 + 7) : (px0 + 3);
+		const int havenX0 = bp.pitAlcoveWest ? (px0 + 8) : px0;
+		const int pitEntryWallY = bp.pitEntrySouth ? (py0 + 8) : (py0 - 1);
+		const int pitFarWallY = bp.pitEntrySouth ? (py0 - 1) : (py0 + 8);
+		const int pitOutY0 = bp.pitEntrySouth ? 13 : 25;
+
+		clearRect(px0 - 1, py0 - 1, px0 + 11, py0 + 8, true);
+		setFloorRect(alcoveX0, py0, alcoveX0 + 1, py0 + 7, true, true);
+		setFloorRect(pitMidX0, py0, pitMidX0 + 3, py0 + 7, true, true);
+		setFloorRect(havenX0, py0, havenX0 + 2, py0 + 7, true, true);
+		// Always-open 2-wide entrance into the Observation Alcove from the adjacent wing corridor.
+		setFloorRect(alcoveX0, pitEntryWallY, alcoveX0 + 1, pitEntryWallY, true, true);
+		setFloorRect(alcoveX0, pitOutY0, alcoveX0 + 1, pitOutY0 + 1, false, true);
+
+		// Protect sealed dividing walls and Pit/Haven perimeter walls from 2e stub cleanup.
+		for (int y = py0 - 1; y <= py0 + 8; ++y) {
+			Protected.set(alcovePitWallX, y);
+			Protected.set(pitHavenWallX, y);
+			Protected.set(bp.pitAlcoveWest ? (px0 + 11) : (px0 - 1), y);
+		}
+		for (int x = pitMidX0; x <= pitMidX0 + 3; ++x) {
+			Protected.set(x, py0 - 1);
+			Protected.set(x, py0 + 8);
+		}
+		for (int x = havenX0; x <= havenX0 + 2; ++x) {
+			Protected.set(x, py0 - 1);
+			Protected.set(x, py0 + 8);
+		}
+		for (int x = alcoveX0; x <= alcoveX0 + 1; ++x) {
+			Protected.set(x, pitFarWallY);
+		}
 	}
 
 	// Mark patrol loop lanes in gPatrolLoopMega & gClutterForbiddenMega.
@@ -1647,6 +1712,17 @@ bool MaterializeAndValidate(
 		dungeon[21][33] = kTilePillar;
 		Protected.set(18, 33);
 		Protected.set(21, 33);
+
+		// L2 Astral Binding Pit & Protected Haven viewing grates (= = =) and lever-sealed tunnel doors (+).
+		const int px0 = bp.pitX0;
+		const int py0 = bp.pitY0;
+		const int alcovePitWallX = bp.pitAlcoveWest ? (px0 + 2) : (px0 + 8);
+		const int pitHavenWallX = bp.pitAlcoveWest ? (px0 + 7) : (px0 + 3);
+		stampGrate({ alcovePitWallX, py0 + 2 }, false);
+		stampGrate({ alcovePitWallX, py0 + 3 }, false);
+		stampGrate({ alcovePitWallX, py0 + 4 }, false);
+		stampDoor({ alcovePitWallX, py0 + 6 }, false);
+		stampDoor({ pitHavenWallX, py0 + 6 }, false);
 	}
 
 	// 4d. WFC Grate-Gallery Seam Grates (only where Floor is on both sides & not touching protected vaults).
@@ -1811,6 +1887,11 @@ bool MaterializeAndValidate(
 		entranceWorldRef = ReliquaryReturnPortalPos;
 		exitWorldRef = stairsDownTriggerWorld;
 		ViewPosition = (entry == ENTRY_PREV) ? stairsDownTriggerWorld : (ReliquaryReturnPortalPos + Displacement { 1, 1 });
+
+		gReliquaryJournalAnchor.valid = true;
+		gReliquaryJournalAnchor.worldTile = Point { bp.scrX0 + 5, bp.scrY0 + 4 }.megaToWorld() + Displacement { 0, 1 };
+		gReliquaryJournalAnchor.scriptoriumBoundsMin = Point { bp.scrX0, bp.scrY0 }.megaToWorld();
+		gReliquaryJournalAnchor.scriptoriumBoundsMax = Point { bp.scrX0 + 10, bp.scrY0 + 7 }.megaToWorld() + Displacement { 1, 1 };
 	} else {
 		ReliquaryReturnPortalPos = { -1, -1 };
 		if (!L5STAIRSUP.matches(l2StairsUpMega))
@@ -1828,6 +1909,34 @@ bool MaterializeAndValidate(
 		gReliquarySanctumAnchor.boundsMin = Point { cx0, cy0 }.megaToWorld();
 		gReliquarySanctumAnchor.boundsMax = Point { cx0 + 10, cy0 + 7 }.megaToWorld() + Displacement { 1, 1 };
 		exitWorldRef = gReliquarySanctumAnchor.bossSpawnTile;
+
+		const int px0 = bp.pitX0;
+		const int py0 = bp.pitY0;
+		const int alcoveX0 = bp.pitAlcoveWest ? px0 : (px0 + 9);
+		const int alcovePitWallX = bp.pitAlcoveWest ? (px0 + 2) : (px0 + 8);
+		const int pitMidX0 = bp.pitAlcoveWest ? (px0 + 3) : (px0 + 4);
+		const int pitHavenWallX = bp.pitAlcoveWest ? (px0 + 7) : (px0 + 3);
+		const int havenX0 = bp.pitAlcoveWest ? (px0 + 8) : px0;
+
+		gReliquaryAstralPitAnchor.valid = true;
+		gReliquaryAstralPitAnchor.unlocked = false;
+		gReliquaryAstralPitAnchor.pitDoorMega = { alcovePitWallX, py0 + 6 };
+		gReliquaryAstralPitAnchor.havenDoorMega = { pitHavenWallX, py0 + 6 };
+		gReliquaryAstralPitAnchor.pitDoorTile = gReliquaryAstralPitAnchor.pitDoorMega.megaToWorld();
+		gReliquaryAstralPitAnchor.havenDoorTile = gReliquaryAstralPitAnchor.havenDoorMega.megaToWorld();
+		gReliquaryAstralPitAnchor.leverTile = bp.pitAlcoveWest
+		    ? (Point { alcoveX0 + 1, py0 + 3 }.megaToWorld() + Displacement { 0, 0 })
+		    : (Point { alcoveX0, py0 + 3 }.megaToWorld() + Displacement { 1, 0 });
+		gReliquaryAstralPitAnchor.magicCircleTile = Point { pitMidX0 + 2, py0 + 3 }.megaToWorld();
+		gReliquaryAstralPitAnchor.guardianSpawnTile = Point { pitMidX0 + 2, py0 + 3 }.megaToWorld() + Displacement { 0, 1 };
+		gReliquaryAstralPitAnchor.alcoveBoundsMin = Point { alcoveX0, py0 }.megaToWorld();
+		gReliquaryAstralPitAnchor.alcoveBoundsMax = Point { alcoveX0 + 1, py0 + 7 }.megaToWorld() + Displacement { 1, 1 };
+		gReliquaryAstralPitAnchor.pitBoundsMin = Point { pitMidX0, py0 }.megaToWorld();
+		gReliquaryAstralPitAnchor.pitBoundsMax = Point { pitMidX0 + 3, py0 + 7 }.megaToWorld() + Displacement { 1, 1 };
+		gReliquaryAstralPitAnchor.havenBoundsMin = Point { havenX0, py0 }.megaToWorld();
+		gReliquaryAstralPitAnchor.havenBoundsMax = Point { havenX0 + 2, py0 + 7 }.megaToWorld() + Displacement { 1, 1 };
+		gReliquaryAstralPitAnchor.totalBoundsMin = Point { px0, py0 }.megaToWorld();
+		gReliquaryAstralPitAnchor.totalBoundsMax = Point { px0 + 10, py0 + 7 }.megaToWorld() + Displacement { 1, 1 };
 	}
 
 	if (ChebyshevDist(entranceWorldRef, exitWorldRef) < 36)
@@ -1858,6 +1967,9 @@ bool MaterializeAndValidate(
 		// L2 Arch-Warden Sanctum symmetrical colonnade pillars.
 		TryPlaceSymmetricPillarPair({ cx0 + 3, cy0 + 1 }, { cx0 + 7, cy0 + 1 });
 		TryPlaceSymmetricPillarPair({ cx0 + 3, cy0 + 6 }, { cx0 + 7, cy0 + 6 });
+		// L2 Astral Binding Pit framing pillars.
+		const int pitMidX0 = bp.pitAlcoveWest ? (bp.pitX0 + 3) : (bp.pitX0 + 4);
+		TryPlaceSymmetricPillarPair({ pitMidX0 + 1, bp.pitY0 + 1 }, { pitMidX0 + 1, bp.pitY0 + 5 });
 	}
 
 	// -------------------------------------------------------------------------
@@ -1909,6 +2021,8 @@ bool MaterializeAndValidate(
 			AddReliquaryProp({ sx0 + 8, sy0 + 1 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 		}
 		AddReliquaryProp({ sx0 + 5, sy0 + 6 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		// L1 Horadric Scriptorium centerpiece: Narrator Journal Pedestal (foreshadowing L2 Astral Binding Pit; clearly lit & unobstructed).
+		AddReliquaryProp({ sx0 + 5, sy0 + 4 }, { 0, 1 }, OBJ_STORYBOOK, ReliquaryPropCategory::Journal, true);
 
 		// 8c. Set Piece #2: Penitent Stockade furnishings (NW/NE torture cells + Central Sealed Inner Vault).
 		const int kx0 = bp.stkX0;
@@ -1931,6 +2045,41 @@ bool MaterializeAndValidate(
 		AddReliquaryProp({ cx0 + 8, cy0 + 1 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 		AddReliquaryProp({ cx0 + 2, cy0 + 6 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 		AddReliquaryProp({ cx0 + 8, cy0 + 6 }, { 1, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+
+		// 8d2. Set Piece #5 (L2): The Astral Binding Pit & Protected Haven furnishings.
+		const int px0 = bp.pitX0;
+		const int py0 = bp.pitY0;
+		const int alcoveX0 = bp.pitAlcoveWest ? px0 : (px0 + 9);
+		const int pitMidX0 = bp.pitAlcoveWest ? (px0 + 3) : (px0 + 4);
+		const int havenX0 = bp.pitAlcoveWest ? (px0 + 8) : px0;
+
+		// Observation Alcove: Working Switch (OBJ_LEVER) overlooking viewing grates + 2 flanking candelabra (dLight < 15).
+		if (bp.pitAlcoveWest) {
+			AddReliquaryProp({ alcoveX0 + 1, py0 + 3 }, { 0, 0 }, OBJ_LEVER, ReliquaryPropCategory::Lever, true);
+		} else {
+			AddReliquaryProp({ alcoveX0, py0 + 3 }, { 1, 0 }, OBJ_LEVER, ReliquaryPropCategory::Lever, true);
+		}
+		AddReliquaryProp({ alcoveX0, py0 + 1 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ alcoveX0, py0 + 5 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+
+		// Astral Binding Pit: glowing Magic Circle, framing candelabra, and fallen adventurer remains.
+		AddReliquaryProp({ pitMidX0 + 2, py0 + 3 }, { 0, 0 }, OBJ_MCIRCLE1, ReliquaryPropCategory::MagicCircle, true);
+		AddReliquaryProp({ pitMidX0 + 2, py0 + 4 }, { 0, 0 }, OBJ_MCIRCLE2, ReliquaryPropCategory::MagicCircle, true);
+		AddReliquaryProp({ pitMidX0 + 3, py0 + 1 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ pitMidX0 + 3, py0 + 5 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ pitMidX0, py0 + 2 }, { 1, 0 }, OBJ_DECAP, ReliquaryPropCategory::Corpse, true);
+		AddReliquaryProp({ pitMidX0, py0 + 4 }, { 1, 1 }, OBJ_DECAP, ReliquaryPropCategory::Corpse, true);
+		AddReliquaryProp({ pitMidX0 + 3, py0 + 3 }, { 0, 1 }, OBJ_DECAP, ReliquaryPropCategory::Corpse, true);
+
+		// Protected Haven: flush book-filled bookcases (distance == 1 solid wall, away from corners), candelabra (dLight < 15), and Horadric treasure cache.
+		AddReliquaryProp({ havenX0, py0 + 1 }, { -1, 0 }, OBJ_BOOKCASEL, ReliquaryPropCategory::Bookcase, true);
+		AddReliquaryProp({ havenX0, py0 + 2 }, { -1, 0 }, OBJ_BOOKCASEL, ReliquaryPropCategory::Bookcase, true);
+		AddReliquaryProp({ havenX0 + 1, py0 }, { 0, -1 }, OBJ_BOOKCASER, ReliquaryPropCategory::Bookcase, true);
+		AddReliquaryProp({ havenX0 + 1, py0 }, { 1, -1 }, OBJ_BOOKCASER, ReliquaryPropCategory::Bookcase, true);
+		AddReliquaryProp({ havenX0 + 1, py0 + 1 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ havenX0 + 1, py0 + 5 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
+		AddReliquaryProp({ havenX0 + 2, py0 + 3 }, { 1, 0 }, OBJ_CHEST3, ReliquaryPropCategory::VaultContainer, true);
+		AddReliquaryProp({ havenX0 + 2, py0 + 5 }, { 1, 1 }, OBJ_CHEST2, ReliquaryPropCategory::VaultContainer, true);
 	}
 
 	// 8e. Curated Ambient WFC Wing Props (true dead-end alcoves with compact chests, standing candelabra; zero bookshelves, zero bare floating flames, zero on patrol loops/exclusion).
@@ -2195,6 +2344,25 @@ bool MaterializeAndValidate(
 		}
 	}
 
+	if (bp.isL2 && gReliquaryAstralPitAnchor.valid) {
+		const Point leverMega { (gReliquaryAstralPitAnchor.leverTile.x - 16) / 2, (gReliquaryAstralPitAnchor.leverTile.y - 16) / 2 };
+		const Point pitCenterMega { (gReliquaryAstralPitAnchor.magicCircleTile.x - 16) / 2, (gReliquaryAstralPitAnchor.magicCircleTile.y - 16) / 2 };
+		const Point havenCenterMega {
+			((gReliquaryAstralPitAnchor.havenBoundsMin.x + gReliquaryAstralPitAnchor.havenBoundsMax.x) / 2 - 16) / 2,
+			((gReliquaryAstralPitAnchor.havenBoundsMin.y + gReliquaryAstralPitAnchor.havenBoundsMax.y) / 2 - 16) / 2,
+		};
+		if (!visNoDoors[leverMega.x][leverMega.y])
+			return false; // Observation Alcove & Switch must be open and reachable without opening any doors!
+		if (visNoDoors[pitCenterMega.x][pitCenterMega.y] || visNoDoors[havenCenterMega.x][havenCenterMega.y])
+			return false; // Astral Binding Pit & Protected Haven must be airtight behind the lever-sealed tunnel doors!
+		if (!visWithDoors[pitCenterMega.x][pitCenterMega.y] || !visWithDoors[havenCenterMega.x][havenCenterMega.y])
+			return false; // Astral Binding Pit & Protected Haven must be reachable once the tunnel doors open!
+		if (!IsCathedralDoorMegaTile(dungeon[gReliquaryAstralPitAnchor.pitDoorMega.x][gReliquaryAstralPitAnchor.pitDoorMega.y])
+		    || !IsCathedralDoorMegaTile(dungeon[gReliquaryAstralPitAnchor.havenDoorMega.x][gReliquaryAstralPitAnchor.havenDoorMega.y])) {
+			return false;
+		}
+	}
+
 	for (size_t r = 0; r < gReliquaryPatrolRouteCount; ++r) {
 		for (size_t w = 0; w < gReliquaryPatrolRoutes[r].waypointCount; ++w) {
 			const Point wp = gReliquaryPatrolRoutes[r].waypoints[w];
@@ -2355,6 +2523,18 @@ bool MaterializeAndValidate(
 	hashByte(gReliquarySanctumAnchor.valid ? 1U : 0U);
 	hashInt(gReliquarySanctumAnchor.bossSpawnTile.x);
 	hashInt(gReliquarySanctumAnchor.bossSpawnTile.y);
+	hashByte(gReliquaryJournalAnchor.valid ? 1U : 0U);
+	hashInt(gReliquaryJournalAnchor.worldTile.x);
+	hashInt(gReliquaryJournalAnchor.worldTile.y);
+	hashByte(gReliquaryAstralPitAnchor.valid ? 1U : 0U);
+	hashInt(gReliquaryAstralPitAnchor.leverTile.x);
+	hashInt(gReliquaryAstralPitAnchor.leverTile.y);
+	hashInt(gReliquaryAstralPitAnchor.pitDoorTile.x);
+	hashInt(gReliquaryAstralPitAnchor.pitDoorTile.y);
+	hashInt(gReliquaryAstralPitAnchor.havenDoorTile.x);
+	hashInt(gReliquaryAstralPitAnchor.havenDoorTile.y);
+	hashInt(gReliquaryAstralPitAnchor.guardianSpawnTile.x);
+	hashInt(gReliquaryAstralPitAnchor.guardianSpawnTile.y);
 	hashInt(static_cast<int>(gReliquaryPatrolRouteCount));
 	for (size_t r = 0; r < gReliquaryPatrolRouteCount; ++r) {
 		hashInt(static_cast<int>(gReliquaryPatrolRoutes[r].waypointCount));
@@ -2396,6 +2576,8 @@ void ResetReliquaryWfcState()
 	gReliquaryVaults = {};
 	gReliquaryVaultCount = 0;
 	gReliquarySanctumAnchor = {};
+	gReliquaryJournalAnchor = {};
+	gReliquaryAstralPitAnchor = {};
 	gReliquaryPatrolRoutes = {};
 	gReliquaryPatrolRouteCount = 0;
 	gReliquaryProps = {};
@@ -2409,6 +2591,29 @@ void ResetReliquaryWfcState()
 	gReachableFromEntranceWorld.reset();
 	gReachableFromEntranceComputed = false;
 	gReliquaryEntranceWorldTile = { -1, -1 };
+}
+
+void SetReliquaryAstralPitUnlocked(bool unlocked)
+{
+	if (gReliquaryAstralPitAnchor.valid) {
+		gReliquaryAstralPitAnchor.unlocked = unlocked;
+	}
+	gReachableFromEntranceComputed = false;
+}
+
+bool IsReliquaryAstralPitOrHavenTile(Point worldTile)
+{
+	if (!gReliquaryAstralPitAnchor.valid)
+		return false;
+	const bool inPit = (worldTile.x >= gReliquaryAstralPitAnchor.pitBoundsMin.x
+	    && worldTile.x <= gReliquaryAstralPitAnchor.pitBoundsMax.x
+	    && worldTile.y >= gReliquaryAstralPitAnchor.pitBoundsMin.y
+	    && worldTile.y <= gReliquaryAstralPitAnchor.pitBoundsMax.y);
+	const bool inHaven = (worldTile.x >= gReliquaryAstralPitAnchor.havenBoundsMin.x
+	    && worldTile.x <= gReliquaryAstralPitAnchor.havenBoundsMax.x
+	    && worldTile.y >= gReliquaryAstralPitAnchor.havenBoundsMin.y
+	    && worldTile.y <= gReliquaryAstralPitAnchor.havenBoundsMax.y);
+	return inPit || inHaven;
 }
 
 PatrolRouteSpan GetReliquaryWfcPatrolRoutes()
@@ -2452,6 +2657,8 @@ bool IsReliquaryVaultInteriorTile(Point worldTile)
 			return true;
 		}
 	}
+	if (IsReliquaryAstralPitOrHavenTile(worldTile))
+		return true;
 	return false;
 }
 
@@ -2476,9 +2683,19 @@ bool IsReliquaryTileReachableFromEntrance(Point worldTile)
 			const uint8_t megaTile = dungeon[mx][my];
 			if (IsCathedralGrateMegaTile(megaTile))
 				return false;
-			if (IsCathedralDoorMegaTile(megaTile))
+			if (gReliquaryAstralPitAnchor.valid && !gReliquaryAstralPitAnchor.unlocked) {
+				const Point megaPos { mx, my };
+				if (megaPos == gReliquaryAstralPitAnchor.pitDoorMega
+				    || megaPos == gReliquaryAstralPitAnchor.havenDoorMega) {
+					return false;
+				}
+			}
+			if (Object *obj = FindObjectAtPosition(p, true); obj != nullptr && obj->isDoor()) {
+				if (obj->_oVar4 == 0 && obj->_oSelFlag == 0)
+					return false;
 				return true;
-			if (Object *obj = FindObjectAtPosition(p, true); obj != nullptr && obj->isDoor())
+			}
+			if (IsCathedralDoorMegaTile(megaTile))
 				return true;
 			const int piece = dPiece[p.x][p.y];
 			if (piece == 0)
@@ -2532,6 +2749,11 @@ bool IsReliquaryTileReachableFromEntrance(Point worldTile)
 
 bool IsObjectGraphicPreloadedForReliquary(object_graphic_id gfxId)
 {
+	if (gfxId == AllObjects[OBJ_STORYBOOK].ofindex
+	    || gfxId == AllObjects[OBJ_LEVER].ofindex
+	    || gfxId == AllObjects[OBJ_DECAP].ofindex) {
+		return true;
+	}
 	switch (gfxId) {
 	case OFILE_L1BRAZ:
 	case OFILE_L1DOORS:
@@ -2613,7 +2835,7 @@ void GenerateReliquaryLevel(uint32_t seed, lvl_entry entry)
 	const bool isL2 = (currlevel == kReliquaryLevel2);
 
 	// Target open wing chunks for ~740-820 playable mega-tiles & >=45% solid/wall/grate across all 4 macro layouts.
-	const int targetOpenWingChunks = isL2 ? 34 : 20;
+	const int targetOpenWingChunks = isL2 ? 26 : 20;
 
 	for (uint32_t retry = 0; retry < kReliquaryWfcMaxRetries; ++retry) {
 		const uint32_t attemptSeed = seed ^ (retry * 0x9E3779B9U) ^ (isL2 ? 0x52454C32U : 0x52454C31U);
@@ -2725,6 +2947,15 @@ std::string FormatReliquaryAsciiFloorplan()
 			break;
 		case ReliquaryPropCategory::VaultContainer:
 			ch = 'S';
+			break;
+		case ReliquaryPropCategory::Journal:
+			ch = 'J';
+			break;
+		case ReliquaryPropCategory::Lever:
+			ch = 'K';
+			break;
+		case ReliquaryPropCategory::Corpse:
+			ch = 'x';
 			break;
 		}
 		grid[my][mx] = ch;

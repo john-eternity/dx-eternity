@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include "diablo.h"
+#include "effects.h"
 #include "engine/random.hpp"
 #include "init.h"
 #include "levels/drlg_l1.h"
@@ -22,6 +23,7 @@
 #include "levels/reliquary_wfc.h"
 #include "levels/trigs.h"
 #include "lighting.h"
+#include "minitext.h"
 #include "missiles.h"
 #include "monstdat.h"
 #include "monster.h"
@@ -31,6 +33,7 @@
 #include "objects.h"
 #include "player.h"
 #include "quests.h"
+#include "textdat.h"
 
 namespace devilution {
 namespace {
@@ -1226,6 +1229,241 @@ TEST_F(ReliquaryWfcTest, ScriptoriumBookcasesFlushFilledAndLit)
 		coveredLayouts.insert(quad);
 	}
 	EXPECT_EQ(coveredLayouts.size(), 4U) << "ScriptoriumBookcasesFlushFilledAndLit must cover all 4 macro layouts";
+}
+
+TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
+{
+	MakeLightTable();
+
+	auto normalizeSlashes = [](const char *path) -> std::string {
+		if (path == nullptr)
+			return {};
+		std::string s(path);
+		std::replace(s.begin(), s.end(), '\\', '/');
+		return s;
+	};
+
+	auto rectsOverlap = [](Point aMin, Point aMax, Point bMin, Point bMax) -> bool {
+		return !(aMax.x < bMin.x || bMax.x < aMin.x || aMax.y < bMin.y || bMax.y < aMin.y);
+	};
+
+	// 1. L1 Horadric Scriptorium Narrator Journal across 100 seeds (all 4 macro layouts).
+	std::set<int> l1CoveredLayouts;
+	for (uint32_t s = 0; s < 100; ++s) {
+		const uint32_t seed = 0x3D170000U + s * 2654435761U;
+		InitLighting();
+		std::memset(dLight, 15, sizeof(dLight));
+		std::memset(dPreLight, 15, sizeof(dPreLight));
+		PrepareLevelRun(kReliquaryLevel1, seed, ENTRY_MAIN);
+
+		ASSERT_TRUE(gReliquaryJournalAnchor.valid) << "L1 Journal anchor missing on seed=" << seed;
+		EXPECT_FALSE(gReliquaryAstralPitAnchor.valid) << "L2 Astral Pit must not appear on L1";
+
+		const Point jPos = gReliquaryJournalAnchor.worldTile;
+		ASSERT_TRUE(InDungeonBounds(jPos));
+		EXPECT_GE(jPos.x, gReliquaryJournalAnchor.scriptoriumBoundsMin.x);
+		EXPECT_LE(jPos.x, gReliquaryJournalAnchor.scriptoriumBoundsMax.x);
+		EXPECT_GE(jPos.y, gReliquaryJournalAnchor.scriptoriumBoundsMin.y);
+		EXPECT_LE(jPos.y, gReliquaryJournalAnchor.scriptoriumBoundsMax.y);
+
+		Object *journal = FindObjectAtPosition(jPos, true);
+		ASSERT_NE(journal, nullptr) << "Missing L1 Narrator Journal object on seed=" << seed;
+		EXPECT_EQ(journal->_otype, OBJ_STORYBOOK);
+		EXPECT_EQ(journal->_oVar2, TEXT_RELIQUARY_ASTRAL_JOURNAL);
+		EXPECT_NE(journal->_oSelFlag, 0);
+
+		EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(jPos)) << "L1 Journal not BFS-reachable on seed=" << seed;
+		EXPECT_LT(static_cast<int>(dLight[jPos.x][jPos.y]), 15) << "L1 Journal is pitch-black on seed=" << seed;
+
+		// Unobstructed walkable front tile.
+		const Point front = jPos + Displacement { 0, 1 };
+		ASSERT_TRUE(InDungeonBounds(front));
+		EXPECT_FALSE(TileHasAny(dPiece[front.x][front.y], TileProperties::Solid));
+		EXPECT_EQ(dObject[front.x][front.y], 0);
+
+		// Verify Sound 07 resolution, trimmed transcript, Rogue cut first sentence, and Monk missing-audio safety on first seed.
+		if (s == 0) {
+			struct ClassCheck {
+				HeroClass cls;
+				_sfx_id expectedSfx;
+				const char *expectedPath;
+				uint32_t expectedDurationMs;
+				bool expectRogueTrim;
+			};
+			constexpr std::array<ClassCheck, 6> kChecks = { {
+				{ HeroClass::Warrior, PS_WARR7, "sfx/warrior/warior07.wav", 31000U, false },
+				{ HeroClass::Barbarian, PS_WARR7, "sfx/warrior/warior07.wav", 31000U, false },
+				{ HeroClass::Rogue, PS_ROGUE7, "sfx/rogue/rogue07.wav", 33000U, true },
+				{ HeroClass::Bard, PS_ROGUE7, "sfx/rogue/rogue07.wav", 33000U, true },
+				{ HeroClass::Sorcerer, PS_RELQ_JOURNAL_MAGE, "sfx/mage/mage07.wav", 38000U, false },
+				{ HeroClass::Monk, PS_RELQ_JOURNAL_MONK, "sfx/monk/monk07.wav", 33000U, false },
+			} };
+
+			for (const ClassCheck &chk : kChecks) {
+				MyPlayer->_pClass = chk.cls;
+				qtextflag = false;
+				const _sfx_id resolvedSfx = ResolveReliquaryJournalSfx(chk.cls);
+				EXPECT_EQ(resolvedSfx, chk.expectedSfx);
+				EXPECT_EQ(normalizeSlashes(GetSfxPath(resolvedSfx)), chk.expectedPath);
+				EXPECT_EQ(GetReliquaryJournalTargetDurationMs(chk.cls), chk.expectedDurationMs);
+
+				const _speech_id speechId = ResolveReliquaryJournalSpeechId(chk.cls);
+				const std::string text(Speeches[speechId].txtstr);
+				EXPECT_EQ(text.find("lure it somewhere else"), std::string::npos)
+				    << "Trimmed sentence must NOT appear in journal transcript!";
+				EXPECT_NE(text.find("It seems that I may have brought something into this plane"), std::string::npos);
+				EXPECT_NE(text.find("lesser demons that I have trapped before..."), std::string::npos);
+				if (chk.expectRogueTrim) {
+					EXPECT_EQ(text.find("This looks like some sort of journal."), std::string::npos)
+					    << "Rogue/Bard transcript must start at 'It seems that...'";
+					EXPECT_EQ(text.rfind("\"It seems that", 0), 0U);
+				} else {
+					EXPECT_EQ(text.rfind("This looks like some sort of journal.", 0), 0U);
+				}
+
+				OperateObject(*MyPlayer, *journal);
+				EXPECT_TRUE(qtextflag) << "Operating journal must open scrolling parchment for class " << static_cast<int>(chk.cls);
+				EXPECT_NE(journal->_oSelFlag, 0) << "Journal must remain replayable on re-click";
+				qtextflag = false;
+			}
+			MyPlayer->_pClass = HeroClass::Warrior;
+		}
+
+		const int quad = ((ReliquaryReturnPortalPos.x >= 56) ? 1 : 0) | ((ReliquaryReturnPortalPos.y >= 56) ? 2 : 0);
+		l1CoveredLayouts.insert(quad);
+	}
+	EXPECT_EQ(l1CoveredLayouts.size(), 4U) << "L1 Journal test must cover all 4 macro layouts";
+
+	// 2. L2 Astral Binding Pit & Protected Haven across 100 seeds (all 4 macro layouts).
+	std::set<int> l2CoveredLayouts;
+	for (uint32_t s = 0; s < 100; ++s) {
+		const uint32_t seed = 0x3D180000U + s * 2654435761U;
+		InitLighting();
+		std::memset(dLight, 15, sizeof(dLight));
+		std::memset(dPreLight, 15, sizeof(dPreLight));
+		PrepareLevelRun(kReliquaryLevel2, seed, ENTRY_MAIN);
+
+		EXPECT_FALSE(gReliquaryJournalAnchor.valid) << "Narrator Journal must NOT spawn on L2!";
+		ASSERT_TRUE(gReliquaryAstralPitAnchor.valid) << "L2 Astral Pit anchor missing on seed=" << seed;
+		ASSERT_TRUE(gReliquarySanctumAnchor.valid);
+
+		// Zero OBJ_STORYBOOK on L2.
+		for (int i = 0; i < ActiveObjectCount; ++i) {
+			EXPECT_NE(Objects[ActiveObjects[i]]._otype, OBJ_STORYBOOK) << "L1 Journal must not spawn on L2";
+		}
+
+		const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
+
+		// Zero overlap with Entrance, Arch-Warden Sanctum, or Sealed Reliquary Gallery alcoves.
+		EXPECT_FALSE(rectsOverlap(pit.totalBoundsMin, pit.totalBoundsMax,
+		    gReliquarySanctumAnchor.boundsMin, gReliquarySanctumAnchor.boundsMax))
+		    << "Astral Pit overlaps Arch-Warden Sanctum on seed=" << seed;
+		EXPECT_FALSE(ViewPosition.x >= pit.totalBoundsMin.x && ViewPosition.x <= pit.totalBoundsMax.x
+		    && ViewPosition.y >= pit.totalBoundsMin.y && ViewPosition.y <= pit.totalBoundsMax.y)
+		    << "Astral Pit overlaps L2 Entrance on seed=" << seed;
+		for (size_t v = 0; v < gReliquaryVaultCount; ++v) {
+			EXPECT_FALSE(rectsOverlap(pit.totalBoundsMin, pit.totalBoundsMax,
+			    gReliquaryVaults[v].boundsMin, gReliquaryVaults[v].boundsMax))
+			    << "Astral Pit overlaps Gallery alcove " << v << " on seed=" << seed;
+		}
+
+		// Observation Alcove Switch (OBJ_LEVER): reachable from L2 Entrance and clearly lit (dLight < 15).
+		Object *lever = FindObjectAtPosition(pit.leverTile, true);
+		ASSERT_NE(lever, nullptr) << "Missing Observation Alcove Switch on seed=" << seed;
+		EXPECT_EQ(lever->_otype, OBJ_LEVER);
+		EXPECT_NE(lever->_oSelFlag, 0);
+		EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(pit.leverTile))
+		    << "Observation Alcove Switch not BFS-reachable from L2 Entrance on seed=" << seed;
+		EXPECT_LT(static_cast<int>(dLight[pit.leverTile.x][pit.leverTile.y]), 15)
+		    << "Observation Alcove Switch is pitch-black on seed=" << seed;
+
+		// Anchored viewing grates along Alcove|Pit dividing wall.
+		int grateCount = 0;
+		const int wallX = pit.pitDoorMega.x;
+		for (int my = (pit.totalBoundsMin.y - 16) / 2; my <= (pit.totalBoundsMax.y - 16) / 2; ++my) {
+			if (IsCathedralGrateMegaTile(dungeon[wallX][my]))
+				grateCount++;
+		}
+		EXPECT_EQ(grateCount, 3) << "Expected 3 anchored viewing grates between Observation Alcove and Astral Binding Pit";
+
+		// Astral Binding Pit Magic Circle + Guardian Anchor.
+		Object *mcircle = FindObjectAtPosition(pit.magicCircleTile, true);
+		ASSERT_NE(mcircle, nullptr) << "Missing Astral Binding Pit Magic Circle on seed=" << seed;
+		EXPECT_EQ(mcircle->_otype, OBJ_MCIRCLE1);
+		EXPECT_TRUE(InDungeonBounds(pit.guardianSpawnTile));
+		EXPECT_FALSE(TileHasAny(dPiece[pit.guardianSpawnTile.x][pit.guardianSpawnTile.y], TileProperties::Solid));
+
+		// Protected Haven: 4 flush, book-filled, well-lit bookcases + 2 treasure chests.
+		int havenBookcases = 0;
+		int havenChests = 0;
+		for (int i = 0; i < ActiveObjectCount; ++i) {
+			const Object &obj = Objects[ActiveObjects[i]];
+			if (obj.position.x < pit.havenBoundsMin.x || obj.position.x > pit.havenBoundsMax.x
+			    || obj.position.y < pit.havenBoundsMin.y || obj.position.y > pit.havenBoundsMax.y) {
+				// Also include wall-flush bookcases sitting at havenBoundsMin.x - 1 or havenBoundsMin.y - 1.
+				const bool onHavenFlushWall = ((obj._otype == OBJ_BOOKCASEL
+				                                   && obj.position.x == pit.havenBoundsMin.x - 1
+				                                   && obj.position.y >= pit.havenBoundsMin.y
+				                                   && obj.position.y <= pit.havenBoundsMax.y)
+				    || (obj._otype == OBJ_BOOKCASER
+				        && obj.position.y == pit.havenBoundsMin.y - 1
+				        && obj.position.x >= pit.havenBoundsMin.x
+				        && obj.position.x <= pit.havenBoundsMax.x));
+				if (!onHavenFlushWall)
+					continue;
+			}
+			if (obj._otype == OBJ_BOOKCASEL || obj._otype == OBJ_BOOKCASER) {
+				havenBookcases++;
+				const bool isLeft = (obj._otype == OBJ_BOOKCASEL);
+				const Point back = isLeft ? Point { obj.position.x - 1, obj.position.y }
+				                          : Point { obj.position.x, obj.position.y - 1 };
+				EXPECT_TRUE(TileHasAny(dPiece[back.x][back.y], TileProperties::Solid))
+				    << "Protected Haven bookcase not flush against solid wall on seed=" << seed;
+				EXPECT_EQ(obj._oSelFlag, 0);
+				EXPECT_TRUE(obj._oPreFlag);
+				EXPECT_LT(static_cast<int>(dLight[obj.position.x][obj.position.y]), 15)
+				    << "Protected Haven bookcase pitch-black on seed=" << seed;
+			} else if (obj._otype == OBJ_CHEST2 || obj._otype == OBJ_CHEST3) {
+				havenChests++;
+			}
+		}
+		EXPECT_EQ(havenBookcases, 4) << "Expected 4 flush book-filled bookcases in Protected Haven on seed=" << seed;
+		EXPECT_GE(havenChests, 2) << "Expected >= 2 treasure chests in Protected Haven on seed=" << seed;
+
+		// Before pulling Switch: sealed tunnel doors are locked closed & Pit/Haven are NOT reachable.
+		Object *pitDoor = FindObjectAtPosition(pit.pitDoorTile, true);
+		Object *havenDoor = FindObjectAtPosition(pit.havenDoorTile, true);
+		ASSERT_NE(pitDoor, nullptr);
+		ASSERT_NE(havenDoor, nullptr);
+		EXPECT_EQ(pitDoor->_oVar4, 0);
+		EXPECT_EQ(pitDoor->_oSelFlag, 0);
+		EXPECT_EQ(havenDoor->_oVar4, 0);
+		EXPECT_EQ(havenDoor->_oSelFlag, 0);
+		EXPECT_FALSE(pit.unlocked);
+		EXPECT_FALSE(IsReliquaryTileReachableFromEntrance(pit.guardianSpawnTile))
+		    << "Astral Binding Pit must be sealed BEFORE pulling Switch on seed=" << seed;
+		const Point havenCenter {
+			(pit.havenBoundsMin.x + pit.havenBoundsMax.x) / 2,
+			(pit.havenBoundsMin.y + pit.havenBoundsMax.y) / 2,
+		};
+		EXPECT_FALSE(IsReliquaryTileReachableFromEntrance(havenCenter))
+		    << "Protected Haven must be sealed BEFORE pulling Switch on seed=" << seed;
+
+		// Pull the Switch (OBJ_LEVER): both sealed tunnel doors open deterministically & Pit + Haven become 100% BFS-reachable!
+		OperateObject(*MyPlayer, *lever);
+		EXPECT_EQ(lever->_oSelFlag, 0);
+		EXPECT_TRUE(gReliquaryAstralPitAnchor.unlocked);
+		EXPECT_EQ(pitDoor->_oVar4, 1);
+		EXPECT_EQ(havenDoor->_oVar4, 1);
+		EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(pit.guardianSpawnTile))
+		    << "Astral Binding Pit must be BFS-reachable AFTER pulling Switch on seed=" << seed;
+		EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(havenCenter))
+		    << "Protected Haven must be BFS-reachable AFTER pulling Switch on seed=" << seed;
+
+		const int quad = ((ViewPosition.x >= 56) ? 1 : 0) | ((ViewPosition.y >= 56) ? 2 : 0);
+		l2CoveredLayouts.insert(quad);
+	}
+	EXPECT_EQ(l2CoveredLayouts.size(), 4U) << "L2 Astral Binding Pit test must cover all 4 macro layouts";
 }
 
 } // namespace

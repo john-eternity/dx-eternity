@@ -23,15 +23,19 @@
 #include <cstdint>
 #include <string>
 
+#include "effects.h"
 #include "engine/point.hpp"
 #include "levels/gendung.h"
 #include "levels/reliquary_patrol.h"
 #include "objdat.h"
+#include "textdat.h"
 
 namespace devilution {
 
+enum class HeroClass : uint8_t;
+
 constexpr size_t kMaxReliquaryVaults = 12;
-constexpr size_t kMaxReliquaryProps = 96;
+constexpr size_t kMaxReliquaryProps = 128;
 constexpr int kReliquaryChunkGridW = 13;
 constexpr int kReliquaryChunkGridH = 13;
 constexpr int kReliquaryChunkStride = 3;
@@ -47,6 +51,9 @@ enum class ReliquaryPropCategory : uint8_t {
 	Brazier = 5,
 	Torch = 6,
 	VaultContainer = 7,
+	Journal = 8,
+	Lever = 9,
+	Corpse = 10,
 };
 
 struct ReliquaryPropPlacement {
@@ -88,6 +95,33 @@ struct ReliquarySanctumAnchor {
 	Point boundsMax { -1, -1 };
 };
 
+struct ReliquaryJournalAnchor {
+	bool valid = false;
+	Point worldTile { -1, -1 };
+	Point scriptoriumBoundsMin { -1, -1 };
+	Point scriptoriumBoundsMax { -1, -1 };
+};
+
+struct ReliquaryAstralPitAnchor {
+	bool valid = false;
+	bool unlocked = false;
+	Point leverTile { -1, -1 };
+	Point pitDoorTile { -1, -1 };
+	Point havenDoorTile { -1, -1 };
+	Point pitDoorMega { -1, -1 };
+	Point havenDoorMega { -1, -1 };
+	Point guardianSpawnTile { -1, -1 };
+	Point magicCircleTile { -1, -1 };
+	Point alcoveBoundsMin { -1, -1 };
+	Point alcoveBoundsMax { -1, -1 };
+	Point pitBoundsMin { -1, -1 };
+	Point pitBoundsMax { -1, -1 };
+	Point havenBoundsMin { -1, -1 };
+	Point havenBoundsMax { -1, -1 };
+	Point totalBoundsMin { -1, -1 };
+	Point totalBoundsMax { -1, -1 };
+};
+
 struct ReliquaryGenStats {
 	uint32_t retries = 0;
 	bool usedFallback = false;
@@ -109,6 +143,8 @@ struct ReliquaryGenStats {
 extern DVL_API_FOR_TEST std::array<ReliquaryVaultAnchor, kMaxReliquaryVaults> gReliquaryVaults;
 extern DVL_API_FOR_TEST size_t gReliquaryVaultCount;
 extern DVL_API_FOR_TEST ReliquarySanctumAnchor gReliquarySanctumAnchor;
+extern DVL_API_FOR_TEST ReliquaryJournalAnchor gReliquaryJournalAnchor;
+extern DVL_API_FOR_TEST ReliquaryAstralPitAnchor gReliquaryAstralPitAnchor;
 extern DVL_API_FOR_TEST std::array<PatrolRoute, kMaxPatrolRoutes> gReliquaryPatrolRoutes;
 extern DVL_API_FOR_TEST size_t gReliquaryPatrolRouteCount;
 extern DVL_API_FOR_TEST std::array<ReliquaryPropPlacement, kMaxReliquaryProps> gReliquaryProps;
@@ -137,6 +173,33 @@ inline const ReliquarySanctumAnchor &GetReliquarySanctumAnchor()
 {
 	return gReliquarySanctumAnchor;
 }
+
+/** Returns the deterministic L1 Horadric Scriptorium Narrator Journal anchor (valid on currlevel == 17). */
+inline const ReliquaryJournalAnchor &GetReliquaryJournalAnchor()
+{
+	return gReliquaryJournalAnchor;
+}
+
+/** Returns the deterministic L2 Astral Binding Pit & Protected Haven anchor (valid on currlevel == 18). */
+inline const ReliquaryAstralPitAnchor &GetReliquaryAstralPitAnchor()
+{
+	return gReliquaryAstralPitAnchor;
+}
+
+/** Marks the L2 Astral Binding Pit sealed tunnel unlocked/locked and invalidates the reachability cache. */
+void SetReliquaryAstralPitUnlocked(bool unlocked);
+
+/** Returns true if worldTile lies inside the L2 Astral Binding Pit or Protected Haven behind the lever-sealed doors. */
+bool IsReliquaryAstralPitOrHavenTile(Point worldTile);
+
+/** Resolves the Sound 07 SFX ID for the L1 Horadric Scriptorium Narrator Journal by player class. */
+_sfx_id ResolveReliquaryJournalSfx(HeroClass heroClass);
+
+/** Resolves the trimmed journal speech ID by player class (Rogue/Bard starts at "It seems that..."). */
+_speech_id ResolveReliquaryJournalSpeechId(HeroClass heroClass);
+
+/** Returns the exact edited audio duration in ms (31s Warrior/Slayer, 33s Rogue/Bard/Monk, 38s Sorcerer). */
+uint32_t GetReliquaryJournalTargetDurationMs(HeroClass heroClass);
 
 /**
  * @brief Returns true if random Cathedral barrels/sarcophagi/wall traps must not spawn on
