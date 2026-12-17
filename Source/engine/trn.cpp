@@ -1127,32 +1127,22 @@ const uint8_t *GetDefilerFirePuddleTRN()
 
 const uint8_t *GetPinkElixirTRN()
 {
-	// Render-time pink TRN for Elixir of Magic (IMISC_ELIXMAG):
-	// preserves 0..127, glass/highlights (PAL16_GRAY), and cork/outline (PAL16_BEIGE, PAL8_ORANGE, PAL16_ORANGE),
-	// while shifting liquid ramps (PAL8_BLUE/YELLOW/RED, PAL16_BLUE/YELLOW/RED) into the bright rose-pink upper PAL16_RED/PAL8_RED range.
+	// Render-time Hot Pink (option E) TRN for Elixir of Magic (IMISC_ELIXMAG):
+	// In objcurs.cel (ICURS_ELIXIR_OF_MAGIC = 34), the liquid is strictly PAL8_ORANGE (152..158) + PAL16_ORANGE+14 (222).
+	// Leaves gold ribbon (PAL16_YELLOW), cork (PAL16_BEIGE), glass (PAL16_GRAY), and 0..127 strictly untouched.
 	static const std::array<uint8_t, 256> Table = []() {
 		std::array<uint8_t, 256> trn {};
 		for (size_t i = 0; i < 256; ++i) {
 			trn[i] = static_cast<uint8_t>(i);
 		}
-		auto mapToPink16 = [&](uint8_t base, uint8_t size) {
-			for (uint8_t step = 0; step < size; ++step) {
-				const int scaled = (size == 8) ? (step / 2) : (step / 3);
-				trn[static_cast<size_t>(base) + step] = static_cast<uint8_t>(PAL16_RED + std::clamp(scaled, 0, 6));
-			}
+		constexpr std::array<uint8_t, 8> kOrange8ToHotPink = {
+			240, 224, 136, 225, 137, 228, 229, 234
 		};
-		auto mapToPink8 = [&](uint8_t base, uint8_t size) {
-			for (uint8_t step = 0; step < size; ++step) {
-				const int scaled = (size == 16) ? (step / 6) : (step / 3);
-				trn[static_cast<size_t>(base) + step] = static_cast<uint8_t>(PAL8_RED + std::clamp(scaled, 0, 2));
-			}
-		};
-		mapToPink8(PAL8_BLUE, 8);
-		mapToPink8(PAL8_YELLOW, 8);
-		mapToPink8(PAL8_RED, 8);
-		mapToPink16(PAL16_BLUE, 16);
-		mapToPink16(PAL16_YELLOW, 16);
-		mapToPink16(PAL16_RED, 16);
+		for (size_t i = 0; i < kOrange8ToHotPink.size(); ++i) {
+			trn[PAL8_ORANGE + i] = kOrange8ToHotPink[i];
+		}
+		trn[PAL16_ORANGE + 14] = 236;
+		trn[PAL16_ORANGE + 15] = 239;
 		trn[0] = 0;
 		trn[255] = 0;
 		return trn;

@@ -300,9 +300,9 @@ int GetItemDisplayCursId(const Item &item)
 	if (item.isEmpty())
 		return CURSOR_HAND;
 
-	// Worldbreaker (UniqueItems[113]) uses Objcurs2.CEL frame 54 (1-based) -> 0-based index 53 (ITEM_AXEDEVAST, 56x84)
+	// Worldbreaker (UniqueItems[113]) uses Objcurs2.CEL 0-based index 54 (ITEM_AXEDEVAST, 56x84; cursId = InvItems1Size + 55 = 234)
 	// when Hellfire's objcurs2.cel is loaded, falling back to item._iCurs (ICURS_GREAT_AXE) otherwise.
-	constexpr int kWorldbreakerCursId = InvItems1Size + 54;
+	constexpr int kWorldbreakerCursId = InvItems1Size + 55;
 	if (item._iMagical == ITEM_QUALITY_UNIQUE && item._iUid == UITEM_WORLDBREAKER && pCursCels2) {
 		return kWorldbreakerCursId;
 	}

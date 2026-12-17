@@ -26,7 +26,7 @@ TEST(ItemDisplayOverridesTest, WorldbreakerFallsBackToGreatAxeWhenObjcurs2NotLoa
 	worldbreaker._iIdentified = false;
 	EXPECT_EQ(GetItemDisplayCursId(worldbreaker), static_cast<int>(CURSOR_FIRSTITEM) + ICURS_GREAT_AXE);
 
-	const Size wbSize = GetInvItemSize(179 + 54); // InvItems1Size (179) + 54 = 233 (Objcurs2.CEL frame 54)
+	const Size wbSize = GetInvItemSize(179 + 55); // InvItems1Size (179) + 55 = 234 (Objcurs2.CEL 0-based index 54)
 	EXPECT_EQ(wbSize.width, 56);
 	EXPECT_EQ(wbSize.height, 84);
 }
@@ -62,14 +62,23 @@ TEST(ItemDisplayOverridesTest, PinkElixirOfMagicTRNOnlyAppliesToElixirOfMagic)
 	ASSERT_NE(trn, nullptr);
 	EXPECT_EQ(trn[0], 0);
 	EXPECT_EQ(trn[255], 0);
-	// Glass/highlights (PAL16_GRAY) remain identity
+	// Ribbon (PAL16_YELLOW), cork (PAL16_BEIGE), and glass (PAL16_GRAY) remain identity
+	EXPECT_EQ(trn[PAL16_YELLOW + 2], PAL16_YELLOW + 2);
+	EXPECT_EQ(trn[PAL16_YELLOW + 11], PAL16_YELLOW + 11);
+	EXPECT_EQ(trn[PAL16_BEIGE + 8], PAL16_BEIGE + 8);
 	EXPECT_EQ(trn[PAL16_GRAY], PAL16_GRAY);
 	EXPECT_EQ(trn[PAL16_GRAY + 5], PAL16_GRAY + 5);
-	// Liquid indices (PAL16_BLUE / PAL8_BLUE) shift into bright rose-pink upper PAL16_RED / PAL8_RED
-	EXPECT_GE(trn[PAL16_BLUE], PAL16_RED);
-	EXPECT_LE(trn[PAL16_BLUE + 15], PAL16_RED + 6);
-	EXPECT_GE(trn[PAL8_BLUE], PAL8_RED);
-	EXPECT_LE(trn[PAL8_BLUE + 7], PAL8_RED + 2);
+	// Liquid indices (PAL8_ORANGE 152..159 + PAL16_ORANGE+14..15) map to Hot Pink (option E)
+	EXPECT_EQ(trn[PAL8_ORANGE + 0], 240);
+	EXPECT_EQ(trn[PAL8_ORANGE + 1], 224);
+	EXPECT_EQ(trn[PAL8_ORANGE + 2], 136);
+	EXPECT_EQ(trn[PAL8_ORANGE + 3], 225);
+	EXPECT_EQ(trn[PAL8_ORANGE + 4], 137);
+	EXPECT_EQ(trn[PAL8_ORANGE + 5], 228);
+	EXPECT_EQ(trn[PAL8_ORANGE + 6], 229);
+	EXPECT_EQ(trn[PAL8_ORANGE + 7], 234);
+	EXPECT_EQ(trn[PAL16_ORANGE + 14], 236);
+	EXPECT_EQ(trn[PAL16_ORANGE + 15], 239);
 
 	for (item_misc_id otherId : { IMISC_ELIXSTR, IMISC_ELIXDEX, IMISC_ELIXVIT, IMISC_HEAL, IMISC_MANA, IMISC_REJUV }) {
 		Item other {};
