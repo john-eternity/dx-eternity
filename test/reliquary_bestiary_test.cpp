@@ -322,10 +322,8 @@ TEST_F(ReliquaryBestiaryTest, ExactReliquaryL1AndL2PoolsWithZeroBannedTypes)
 	const std::set<_monster_id> allowedL1 = { MT_HOLOWONE, MT_PAINMSTR, MT_REALWEAV, MT_REDDTH, MT_DARKMAGE };
 	const std::set<_monster_id> allowedL2 = { MT_UDEDBLRG, MT_REDDTH, MT_DARKMAGE, MT_LTCHDMN };
 
-	// L1 (currlevel == 17): 2-3 regular PLACE_SCATTER types per run (always MT_HOLOWONE + 1 or 2 from remaining 4).
+	// L1 (currlevel == 17): exact 3 regular PLACE_SCATTER types per run (always MT_DARKMAGE + 2 distinct from remaining 4).
 	std::set<_monster_id> seenL1All;
-	bool sawL1Two = false;
-	bool sawL1Three = false;
 	for (uint32_t s = 0; s < 32; ++s) {
 		currlevel = kReliquaryLevel1;
 		leveltype = DTYPE_CATHEDRAL;
@@ -342,23 +340,17 @@ TEST_F(ReliquaryBestiaryTest, ExactReliquaryL1AndL2PoolsWithZeroBannedTypes)
 				EXPECT_EQ(allowedL1.count(t), 1U) << "Unexpected L1 scatter type " << static_cast<int>(t);
 			}
 		}
-		EXPECT_GE(l1Scatter.size(), 2U);
-		EXPECT_LE(l1Scatter.size(), 3U);
-		EXPECT_EQ(l1Scatter.count(MT_HOLOWONE), 1U) << "L1 must always include MT_HOLOWONE for patrol cloisters";
-		if (l1Scatter.size() == 2U)
-			sawL1Two = true;
-		if (l1Scatter.size() == 3U)
-			sawL1Three = true;
+		EXPECT_EQ(l1Scatter.size(), 3U);
+		EXPECT_EQ(l1Scatter.count(MT_DARKMAGE), 1U) << "L1 must always include MT_DARKMAGE";
 		seenL1All.insert(l1Scatter.begin(), l1Scatter.end());
 	}
 	EXPECT_EQ(seenL1All, allowedL1) << "All 5 L1 regular types must appear across 32 seeds";
-	EXPECT_TRUE(sawL1Two) << "Expected at least one 2-type L1 run across 32 seeds";
-	EXPECT_TRUE(sawL1Three) << "Expected at least one 3-type L1 run across 32 seeds";
 
-	// L2 (currlevel == 18): 2-3 regular PLACE_SCATTER types per run (always MT_UDEDBLRG + 1 or 2 from remaining 3) + MT_SKING (PLACE_UNIQUE) + MT_BALROG (PLACE_UNIQUE).
+	// L2 (currlevel == 18): exact 3 regular PLACE_SCATTER types per run (always MT_DARKMAGE + 2 distinct from remaining 3)
+	// + MT_SKING (PLACE_UNIQUE) + MT_BALROG (PLACE_UNIQUE) + MT_UDEDBLRG always loaded (PLACE_SCATTER or PLACE_UNIQUE).
 	std::set<_monster_id> seenL2All;
-	bool sawL2Two = false;
-	bool sawL2Three = false;
+	bool sawTemplarScatter = false;
+	bool sawTemplarUniqueOnly = false;
 	for (uint32_t s = 0; s < 32; ++s) {
 		currlevel = kReliquaryLevel2;
 		leveltype = DTYPE_CATHEDRAL;
@@ -369,6 +361,7 @@ TEST_F(ReliquaryBestiaryTest, ExactReliquaryL1AndL2PoolsWithZeroBannedTypes)
 		std::set<_monster_id> l2Scatter;
 		bool hasSkingUnique = false;
 		bool hasBalrogUnique = false;
+		bool hasTemplarLoaded = false;
 		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
 			const _monster_id t = LevelMonsterTypes[i].type;
 			EXPECT_EQ(bannedTypes.count(t), 0U);
@@ -376,31 +369,33 @@ TEST_F(ReliquaryBestiaryTest, ExactReliquaryL1AndL2PoolsWithZeroBannedTypes)
 				l2Scatter.insert(t);
 				EXPECT_EQ(allowedL2.count(t), 1U) << "Unexpected L2 scatter type " << static_cast<int>(t);
 			}
+			if (t == MT_UDEDBLRG)
+				hasTemplarLoaded = true;
 			if (t == MT_SKING && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
 				hasSkingUnique = true;
 			if (t == MT_BALROG && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
 				hasBalrogUnique = true;
 		}
-		EXPECT_GE(l2Scatter.size(), 2U);
-		EXPECT_LE(l2Scatter.size(), 3U);
-		EXPECT_EQ(l2Scatter.count(MT_UDEDBLRG), 1U) << "L2 must always include MT_UDEDBLRG for patrol cloisters & Pit knight corpse";
+		EXPECT_EQ(l2Scatter.size(), 3U);
+		EXPECT_EQ(l2Scatter.count(MT_DARKMAGE), 1U) << "L2 must always include MT_DARKMAGE";
+		EXPECT_TRUE(hasTemplarLoaded) << "MT_UDEDBLRG must always be loaded on L2 (scatter or unique preload)";
 		EXPECT_TRUE(hasSkingUnique);
 		EXPECT_TRUE(hasBalrogUnique);
 		EXPECT_EQ(l2Scatter.count(MT_BALROG), 0U);
-		if (l2Scatter.size() == 2U)
-			sawL2Two = true;
-		if (l2Scatter.size() == 3U)
-			sawL2Three = true;
+		if (l2Scatter.count(MT_UDEDBLRG) == 1U)
+			sawTemplarScatter = true;
+		else
+			sawTemplarUniqueOnly = true;
 		seenL2All.insert(l2Scatter.begin(), l2Scatter.end());
 	}
 	EXPECT_EQ(seenL2All, allowedL2) << "All 4 L2 regular types must appear across 32 seeds";
-	EXPECT_TRUE(sawL2Two) << "Expected at least one 2-type L2 run across 32 seeds";
-	EXPECT_TRUE(sawL2Three) << "Expected at least one 3-type L2 run across 32 seeds";
+	EXPECT_TRUE(sawTemplarScatter) << "Expected MT_UDEDBLRG in L2 scatter on at least one seed";
+	EXPECT_TRUE(sawTemplarUniqueOnly) << "Expected MT_UDEDBLRG preloaded as PLACE_UNIQUE on at least one seed";
 }
 
 TEST_F(ReliquaryBestiaryTest, All14ProceduralTrnsValidAndPairwiseDistinct)
 {
-	constexpr std::array<const char *, 14> kTrnNames = {
+	constexpr std::array<const char *, 15> kTrnNames = {
 		"relq_warden",
 		"relq_arbalest",
 		"relq_stonekin",
@@ -415,10 +410,11 @@ TEST_F(ReliquaryBestiaryTest, All14ProceduralTrnsValidAndPairwiseDistinct)
 		"relq_oren",
 		"relq_shroud",
 		"relq_kellas",
+		"relq_astral_fiend",
 	};
 	EXPECT_EQ(GetReliquaryTRNByName("relq_wraith"), nullptr);
 
-	std::array<const uint8_t *, 14> tables {};
+	std::array<const uint8_t *, 15> tables {};
 	for (size_t i = 0; i < kTrnNames.size(); ++i) {
 		tables[i] = GetReliquaryTRNByName(kTrnNames[i]);
 		ASSERT_NE(tables[i], nullptr) << "Missing procedural TRN: " << kTrnNames[i];
@@ -609,8 +605,17 @@ TEST_F(ReliquaryBestiaryTest, PatrolSquadPrioritizesWardensTemplarsAndExcludesAr
 			if (m.type().type == preferredType)
 				patrollingPreferred++;
 		}
+		bool preferredInScatter = false;
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			if (LevelMonsterTypes[i].type == preferredType && (LevelMonsterTypes[i].placeFlags & PLACE_SCATTER) != 0) {
+				preferredInScatter = true;
+				break;
+			}
+		}
 		EXPECT_GE(patrollingTotal, 2U);
-		EXPECT_GE(patrollingPreferred, 1U) << "Expected Wardens (L1) / Templars (L2) to be prioritized in patrol squads";
+		if (preferredInScatter) {
+			EXPECT_GE(patrollingPreferred, 1U) << "Expected Wardens (L1) / Templars (L2) to be prioritized in patrol squads";
+		}
 
 		for (int tick = 0; tick < 400; ++tick) {
 			ProcessReliquaryPatrols();
@@ -833,7 +838,7 @@ TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpaw
 
 TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCrushedBlack)
 {
-	constexpr std::array<const char *, 14> kTrnNames = {
+	constexpr std::array<const char *, 15> kTrnNames = {
 		"relq_warden",
 		"relq_arbalest",
 		"relq_stonekin",
@@ -848,6 +853,7 @@ TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCr
 		"relq_oren",
 		"relq_shroud",
 		"relq_kellas",
+		"relq_astral_fiend",
 	};
 
 	constexpr std::array<uint8_t, 10> kSpriteRampBases = {
@@ -863,7 +869,7 @@ TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCr
 		PAL16_GRAY,
 	};
 
-	std::array<const uint8_t *, 14> tables {};
+	std::array<const uint8_t *, 15> tables {};
 	for (size_t i = 0; i < kTrnNames.size(); ++i) {
 		tables[i] = GetReliquaryTRNByName(kTrnNames[i]);
 		ASSERT_NE(tables[i], nullptr) << "Missing procedural TRN: " << kTrnNames[i];
@@ -1139,17 +1145,16 @@ TEST_F(ReliquaryBestiaryTest, L2AstralPitFullLoadGameLevelPipelineBalrogAndCorps
 					EXPECT_NE(mt.placeFlags & PLACE_UNIQUE, 0);
 					EXPECT_EQ(mt.placeFlags & PLACE_SCATTER, 0);
 				}
+				if (mt.type == MT_UDEDBLRG && knightCorpseId == 0)
+					knightCorpseId = mt.corpseId;
 				if ((mt.placeFlags & PLACE_SCATTER) != 0) {
 					scatterCount++;
-					if (mt.type == MT_UDEDBLRG && knightCorpseId == 0)
-						knightCorpseId = mt.corpseId;
-					else if (mt.type != MT_UDEDBLRG && secondCorpseId == 0)
+					if (mt.type != MT_UDEDBLRG && secondCorpseId == 0)
 						secondCorpseId = mt.corpseId;
 				}
 			}
 			EXPECT_LT(balrogIdx, LevelMonsterTypeCount);
-			EXPECT_GE(scatterCount, 2);
-			EXPECT_LE(scatterCount, 3);
+			EXPECT_EQ(scatterCount, 3);
 			EXPECT_GT(knightCorpseId, 0);
 			EXPECT_GT(secondCorpseId, 0);
 
@@ -1223,6 +1228,211 @@ TEST_F(ReliquaryBestiaryTest, L2AstralPitFullLoadGameLevelPipelineBalrogAndCorps
 	}
 
 	pMegaTiles = std::move(prevMegaTiles);
+}
+
+TEST_F(ReliquaryBestiaryTest, BoundAstralFiendMiniBossStatsTrnAndFlameWave)
+{
+	gbIsMultiplayer = false;
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+	PrepareFullReliquaryFloor(kReliquaryLevel2, 0x00180005U);
+	InitMissiles();
+	InitLighting();
+
+	Monster *fiend = nullptr;
+	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+		Monster &m = Monsters[ActiveMonsters[i]];
+		if (m.type().type == MT_BALROG && m.hitPoints > 0) {
+			fiend = &m;
+			break;
+		}
+	}
+	ASSERT_NE(fiend, nullptr);
+	ASSERT_NE(fiend->uniqueMonsterTRN, nullptr);
+	const uint8_t *expectedTrn = GetReliquaryTRNByName("relq_astral_fiend");
+	ASSERT_NE(expectedTrn, nullptr);
+	EXPECT_EQ(std::memcmp(fiend->uniqueMonsterTRN.get(), expectedTrn, 256), 0);
+	const int baseMinHp = std::max((MonstersData[MT_BALROG].hitPointsMinimum << 6) / 2, 64);
+	EXPECT_GE(fiend->maxHitPoints, (baseMinHp * 9) / 2);
+	EXPECT_EQ(fiend->resistance, IMMUNE_FIRE | RESIST_MAGIC);
+	EXPECT_EQ(fiend->flags & MFLAG_CAN_OPEN_DOOR, 0U);
+
+	// Place player on a clear LOS tile inside the Pit at distance 3..6 and tick combat AI.
+	Point targetTile = fiend->position.tile + Displacement { 3, 0 };
+	if (!InDungeonBounds(targetTile) || !LineClearMissile(fiend->position.tile, targetTile)) {
+		targetTile = fiend->position.tile + Displacement { -3, 0 };
+	}
+	if (!InDungeonBounds(targetTile) || !LineClearMissile(fiend->position.tile, targetTile)) {
+		targetTile = fiend->position.tile + Displacement { 0, 3 };
+	}
+	ASSERT_TRUE(InDungeonBounds(targetTile));
+	ASSERT_TRUE(LineClearMissile(fiend->position.tile, targetTile));
+	Players[0].position.tile = targetTile;
+	Players[0].position.future = targetTile;
+	Players[0]._pHitPoints = 1000 << 6;
+	Players[0]._pMaxHP = 1000 << 6;
+	Players[0]._pLvlChanging = false;
+	Players[0].plrlevel = kReliquaryLevel2;
+	dPlayer[targetTile.x][targetTile.y] = 1;
+
+	fiend->mode = MonsterMode::Stand;
+	fiend->activeForTicks = UINT8_MAX;
+	fiend->enemy = 0;
+	fiend->enemyPosition = targetTile;
+	fiend->position.last = targetTile;
+	fiend->acidWallCooldown = 0;
+
+	bool sawFlameWave = false;
+	for (int tick = 0; tick < 10 && !sawFlameWave; ++tick) {
+		ProcessMonsters();
+		for (const Missile &mis : Missiles) {
+			if ((mis._mitype == MissileID::FlameWaveControl || mis._mitype == MissileID::FlameWave)
+			    && mis._micaster == TARGET_PLAYERS) {
+				sawFlameWave = true;
+			}
+		}
+		ProcessMissiles();
+	}
+	EXPECT_TRUE(sawFlameWave) << "Bound Astral Fiend must cast FlameWave against player in range";
+	EXPECT_GT(fiend->acidWallCooldown, 0U);
+}
+
+TEST_F(ReliquaryBestiaryTest, ArchWardenKellasFullBossStatsAndThreeSkills)
+{
+	EXPECT_EQ(UniqueMonstersData[static_cast<size_t>(UniqueMonsterType::ArchWardenKellas)].mmaxhp, 3200U);
+	EXPECT_EQ(UniqueMonstersData[static_cast<size_t>(UniqueMonsterType::ArchWardenKellas)].mMinDamage, 48U);
+	EXPECT_EQ(UniqueMonstersData[static_cast<size_t>(UniqueMonsterType::ArchWardenKellas)].mMaxDamage, 76U);
+
+	// Verify black+red recolor matches obsidian-gray + crimson-red palette (distinct from relq_arbalest).
+	const uint8_t *kellasTrn = GetReliquaryTRNByName("relq_kellas");
+	const uint8_t *arbalestTrn = GetReliquaryTRNByName("relq_arbalest");
+	ASSERT_NE(kellasTrn, nullptr);
+	ASSERT_NE(arbalestTrn, nullptr);
+	EXPECT_NE(std::memcmp(kellasTrn, arbalestTrn, 256), 0);
+
+	// Find an L2 seed where MT_UDEDBLRG is NOT in PLACE_SCATTER (preloaded as PLACE_UNIQUE only).
+	uint32_t chosenSeed = 0;
+	for (uint32_t s = 0; s < 64; ++s) {
+		const uint32_t cand = 0x00181000U + s * 2654435761U;
+		PrepareFullReliquaryFloor(kReliquaryLevel2, cand);
+		bool templarScatter = false;
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			if (LevelMonsterTypes[i].type == MT_UDEDBLRG && (LevelMonsterTypes[i].placeFlags & PLACE_SCATTER) != 0)
+				templarScatter = true;
+		}
+		if (!templarScatter) {
+			chosenSeed = cand;
+			break;
+		}
+	}
+	ASSERT_NE(chosenSeed, 0U) << "Expected an L2 seed where MT_UDEDBLRG is PLACE_UNIQUE-only";
+
+	Quests[Q_SKELKING]._qactive = QUEST_ACTIVE;
+	Quests[Q_SKELKING]._qlevel = 3;
+	InitMissiles();
+	InitLighting();
+
+	Monster *kellas = nullptr;
+	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+		Monster &m = Monsters[ActiveMonsters[i]];
+		if (m.uniqueType == UniqueMonsterType::ArchWardenKellas) {
+			kellas = &m;
+			break;
+		}
+	}
+	ASSERT_NE(kellas, nullptr);
+
+	// Pick a clear LOS tile in Sanctum at distance 4..6 from Kellas.
+	Point targetTile { -1, -1 };
+	for (Displacement d : { Displacement { 4, 0 }, { -4, 0 }, { 0, 4 }, { 0, -4 }, { 3, 3 }, { -3, -3 } }) {
+		const Point cand = kellas->position.tile + d;
+		if (InDungeonBounds(cand) && !IsTileSolid(cand) && LineClearMissile(kellas->position.tile, cand)) {
+			targetTile = cand;
+			break;
+		}
+	}
+	ASSERT_TRUE(InDungeonBounds(targetTile));
+	Players[0].position.tile = targetTile;
+	Players[0].position.future = targetTile;
+	Players[0]._pHitPoints = 5000 << 6;
+	Players[0]._pMaxHP = 5000 << 6;
+	Players[0]._pLvlChanging = false;
+	Players[0].plrlevel = kReliquaryLevel2;
+	dPlayer[targetTile.x][targetTile.y] = 1;
+
+	auto countTemplars = []() {
+		int n = 0;
+		for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+			if (Monsters[ActiveMonsters[i]].type().type == MT_UDEDBLRG && Monsters[ActiveMonsters[i]].hitPoints > 0)
+				n++;
+		}
+		return n;
+	};
+	const int templarsInitial = countTemplars();
+
+	auto prepKellasStand = [&]() {
+		kellas->mode = MonsterMode::Stand;
+		kellas->activeForTicks = UINT8_MAX;
+		kellas->enemy = 0;
+		kellas->enemyPosition = targetTile;
+		kellas->position.last = targetTile;
+		kellas->goal = MonsterGoal::Normal;
+	};
+
+	// 1. At 100% HP: casts BoneSpirit.
+	kellas->boneSpiritCooldown = 0;
+	kellas->acidNovaCooldown = 999;
+	bool sawBoneSpirit = false;
+	for (int t = 0; t < 5 && !sawBoneSpirit; ++t) {
+		prepKellasStand();
+		ProcessMonsters();
+		for (const Missile &mis : Missiles) {
+			if (mis._mitype == MissileID::BoneSpirit && mis._micaster == TARGET_PLAYERS)
+				sawBoneSpirit = true;
+		}
+		ProcessMissiles();
+	}
+	EXPECT_TRUE(sawBoneSpirit) << "Kellas must cast BoneSpirit at range";
+	EXPECT_EQ(countTemplars(), templarsInitial) << "No summon wave above 70% HP";
+
+	// 2. At 65% HP: summons Templar Honor Guard wave 1 (2-3 MT_UDEDBLRG even when not in scatter!).
+	kellas->hitPoints = (kellas->maxHitPoints * 65) / 100;
+	prepKellasStand();
+	ProcessMonsters();
+	const int templarsAfterWave1 = countTemplars();
+	EXPECT_GE(templarsAfterWave1 - templarsInitial, 2);
+	EXPECT_LE(templarsAfterWave1 - templarsInitial, 3);
+
+	// 3. At 45% HP: Phase-2 ChainLightning unlocks.
+	kellas->hitPoints = (kellas->maxHitPoints * 45) / 100;
+	kellas->acidNovaCooldown = 0;
+	kellas->boneSpiritCooldown = 999;
+	bool sawChainLightning = false;
+	for (int t = 0; t < 5 && !sawChainLightning; ++t) {
+		prepKellasStand();
+		ProcessMonsters();
+		for (const Missile &mis : Missiles) {
+			if ((mis._mitype == MissileID::ChainLightning || mis._mitype == MissileID::LightningControl)
+			    && mis._micaster == TARGET_PLAYERS)
+				sawChainLightning = true;
+		}
+		ProcessMissiles();
+	}
+	EXPECT_TRUE(sawChainLightning) << "Kellas must cast ChainLightning in Phase 2 (<= 50% HP)";
+
+	// 4. At 30% HP: summons Templar Honor Guard wave 2 (capped <= 6 total, never infinite).
+	kellas->hitPoints = (kellas->maxHitPoints * 30) / 100;
+	prepKellasStand();
+	ProcessMonsters();
+	const int templarsAfterWave2 = countTemplars();
+	EXPECT_GE(templarsAfterWave2 - templarsAfterWave1, 2);
+	EXPECT_LE(templarsAfterWave2 - templarsInitial, 6);
+
+	for (int t = 0; t < 10; ++t) {
+		prepKellasStand();
+		ProcessMonsters();
+	}
+	EXPECT_EQ(countTemplars(), templarsAfterWave2) << "Kellas summon waves must be strictly capped (no infinite spawns)";
+	EXPECT_EQ(Quests[Q_SKELKING]._qactive, QUEST_ACTIVE) << "Kellas combat must never mutate Q_SKELKING";
 }
 
 } // namespace

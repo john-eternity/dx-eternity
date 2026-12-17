@@ -2296,7 +2296,12 @@ void AddManaShield(Missile &missile, AddMissileParameter &parameter)
 
 void AddFlameWave(Missile &missile, AddMissileParameter &parameter)
 {
-	missile._midam = GenerateRnd(10) + Players[missile._misource]._pLevel + 1;
+	if (missile._micaster == TARGET_PLAYERS) {
+		if (missile._midam <= 0)
+			missile._midam = GenerateRnd(10) + 12;
+	} else {
+		missile._midam = GenerateRnd(10) + Players[missile._misource]._pLevel + 1;
+	}
 	UpdateMissileVelocity(missile, parameter.dst, 16);
 	missile._mirange = 255;
 
@@ -4160,16 +4165,21 @@ void ProcessGuardian(Missile &missile)
 void ProcessChainLightning(Missile &missile)
 {
 	int id = missile._misource;
+	const bool isMonsterCaster = (missile._micaster == TARGET_PLAYERS);
+	const int dam = isMonsterCaster ? missile._midam : 1;
 	Point position = missile.position.tile;
 	Point dst { missile.var1, missile.var2 };
 	Direction dir = GetDirection(position, dst);
-	AddMissile(position, dst, dir, MissileID::LightningControl, TARGET_MONSTERS, id, 1, missile._mispllvl);
+	AddMissile(position, dst, dir, MissileID::LightningControl, isMonsterCaster ? TARGET_PLAYERS : TARGET_MONSTERS, id, dam, missile._mispllvl);
 	int rad = std::min<int>(missile._mispllvl + 3, MaxCrawlRadius);
 	Crawl(1, rad, [&](Displacement displacement) {
 		Point target = position + displacement;
-		if (InDungeonBounds(target) && dMonster[target.x][target.y] > 0) {
+		if (!InDungeonBounds(target))
+			return false;
+		const bool validTarget = isMonsterCaster ? (dPlayer[target.x][target.y] > 0) : (dMonster[target.x][target.y] > 0);
+		if (validTarget) {
 			dir = GetDirection(position, target);
-			AddMissile(position, target, dir, MissileID::LightningControl, TARGET_MONSTERS, id, 1, missile._mispllvl);
+			AddMissile(position, target, dir, MissileID::LightningControl, isMonsterCaster ? TARGET_PLAYERS : TARGET_MONSTERS, id, dam, missile._mispllvl);
 		}
 		return false;
 	});
@@ -4465,29 +4475,29 @@ void ProcessFlameWaveControl(Missile &missile)
 	Direction dira = Left(Left(sd));
 	Direction dirb = Right(Right(sd));
 	Point na = src + sd;
-	int pn = dPiece[na.x][na.y];
-	assert(pn >= 0 && pn <= MAXTILES);
-	if (!TileHasAny(pn, TileProperties::BlockMissile)) {
-		Direction pdir = Players[id]._pdir;
-		AddMissile(na, na + sd, pdir, MissileID::FlameWave, TARGET_MONSTERS, id, 0, missile._mispllvl);
-		na += dira;
-		Point nb = src + sd + dirb;
-		for (int j = 0; j < (missile._mispllvl / 2) + 2; j++) {
-			pn = dPiece[na.x][na.y]; // BUGFIX: dPiece is accessed before check against dungeon size and 0
-			assert(pn >= 0 && pn <= MAXTILES);
-			if (TileHasAny(pn, TileProperties::BlockMissile) || f1 || !InDungeonBounds(na)) {
-				f1 = true;
-			} else {
-				AddMissile(na, na + sd, pdir, MissileID::FlameWave, TARGET_MONSTERS, id, 0, missile._mispllvl);
-				na += dira;
-			}
-			pn = dPiece[nb.x][nb.y]; // BUGFIX: dPiece is accessed before check against dungeon size and 0
-			assert(pn >= 0 && pn <= MAXTILES);
-			if (TileHasAny(pn, TileProperties::BlockMissile) || f2 || !InDungeonBounds(nb)) {
-				f2 = true;
-			} else {
-				AddMissile(nb, nb + sd, pdir, MissileID::FlameWave, TARGET_MONSTERS, id, 0, missile._mispllvl);
-				nb += dirb;
+	if (InDungeonBounds(na)) {
+		int pn = dPiece[na.x][na.y];
+		assert(pn >= 0 && pn <= MAXTILES);
+		if (!TileHasAny(pn, TileProperties::BlockMissile)) {
+			const bool isMonsterCaster = (missile._micaster == TARGET_PLAYERS);
+			const Direction pdir = isMonsterCaster ? sd : Players[id]._pdir;
+			const int dam = isMonsterCaster ? missile._midam : 0;
+			AddMissile(na, na + sd, pdir, MissileID::FlameWave, isMonsterCaster ? TARGET_PLAYERS : TARGET_MONSTERS, id, dam, missile._mispllvl);
+			na += dira;
+			Point nb = src + sd + dirb;
+			for (int j = 0; j < (missile._mispllvl / 2) + 2; j++) {
+				if (f1 || !InDungeonBounds(na) || TileHasAny(dPiece[na.x][na.y], TileProperties::BlockMissile)) {
+					f1 = true;
+				} else {
+					AddMissile(na, na + sd, pdir, MissileID::FlameWave, isMonsterCaster ? TARGET_PLAYERS : TARGET_MONSTERS, id, dam, missile._mispllvl);
+					na += dira;
+				}
+				if (f2 || !InDungeonBounds(nb) || TileHasAny(dPiece[nb.x][nb.y], TileProperties::BlockMissile)) {
+					f2 = true;
+				} else {
+					AddMissile(nb, nb + sd, pdir, MissileID::FlameWave, isMonsterCaster ? TARGET_PLAYERS : TARGET_MONSTERS, id, dam, missile._mispllvl);
+					nb += dirb;
+				}
 			}
 		}
 	}

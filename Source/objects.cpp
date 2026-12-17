@@ -3945,6 +3945,11 @@ void SpawnReliquarySetPieceObjects()
 			obj->_oSelFlag = 1;
 		} else if (prop.objId == OBJ_LEVER) {
 			obj->_oSelFlag = 1;
+		} else if (prop.objId == OBJ_WEAPONRACK || prop.objId == OBJ_ARMORSTAND) {
+			// AddWeaponRack/AddArmorStand clear _oSelFlag and set _oAnimFlag when weaponFlag/armorFlag is false (InitThemes is skipped on Reliquary).
+			obj->_oAnimFlag = false;
+			obj->_oAnimFrame = 1;
+			obj->_oSelFlag = 3;
 		}
 	}
 

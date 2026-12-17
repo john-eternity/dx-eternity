@@ -22,6 +22,7 @@
 #include "levels/reliquary_patrol.h"
 #include "engine/sound.h"
 #include "levels/reliquary_wfc.h"
+#include "levels/themes.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "minitext.h"
@@ -1747,6 +1748,55 @@ TEST_F(ReliquaryWfcTest, ProtectedHavenSuperiorLootAverage1000Trials)
 			outsideHavenOverrides++;
 	}
 	EXPECT_EQ(outsideHavenOverrides, 0) << "Protected Haven Superior overrides must never fire outside Haven bounds";
+}
+
+TEST_F(ReliquaryWfcTest, ProtectedHavenWeaponRackClickableEvenWhenThemeFlagsFalse)
+{
+	gbIsClosedRealm = false;
+	for (uint32_t s = 0; s < 32; ++s) {
+		const uint32_t seed = 0x71180000U + s * 2654435761U;
+		weaponFlag = false;
+		armorFlag = false;
+		InitItems();
+		PrepareLevelRun(kReliquaryLevel2, seed, ENTRY_MAIN);
+
+		Object *rack = nullptr;
+		Object *stand = nullptr;
+		for (int i = 0; i < ActiveObjectCount; ++i) {
+			Object &obj = Objects[ActiveObjects[i]];
+			if (!IsReliquaryProtectedHavenTile(obj.position))
+				continue;
+			if (obj._otype == OBJ_WEAPONRACK)
+				rack = &obj;
+			else if (obj._otype == OBJ_ARMORSTAND)
+				stand = &obj;
+		}
+		ASSERT_NE(rack, nullptr) << "Missing Protected Haven OBJ_WEAPONRACK on seed=" << seed;
+		ASSERT_NE(stand, nullptr) << "Missing Protected Haven OBJ_ARMORSTAND on seed=" << seed;
+
+		for (Object *container : { rack, stand }) {
+			EXPECT_NE(container->_oSelFlag, 0) << "Container unclickable when theme flag false on seed=" << seed;
+			EXPECT_FALSE(container->_oAnimFlag);
+			EXPECT_EQ(container->_oAnimFrame, 1);
+			EXPECT_GT(dObject[container->position.x][container->position.y], 0);
+
+			bool hasAdjacentWalkable = false;
+			constexpr std::array<Displacement, 4> kDirs = { Displacement { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+			for (Displacement d : kDirs) {
+				const Point adj = container->position + d;
+				if (InDungeonBounds(adj) && IsReliquaryProtectedHavenTile(adj) && !TileHasAny(dPiece[adj.x][adj.y], TileProperties::Solid)) {
+					hasAdjacentWalkable = true;
+					break;
+				}
+			}
+			EXPECT_TRUE(hasAdjacentWalkable) << "Container has no adjacent walkable tile inside Haven on seed=" << seed;
+		}
+
+		const int itemsBefore = ActiveItemCount;
+		OperateObject(*MyPlayer, *rack);
+		EXPECT_EQ(rack->_oSelFlag, 0) << "OperateObject did not open OBJ_WEAPONRACK on seed=" << seed;
+		EXPECT_GT(ActiveItemCount, itemsBefore) << "Opening OBJ_WEAPONRACK did not spawn loot on seed=" << seed;
+	}
 }
 
 } // namespace

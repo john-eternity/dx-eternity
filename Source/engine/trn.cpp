@@ -1174,10 +1174,10 @@ const uint8_t *GetReliquaryTRNByName(string_view trnName)
 		MonsterRampSpec spec;
 	};
 
-	// 14 brand-new procedural Horadric Reliquary .trn palettes (7 regular mobs, 6 roaming uniques, 1 boss).
+	// 15 brand-new procedural Horadric Reliquary .trn palettes (7 regular mobs, 6 roaming uniques, 1 mini-boss, 1 boss).
 	// Each table is pairwise distinct, preserves 0..127 identity + index 0/255 == 0, and maintains sharp
 	// silhouette contrast against both L1 Weathered Kiln-Fired Brick and L2 Luminous Weathered Alabaster.
-	static constexpr std::array<ReliquaryTrnEntry, 14> kReliquaryTrns = { {
+	static constexpr std::array<ReliquaryTrnEntry, 15> kReliquaryTrns = { {
 		// 1. relq_warden (Oathbound Warden, MT_HOLOWONE): Forged Charcoal-Steel Plate & Oxidized Verdigris-Teal Trim
 		{
 		    "relq_warden",
@@ -1386,26 +1386,42 @@ const uint8_t *GetReliquaryTRNByName(string_view trnName)
 		        Ramp16(PAL16_GRAY, -1),  // PAL16_GRAY  -> crisp silver outline
 		    },
 		},
-		// 14. relq_kellas (Arch-Warden Kellas, L2 Boss MT_SKING): Sovereign Dark-Iron Royal Armor, Tarnished Horadric Gold Crown/Trim & Stark Ivory Skull/Greatsword
+		// 14. relq_kellas (Arch-Warden Kellas, L2 Boss MT_SKING): Obsidian-Black Royal Bone/Armor & Vivid Blood-Crimson Crown/Cape/Trim (inspired by relq_arbalest, pairwise distinct)
 		{
 		    "relq_kellas",
 		    {
-		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> sovereign iron armor shadow
-		        Ramp16(PAL16_GRAY, 2),   // PAL8_RED    -> dark-iron royal plate
-		        Ramp16(PAL16_YELLOW, 1), // PAL8_YELLOW -> Horadric gold crown
-		        Ramp16(PAL16_YELLOW, 2), // PAL8_ORANGE -> tarnished gold trim/cape clasp
-		        Ramp16(PAL16_BEIGE, -1), // PAL16_BEIGE -> stark ivory skull & greatsword
-		        Ramp16(PAL16_GRAY, 3),   // PAL16_BLUE  -> royal armor recesses
-		        Ramp16(PAL16_YELLOW, 0), // PAL16_YELLOW -> sovereign Horadric gold trim
-		        Ramp16(PAL16_YELLOW, 2), // PAL16_ORANGE -> antique tarnished gold fittings
-		        Ramp16(PAL16_GRAY, 2),   // PAL16_RED   -> sovereign dark-iron armor body
-		        Ramp16(PAL16_BEIGE, -1), // PAL16_GRAY  -> stark ivory skull/blade edge
+		        Ramp16(PAL16_GRAY, 3),   // PAL8_BLUE   -> deep obsidian shadow
+		        Ramp16(PAL16_RED, 1),    // PAL8_RED    -> deep blood-crimson trim
+		        Ramp16(PAL16_RED, 0),    // PAL8_YELLOW -> vivid arterial crimson crown/emblem
+		        Ramp16(PAL16_RED, 0),    // PAL8_ORANGE -> bright crimson accents
+		        Ramp16(PAL16_GRAY, 3),   // PAL16_BEIGE -> obsidian-black skull & armor plate
+		        Ramp16(PAL16_GRAY, 2),   // PAL16_BLUE  -> charcoal-black armor recesses
+		        Ramp16(PAL16_RED, 1),    // PAL16_YELLOW -> royal crimson trim
+		        Ramp16(PAL16_RED, 2),    // PAL16_ORANGE -> dark crimson cape/fittings
+		        Ramp16(PAL16_RED, 0),    // PAL16_RED   -> vivid blood-crimson mantle
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_GRAY  -> crisp charcoal-silver blade/skull edge
+		    },
+		},
+		// 15. relq_astral_fiend (Bound Astral Fiend, L2 Pit Mini-Boss MT_BALROG): Astral Violet / Void-Indigo Body & Wings with Pale Spectral Silver-Lavender Highlights
+		{
+		    "relq_astral_fiend",
+		    {
+		        Ramp16(PAL16_BLUE, 2),   // PAL8_BLUE   -> void-indigo shadow
+		        Ramp16(PAL16_BLUE, 1),   // PAL8_RED    -> deep astral indigo-violet hide
+		        Ramp16(PAL16_GRAY, 0),   // PAL8_YELLOW -> pale spectral silver-lavender highlight
+		        Ramp16(PAL16_BLUE, 0),   // PAL8_ORANGE -> luminous astral-violet wing rim
+		        Ramp16(PAL16_GRAY, 1),   // PAL16_BEIGE -> spectral silver-ash horns/claws
+		        Ramp16(PAL16_BLUE, 3),   // PAL16_BLUE  -> abyssal void-indigo wing recess
+		        Ramp16(PAL16_GRAY, -1),  // PAL16_YELLOW -> bright astral-silver flare
+		        Ramp16(PAL16_BLUE, 1),   // PAL16_ORANGE -> astral indigo-violet wing membrane
+		        Ramp16(PAL16_BLUE, 2),   // PAL16_RED   -> deep astral violet-indigo body
+		        Ramp16(PAL16_BLUE, 0),   // PAL16_GRAY  -> crisp luminous indigo-silver edges
 		    },
 		},
 	} };
 
-	static const std::array<std::array<uint8_t, 256>, 14> kBuiltTables = []() {
-		std::array<std::array<uint8_t, 256>, 14> tables {};
+	static const std::array<std::array<uint8_t, 256>, 15> kBuiltTables = []() {
+		std::array<std::array<uint8_t, 256>, 15> tables {};
 		for (size_t i = 0; i < kReliquaryTrns.size(); ++i) {
 			tables[i] = BuildDungeonMonsterTRN(kReliquaryTrns[i].spec);
 		}

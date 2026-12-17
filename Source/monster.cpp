@@ -4375,6 +4375,87 @@ void LeoricAi(Monster &monster)
 		MonstCheckDoors(monster);
 	int v = GenerateRnd(100);
 	unsigned distanceToEnemy = monster.distanceToEnemy();
+	if (monster.uniqueType == UniqueMonsterType::ArchWardenKellas && monster.maxHitPoints > 0) {
+		constexpr uint16_t kKellasWave70Mask = 1U << 0;
+		constexpr uint16_t kKellasWave35Mask = 1U << 1;
+		constexpr uint16_t kKellasMaxSummons = 6U;
+		uint16_t waveMask = monster.acidWallCooldown & 0xFFU;
+		uint16_t summonedTotal = static_cast<uint16_t>(monster.acidWallCooldown >> 8);
+		const int64_t hp = monster.hitPoints;
+		const int64_t maxHp = monster.maxHitPoints;
+		const bool triggerWave70 = (waveMask & kKellasWave70Mask) == 0 && hp * 10 <= maxHp * 7;
+		const bool triggerWave35 = (waveMask & kKellasWave35Mask) == 0 && hp * 20 <= maxHp * 7;
+		if ((triggerWave70 || triggerWave35) && summonedTotal < kKellasMaxSummons) {
+			if (triggerWave70)
+				waveMask |= kKellasWave70Mask;
+			else
+				waveMask |= kKellasWave35Mask;
+			const size_t templarType = GetMonsterTypeIndex(MT_UDEDBLRG);
+			const int want = 2 + GenerateRnd(2);
+			int spawned = 0;
+			if (templarType < LevelMonsterTypeCount) {
+				const ReliquarySanctumAnchor &anchor = GetReliquarySanctumAnchor();
+				for (int radius = 1; radius <= 5 && spawned < want && summonedTotal < kKellasMaxSummons && ActiveMonsterCount < MaxMonsters; ++radius) {
+					for (int dy = -radius; dy <= radius && spawned < want && summonedTotal < kKellasMaxSummons && ActiveMonsterCount < MaxMonsters; ++dy) {
+						for (int dx = -radius; dx <= radius && spawned < want && summonedTotal < kKellasMaxSummons && ActiveMonsterCount < MaxMonsters; ++dx) {
+							if (std::max(std::abs(dx), std::abs(dy)) != radius)
+								continue;
+							const Point cand = monster.position.tile + Displacement { dx, dy };
+							if (!InDungeonBounds(cand) || IsTileSolid(cand) || IsTileOccupied(cand))
+								continue;
+							if (dMonster[cand.x][cand.y] != 0 || dPlayer[cand.x][cand.y] != 0 || dObject[cand.x][cand.y] != 0)
+								continue;
+							if (IsReliquaryAstralPitOrHavenTile(cand))
+								continue;
+							if (anchor.valid && (cand.x < anchor.boundsMin.x || cand.x > anchor.boundsMax.x || cand.y < anchor.boundsMin.y || cand.y > anchor.boundsMax.y))
+								continue;
+							const Direction gdir = GetDirection(cand, monster.enemyPosition);
+							if (Monster *guard = AddMonster(cand, gdir, templarType, true); guard != nullptr) {
+								guard->activeForTicks = UINT8_MAX;
+								guard->enemy = monster.enemy;
+								guard->enemyPosition = monster.enemyPosition;
+								guard->position.last = monster.enemyPosition;
+								spawned++;
+								summonedTotal++;
+							}
+						}
+					}
+				}
+			}
+			monster.acidWallCooldown = static_cast<uint16_t>((summonedTotal << 8) | waveMask);
+			if (spawned > 0) {
+				StartSpecialStand(monster, md);
+				monster.checkStandAnimationIsLoaded(md);
+				return;
+			}
+		}
+
+		// Phase-2 Chain Lightning (<= 50% HP, ~6-7s cooldown at 20 Hz).
+		if (hp * 2 <= maxHp && monster.acidNovaCooldown == 0 && distanceToEnemy >= 2 && distanceToEnemy <= 9
+		    && LineClearMissile(monster.position.tile, monster.enemyPosition)) {
+			const Direction castDir = GetDirection(monster.position.tile, monster.enemyPosition);
+			const int clDam = static_cast<int>(monster.minDamage) + GenerateRnd(std::max<int>(1, static_cast<int>(monster.maxDamage - monster.minDamage) + 1));
+			if (AddMissile(monster.position.tile, monster.enemyPosition, castDir, MissileID::ChainLightning, TARGET_PLAYERS, static_cast<int>(monster.getId()), clDam, 4) != nullptr) {
+				StartSpecialStand(monster, castDir);
+				monster.acidNovaCooldown = static_cast<uint16_t>(120 + GenerateRnd(21));
+				monster.checkStandAnimationIsLoaded(castDir);
+				return;
+			}
+		}
+
+		// Bone Spirit anti-kite ranged cast (~4-5s cooldown at 20 Hz).
+		if (monster.boneSpiritCooldown == 0 && distanceToEnemy >= 3 && distanceToEnemy <= 10
+		    && LineClearMissile(monster.position.tile, monster.enemyPosition)) {
+			const Direction castDir = GetDirection(monster.position.tile, monster.enemyPosition);
+			const int bsDam = static_cast<int>(monster.minDamage) + GenerateRnd(std::max<int>(1, static_cast<int>(monster.maxDamage - monster.minDamage) + 1));
+			if (AddMissile(monster.position.tile, monster.enemyPosition, castDir, MissileID::BoneSpirit, TARGET_PLAYERS, static_cast<int>(monster.getId()), bsDam, 0) != nullptr) {
+				StartSpecialStand(monster, castDir);
+				monster.boneSpiritCooldown = static_cast<uint16_t>(80 + GenerateRnd(21));
+				monster.checkStandAnimationIsLoaded(castDir);
+				return;
+			}
+		}
+	}
 	if (distanceToEnemy >= 2 && monster.activeForTicks == UINT8_MAX && dTransVal[monster.position.tile.x][monster.position.tile.y] == dTransVal[monster.enemyPosition.x][monster.enemyPosition.y]) {
 		if (monster.goal == MonsterGoal::Move || (distanceToEnemy >= 3 && FlipCoin(4))) {
 			if (monster.goal != MonsterGoal::Move) {
@@ -4393,6 +4474,7 @@ void LeoricAi(Monster &monster)
 	}
 	if (monster.goal == MonsterGoal::Normal) {
 		if (!gbIsMultiplayer
+		    && monster.uniqueType != UniqueMonsterType::ArchWardenKellas
 		    && ((distanceToEnemy >= 3 && v < 4 * monster.intelligence + 35) || v < 6)
 		    && LineClearMissile(monster.position.tile, monster.enemyPosition)) {
 			Point newPosition = monster.position.tile + md;
@@ -4854,6 +4936,21 @@ void MegaAi(Monster &monster)
 	}
 
 	unsigned distanceToEnemy = monster.distanceToEnemy();
+	if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && monster.type().type == MT_BALROG
+	    && monster.mode == MonsterMode::Stand && monster.activeForTicks != 0
+	    && distanceToEnemy >= 2 && distanceToEnemy <= 9 && monster.acidWallCooldown == 0
+	    && LineClearMissile(monster.position.tile, monster.enemyPosition)) {
+		const Direction md = GetDirection(monster.position.tile, monster.enemyPosition);
+		const int minD = static_cast<int>(monster.minDamageSpecial > 0 ? monster.minDamageSpecial : monster.minDamage);
+		const int maxD = std::max(minD, static_cast<int>(monster.maxDamageSpecial > 0 ? monster.maxDamageSpecial : monster.maxDamage));
+		const int flameDam = minD + GenerateRnd(maxD - minD + 1);
+		if (AddMissile(monster.position.tile, monster.enemyPosition, md, MissileID::FlameWaveControl, TARGET_PLAYERS, static_cast<int>(monster.getId()), flameDam, 0) != nullptr) {
+			monster.direction = md;
+			StartRangedAttack(monster, MissileID::Null, 0);
+			monster.acidWallCooldown = static_cast<uint16_t>(100 + GenerateRnd(21)); // ~5-6s at 20 Hz
+			return;
+		}
+	}
 	if (distanceToEnemy >= 5) {
 		SkeletonAi(monster);
 		return;
@@ -5471,28 +5568,40 @@ void GetLevelMTypes()
 			mix ^= mix >> 16;
 			return mix;
 		};
-		const size_t extraCount = 1U + static_cast<size_t>(nextMix() & 1U); // 2 or 3 total PLACE_SCATTER types per run.
+		constexpr size_t kExtraCount = 2U; // Exact 3 PLACE_SCATTER types per run (MT_DARKMAGE + 2 distinct randoms).
 
 		if (currlevel == kReliquaryLevel1) {
-			AddMonsterType(MT_HOLOWONE, PLACE_SCATTER);
-			std::array<_monster_id, 4> extras = { MT_PAINMSTR, MT_REALWEAV, MT_REDDTH, MT_DARKMAGE };
+			AddMonsterType(MT_DARKMAGE, PLACE_SCATTER);
+			std::array<_monster_id, 4> extras = { MT_HOLOWONE, MT_PAINMSTR, MT_REALWEAV, MT_REDDTH };
 			for (size_t i = extras.size(); i > 1; --i) {
 				std::swap(extras[i - 1], extras[nextMix() % i]);
 			}
-			for (size_t i = 0; i < extraCount; ++i) {
+			for (size_t i = 0; i < kExtraCount; ++i) {
 				AddMonsterType(extras[i], PLACE_SCATTER);
 			}
 		} else {
-			AddMonsterType(MT_UDEDBLRG, PLACE_SCATTER);
-			std::array<_monster_id, 3> extras = { MT_REDDTH, MT_DARKMAGE, MT_LTCHDMN };
+			AddMonsterType(MT_DARKMAGE, PLACE_SCATTER);
+			std::array<_monster_id, 3> extras = { MT_UDEDBLRG, MT_REDDTH, MT_LTCHDMN };
 			for (size_t i = extras.size(); i > 1; --i) {
 				std::swap(extras[i - 1], extras[nextMix() % i]);
 			}
-			for (size_t i = 0; i < extraCount; ++i) {
+			bool templarRolledInScatter = false;
+			for (size_t i = 0; i < kExtraCount; ++i) {
+				if (extras[i] == MT_UDEDBLRG)
+					templarRolledInScatter = true;
 				AddMonsterType(extras[i], PLACE_SCATTER);
+			}
+			if (!templarRolledInScatter) {
+				// Preload MT_UDEDBLRG as PLACE_UNIQUE (zero scatter spawns) for Kellas Honor Guard & Pit Knight corpse.
+				AddMonsterType(MT_UDEDBLRG, PLACE_UNIQUE);
 			}
 			AddMonsterType(MT_SKING, PLACE_UNIQUE);
 			AddMonsterType(MT_BALROG, PLACE_UNIQUE);
+			if (!HeadlessMode) {
+				GetMissileSpriteData(MissileGraphicID::FireWall).LoadGFX();
+				GetMissileSpriteData(MissileGraphicID::BoneSpirit).LoadGFX();
+				GetMissileSpriteData(MissileGraphicID::Lightning).LoadGFX();
+			}
 		}
 		return;
 	}
@@ -6040,12 +6149,19 @@ void InitMonsters()
 				if (InDungeonBounds(spawnTile)) {
 					if (Monster *demon = AddMonster(spawnTile, Direction::South, demonType, true); demon != nullptr) {
 						demon->flags &= ~MFLAG_CAN_OPEN_DOOR;
-						demon->maxHitPoints = (demon->maxHitPoints * 5) / 2;
+						demon->maxHitPoints = static_cast<int>(std::min<int64_t>(INT32_MAX, static_cast<int64_t>(demon->maxHitPoints) * 5));
 						demon->hitPoints = demon->maxHitPoints;
-						demon->minDamage = static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(demon->minDamage) * 135 + 50) / 100));
-						demon->maxDamage = static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(demon->maxDamage) * 135 + 50) / 100));
-						demon->minDamageSpecial = static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(demon->minDamageSpecial) * 135 + 50) / 100));
-						demon->maxDamageSpecial = static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(demon->maxDamageSpecial) * 135 + 50) / 100));
+						demon->minDamage = static_cast<uint16_t>(std::min<int>(65535, (static_cast<int>(demon->minDamage) * 145 + 50) / 100));
+						demon->maxDamage = static_cast<uint16_t>(std::min<int>(65535, (static_cast<int>(demon->maxDamage) * 145 + 50) / 100));
+						demon->minDamageSpecial = static_cast<uint16_t>(std::min<int>(65535, (static_cast<int>(demon->minDamageSpecial) * 145 + 50) / 100));
+						demon->maxDamageSpecial = static_cast<uint16_t>(std::min<int>(65535, (static_cast<int>(demon->maxDamageSpecial) * 145 + 50) / 100));
+						demon->armorClass = static_cast<uint16_t>(std::min<int>(65535, static_cast<int>(demon->armorClass) + 15));
+						demon->resistance = IMMUNE_FIRE | RESIST_MAGIC;
+						if (const uint8_t *fiendTrn = GetReliquaryTRNByName("relq_astral_fiend"); fiendTrn != nullptr) {
+							auto trn = std::make_unique<uint8_t[]>(256);
+							std::copy_n(fiendTrn, 256, trn.get());
+							demon->uniqueMonsterTRN = std::move(trn);
+						}
 					}
 				}
 			}
@@ -6103,11 +6219,11 @@ void StampReliquaryAstralPitCorpses()
 	int8_t secondCorpseId = 0;
 	for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
 		const CMonster &mt = LevelMonsterTypes[i];
-		if ((mt.placeFlags & PLACE_SCATTER) == 0 || mt.corpseId <= 0)
+		if (mt.corpseId <= 0)
 			continue;
 		if (mt.type == MT_UDEDBLRG && knightCorpseId == 0) {
 			knightCorpseId = mt.corpseId;
-		} else if (mt.type != MT_UDEDBLRG && secondCorpseId == 0) {
+		} else if ((mt.placeFlags & PLACE_SCATTER) != 0 && mt.type != MT_UDEDBLRG && secondCorpseId == 0) {
 			secondCorpseId = mt.corpseId;
 		}
 	}
@@ -6711,6 +6827,17 @@ void ProcessMonsters()
 					monster.defilerFirePuddleCooldown--;
 				if (monster.guardianCooldown > 0)
 					monster.guardianCooldown--;
+			}
+		}
+		if (monster.hitPoints > 0) {
+			if (monster.uniqueType == UniqueMonsterType::ArchWardenKellas) {
+				if (monster.boneSpiritCooldown > 0)
+					monster.boneSpiritCooldown--;
+				if (monster.acidNovaCooldown > 0)
+					monster.acidNovaCooldown--;
+			} else if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && monster.type().type == MT_BALROG) {
+				if (monster.acidWallCooldown > 0)
+					monster.acidWallCooldown--;
 			}
 		}
 		if (IsCrypt4SanctuaryTrioMember(monster) && monster.activeForTicks == UINT8_MAX) {

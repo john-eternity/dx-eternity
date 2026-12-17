@@ -554,7 +554,7 @@ void DrawMonster(const Surface &out, Point tilePosition, Point targetBufferPosit
 		return;
 	}
 	uint8_t *trn = nullptr;
-	if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard())
+	if (monster.isUnique() || monster.isObsidianBalrogGuard() || monster.isVenomfletchGuard() || monster.uniqueMonsterTRN != nullptr)
 		trn = monster.uniqueMonsterTRN.get();
 	if (monster.mode == MonsterMode::Petrified)
 		trn = GetStoneTRN();

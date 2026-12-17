@@ -468,7 +468,7 @@ const UniqueMonsterData UniqueMonstersData[] = {
 { MT_DARKMAGE, P_("monster", "Scribe-Lich Oren"),          "relq_oren",      18,  960, MonsterAIID::Counselor,     3, 30, 48, IMMUNE_LIGHTNING | RESIST_MAGIC,                UniqueMonsterPack::Leashed, 0,  85, TEXT_NONE },
 { MT_REDDTH,   P_("monster", "The Pale Shroud"),           "relq_shroud",    18, 1180, MonsterAIID::Sneak,         3, 38, 60, RESIST_FIRE | RESIST_LIGHTNING,                 UniqueMonsterPack::None,    0,  95, TEXT_NONE },
 // Horadric Reliquary L2 Sanctum Climax Boss [121] (deterministic fixed spawn at GetReliquarySanctumAnchor())
-{ MT_SKING,    P_("monster", "Arch-Warden Kellas"),        "relq_kellas",     0, 1950, MonsterAIID::SkeletonKing,  3, 36, 58, RESIST_FIRE | RESIST_LIGHTNING | RESIST_MAGIC,  UniqueMonsterPack::None,  135, 110, TEXT_NONE },
+{ MT_SKING,    P_("monster", "Arch-Warden Kellas"),        "relq_kellas",     0, 3200, MonsterAIID::SkeletonKing,  3, 48, 76, RESIST_FIRE | RESIST_LIGHTNING | RESIST_MAGIC,  UniqueMonsterPack::None,  155, 120, TEXT_NONE },
 { MT_INVALID,  nullptr,                                   nullptr,         0,       0, MonsterAIID::Invalid,             0,           0,           0, 0,                                              UniqueMonsterPack::None,                   0,                 0, TEXT_NONE     },
 	// clang-format on
 };
