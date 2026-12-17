@@ -185,6 +185,82 @@ int32_t CountNonOverlapping2xHFreeSlots(int gridWidth, int gridHeight, const uin
 	return dp[static_cast<size_t>(gridWidth)];
 }
 
+int32_t CountResidual1x2SlotsAfter2x3(int gridWidth, int gridHeight, const uint8_t *occupiedMask)
+{
+	if (gridWidth <= 0 || gridHeight < 2)
+		return 0;
+
+	auto countCol1x2 = [&](int col, const uint8_t *mask) -> int32_t {
+		int32_t count = 0;
+		int y = 0;
+		while (y + 2 <= gridHeight) {
+			if (mask[y * gridWidth + col] == 0 && mask[(y + 1) * gridWidth + col] == 0) {
+				++count;
+				y += 2;
+			} else {
+				++y;
+			}
+		}
+		return count;
+	};
+
+	std::array<int32_t, kMaxSortGridWidth> col1x2 {};
+	for (int c = 0; c < gridWidth; ++c) {
+		col1x2[static_cast<size_t>(c)] = countCol1x2(c, occupiedMask);
+	}
+
+	std::array<int32_t, kMaxSortGridWidth> pair2x3 {};
+	std::array<int32_t, kMaxSortGridWidth> pairRes1x2 {};
+	for (int c = 0; c + 1 < gridWidth; ++c) {
+		std::array<uint8_t, kMaxGridCells> tmpMask {};
+		std::memcpy(tmpMask.data(), occupiedMask, static_cast<size_t>(gridWidth * gridHeight));
+		int32_t count = 0;
+		int y = 0;
+		while (y + 3 <= gridHeight) {
+			bool freeBlock = true;
+			for (int dy = 0; dy < 3; ++dy) {
+				const int rowBase = (y + dy) * gridWidth;
+				if (tmpMask[static_cast<size_t>(rowBase + c)] != 0 || tmpMask[static_cast<size_t>(rowBase + c + 1)] != 0) {
+					freeBlock = false;
+					break;
+				}
+			}
+			if (freeBlock) {
+				for (int dy = 0; dy < 3; ++dy) {
+					const int rowBase = (y + dy) * gridWidth;
+					tmpMask[static_cast<size_t>(rowBase + c)] = 1;
+					tmpMask[static_cast<size_t>(rowBase + c + 1)] = 1;
+				}
+				++count;
+				y += 3;
+			} else {
+				++y;
+			}
+		}
+		pair2x3[static_cast<size_t>(c)] = count;
+		pairRes1x2[static_cast<size_t>(c)] = countCol1x2(c, tmpMask.data()) + countCol1x2(c + 1, tmpMask.data());
+	}
+
+	// Lexicographic 1D DP: maximize total 2x3 slots first, then residual vertical 1x2 slots.
+	std::array<int32_t, kMaxSortGridWidth + 1> dp2x3 {};
+	std::array<int32_t, kMaxSortGridWidth + 1> dpRes1x2 {};
+	for (int c = 1; c <= gridWidth; ++c) {
+		int32_t best2x3 = dp2x3[static_cast<size_t>(c - 1)];
+		int32_t bestRes = dpRes1x2[static_cast<size_t>(c - 1)] + col1x2[static_cast<size_t>(c - 1)];
+		if (c >= 2) {
+			const int32_t take2x3 = dp2x3[static_cast<size_t>(c - 2)] + pair2x3[static_cast<size_t>(c - 2)];
+			const int32_t takeRes = dpRes1x2[static_cast<size_t>(c - 2)] + pairRes1x2[static_cast<size_t>(c - 2)];
+			if (take2x3 > best2x3 || (take2x3 == best2x3 && takeRes > bestRes)) {
+				best2x3 = take2x3;
+				bestRes = takeRes;
+			}
+		}
+		dp2x3[static_cast<size_t>(c)] = best2x3;
+		dpRes1x2[static_cast<size_t>(c)] = bestRes;
+	}
+	return dpRes1x2[static_cast<size_t>(gridWidth)];
+}
+
 int32_t ComputeLargestEmptyRectArea(int gridWidth, int gridHeight, const uint8_t *occupiedMask)
 {
 	std::array<int32_t, kMaxSortGridWidth> heights {};
@@ -1237,13 +1313,15 @@ GridFreeSpaceMetrics EvaluateGridFreeSpace(int gridWidth, int gridHeight, const 
 	m.free2x3Slots = CountNonOverlapping2xHFreeSlots(gridWidth, gridHeight, occupiedMask, 3);
 	m.free2x2Slots = CountNonOverlapping2xHFreeSlots(gridWidth, gridHeight, occupiedMask, 2);
 	m.largestEmptyRectArea = ComputeLargestEmptyRectArea(gridWidth, gridHeight, occupiedMask);
+	const int32_t residual1x2After2x3 = CountResidual1x2SlotsAfter2x3(gridWidth, gridHeight, occupiedMask);
 
 	// Pure integer lexicographic-weighted composite score:
-	// Primary: 2x3 free slots, largest contiguous empty rectangle, full empty columns (and rows on tall grids)
+	// Primary: 2x3 free slots, residual vertical 1x2 slots after reserving 2x3, largest contiguous empty rectangle, full empty columns (and rows on tall grids)
 	// Secondary: 2x2 free slots, empty-cell adjacency compactness, zero isolated 1x1 holes
 	// Tertiary: contiguous open columns on right / open rows on bottom
 	int64_t score = 0;
 	score += static_cast<int64_t>(m.free2x3Slots) * 100000000LL;
+	score += static_cast<int64_t>(residual1x2After2x3) * 25000000LL;
 	score += static_cast<int64_t>(m.largestEmptyRectArea) * 2000000LL;
 	score += static_cast<int64_t>(m.fullEmptyColumns) * 1500000LL;
 	if (gridHeight >= 6) {
@@ -1443,6 +1521,60 @@ PackResult SolveSmartPacking(int gridWidth, int gridHeight, const PackItemInput 
 
 	if (!best.success)
 		return best;
+
+	// Strategy 15 (Post-pass on 4-tall inventory): tuck rightmost 1x1 items into the 1-tall
+	// bottom strip under free 2x3 slots (rows 0..2) when doing so unlocks extra vertical 1x2+ slots.
+	if (gridHeight == 4 && best.metrics.free2x3Slots > 0) {
+		std::array<uint8_t, kMaxGridCells> occ {};
+		for (uint16_t i = 0; i < best.count; ++i) {
+			const PackPlacement &p = best.placements[i];
+			MarkOccupied(gridWidth, occ.data(), p.x, p.y, p.width, p.height, 1);
+		}
+		std::vector<std::pair<uint8_t, uint8_t>> tuckCells;
+		std::array<uint8_t, kMaxSortGridWidth> colReserved {};
+		for (int c = gridWidth - 2; c >= 0; --c) {
+			if (colReserved[static_cast<size_t>(c)] != 0 || colReserved[static_cast<size_t>(c + 1)] != 0)
+				continue;
+			bool top2x3Free = true;
+			for (int dy = 0; dy < 3; ++dy) {
+				if (occ[static_cast<size_t>(dy * gridWidth + c)] != 0 || occ[static_cast<size_t>(dy * gridWidth + c + 1)] != 0) {
+					top2x3Free = false;
+					break;
+				}
+			}
+			if (top2x3Free) {
+				colReserved[static_cast<size_t>(c)] = 1;
+				colReserved[static_cast<size_t>(c + 1)] = 1;
+				if (occ[static_cast<size_t>(3 * gridWidth + c)] == 0)
+					tuckCells.emplace_back(static_cast<uint8_t>(c), static_cast<uint8_t>(3));
+				if (occ[static_cast<size_t>(3 * gridWidth + c + 1)] == 0)
+					tuckCells.emplace_back(static_cast<uint8_t>(c + 1), static_cast<uint8_t>(3));
+			}
+		}
+		if (!tuckCells.empty()) {
+			std::vector<uint16_t> movable1x1;
+			for (uint16_t i = 0; i < best.count; ++i) {
+				const PackPlacement &p = best.placements[i];
+				if (p.width == 1 && p.height == 1 && colReserved[p.x] == 0)
+					movable1x1.push_back(i);
+			}
+			std::sort(movable1x1.begin(), movable1x1.end(), [&](uint16_t a, uint16_t b) {
+				if (best.placements[a].x != best.placements[b].x)
+					return best.placements[a].x > best.placements[b].x;
+				return best.placements[a].y < best.placements[b].y;
+			});
+			const PackResult base = best;
+			const size_t maxTuck = std::min(tuckCells.size(), movable1x1.size());
+			for (size_t k = 1; k <= maxTuck; ++k) {
+				PackResult cand = base;
+				for (size_t j = 0; j < k; ++j) {
+					cand.placements[movable1x1[j]].x = tuckCells[j].first;
+					cand.placements[movable1x1[j]].y = tuckCells[j].second;
+				}
+				considerCandidate(cand);
+			}
+		}
+	}
 
 	// Map canonical sourceIndex back to caller's original sourceIndex.
 	for (uint16_t i = 0; i < best.count; ++i) {
