@@ -102,6 +102,7 @@ void GoldWithdrawNewText(string_view text);
  */
 bool AutoPlaceItemInStash(Player &player, const Item &item, bool persistItem);
 int GetPhysicalStashGoldTotal();
+unsigned GetClosedRealmMaxAccessibleStashPage();
 bool CanPlaceItemInClosedRealmStash(const Item &item);
 bool IsHoldItemFromStash();
 void SetHoldItemFromStash(bool fromStash);
