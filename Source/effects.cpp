@@ -1006,7 +1006,6 @@ TSFX sgSFX[] = {
 /*PS_SW_ZAP2*/           { sfx_MISC,           "sfx\\misc\\sw-zap02.wav",       nullptr },
 /*PS_SW_ZAP3*/           { sfx_MISC,           "sfx\\misc\\sw-zap03.wav",       nullptr },
 /*PS_RELQ_JOURNAL_MAGE*/ { sfx_STREAM | sfx_SORCERER, "sfx\\mage\\mage07.wav",    nullptr },
-/*PS_RELQ_JOURNAL_MONK*/ { sfx_STREAM | sfx_MONK,     "sfx\\monk\\monk07.wav",    nullptr },
 	// clang-format on
 };
 

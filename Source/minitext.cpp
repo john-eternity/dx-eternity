@@ -31,15 +31,15 @@ _sfx_id ResolveReliquaryJournalSfx(HeroClass heroClass)
 {
 	switch (heroClass) {
 	case HeroClass::Warrior:
-	case HeroClass::Barbarian:
 		return PS_WARR7;
 	case HeroClass::Rogue:
 	case HeroClass::Bard:
+	case HeroClass::Barbarian:
 		return PS_ROGUE7;
 	case HeroClass::Sorcerer:
 		return PS_RELQ_JOURNAL_MAGE;
 	case HeroClass::Monk:
-		return PS_RELQ_JOURNAL_MONK;
+		return SFX_NONE;
 	}
 	return PS_WARR7;
 }
@@ -49,9 +49,9 @@ _speech_id ResolveReliquaryJournalSpeechId(HeroClass heroClass)
 	switch (heroClass) {
 	case HeroClass::Rogue:
 	case HeroClass::Bard:
+	case HeroClass::Barbarian:
 		return TEXT_RELIQUARY_ASTRAL_JOURNAL_ROGUE;
 	case HeroClass::Warrior:
-	case HeroClass::Barbarian:
 	case HeroClass::Sorcerer:
 	case HeroClass::Monk:
 		return TEXT_RELIQUARY_ASTRAL_JOURNAL;
@@ -63,10 +63,10 @@ uint32_t GetReliquaryJournalTargetDurationMs(HeroClass heroClass)
 {
 	switch (heroClass) {
 	case HeroClass::Warrior:
-	case HeroClass::Barbarian:
 		return 31000U;
 	case HeroClass::Rogue:
 	case HeroClass::Bard:
+	case HeroClass::Barbarian:
 		return 33000U;
 	case HeroClass::Sorcerer:
 		return 38000U;
@@ -261,7 +261,8 @@ void InitQTextMsg(_speech_id m)
 		qtextSpd = CalculateTextSpeed(sfxnr, fallbackDurationMs);
 		ScrollStart = SDL_GetTicks();
 	}
-	PlaySFX(sfxnr);
+	if (sfxnr != SFX_NONE)
+		PlaySFX(sfxnr);
 }
 
 void DrawQTextBack(const Surface &out)

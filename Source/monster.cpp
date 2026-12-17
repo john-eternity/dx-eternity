@@ -336,7 +336,9 @@ void PlaceGroup(size_t typeIndex, unsigned num, Monster *leader = nullptr, bool 
 				yp = GenerateRnd(80) + 16;
 				if (++anchorAttempts >= 10000)
 					return;
-			} while (!CanPlaceMonster({ xp, yp }) || IsInCrypt4SanctuaryExclusionZone({ xp, yp }));
+			} while (!CanPlaceMonster({ xp, yp })
+			    || IsInCrypt4SanctuaryExclusionZone({ xp, yp })
+			    || (IsReliquaryLevel(currlevel) && IsReliquaryAstralPitOrHavenTile({ xp, yp })));
 		}
 		int x1 = xp;
 		int y1 = yp;
@@ -352,6 +354,7 @@ void PlaceGroup(size_t typeIndex, unsigned num, Monster *leader = nullptr, bool 
 		for (unsigned try2 = 0; j < num && try2 < 100; xp += Displacement(static_cast<Direction>(GenerateRnd(8))).deltaX, yp += Displacement(static_cast<Direction>(GenerateRnd(8))).deltaX) { /// BUGFIX: `yp += Point.y`
 			if (!CanPlaceMonster({ xp, yp })
 			    || IsInCrypt4SanctuaryExclusionZone({ xp, yp })
+			    || (IsReliquaryLevel(currlevel) && IsReliquaryAstralPitOrHavenTile({ xp, yp }))
 			    || (IsReliquaryLevel(currlevel) && leader != nullptr && leader->isUnique()
 			        && (IsReliquaryVaultInteriorTile({ xp, yp }) || !IsReliquaryTileReachableFromEntrance({ xp, yp })))
 			    || (dTransVal[xp][yp] != dTransVal[x1][y1])
@@ -5470,6 +5473,7 @@ void GetLevelMTypes()
 			AddMonsterType(MT_DARKMAGE, PLACE_SCATTER);
 			AddMonsterType(MT_LTCHDMN, PLACE_SCATTER);
 			AddMonsterType(MT_SKING, PLACE_UNIQUE);
+			AddMonsterType(MT_BALROG, PLACE_UNIQUE);
 		}
 		return;
 	}
@@ -5986,21 +5990,25 @@ void InitMonsters()
 		if (!gbIsSpawn)
 			PlaceUniqueMonsters();
 		if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && gReliquaryAstralPitAnchor.valid) {
-			const size_t demonType = GetMonsterTypeIndex(MT_LTCHDMN);
+			const size_t demonType = GetMonsterTypeIndex(MT_BALROG);
 			if (demonType < LevelMonsterTypeCount) {
 				const ReliquaryAstralPitAnchor &pit = GetReliquaryAstralPitAnchor();
+				auto isValidPitDemonTile = [&pit](Point p) {
+					return InDungeonBounds(p)
+					    && p.x >= pit.pitBoundsMin.x && p.x <= pit.pitBoundsMax.x
+					    && p.y >= pit.pitBoundsMin.y && p.y <= pit.pitBoundsMax.y
+					    && dObject[p.x][p.y] == 0
+					    && CanPlaceMonster(p);
+				};
 				Point spawnTile { -1, -1 };
-				if (InDungeonBounds(pit.guardianSpawnTile) && CanPlaceMonster(pit.guardianSpawnTile)) {
+				if (isValidPitDemonTile(pit.guardianSpawnTile)) {
 					spawnTile = pit.guardianSpawnTile;
 				} else {
-					for (int radius = 1; radius <= 3 && !InDungeonBounds(spawnTile); ++radius) {
+					for (int radius = 1; radius <= 4 && !InDungeonBounds(spawnTile); ++radius) {
 						for (int dy = -radius; dy <= radius && !InDungeonBounds(spawnTile); ++dy) {
 							for (int dx = -radius; dx <= radius && !InDungeonBounds(spawnTile); ++dx) {
 								const Point cand = pit.guardianSpawnTile + Displacement { dx, dy };
-								if (cand.x < pit.pitBoundsMin.x || cand.x > pit.pitBoundsMax.x
-								    || cand.y < pit.pitBoundsMin.y || cand.y > pit.pitBoundsMax.y)
-									continue;
-								if (InDungeonBounds(cand) && CanPlaceMonster(cand)) {
+								if (isValidPitDemonTile(cand)) {
 									spawnTile = cand;
 								}
 							}
@@ -6008,7 +6016,15 @@ void InitMonsters()
 					}
 				}
 				if (InDungeonBounds(spawnTile)) {
-					AddMonster(spawnTile, Direction::South, demonType, true);
+					if (Monster *demon = AddMonster(spawnTile, Direction::South, demonType, true); demon != nullptr) {
+						demon->flags &= ~MFLAG_CAN_OPEN_DOOR;
+						demon->maxHitPoints = (demon->maxHitPoints * 5) / 2;
+						demon->hitPoints = demon->maxHitPoints;
+						demon->minDamage = static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(demon->minDamage) * 135 + 50) / 100));
+						demon->maxDamage = static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(demon->maxDamage) * 135 + 50) / 100));
+						demon->minDamageSpecial = static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(demon->minDamageSpecial) * 135 + 50) / 100));
+						demon->maxDamageSpecial = static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(demon->maxDamageSpecial) * 135 + 50) / 100));
+					}
 				}
 			}
 		}
@@ -7455,6 +7471,8 @@ string_view Monster::name() const
 		return pgettext("monster", "Malakor");
 	if (isVenomfletchGuard())
 		return pgettext("monster", "Venomfletch the Blighted");
+	if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && type().type == MT_BALROG)
+		return _("Bound Astral Fiend");
 
 	if (uniqueType != UniqueMonsterType::None)
 		return pgettext("monster", UniqueMonstersData[static_cast<int8_t>(uniqueType)].mName);

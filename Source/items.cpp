@@ -32,6 +32,8 @@
 #include "engine/render/text_render.hpp"
 #include "init.h"
 #include "inv_iterators.hpp"
+#include "levels/crypt.h"
+#include "levels/reliquary_wfc.h"
 #include "levels/town.h"
 #include "lighting.h"
 #include "minitext.h"
@@ -3878,6 +3880,101 @@ int SpawnSpBossSuperiorDrops(Monster &monster, Point position, bool sendmsg, con
 	}
 
 	return spawned;
+}
+
+bool TrySpawnReliquaryHavenSuperiorDrop(Point position, _object_id containerType, bool sendmsg)
+{
+	if (gbIsClosedRealm)
+		return false;
+	if (!IsReliquaryLevel(currlevel) || currlevel != kReliquaryLevel2)
+		return false;
+	if (!IsReliquaryProtectedHavenTile(position))
+		return false;
+	if (IsNoneOf(containerType, OBJ_WEAPONRACK, OBJ_ARMORSTAND, OBJ_CHEST3))
+		return false;
+	if (MyPlayer == nullptr || ActiveItemCount >= MAXITEMS)
+		return false;
+
+	// Exact 50% Superior drop chance per Haven container (4 containers x 0.50 = 2.0 Superiors avg per run).
+	if (GenerateRnd(2) != 0)
+		return false;
+
+	constexpr int kHavenItemLevel = 16;
+	constexpr int kHavenUper = 15;
+	constexpr bool kHavenOnlyGood = true;
+	constexpr int kMaxAttempts = 256;
+
+	auto pickContainerItemType = [containerType]() -> ItemType {
+		if (containerType == OBJ_WEAPONRACK) {
+			return PickRandomlyAmong({ ItemType::Sword, ItemType::Axe, ItemType::Bow, ItemType::Mace });
+		}
+		if (containerType == OBJ_ARMORSTAND) {
+			return PickRandomlyAmong({ ItemType::LightArmor, ItemType::MediumArmor, ItemType::HeavyArmor, ItemType::Helm, ItemType::Shield });
+		}
+		// OBJ_CHEST3: Superior equipment drop matching Reliquary L2 Horadric secret vault.
+		return PickRandomlyAmong({
+		    ItemType::Sword,
+		    ItemType::Axe,
+		    ItemType::Bow,
+		    ItemType::Mace,
+		    ItemType::Staff,
+		    ItemType::LightArmor,
+		    ItemType::MediumArmor,
+		    ItemType::HeavyArmor,
+		    ItemType::Helm,
+		    ItemType::Shield,
+		    ItemType::Ring,
+		    ItemType::Amulet,
+		});
+	};
+
+	Item superiorItem {};
+	bool rolled = false;
+	for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+		const ItemType itemType = pickContainerItemType();
+		const _item_indexes idx = RndTypeItems(itemType, -1, kHavenItemLevel);
+		if (idx == IDI_NONE)
+			continue;
+
+		const uint32_t itemSeed = AdvanceRndSeed();
+		const uint32_t nextSeed = GetLCGEngineState();
+
+		Item candidate {};
+		TormentAffixTrace trace {};
+		SetupAllItemsCore(*MyPlayer, candidate, idx, itemSeed, kHavenItemLevel, kHavenUper, kHavenOnlyGood, false, false, &trace);
+		if (!IsEligibleForTormentPerfectRoll(candidate, trace)) {
+			SetRndSeed(nextSeed);
+			continue;
+		}
+
+		superiorItem = {};
+		ApplyTormentPerfectRoll(*MyPlayer, superiorItem, idx, itemSeed, kHavenItemLevel, kHavenUper, kHavenOnlyGood, false);
+		superiorItem.dwBuff &= ~CF_HELLFIRE;
+		SetRndSeed(nextSeed);
+
+		if (!superiorItem.isEmpty()
+		    && superiorItem._iMagical == ITEM_QUALITY_MAGIC
+		    && (superiorItem.dwBuff & CF_TORMENT) != 0) {
+			rolled = true;
+			break;
+		}
+	}
+
+	if (!rolled || ActiveItemCount >= MAXITEMS)
+		return false;
+
+	const int ii = AllocateItem();
+	Items[ii] = superiorItem;
+	GetSuperItemSpace(position, static_cast<int8_t>(ii));
+	const Point placed = Items[ii].position;
+	if (!InDungeonBounds(placed) || dItem[placed.x][placed.y] != ii + 1) {
+		DeleteItem(ii);
+		return false;
+	}
+	if (sendmsg) {
+		NetSendCmdPItem(false, CMD_DROPITEM, Items[ii].position, Items[ii]);
+	}
+	return true;
 }
 
 namespace {

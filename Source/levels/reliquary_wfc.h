@@ -114,8 +114,12 @@ struct ReliquaryAstralPitAnchor {
 	Point magicCircleTile { -1, -1 };
 	Point alcoveBoundsMin { -1, -1 };
 	Point alcoveBoundsMax { -1, -1 };
+	Point entryTunnelBoundsMin { -1, -1 };
+	Point entryTunnelBoundsMax { -1, -1 };
 	Point pitBoundsMin { -1, -1 };
 	Point pitBoundsMax { -1, -1 };
+	Point exitTunnelBoundsMin { -1, -1 };
+	Point exitTunnelBoundsMax { -1, -1 };
 	Point havenBoundsMin { -1, -1 };
 	Point havenBoundsMax { -1, -1 };
 	Point totalBoundsMin { -1, -1 };
@@ -189,16 +193,19 @@ inline const ReliquaryAstralPitAnchor &GetReliquaryAstralPitAnchor()
 /** Marks the L2 Astral Binding Pit sealed tunnel unlocked/locked and invalidates the reachability cache. */
 void SetReliquaryAstralPitUnlocked(bool unlocked);
 
-/** Returns true if worldTile lies inside the L2 Astral Binding Pit or Protected Haven behind the lever-sealed doors. */
+/** Returns true if worldTile lies inside the L2 Entry Tunnel, Astral Binding Pit, Exit Tunnel, or Protected Haven. */
 bool IsReliquaryAstralPitOrHavenTile(Point worldTile);
 
-/** Resolves the Sound 07 SFX ID for the L1 Horadric Scriptorium Narrator Journal by player class. */
+/** Returns true if worldTile lies inside the L2 Protected Haven vault interior. */
+bool IsReliquaryProtectedHavenTile(Point worldTile);
+
+/** Resolves the Sound 07 SFX ID for the L1 Horadric Scriptorium Narrator Journal by player class (Monk = SFX_NONE). */
 _sfx_id ResolveReliquaryJournalSfx(HeroClass heroClass);
 
-/** Resolves the trimmed journal speech ID by player class (Rogue/Bard starts at "It seems that..."). */
+/** Resolves the trimmed journal speech ID by player class (Rogue/Bard/Slayer starts at "It seems that..."). */
 _speech_id ResolveReliquaryJournalSpeechId(HeroClass heroClass);
 
-/** Returns the exact edited audio duration in ms (31s Warrior/Slayer, 33s Rogue/Bard/Monk, 38s Sorcerer). */
+/** Returns the exact edited audio duration in ms (31s Warrior, 33s Rogue/Bard/Slayer/Monk, 38s Sorcerer). */
 uint32_t GetReliquaryJournalTargetDurationMs(HeroClass heroClass);
 
 /**

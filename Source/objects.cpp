@@ -1765,26 +1765,49 @@ bool AreAllLeversActivated(int leverId)
 	return true;
 }
 
+Object *FindDoorInMegaTile(Point megaPos)
+{
+	if (megaPos.x < 0 || megaPos.x >= DMAXX || megaPos.y < 0 || megaPos.y >= DMAXY)
+		return nullptr;
+	const Point base = megaPos.megaToWorld();
+	for (int dy = 0; dy < 2; ++dy) {
+		for (int dx = 0; dx < 2; ++dx) {
+			const Point sub = base + Displacement { dx, dy };
+			if (!InDungeonBounds(sub))
+				continue;
+			if (Object *obj = FindObjectAtPosition(sub, true); obj != nullptr && obj->isDoor()) {
+				return obj;
+			}
+		}
+	}
+	return nullptr;
+}
+
 void UnlockReliquaryAstralPitDoors(bool playSound)
 {
-	const ReliquaryAstralPitAnchor &anchor = GetReliquaryAstralPitAnchor();
-	if (!anchor.valid)
+	if (!gReliquaryAstralPitAnchor.valid)
 		return;
 
-	const Point doorTiles[2] = { anchor.pitDoorTile, anchor.havenDoorTile };
-	for (const Point &doorPos : doorTiles) {
-		if (!InDungeonBounds(doorPos))
-			continue;
-		Object *door = FindObjectAtPosition(doorPos, true);
-		if (door == nullptr || !door->isDoor())
-			continue;
+	auto unlockGate = [playSound](Point megaPos, Point &cachedTile) {
+		Object *door = FindDoorInMegaTile(megaPos);
+		if (door == nullptr && InDungeonBounds(cachedTile)) {
+			if (Object *candidate = FindObjectAtPosition(cachedTile, true); candidate != nullptr && candidate->isDoor()) {
+				door = candidate;
+			}
+		}
+		if (door == nullptr)
+			return;
+		cachedTile = door->position;
 		door->_oSelFlag = 1;
 		if (door->_oVar4 == DOOR_CLOSED) {
 			OpenDoor(*door);
 			if (playSound)
 				PlaySfxLoc(IS_DOOROPEN, door->position);
 		}
-	}
+	};
+
+	unlockGate(gReliquaryAstralPitAnchor.pitDoorMega, gReliquaryAstralPitAnchor.pitDoorTile);
+	unlockGate(gReliquaryAstralPitAnchor.havenDoorMega, gReliquaryAstralPitAnchor.havenDoorTile);
 
 	SetReliquaryAstralPitUnlocked(true);
 	RedoPlayerVision();
@@ -2015,6 +2038,8 @@ void OperateChest(const Player &player, Object &chest, bool sendLootMsg)
 	SetRndSeed(chest._oRndSeed);
 	if (gbIsClosedRealm) {
 		GetRealmClient().HandleChestOpen(chest, sendLootMsg, realm::DungeonContainerType::ChestStandard);
+	} else if (chest._otype == OBJ_CHEST3 && TrySpawnReliquaryHavenSuperiorDrop(chest.position, OBJ_CHEST3, sendLootMsg)) {
+		// Protected Haven ornate chest rolled its Superior reward drop.
 	} else if (setlevel) {
 		for (int j = 0; j < chest._oVar1; j++) {
 			CreateRndItem(chest.position, true, sendLootMsg, false);
@@ -3264,6 +3289,8 @@ void OperateArmorStand(Object &armorStand, bool sendmsg, bool sendLootMsg)
 	SetRndSeed(armorStand._oRndSeed);
 	if (gbIsClosedRealm) {
 		GetRealmClient().HandleChestOpen(armorStand, sendLootMsg, realm::DungeonContainerType::ArmorStand);
+	} else if (armorStand._otype == OBJ_ARMORSTAND && TrySpawnReliquaryHavenSuperiorDrop(armorStand.position, OBJ_ARMORSTAND, sendLootMsg)) {
+		// Protected Haven armor stand rolled its Superior armor/helm/shield drop.
 	} else {
 		bool uniqueRnd = !FlipCoin();
 		if (currlevel <= 5) {
@@ -3438,7 +3465,9 @@ void OperateWeaponRack(Object &weaponRack, bool sendmsg, bool sendLootMsg)
 
 	if (gbIsClosedRealm)
 		GetRealmClient().HandleChestOpen(weaponRack, sendLootMsg, realm::DungeonContainerType::WeaponRack);
-	else
+	else if (weaponRack._otype == OBJ_WEAPONRACK && TrySpawnReliquaryHavenSuperiorDrop(weaponRack.position, OBJ_WEAPONRACK, sendLootMsg)) {
+		// Protected Haven weapon rack rolled its Superior weapon drop.
+	} else
 		CreateTypeItem(weaponRack.position, leveltype != DTYPE_CATHEDRAL, weaponType, IMISC_NONE, sendLootMsg, false);
 
 	if (sendmsg)
@@ -3821,7 +3850,7 @@ void InitObjectGFX()
 
 	if (IsReliquaryLevel(currlevel)) {
 		for (const ObjectData &objectData : AllObjects) {
-			if (objectData.ofindex != OFILE_NULL && IsObjectGraphicPreloadedForReliquary(objectData.ofindex)) {
+			if (objectData.ofindex != OFILE_NULL && objectData.animWidth != 0 && IsObjectGraphicPreloadedForReliquary(objectData.ofindex)) {
 				filesWidths[objectData.ofindex] = objectData.animWidth;
 			}
 		}
@@ -3836,6 +3865,29 @@ void FreeObjectGFX()
 		pObjCels[i] = std::nullopt;
 	}
 	numobjfiles = 0;
+}
+
+void AddL1Doors(int x1, int y1, int x2, int y2)
+{
+	for (int j = y1; j < y2; j++) {
+		for (int i = x1; i < x2; i++) {
+			int pn = dPiece[i][j];
+			if (pn == 43 || pn == 50 || pn == 213)
+				AddObject(OBJ_L1LDOOR, { i, j });
+			if (pn == 45 || pn == 55)
+				AddObject(OBJ_L1RDOOR, { i, j });
+		}
+	}
+}
+
+void AddL1Lights(int x1, int y1, int x2, int y2)
+{
+	for (int j = y1; j < y2; j++) {
+		for (int i = x1; i < x2; i++) {
+			if (dPiece[i][j] == 269)
+				AddObject(OBJ_L1LIGHT, { i, j });
+		}
+	}
 }
 
 void AddL1Objs(int x1, int y1, int x2, int y2)
@@ -3875,13 +3927,13 @@ void SpawnReliquarySetPieceObjects()
 			continue;
 
 		if (prop.objId == OBJ_BOOK2L || prop.objId == OBJ_BOOK2R) {
-			// Keep Scriptorium lecterns purely architectural (never trigger vanilla quest state).
+			// Keep Scriptorium & Protected Haven lecterns purely architectural (never trigger vanilla quest state).
 			obj->_oSelFlag = 0;
 		} else if (prop.objId == OBJ_BOOKCASEL || prop.objId == OBJ_BOOKCASER) {
 			// Keep Scriptorium & Protected Haven bookcases permanently book-filled (frames 3/4) and architectural (non-lootable).
 			obj->_oSelFlag = 0;
 		} else if (prop.objId == OBJ_MCIRCLE1 || prop.objId == OBJ_MCIRCLE2) {
-			// Keep Sanctum & Astral Pit ritual circles reactive without triggering Q_BETRAYER teleport.
+			// Keep Astral Pit ritual circles reactive without triggering Q_BETRAYER teleport.
 			obj->_oVar5 = 0;
 		} else if (prop.objId == OBJ_DECAP) {
 			// Keep Astral Binding Pit fallen adventurer remains purely decorative (non-lootable, zero walkable softlock).
@@ -3899,16 +3951,16 @@ void SpawnReliquarySetPieceObjects()
 		}
 	}
 
-	// On L2, seal the two Astral Binding Pit tunnel doors so they can only be opened by pulling the Observation Alcove Switch.
+	// On L2, resolve and seal BOTH Astral Binding Pit tunnel doors across all 4 L1.TIL sub-tiles so they can only be opened by pulling the Astral Binding Switch.
 	if (currlevel == kReliquaryLevel2 && gReliquaryAstralPitAnchor.valid) {
-		const Point sealedDoors[2] = { gReliquaryAstralPitAnchor.pitDoorTile, gReliquaryAstralPitAnchor.havenDoorTile };
-		for (const Point &doorPos : sealedDoors) {
-			if (!InDungeonBounds(doorPos))
-				continue;
-			if (Object *door = FindObjectAtPosition(doorPos, true); door != nullptr && door->isDoor()) {
+		auto sealGate = [](Point megaPos, Point &cachedTile) {
+			if (Object *door = FindDoorInMegaTile(megaPos); door != nullptr) {
+				cachedTile = door->position;
 				door->_oSelFlag = 0;
 			}
-		}
+		};
+		sealGate(gReliquaryAstralPitAnchor.pitDoorMega, gReliquaryAstralPitAnchor.pitDoorTile);
+		sealGate(gReliquaryAstralPitAnchor.havenDoorMega, gReliquaryAstralPitAnchor.havenDoorTile);
 		SetReliquaryAstralPitUnlocked(false);
 	}
 }
@@ -3978,8 +4030,10 @@ void InitObjects()
 			AddStoryBooks();
 		if (leveltype == DTYPE_CATHEDRAL) {
 			if (IsReliquaryLevel(currlevel)) {
-				AddL1Objs(0, 0, MAXDUNX, MAXDUNY);
+				// Spawn doors and authored set-piece props (incl. Astral Binding Switch & Haven vault) BEFORE decorative wall lights so MAXOBJECTS (127) never starves set-piece objects.
+				AddL1Doors(0, 0, MAXDUNX, MAXDUNY);
 				SpawnReliquarySetPieceObjects();
+				AddL1Lights(0, 0, MAXDUNX, MAXDUNY);
 				InitRndBarrels();
 			} else {
 				if (Quests[Q_BUTCHER].IsAvailable())
@@ -4946,6 +5000,9 @@ StringOrView Object::name() const
 	case OBJ_CRUX3:
 		return _("Crucified Skeleton");
 	case OBJ_LEVER:
+		if (IsReliquaryLevel(currlevel))
+			return _("Astral Binding Switch");
+		[[fallthrough]];
 	case OBJ_L5LEVER:
 	case OBJ_FLAMELVR:
 		return _("Lever");

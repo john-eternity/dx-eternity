@@ -332,7 +332,7 @@ TEST_F(ReliquaryBestiaryTest, ExactReliquaryL1AndL2PoolsWithZeroBannedTypes)
 	}
 	EXPECT_EQ(l1Scatter, (std::set<_monster_id> { MT_HOLOWONE, MT_PAINMSTR, MT_REALWEAV, MT_REDDTH, MT_DARKMAGE }));
 
-	// L2 (currlevel == 18): exact 4 regular types + MT_SKING (PLACE_UNIQUE) (+ MT_GOLEM PLACE_SPECIAL).
+	// L2 (currlevel == 18): exact 4 regular types + MT_SKING (PLACE_UNIQUE) + MT_BALROG (PLACE_UNIQUE) (+ MT_GOLEM PLACE_SPECIAL).
 	currlevel = kReliquaryLevel2;
 	leveltype = DTYPE_CATHEDRAL;
 	SetRndSeed(0x52454C18U);
@@ -340,6 +340,7 @@ TEST_F(ReliquaryBestiaryTest, ExactReliquaryL1AndL2PoolsWithZeroBannedTypes)
 	GetLevelMTypes();
 	std::set<_monster_id> l2Scatter;
 	bool hasSkingUnique = false;
+	bool hasBalrogUnique = false;
 	for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
 		const _monster_id t = LevelMonsterTypes[i].type;
 		EXPECT_EQ(bannedTypes.count(t), 0U);
@@ -347,9 +348,13 @@ TEST_F(ReliquaryBestiaryTest, ExactReliquaryL1AndL2PoolsWithZeroBannedTypes)
 			l2Scatter.insert(t);
 		if (t == MT_SKING && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
 			hasSkingUnique = true;
+		if (t == MT_BALROG && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
+			hasBalrogUnique = true;
 	}
 	EXPECT_EQ(l2Scatter, (std::set<_monster_id> { MT_UDEDBLRG, MT_REDDTH, MT_DARKMAGE, MT_LTCHDMN }));
 	EXPECT_TRUE(hasSkingUnique);
+	EXPECT_TRUE(hasBalrogUnique);
+	EXPECT_EQ(l2Scatter.count(MT_BALROG), 0U);
 }
 
 TEST_F(ReliquaryBestiaryTest, All14ProceduralTrnsValidAndPairwiseDistinct)
@@ -919,14 +924,17 @@ TEST_F(ReliquaryBestiaryTest, ArbalestWraithAndAll14TrnsVisuallyDistinctAndNotCr
 
 TEST_F(ReliquaryBestiaryTest, L2AstralBindingPitGuardianAndRoamingUniqueIsolation)
 {
-	for (uint32_t s = 0; s < 16; ++s) {
+	std::set<int> coveredLayouts;
+	for (uint32_t s = 0; s < 32; ++s) {
 		const uint32_t seed = 0x3D200000U + s * 2654435761U;
 		PrepareFullReliquaryFloor(kReliquaryLevel2, seed);
 
 		const ReliquaryAstralPitAnchor &pit = GetReliquaryAstralPitAnchor();
 		ASSERT_TRUE(pit.valid) << "L2 Astral Pit anchor invalid on seed=" << seed;
 
-		bool foundBoundGuardian = false;
+		int totalInQuarantinedZone = 0;
+		int boundBalrogCount = 0;
+		int regularMobsInQuarantinedZone = 0;
 		for (size_t i = 0; i < ActiveMonsterCount; ++i) {
 			const Monster &m = Monsters[ActiveMonsters[i]];
 			if (m.hitPoints <= 0)
@@ -935,21 +943,42 @@ TEST_F(ReliquaryBestiaryTest, L2AstralBindingPitGuardianAndRoamingUniqueIsolatio
 			const Point pos = m.position.tile;
 			const bool inPit = (pos.x >= pit.pitBoundsMin.x && pos.x <= pit.pitBoundsMax.x
 			    && pos.y >= pit.pitBoundsMin.y && pos.y <= pit.pitBoundsMax.y);
-			if (inPit && m.type().type == MT_LTCHDMN) {
-				foundBoundGuardian = true;
+			const bool inQuarantined = IsReliquaryAstralPitOrHavenTile(pos);
+
+			if (inQuarantined) {
+				totalInQuarantinedZone++;
+				if (inPit && m.type().type == MT_BALROG) {
+					boundBalrogCount++;
+					EXPECT_EQ(m.flags & MFLAG_CAN_OPEN_DOOR, 0U)
+					    << "Bound Astral Fiend must not have MFLAG_CAN_OPEN_DOOR on seed=" << seed;
+					EXPECT_GT(m.maxHitPoints, (MonstersData[MT_BALROG].minHP << 6) * 2)
+					    << "Bound Astral Fiend must have > 2x base MT_BALROG HP on seed=" << seed;
+					EXPECT_EQ(m.name(), "Bound Astral Fiend")
+					    << "Bound Astral Fiend display name mismatch on seed=" << seed;
+					EXPECT_EQ(dObject[pos.x][pos.y], 0)
+					    << "Bound Astral Fiend spawned on top of an object on seed=" << seed;
+				} else {
+					regularMobsInQuarantinedZone++;
+				}
 			}
 
 			// All 3 L2 roaming uniques + Arch-Warden Kellas must NEVER be trapped behind the unopened switch!
 			if (m.isUnique()) {
-				EXPECT_FALSE(IsReliquaryAstralPitOrHavenTile(pos))
-				    << "Unique monster spawned trapped inside sealed Astral Pit/Haven on seed=" << seed;
+				EXPECT_FALSE(inQuarantined)
+				    << "Unique monster spawned trapped inside sealed Astral Pit/Tunnels/Haven on seed=" << seed;
 				EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(pos))
 				    << "Unique monster unreachable from L2 Entrance before switch pull on seed=" << seed;
 			}
 		}
 
-		EXPECT_TRUE(foundBoundGuardian) << "Bound demonic guardian (MT_LTCHDMN) missing inside L2 Astral Binding Pit on seed=" << seed;
+		EXPECT_EQ(boundBalrogCount, 1) << "Expected exactly 1 Bound Balrog (MT_BALROG) inside Pit on seed=" << seed;
+		EXPECT_EQ(regularMobsInQuarantinedZone, 0) << "Regular mobs leaked into Entry Tunnel/Pit/Exit Tunnel/Haven on seed=" << seed;
+		EXPECT_EQ(totalInQuarantinedZone, 1) << "Expected exactly 1 monster total in Tunnels+Pit+Haven combined on seed=" << seed;
+
+		const int quad = ((ViewPosition.x >= 56) ? 1 : 0) | ((ViewPosition.y >= 56) ? 2 : 0);
+		coveredLayouts.insert(quad);
 	}
+	EXPECT_EQ(coveredLayouts.size(), 4U) << "Pit Balrog & quarantine test must cover all 4 macro layouts";
 }
 
 } // namespace

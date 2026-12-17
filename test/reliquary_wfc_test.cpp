@@ -16,6 +16,7 @@
 #include "effects.h"
 #include "engine/random.hpp"
 #include "init.h"
+#include "items.h"
 #include "levels/drlg_l1.h"
 #include "levels/gendung.h"
 #include "levels/reliquary_patrol.h"
@@ -800,6 +801,8 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	EXPECT_EQ(l2.unanchoredGratesSum, 0U);
 	EXPECT_EQ(l1.floatingFlamesSum, 0U);
 	EXPECT_EQ(l2.floatingFlamesSum, 0U);
+	EXPECT_EQ(l2.mcirclesSum, static_cast<uint64_t>(kSweepSeeds) * 2U)
+	    << "L2 must have exact 2.0 magic circle objects (Astral Binding Pit ONLY, zero in Sanctum)";
 }
 
 TEST_F(ReliquaryWfcTest, BitExactSeedDeterminism32Seeds)
@@ -1281,7 +1284,7 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 		EXPECT_FALSE(TileHasAny(dPiece[front.x][front.y], TileProperties::Solid));
 		EXPECT_EQ(dObject[front.x][front.y], 0);
 
-		// Verify Sound 07 resolution, trimmed transcript, Rogue cut first sentence, and Monk missing-audio safety on first seed.
+		// Verify Sound 07 resolution, Slayer=Rogue voice/transcript/33s, Monk=SFX_NONE silent, and trimmed transcript on first seed.
 		if (s == 0) {
 			struct ClassCheck {
 				HeroClass cls;
@@ -1292,11 +1295,11 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 			};
 			constexpr std::array<ClassCheck, 6> kChecks = { {
 				{ HeroClass::Warrior, PS_WARR7, "sfx/warrior/warior07.wav", 31000U, false },
-				{ HeroClass::Barbarian, PS_WARR7, "sfx/warrior/warior07.wav", 31000U, false },
+				{ HeroClass::Barbarian, PS_ROGUE7, "sfx/rogue/rogue07.wav", 33000U, true },
 				{ HeroClass::Rogue, PS_ROGUE7, "sfx/rogue/rogue07.wav", 33000U, true },
 				{ HeroClass::Bard, PS_ROGUE7, "sfx/rogue/rogue07.wav", 33000U, true },
 				{ HeroClass::Sorcerer, PS_RELQ_JOURNAL_MAGE, "sfx/mage/mage07.wav", 38000U, false },
-				{ HeroClass::Monk, PS_RELQ_JOURNAL_MONK, "sfx/monk/monk07.wav", 33000U, false },
+				{ HeroClass::Monk, SFX_NONE, nullptr, 33000U, false },
 			} };
 
 			for (const ClassCheck &chk : kChecks) {
@@ -1304,7 +1307,11 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 				qtextflag = false;
 				const _sfx_id resolvedSfx = ResolveReliquaryJournalSfx(chk.cls);
 				EXPECT_EQ(resolvedSfx, chk.expectedSfx);
-				EXPECT_EQ(normalizeSlashes(GetSfxPath(resolvedSfx)), chk.expectedPath);
+				if (chk.expectedPath != nullptr) {
+					EXPECT_EQ(normalizeSlashes(GetSfxPath(resolvedSfx)), chk.expectedPath);
+				} else {
+					EXPECT_EQ(resolvedSfx, SFX_NONE) << "Monk journal must be strictly silent (SFX_NONE)";
+				}
 				EXPECT_EQ(GetReliquaryJournalTargetDurationMs(chk.cls), chk.expectedDurationMs);
 
 				const _speech_id speechId = ResolveReliquaryJournalSpeechId(chk.cls);
@@ -1315,7 +1322,7 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 				EXPECT_NE(text.find("lesser demons that I have trapped before..."), std::string::npos);
 				if (chk.expectRogueTrim) {
 					EXPECT_EQ(text.find("This looks like some sort of journal."), std::string::npos)
-					    << "Rogue/Bard transcript must start at 'It seems that...'";
+					    << "Rogue/Bard/Slayer transcript must start at 'It seems that...'";
 					EXPECT_EQ(text.rfind("\"It seems that", 0), 0U);
 				} else {
 					EXPECT_EQ(text.rfind("This looks like some sort of journal.", 0), 0U);
@@ -1334,6 +1341,14 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 	}
 	EXPECT_EQ(l1CoveredLayouts.size(), 4U) << "L1 Journal test must cover all 4 macro layouts";
 
+	// Verify graphic preloading & non-zero animWidth for Switch, Weapon Rack, and Armor Stand.
+	EXPECT_TRUE(IsObjectGraphicPreloadedForReliquary(AllObjects[OBJ_LEVER].ofindex));
+	EXPECT_GT(AllObjects[OBJ_LEVER].animWidth, 0);
+	EXPECT_TRUE(IsObjectGraphicPreloadedForReliquary(AllObjects[OBJ_WEAPONRACK].ofindex));
+	EXPECT_GT(AllObjects[OBJ_WEAPONRACK].animWidth, 0);
+	EXPECT_TRUE(IsObjectGraphicPreloadedForReliquary(AllObjects[OBJ_ARMORSTAND].ofindex));
+	EXPECT_GT(AllObjects[OBJ_ARMORSTAND].animWidth, 0);
+
 	// 2. L2 Astral Binding Pit & Protected Haven across 100 seeds (all 4 macro layouts).
 	std::set<int> l2CoveredLayouts;
 	for (uint32_t s = 0; s < 100; ++s) {
@@ -1347,10 +1362,29 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 		ASSERT_TRUE(gReliquaryAstralPitAnchor.valid) << "L2 Astral Pit anchor missing on seed=" << seed;
 		ASSERT_TRUE(gReliquarySanctumAnchor.valid);
 
-		// Zero OBJ_STORYBOOK on L2.
+		// Zero OBJ_STORYBOOK on L2; zero magic circles in Arch-Warden Sanctum; exact 2 magic circles ONLY inside Pit.
+		int sanctumMcircles = 0;
+		int pitMcircles = 0;
 		for (int i = 0; i < ActiveObjectCount; ++i) {
-			EXPECT_NE(Objects[ActiveObjects[i]]._otype, OBJ_STORYBOOK) << "L1 Journal must not spawn on L2";
+			const Object &obj = Objects[ActiveObjects[i]];
+			EXPECT_NE(obj._otype, OBJ_STORYBOOK) << "L1 Journal must not spawn on L2";
+			if (obj._otype == OBJ_MCIRCLE1 || obj._otype == OBJ_MCIRCLE2) {
+				const bool inSanctum = obj.position.x >= gReliquarySanctumAnchor.boundsMin.x
+				    && obj.position.x <= gReliquarySanctumAnchor.boundsMax.x
+				    && obj.position.y >= gReliquarySanctumAnchor.boundsMin.y
+				    && obj.position.y <= gReliquarySanctumAnchor.boundsMax.y;
+				const bool inPit = obj.position.x >= gReliquaryAstralPitAnchor.pitBoundsMin.x
+				    && obj.position.x <= gReliquaryAstralPitAnchor.pitBoundsMax.x
+				    && obj.position.y >= gReliquaryAstralPitAnchor.pitBoundsMin.y
+				    && obj.position.y <= gReliquaryAstralPitAnchor.pitBoundsMax.y;
+				if (inSanctum)
+					sanctumMcircles++;
+				if (inPit)
+					pitMcircles++;
+			}
 		}
+		EXPECT_EQ(sanctumMcircles, 0) << "Arch-Warden Sanctum must have ZERO magic circles on seed=" << seed;
+		EXPECT_EQ(pitMcircles, 2) << "Astral Binding Pit must have the unique 2 magic circle objects on seed=" << seed;
 
 		const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
 
@@ -1367,21 +1401,32 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 			    << "Astral Pit overlaps Gallery alcove " << v << " on seed=" << seed;
 		}
 
-		// Observation Alcove Switch (OBJ_LEVER): reachable from L2 Entrance and clearly lit (dLight < 15).
+		// Observation Alcove Switch (OBJ_LEVER): reachable, brightly lit (dLight <= 10), unoccluded in +X/+Y, named "Astral Binding Switch".
 		Object *lever = FindObjectAtPosition(pit.leverTile, true);
 		ASSERT_NE(lever, nullptr) << "Missing Observation Alcove Switch on seed=" << seed;
 		EXPECT_EQ(lever->_otype, OBJ_LEVER);
 		EXPECT_NE(lever->_oSelFlag, 0);
+		EXPECT_EQ(lever->name(), "Astral Binding Switch");
 		EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(pit.leverTile))
 		    << "Observation Alcove Switch not BFS-reachable from L2 Entrance on seed=" << seed;
-		EXPECT_LT(static_cast<int>(dLight[pit.leverTile.x][pit.leverTile.y]), 15)
-		    << "Observation Alcove Switch is pitch-black on seed=" << seed;
+		EXPECT_LE(static_cast<int>(dLight[pit.leverTile.x][pit.leverTile.y]), 10)
+		    << "Observation Alcove Switch must be brightly lit (dLight <= 10) on seed=" << seed;
+		for (const Displacement &d : std::array<Displacement, 3> { Displacement { 1, 0 }, Displacement { 0, 1 }, Displacement { 1, 1 } }) {
+			const Point clearTile = pit.leverTile + d;
+			ASSERT_TRUE(InDungeonBounds(clearTile));
+			EXPECT_FALSE(TileHasAny(dPiece[clearTile.x][clearTile.y], TileProperties::Solid))
+			    << "Switch foreground tile (" << clearTile.x << "," << clearTile.y << ") blocked by wall/grate on seed=" << seed;
+			EXPECT_EQ(dObject[clearTile.x][clearTile.y], 0)
+			    << "Switch foreground tile (" << clearTile.x << "," << clearTile.y << ") obstructed by object on seed=" << seed;
+		}
 
 		// Anchored viewing grates along Alcove|Pit dividing wall.
 		int grateCount = 0;
-		const int wallX = pit.pitDoorMega.x;
+		const int alcovePitWallMegaX = (pit.alcoveBoundsMax.x < pit.pitBoundsMin.x)
+		    ? ((pit.alcoveBoundsMax.x - 16) / 2 + 1)
+		    : ((pit.alcoveBoundsMin.x - 16) / 2 - 1);
 		for (int my = (pit.totalBoundsMin.y - 16) / 2; my <= (pit.totalBoundsMax.y - 16) / 2; ++my) {
-			if (IsCathedralGrateMegaTile(dungeon[wallX][my]))
+			if (IsCathedralGrateMegaTile(dungeon[alcovePitWallMegaX][my]))
 				grateCount++;
 		}
 		EXPECT_EQ(grateCount, 3) << "Expected 3 anchored viewing grates between Observation Alcove and Astral Binding Pit";
@@ -1392,15 +1437,18 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 		EXPECT_EQ(mcircle->_otype, OBJ_MCIRCLE1);
 		EXPECT_TRUE(InDungeonBounds(pit.guardianSpawnTile));
 		EXPECT_FALSE(TileHasAny(dPiece[pit.guardianSpawnTile.x][pit.guardianSpawnTile.y], TileProperties::Solid));
+		EXPECT_EQ(dObject[pit.guardianSpawnTile.x][pit.guardianSpawnTile.y], 0);
 
-		// Protected Haven: 4 flush, book-filled, well-lit bookcases + 2 treasure chests.
+		// Protected Haven: 4 flush lit bookcases + 1 decorative lectern + 1 Weapon Rack + 1 Armor Stand + 2 OBJ_CHEST3.
 		int havenBookcases = 0;
+		int havenLecterns = 0;
+		int havenWeaponRacks = 0;
+		int havenArmorStands = 0;
 		int havenChests = 0;
+		std::vector<Point> havenContainers;
 		for (int i = 0; i < ActiveObjectCount; ++i) {
 			const Object &obj = Objects[ActiveObjects[i]];
-			if (obj.position.x < pit.havenBoundsMin.x || obj.position.x > pit.havenBoundsMax.x
-			    || obj.position.y < pit.havenBoundsMin.y || obj.position.y > pit.havenBoundsMax.y) {
-				// Also include wall-flush bookcases sitting at havenBoundsMin.x - 1 or havenBoundsMin.y - 1.
+			if (!IsReliquaryProtectedHavenTile(obj.position)) {
 				const bool onHavenFlushWall = ((obj._otype == OBJ_BOOKCASEL
 				                                   && obj.position.x == pit.havenBoundsMin.x - 1
 				                                   && obj.position.y >= pit.havenBoundsMin.y
@@ -1423,12 +1471,25 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 				EXPECT_TRUE(obj._oPreFlag);
 				EXPECT_LT(static_cast<int>(dLight[obj.position.x][obj.position.y]), 15)
 				    << "Protected Haven bookcase pitch-black on seed=" << seed;
-			} else if (obj._otype == OBJ_CHEST2 || obj._otype == OBJ_CHEST3) {
+			} else if (obj._otype == OBJ_BOOK2L || obj._otype == OBJ_BOOK2R) {
+				havenLecterns++;
+				EXPECT_EQ(obj._oSelFlag, 0);
+			} else if (obj._otype == OBJ_WEAPONRACK) {
+				havenWeaponRacks++;
+				havenContainers.push_back(obj.position);
+			} else if (obj._otype == OBJ_ARMORSTAND) {
+				havenArmorStands++;
+				havenContainers.push_back(obj.position);
+			} else if (obj._otype == OBJ_CHEST3) {
 				havenChests++;
+				havenContainers.push_back(obj.position);
 			}
 		}
 		EXPECT_EQ(havenBookcases, 4) << "Expected 4 flush book-filled bookcases in Protected Haven on seed=" << seed;
-		EXPECT_GE(havenChests, 2) << "Expected >= 2 treasure chests in Protected Haven on seed=" << seed;
+		EXPECT_EQ(havenLecterns, 1) << "Expected 1 decorative lectern in Protected Haven on seed=" << seed;
+		EXPECT_EQ(havenWeaponRacks, 1) << "Expected 1 OBJ_WEAPONRACK in Protected Haven on seed=" << seed;
+		EXPECT_EQ(havenArmorStands, 1) << "Expected 1 OBJ_ARMORSTAND in Protected Haven on seed=" << seed;
+		EXPECT_EQ(havenChests, 2) << "Expected 2 OBJ_CHEST3 chests in Protected Haven on seed=" << seed;
 
 		// Before pulling Switch: sealed tunnel doors are locked closed & Pit/Haven are NOT reachable.
 		Object *pitDoor = FindObjectAtPosition(pit.pitDoorTile, true);
@@ -1449,7 +1510,7 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 		EXPECT_FALSE(IsReliquaryTileReachableFromEntrance(havenCenter))
 		    << "Protected Haven must be sealed BEFORE pulling Switch on seed=" << seed;
 
-		// Pull the Switch (OBJ_LEVER): both sealed tunnel doors open deterministically & Pit + Haven become 100% BFS-reachable!
+		// Pull the Switch (OBJ_LEVER): both sealed tunnel doors open deterministically & Pit + Haven + all 4 containers become 100% BFS-reachable!
 		OperateObject(*MyPlayer, *lever);
 		EXPECT_EQ(lever->_oSelFlag, 0);
 		EXPECT_TRUE(gReliquaryAstralPitAnchor.unlocked);
@@ -1459,11 +1520,246 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 		    << "Astral Binding Pit must be BFS-reachable AFTER pulling Switch on seed=" << seed;
 		EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(havenCenter))
 		    << "Protected Haven must be BFS-reachable AFTER pulling Switch on seed=" << seed;
+		for (const Point &cPos : havenContainers) {
+			EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(cPos))
+			    << "Haven container at (" << cPos.x << "," << cPos.y << ") unreachable after switch pull on seed=" << seed;
+		}
+
+		// Verify Entry Tunnel & Exit Tunnel are strictly separated by solid masonry:
+		// BFS from Alcove to Haven with the Astral Binding Pit interior blocked MUST FAIL (cannot bypass Pit!).
+		std::array<std::array<bool, DMAXY>, DMAXX> visNoPit {};
+		std::queue<Point> q;
+		const Point leverMega { (pit.leverTile.x - 16) / 2, (pit.leverTile.y - 16) / 2 };
+		const Point havenMega { (havenCenter.x - 16) / 2, (havenCenter.y - 16) / 2 };
+		const int pitMegaMinX = (pit.pitBoundsMin.x - 16) / 2;
+		const int pitMegaMaxX = (pit.pitBoundsMax.x - 16) / 2;
+		const int pitMegaMinY = (pit.pitBoundsMin.y - 16) / 2;
+		const int pitMegaMaxY = (pit.pitBoundsMax.y - 16) / 2;
+		visNoPit[leverMega.x][leverMega.y] = true;
+		q.push(leverMega);
+		constexpr int kDx[4] = { 0, 1, 0, -1 };
+		constexpr int kDy[4] = { -1, 0, 1, 0 };
+		while (!q.empty()) {
+			const Point cur = q.front();
+			q.pop();
+			for (int d = 0; d < 4; ++d) {
+				const int nx = cur.x + kDx[d];
+				const int ny = cur.y + kDy[d];
+				if (nx < 1 || nx >= DMAXX - 1 || ny < 1 || ny >= DMAXY - 1 || visNoPit[nx][ny])
+					continue;
+				if (nx >= pitMegaMinX && nx <= pitMegaMaxX && ny >= pitMegaMinY && ny <= pitMegaMaxY)
+					continue; // Block Pit interior to prove tunnels cannot bypass the Pit.
+				const uint8_t t = dungeon[nx][ny];
+				if (!IsCathedralWalkableMegaTile(t) && !IsCathedralDoorMegaTile(t))
+					continue;
+				visNoPit[nx][ny] = true;
+				q.push({ nx, ny });
+			}
+		}
+		EXPECT_FALSE(visNoPit[havenMega.x][havenMega.y])
+		    << "Protected Haven was reachable from Observation Alcove WITHOUT traversing the Astral Binding Pit on seed=" << seed;
 
 		const int quad = ((ViewPosition.x >= 56) ? 1 : 0) | ((ViewPosition.y >= 56) ? 2 : 0);
 		l2CoveredLayouts.insert(quad);
 	}
 	EXPECT_EQ(l2CoveredLayouts.size(), 4U) << "L2 Astral Binding Pit test must cover all 4 macro layouts";
+}
+
+TEST_F(ReliquaryWfcTest, AstralPitSealedDoorsAll4SubTileOffsets)
+{
+	// Anti-mock-masking test: place a SINGLE real door object at each of the 4 sub-tile offsets
+	// ({0,0}, {1,0}, {0,1}, {1,1}) inside pitDoorMega and havenDoorMega for BOTH kTileVDoor (25)
+	// and kTileHDoor (26), verifying SpawnReliquarySetPieceObjects() seals both and pulling OBJ_LEVER opens both!
+	constexpr std::array<Displacement, 4> kSubOffsets = { {
+		{ 0, 0 },
+		{ 1, 0 },
+		{ 0, 1 },
+		{ 1, 1 },
+	} };
+
+	for (uint8_t doorMegaTile : { static_cast<uint8_t>(25), static_cast<uint8_t>(26) }) {
+		const uint16_t doorPiece = (doorMegaTile == 25) ? kPieceL1LDoor : kPieceL1RDoor;
+		for (const Displacement &off : kSubOffsets) {
+			currlevel = kReliquaryLevel2;
+			leveltype = DTYPE_CATHEDRAL;
+			setlevel = false;
+			glSeedTbl[kReliquaryLevel2] = 0x3E180001U;
+			SetRndSeed(0x3E180001U);
+			ResetReliquaryWfcState();
+			GenerateReliquaryLevel(0x3E180001U, ENTRY_MAIN);
+			ASSERT_TRUE(gReliquaryAstralPitAnchor.valid);
+
+			// Force both tunnel gate mega-tiles to the tested door orientation (25 or 26).
+			const Point pitMega = gReliquaryAstralPitAnchor.pitDoorMega;
+			const Point havenMega = gReliquaryAstralPitAnchor.havenDoorMega;
+			dungeon[pitMega.x][pitMega.y] = doorMegaTile;
+			dungeon[havenMega.x][havenMega.y] = doorMegaTile;
+
+			PopulateHeadlessTileMetadata();
+
+			// Override both tunnel gate mega-tiles so ONLY the single tested sub-tile has a door piece (mimicking real L1.TIL!).
+			auto setSingleSubTileDoor = [doorPiece, off](Point mega) {
+				const Point base = mega.megaToWorld();
+				for (int dy = 0; dy < 2; ++dy) {
+					for (int dx = 0; dx < 2; ++dx) {
+						dPiece[base.x + dx][base.y + dy] = kPieceSolidWall;
+					}
+				}
+				dPiece[base.x + off.deltaX][base.y + off.deltaY] = doorPiece;
+			};
+			setSingleSubTileDoor(pitMega);
+			setSingleSubTileDoor(havenMega);
+
+			InitObjects();
+
+			const Point expectedPitDoor = pitMega.megaToWorld() + off;
+			const Point expectedHavenDoor = havenMega.megaToWorld() + off;
+			EXPECT_EQ(gReliquaryAstralPitAnchor.pitDoorTile, expectedPitDoor);
+			EXPECT_EQ(gReliquaryAstralPitAnchor.havenDoorTile, expectedHavenDoor);
+
+			Object *pitDoor = FindObjectAtPosition(expectedPitDoor, true);
+			Object *havenDoor = FindObjectAtPosition(expectedHavenDoor, true);
+			ASSERT_NE(pitDoor, nullptr) << "Door missing at pitDoor sub-tile offset (" << off.deltaX << "," << off.deltaY << ")";
+			ASSERT_NE(havenDoor, nullptr) << "Door missing at havenDoor sub-tile offset (" << off.deltaX << "," << off.deltaY << ")";
+			EXPECT_EQ(pitDoor->_oVar4, 0);
+			EXPECT_EQ(pitDoor->_oSelFlag, 0);
+			EXPECT_EQ(havenDoor->_oVar4, 0);
+			EXPECT_EQ(havenDoor->_oSelFlag, 0);
+
+			Object *lever = FindObjectAtPosition(gReliquaryAstralPitAnchor.leverTile, true);
+			ASSERT_NE(lever, nullptr);
+			OperateObject(*MyPlayer, *lever);
+
+			EXPECT_EQ(pitDoor->_oVar4, 1) << "pitDoor failed to open at sub-tile offset (" << off.deltaX << "," << off.deltaY << ")";
+			EXPECT_EQ(pitDoor->_oSelFlag, 1);
+			EXPECT_EQ(havenDoor->_oVar4, 1) << "havenDoor failed to open at sub-tile offset (" << off.deltaX << "," << off.deltaY << ")";
+			EXPECT_EQ(havenDoor->_oSelFlag, 1);
+		}
+	}
+}
+
+TEST_F(ReliquaryWfcTest, ProtectedHavenSuperiorLootAverage1000Trials)
+{
+	PrepareLevelRun(kReliquaryLevel2, 0x3E180042U, ENTRY_MAIN);
+	ASSERT_TRUE(gReliquaryAstralPitAnchor.valid);
+	const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
+
+	// Locate the 4 Protected Haven containers (1 Weapon Rack, 1 Armor Stand, 2 Ornate Chests).
+	Point rackPos { -1, -1 };
+	Point standPos { -1, -1 };
+	std::vector<Point> chestPositions;
+	for (int i = 0; i < ActiveObjectCount; ++i) {
+		const Object &obj = Objects[ActiveObjects[i]];
+		if (!IsReliquaryProtectedHavenTile(obj.position))
+			continue;
+		if (obj._otype == OBJ_WEAPONRACK)
+			rackPos = obj.position;
+		else if (obj._otype == OBJ_ARMORSTAND)
+			standPos = obj.position;
+		else if (obj._otype == OBJ_CHEST3)
+			chestPositions.push_back(obj.position);
+	}
+	ASSERT_TRUE(InDungeonBounds(rackPos));
+	ASSERT_TRUE(InDungeonBounds(standPos));
+	ASSERT_EQ(chestPositions.size(), 2U);
+
+	auto clearGroundItems = []() {
+		for (int y = 0; y < MAXDUNY; ++y)
+			for (int x = 0; x < MAXDUNX; ++x)
+				dItem[x][y] = 0;
+		for (Item &it : Items)
+			it = {};
+		ActiveItemCount = 0;
+		for (int i = 0; i < MAXITEMS; ++i)
+			AvailableItems[i] = i;
+		std::memset(ActiveItems, 0, sizeof(ActiveItems));
+	};
+
+	auto isWeaponType = [](ItemType t) {
+		return IsAnyOf(t, ItemType::Sword, ItemType::Axe, ItemType::Bow, ItemType::Mace, ItemType::Staff);
+	};
+	auto isArmorType = [](ItemType t) {
+		return IsAnyOf(t, ItemType::LightArmor, ItemType::MediumArmor, ItemType::HeavyArmor, ItemType::Helm, ItemType::Shield);
+	};
+
+	constexpr int kTrials = 1000;
+	int totalSuperiors = 0;
+	int rackSuperiors = 0;
+	int standSuperiors = 0;
+	int chestSuperiors = 0;
+
+	gbIsClosedRealm = false;
+	for (int trial = 0; trial < kTrials; ++trial) {
+		clearGroundItems();
+		SetRndSeed(0x50180000U + static_cast<uint32_t>(trial) * 2654435761U);
+
+		if (TrySpawnReliquaryHavenSuperiorDrop(rackPos, OBJ_WEAPONRACK, false)) {
+			rackSuperiors++;
+			totalSuperiors++;
+			ASSERT_GT(ActiveItemCount, 0);
+			const Item &it = Items[ActiveItems[ActiveItemCount - 1]];
+			EXPECT_EQ(it._iMagical, ITEM_QUALITY_MAGIC);
+			EXPECT_NE(it.dwBuff & CF_TORMENT, 0U);
+			EXPECT_TRUE(isWeaponType(it._itype)) << "Weapon Rack Superior drop must be a weapon";
+		}
+
+		if (TrySpawnReliquaryHavenSuperiorDrop(standPos, OBJ_ARMORSTAND, false)) {
+			standSuperiors++;
+			totalSuperiors++;
+			ASSERT_GT(ActiveItemCount, 0);
+			const Item &it = Items[ActiveItems[ActiveItemCount - 1]];
+			EXPECT_EQ(it._iMagical, ITEM_QUALITY_MAGIC);
+			EXPECT_NE(it.dwBuff & CF_TORMENT, 0U);
+			EXPECT_TRUE(isArmorType(it._itype)) << "Armor Stand Superior drop must be armor/helm/shield";
+		}
+
+		for (const Point &cPos : chestPositions) {
+			if (TrySpawnReliquaryHavenSuperiorDrop(cPos, OBJ_CHEST3, false)) {
+				chestSuperiors++;
+				totalSuperiors++;
+				ASSERT_GT(ActiveItemCount, 0);
+				const Item &it = Items[ActiveItems[ActiveItemCount - 1]];
+				EXPECT_EQ(it._iMagical, ITEM_QUALITY_MAGIC);
+				EXPECT_NE(it.dwBuff & CF_TORMENT, 0U);
+			}
+		}
+	}
+
+	const double meanSuperiors = static_cast<double>(totalSuperiors) / static_cast<double>(kTrials);
+	std::printf("\n=== RELQ-P3E PROTECTED HAVEN SUPERIOR LOOT (1,000 TRIALS) ===\n");
+	std::printf("Mean Superiors/run = %.3f (total=%d/1000: rack=%d, stand=%d, chests=%d)\n\n",
+	    meanSuperiors, totalSuperiors, rackSuperiors, standSuperiors, chestSuperiors);
+
+	EXPECT_GE(meanSuperiors, 1.85);
+	EXPECT_LE(meanSuperiors, 2.15);
+
+	// Strictly 0 overrides when gbIsClosedRealm == true!
+	gbIsClosedRealm = true;
+	clearGroundItems();
+	int closedRealmOverrides = 0;
+	for (int trial = 0; trial < 200; ++trial) {
+		SetRndSeed(0x60180000U + static_cast<uint32_t>(trial));
+		if (TrySpawnReliquaryHavenSuperiorDrop(rackPos, OBJ_WEAPONRACK, false))
+			closedRealmOverrides++;
+		if (TrySpawnReliquaryHavenSuperiorDrop(standPos, OBJ_ARMORSTAND, false))
+			closedRealmOverrides++;
+		if (TrySpawnReliquaryHavenSuperiorDrop(chestPositions[0], OBJ_CHEST3, false))
+			closedRealmOverrides++;
+	}
+	EXPECT_EQ(closedRealmOverrides, 0) << "Protected Haven Superior overrides must be strictly bypassed when gbIsClosedRealm == true";
+	gbIsClosedRealm = false;
+
+	// Strictly 0 overrides outside IsReliquaryProtectedHavenTile()!
+	clearGroundItems();
+	int outsideHavenOverrides = 0;
+	for (int trial = 0; trial < 200; ++trial) {
+		SetRndSeed(0x70180000U + static_cast<uint32_t>(trial));
+		if (TrySpawnReliquaryHavenSuperiorDrop(pit.leverTile, OBJ_CHEST3, false))
+			outsideHavenOverrides++;
+		if (TrySpawnReliquaryHavenSuperiorDrop(ViewPosition, OBJ_WEAPONRACK, false))
+			outsideHavenOverrides++;
+	}
+	EXPECT_EQ(outsideHavenOverrides, 0) << "Protected Haven Superior overrides must never fire outside Haven bounds";
 }
 
 } // namespace

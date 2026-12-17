@@ -14,6 +14,7 @@
 #include "engine/point.hpp"
 #include "itemdat.h"
 #include "monster.h"
+#include "objdat.h"
 #include "utils/stdcompat/optional.hpp"
 #include "utils/string_or_view.hpp"
 
@@ -538,6 +539,7 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn = fals
 int RollSpBossSuperiorDropCount(_difficulty difficulty);
 bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level);
 int SpawnSpBossSuperiorDrops(Monster &monster, Point position, bool sendmsg = false, const Player *killer = nullptr);
+bool TrySpawnReliquaryHavenSuperiorDrop(Point position, _object_id containerType, bool sendmsg = false);
 inline constexpr std::array<_unique_items, 16> DefilerCuratedUniquePool = {
 	// Weapons
 	UITEM_GRANDFATHER,  // The Grandfather (35)
