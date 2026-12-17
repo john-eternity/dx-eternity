@@ -1125,4 +1125,39 @@ const uint8_t *GetDefilerFirePuddleTRN()
 	return Table.data();
 }
 
+const uint8_t *GetPinkElixirTRN()
+{
+	// Render-time pink TRN for Elixir of Magic (IMISC_ELIXMAG):
+	// preserves 0..127, glass/highlights (PAL16_GRAY), and cork/outline (PAL16_BEIGE, PAL8_ORANGE, PAL16_ORANGE),
+	// while shifting liquid ramps (PAL8_BLUE/YELLOW/RED, PAL16_BLUE/YELLOW/RED) into the bright rose-pink upper PAL16_RED/PAL8_RED range.
+	static const std::array<uint8_t, 256> Table = []() {
+		std::array<uint8_t, 256> trn {};
+		for (size_t i = 0; i < 256; ++i) {
+			trn[i] = static_cast<uint8_t>(i);
+		}
+		auto mapToPink16 = [&](uint8_t base, uint8_t size) {
+			for (uint8_t step = 0; step < size; ++step) {
+				const int scaled = (size == 8) ? (step / 2) : (step / 3);
+				trn[static_cast<size_t>(base) + step] = static_cast<uint8_t>(PAL16_RED + std::clamp(scaled, 0, 6));
+			}
+		};
+		auto mapToPink8 = [&](uint8_t base, uint8_t size) {
+			for (uint8_t step = 0; step < size; ++step) {
+				const int scaled = (size == 16) ? (step / 6) : (step / 3);
+				trn[static_cast<size_t>(base) + step] = static_cast<uint8_t>(PAL8_RED + std::clamp(scaled, 0, 2));
+			}
+		};
+		mapToPink8(PAL8_BLUE, 8);
+		mapToPink8(PAL8_YELLOW, 8);
+		mapToPink8(PAL8_RED, 8);
+		mapToPink16(PAL16_BLUE, 16);
+		mapToPink16(PAL16_YELLOW, 16);
+		mapToPink16(PAL16_RED, 16);
+		trn[0] = 0;
+		trn[255] = 0;
+		return trn;
+	}();
+	return Table.data();
+}
+
 } // namespace devilution

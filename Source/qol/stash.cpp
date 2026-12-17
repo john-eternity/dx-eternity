@@ -1306,7 +1306,7 @@ void DrawStash(const Surface &out)
 			continue; // Not the first slot of the item
 		}
 
-		int frame = item._iCurs + CURSOR_FIRSTITEM;
+		int frame = GetItemDisplayCursId(item);
 
 		const Point position = GetStashSlotCoord(item.position) + offset;
 		const ClxSprite sprite = GetInvItemSprite(frame);

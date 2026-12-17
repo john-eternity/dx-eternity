@@ -14,6 +14,7 @@
 #include "controls/plrctrls.h"
 #include "doom.h"
 #include "engine.h"
+#include "engine/assets.hpp"
 #include "engine/backbuffer_state.hpp"
 #include "engine/load_cel.hpp"
 #include "engine/point.hpp"
@@ -158,7 +159,7 @@ void InitCursor()
 {
 	assert(!pCursCels);
 	pCursCels = LoadCel("data\\inv\\objcurs", InvItemWidth1);
-	if (gbIsHellfire)
+	if (gbIsHellfire || FindAsset("data\\inv\\objcurs2.cel").ok())
 		pCursCels2 = LoadCel("data\\inv\\objcurs2", InvItemWidth2);
 	ClearCursor();
 }
@@ -235,7 +236,8 @@ void CreateHalfSizeItemSprites()
 {
 	if (HalfSizeItemSprites != nullptr)
 		return;
-	const int numInvItems = gbIsHellfire
+	const bool hasCurs2 = static_cast<bool>(pCursCels2);
+	const int numInvItems = hasCurs2
 	    ? InvItems1Size + InvItems2Size - (static_cast<size_t>(CURSOR_FIRSTITEM) - 1)
 	    : InvItems1Size + (static_cast<size_t>(CURSOR_FIRSTITEM) - 1);
 	HalfSizeItemSpritesCount = numInvItems;
@@ -275,7 +277,7 @@ void CreateHalfSizeItemSprites()
 	for (size_t i = static_cast<int>(CURSOR_FIRSTITEM) - 1; i < InvItems1Size; ++i, ++outputIndex) {
 		createHalfSize((*pCursCels)[i], outputIndex);
 	}
-	if (gbIsHellfire) {
+	if (hasCurs2) {
 		for (size_t i = 0; i < InvItems2Size; ++i, ++outputIndex) {
 			createHalfSize((*pCursCels2)[i], outputIndex);
 		}
@@ -293,13 +295,37 @@ void FreeHalfSizeItemSprites()
 	}
 }
 
+int GetItemDisplayCursId(const Item &item)
+{
+	if (item.isEmpty())
+		return CURSOR_HAND;
+
+	// Worldbreaker (UniqueItems[113]) uses Objcurs2.CEL frame 54 (1-based) -> 0-based index 53 (ITEM_AXEDEVAST, 56x84)
+	// when Hellfire's objcurs2.cel is loaded, falling back to item._iCurs (ICURS_GREAT_AXE) otherwise.
+	constexpr int kWorldbreakerCursId = InvItems1Size + 54;
+	if (item._iMagical == ITEM_QUALITY_UNIQUE && item._iUid == UITEM_WORLDBREAKER && pCursCels2) {
+		return kWorldbreakerCursId;
+	}
+	return item._iCurs + CURSOR_FIRSTITEM;
+}
+
+const uint8_t *GetItemTintTRN(const Item &item)
+{
+	if (!item.isEmpty() && item._iMiscId == IMISC_ELIXMAG) {
+		return GetPinkElixirTRN();
+	}
+	return nullptr;
+}
+
 void DrawItem(const Item &item, const Surface &out, Point position, ClxSprite clx)
 {
 	const bool usable = !IsInspectingPlayer() ? item._iStatFlag : InspectPlayer->CanUseItem(item);
-	if (usable) {
-		ClxDraw(out, position, clx);
-	} else {
+	if (!usable) {
 		ClxDrawTRN(out, position, clx, GetInfravisionTRN());
+	} else if (const uint8_t *tintTrn = GetItemTintTRN(item); tintTrn != nullptr) {
+		ClxDrawTRN(out, position, clx, tintTrn);
+	} else {
+		ClxDraw(out, position, clx);
 	}
 }
 
@@ -313,7 +339,7 @@ void NewCursor(const Item &item)
 	if (item.isEmpty()) {
 		NewCursor(CURSOR_HAND);
 	} else {
-		NewCursor(item._iCurs + CURSOR_FIRSTITEM);
+		NewCursor(GetItemDisplayCursId(item));
 	}
 }
 
@@ -360,12 +386,13 @@ void NewCursor(int cursId)
 
 void DrawSoftwareCursor(const Surface &out, Point position, int cursId)
 {
-	const ClxSprite sprite = GetInvItemSprite(cursId);
 	if (!MyPlayer->HoldItem.isEmpty()) {
 		const auto &heldItem = MyPlayer->HoldItem;
+		const ClxSprite sprite = GetInvItemSprite(GetItemDisplayCursId(heldItem));
 		ClxDrawOutline(out, GetOutlineColor(heldItem, true), position, sprite);
 		DrawItem(heldItem, out, position, sprite);
 	} else {
+		const ClxSprite sprite = GetInvItemSprite(cursId);
 		ClxDraw(out, position, sprite);
 	}
 }

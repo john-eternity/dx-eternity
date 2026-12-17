@@ -18,6 +18,7 @@
 #include "engine/point.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/text_render.hpp"
+#include "engine/trn.hpp"
 #include "engine/surface.hpp"
 #include "gmenu.h"
 #include "inv.h"
@@ -508,7 +509,11 @@ const CompactLabelIcon *GetCachedCompactItemIcon(int itemCursId, int maxWidth, i
 	SDL_Rect clipRect = MakeSdlRect(0, 0, spriteW, spriteH);
 	SDL_SetClipRect(scratch.surface, &clipRect);
 	SDL_FillRect(scratch.surface, nullptr, IconTransparentKey);
-	RenderClxSprite(scratch, *sprite, { 0, 0 });
+	if (itemCursId == ICURS_ELIXIR_OF_MAGIC) {
+		RenderClxSpriteWithTRN(scratch, *sprite, { 0, 0 }, GetPinkElixirTRN());
+	} else {
+		RenderClxSprite(scratch, *sprite, { 0, 0 });
+	}
 
 	CompactLabelIcon icon = BuildCompactIconFromRaster(
 	    static_cast<const uint8_t *>(scratch.surface->pixels),
