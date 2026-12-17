@@ -30,6 +30,7 @@
 #include "pfile.h"
 #include "plrmsg.h"
 #include "qol/realm_trade.h"
+#include "qol/smart_sort.h"
 #include "qol/stash.h"
 #include "spells.h"
 #include "stores.h"
@@ -1334,6 +1335,14 @@ void DrawInv(const Surface &out)
 			DrawItem(myPlayer.InvList[ii], out, position, sprite);
 		}
 	}
+
+	if (!IsInspectingPlayer() && &myPlayer == MyPlayer) {
+		Rectangle sortBtn = InvSortButtonRect;
+		sortBtn.position = GetPanelPosition(UiPanels::Inventory, sortBtn.position);
+		const bool hovered = sortBtn.contains(MousePosition);
+		const bool enabled = CanSortInventory(myPlayer);
+		DrawSortButton(out, sortBtn, hovered, IsInvSortButtonPressed() && hovered, enabled);
+	}
 }
 
 void DrawInvBelt(const Surface &out)
@@ -2294,6 +2303,12 @@ int SyncDropEar(Point position, uint16_t icreateinfo, uint32_t iseed, uint8_t cu
 
 int8_t CheckInvHLight()
 {
+	if (!IsInspectingPlayer() && InvSortButtonRect.contains(MousePosition - Displacement(GetRightPanel().position.x, GetRightPanel().position.y))) {
+		InfoColor = UiFlags::ColorWhitegold;
+		InfoString = _("Sort Inventory (R)");
+		return -1;
+	}
+
 	int8_t r = 0;
 	for (; r < NUM_XY_SLOTS; r++) {
 		int xo = GetRightPanel().position.x;
@@ -2744,6 +2759,7 @@ bool UseInvItem(int cii)
 
 void CloseInventory()
 {
+	ResetInvSortButtonState();
 	CloseGoldWithdraw();
 	CloseStash();
 	invflag = false;

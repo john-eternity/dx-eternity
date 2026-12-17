@@ -151,6 +151,7 @@ set(libdevilutionx_SRCS
   qol/monhealthbar.cpp
   qol/party_hud.cpp
   qol/realm_trade.cpp
+  qol/smart_sort.cpp
   qol/stash.cpp
   qol/xpbar.cpp
 

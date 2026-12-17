@@ -19,6 +19,7 @@
 #endif
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/eternity_lobby.hpp"
+#include "controls/controller.h"
 #include "controls/devices/kbcontroller.h"
 #include "controls/plrctrls.h"
 #include "controls/remap_keyboard.h"
@@ -77,6 +78,7 @@
 #include "qol/monhealthbar.h"
 #include "qol/party_hud.hpp"
 #include "qol/realm_trade.h"
+#include "qol/smart_sort.h"
 #include "qol/stash.h"
 #include "qol/xpbar.h"
 #include "restrict.h"
@@ -421,7 +423,7 @@ void LeftMouseDown(uint16_t modState)
 			} else if (chrflag && GetLeftPanel().contains(MousePosition)) {
 				CheckChrBtns();
 			} else if (invflag && GetRightPanel().contains(MousePosition)) {
-				if (!dropGoldFlag)
+				if (!dropGoldFlag && !CheckInvSortButtonPress(MousePosition))
 					CheckInvItem(isShiftHeld, isCtrlHeld);
 			} else if (IsStashOpen && GetLeftPanel().contains(MousePosition)) {
 				if (!IsWithdrawGoldOpen)
@@ -477,6 +479,7 @@ void LeftMouseUp(uint16_t modState)
 	control_release_talk_btn();
 	if (panbtndown)
 		CheckBtnUp();
+	CheckInvSortButtonRelease(MousePosition);
 	CheckStashButtonRelease(MousePosition);
 	if (chrbtnactive) {
 		const bool isShiftHeld = (modState & KMOD_SHIFT) != 0;
@@ -619,6 +622,10 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 #endif
 
 	if ((modState & KMOD_ALT) != 0 && vkey == SDLK_TAB) {
+		return;
+	}
+
+	if ((modState & KMOD_ALT) == 0 && vkey == SDLK_r && TryHandleSmartSortHotkey()) {
 		return;
 	}
 
@@ -814,8 +821,28 @@ bool HandleTextInput(string_view text)
 
 void GameEventHandler(const SDL_Event &event, uint16_t modState)
 {
+	static bool sSelectOpenedWithdraw = false;
+
 	StaticVector<ControllerButtonEvent, 4> ctrlEvents = ToControllerButtonEvents(event);
 	for (ControllerButtonEvent ctrlEvent : ctrlEvents) {
+		if (ctrlEvent.button == ControllerButton_BUTTON_BACK && ctrlEvent.up) {
+			sSelectOpenedWithdraw = false;
+		}
+		if (!ctrlEvent.up && (invflag || IsStashOpen)) {
+			const bool selectPlusRt = (ctrlEvent.button == ControllerButton_AXIS_TRIGGERRIGHT && IsControllerButtonPressed(ControllerButton_BUTTON_BACK))
+			    || (ctrlEvent.button == ControllerButton_BUTTON_BACK && IsControllerButtonPressed(ControllerButton_AXIS_TRIGGERRIGHT));
+			if (selectPlusRt) {
+				if (sSelectOpenedWithdraw && IsWithdrawGoldOpen) {
+					CloseGoldWithdraw();
+					sSelectOpenedWithdraw = false;
+				}
+				if (TryHandleSmartSortHotkey()) {
+					continue;
+				}
+			}
+		}
+
+		const bool wasWithdrawOpen = IsWithdrawGoldOpen;
 		GameAction action;
 		if (HandleControllerButtonEvent(event, ctrlEvent, action) && action.type == GameActionType_SEND_KEY) {
 			if ((action.send_key.vk_code & KeymapperMouseButtonMask) != 0) {
@@ -830,6 +857,9 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 				else
 					ReleaseKey(static_cast<SDL_Keycode>(action.send_key.vk_code));
 			}
+		}
+		if (ctrlEvent.button == ControllerButton_BUTTON_BACK && !ctrlEvent.up && !wasWithdrawOpen && IsWithdrawGoldOpen) {
+			sSelectOpenedWithdraw = true;
 		}
 	}
 	if (ctrlEvents.size() > 0 && ctrlEvents[0].button != ControllerButton_NONE) {

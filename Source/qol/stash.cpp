@@ -30,6 +30,7 @@
 #include "net/realm_client.h"
 #include "pfile.h"
 #include "plrmsg.h"
+#include "qol/smart_sort.h"
 #include "spells.h"
 #include "stores.h"
 #include "utils/format_int.hpp"
@@ -1148,9 +1149,24 @@ void TransferItemToInventory(Player &player, uint16_t itemId)
 }
 
 int StashButtonPressed = -1;
+bool StashSortButtonPressed = false;
 
 void CheckStashButtonRelease(Point mousePosition)
 {
+	if (StashSortButtonPressed) {
+		StashSortButtonPressed = false;
+		Rectangle sortBtn = StashSortButtonRect;
+		sortBtn.position = GetPanelPosition(UiPanels::Stash, sortBtn.position);
+		if (IsStashOpen && sortBtn.contains(mousePosition)) {
+			if (SortStashPage(Stash.GetPage(), true)) {
+				PlaySFX(IS_IGRAB);
+			} else {
+				PlaySFX(IS_TITLEMOV);
+			}
+		}
+		StashButtonPressed = -1;
+		return;
+	}
 	if (gbIsClosedRealm) {
 		if (!ShouldShowClosedRealmStashPageArrows() || StashButtonPressed == -1) {
 			StashButtonPressed = -1;
@@ -1200,9 +1216,23 @@ void CheckStashButtonRelease(Point mousePosition)
 
 void CheckStashButtonPress(Point mousePosition)
 {
+	StashSortButtonPressed = false;
 	if (IsClosedRealmItemRpcLocked()) {
 		StashButtonPressed = -1;
 		return;
+	}
+	if (IsStashOpen) {
+		Rectangle sortBtn = StashSortButtonRect;
+		sortBtn.position = GetPanelPosition(UiPanels::Stash, sortBtn.position);
+		if (sortBtn.contains(mousePosition)) {
+			StashButtonPressed = -1;
+			if (CanSortStashPage(Stash.GetPage())) {
+				StashSortButtonPressed = true;
+			} else {
+				PlaySFX(IS_TITLEMOV);
+			}
+			return;
+		}
 	}
 	if (gbIsClosedRealm) {
 		if (!ShouldShowClosedRealmStashPageArrows()) {
@@ -1328,6 +1358,12 @@ void DrawStash(const Surface &out)
 		DrawString(out, StrCat(displayedPage), { position + Displacement { 132, 0 }, { 57, 11 } }, UiFlags::AlignCenter | style);
 	}
 	DrawString(out, FormatInteger(displayedGold), { position + Displacement { 122, 19 }, { 107, 13 } }, UiFlags::AlignRight | style);
+
+	Rectangle sortBtn = StashSortButtonRect;
+	sortBtn.position = GetPanelPosition(UiPanels::Stash, sortBtn.position);
+	const bool sortHovered = sortBtn.contains(MousePosition);
+	const bool sortEnabled = CanSortStashPage(Stash.GetPage());
+	DrawSortButton(out, sortBtn, sortHovered, StashSortButtonPressed && sortHovered, sortEnabled);
 }
 
 void CheckStashItem(Point mousePosition, bool isShiftHeld, bool isCtrlHeld)
@@ -1345,6 +1381,14 @@ void CheckStashItem(Point mousePosition, bool isShiftHeld, bool isCtrlHeld)
 
 uint16_t CheckStashHLight(Point mousePosition)
 {
+	Rectangle sortBtn = StashSortButtonRect;
+	sortBtn.position = GetPanelPosition(UiPanels::Stash, sortBtn.position);
+	if (sortBtn.contains(mousePosition)) {
+		InfoColor = UiFlags::ColorWhitegold;
+		InfoString = _("Sort Stash Page (R)");
+		return StashStruct::EmptyCell;
+	}
+
 	Point slot = InvalidStashPoint;
 	for (auto point : StashGridRange) {
 		Rectangle cell {
@@ -1582,7 +1626,7 @@ bool UseStashItem(uint16_t c)
 void StashStruct::RemoveStashItem(StashStruct::StashCell iv)
 {
 	// Iterate through stashGrid and remove every reference to item
-	for (auto &row : Stash.GetCurrentGrid()) {
+	for (auto &row : GetCurrentGrid()) {
 		for (StashStruct::StashCell &itemId : row) {
 			if (itemId - 1 == iv) {
 				itemId = 0;
@@ -1599,7 +1643,7 @@ void StashStruct::RemoveStashItem(StashStruct::StashCell iv)
 	if (lastItemIndex != iv) {
 		stashList[iv] = stashList[lastItemIndex];
 
-		for (auto &pair : Stash.stashGrids) {
+		for (auto &pair : stashGrids) {
 			auto &grid = pair.second;
 			for (auto &row : grid) {
 				for (StashStruct::StashCell &itemId : row) {
@@ -1611,7 +1655,7 @@ void StashStruct::RemoveStashItem(StashStruct::StashCell iv)
 		}
 	}
 	stashList.pop_back();
-	Stash.dirty = true;
+	dirty = true;
 }
 
 void StashStruct::SetPage(unsigned newPage)
@@ -1775,6 +1819,11 @@ int GetPhysicalStashGoldTotal()
 		}
 	}
 	return total;
+}
+
+unsigned GetClosedRealmMaxAccessibleStashPage()
+{
+	return GetClosedRealmMaxAccessiblePage();
 }
 
 bool CanPlaceItemInClosedRealmStash(const Item &item)
