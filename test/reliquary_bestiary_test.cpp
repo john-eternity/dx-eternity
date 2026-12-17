@@ -1435,5 +1435,145 @@ TEST_F(ReliquaryBestiaryTest, ArchWardenKellasFullBossStatsAndThreeSkills)
 	EXPECT_EQ(Quests[Q_SKELKING]._qactive, QUEST_ACTIVE) << "Kellas combat must never mutate Q_SKELKING";
 }
 
+TEST_F(ReliquaryBestiaryTest, L2AstralPitPatrolExclusionAndContainment)
+{
+	std::unique_ptr<MegaTile[]> mockMegaTiles = std::make_unique<MegaTile[]>(207);
+	for (int i = 0; i < 207; ++i) {
+		const uint8_t tileId = static_cast<uint8_t>(i + 1);
+		const uint8_t baseType = GetCathedralBaseTileType(tileId);
+		if (IsCathedralWalkableMegaTile(tileId)) {
+			mockMegaTiles[i] = { kPieceFloor, kPieceFloor, kPieceFloor, kPieceFloor };
+		} else if (IsCathedralGrateMegaTile(tileId)) {
+			mockMegaTiles[i] = { kPieceGrate, kPieceGrate, kPieceGrate, kPieceGrate };
+		} else if (tileId == 25) {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceL1LDoor, kPieceSolidWall, kPieceFloor };
+		} else if (tileId == 26) {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceSolidWall, kPieceL1RDoor, kPieceFloor };
+		} else if (baseType == 1) {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceFloor, kPieceSolidWall, kPieceFloor };
+		} else if (baseType == 2) {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceSolidWall, kPieceFloor, kPieceFloor };
+		} else {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceSolidWall, kPieceSolidWall, kPieceSolidWall };
+		}
+	}
+	std::unique_ptr<MegaTile[]> prevMegaTiles = std::move(pMegaTiles);
+	pMegaTiles = std::move(mockMegaTiles);
+
+	SOLData.fill(TileProperties::None);
+	SOLData[0] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+	SOLData[kPieceSolidWall] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+	SOLData[kPieceGrate] = TileProperties::Solid;
+	SOLData[kPieceL1LDoor] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+	SOLData[kPieceL1RDoor] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+
+	auto inPit = [](const ReliquaryAstralPitAnchor &pit, Point p) {
+		return p.x >= pit.pitBoundsMin.x && p.x <= pit.pitBoundsMax.x
+		    && p.y >= pit.pitBoundsMin.y && p.y <= pit.pitBoundsMax.y;
+	};
+
+	for (bool mp : { false, true }) {
+		gbIsMultiplayer = mp;
+		for (uint32_t s = 0; s < 32; ++s) {
+			const uint32_t seed = 0x4A180000U + s * 2654435761U;
+			currlevel = kReliquaryLevel2;
+			leveltype = DTYPE_CATHEDRAL;
+			setlevel = false;
+			glSeedTbl[kReliquaryLevel2] = seed;
+			MyPlayer->plractive = true;
+			MyPlayer->plrlevel = kReliquaryLevel2;
+			MyPlayer->_pHitPoints = 500 << 6;
+			MyPlayer->_pMaxHP = 500 << 6;
+			MyPlayer->_pHPBase = 500 << 6;
+			MyPlayer->_pMaxHPBase = 500 << 6;
+			MyPlayer->_pmode = PM_STAND;
+			MyPlayer->pOriginalCathedral = false;
+
+			ResetReliquaryPatrols();
+			ResetReliquaryWfcState();
+			SetRndSeed(seed);
+			InitLighting();
+			InitLevelMonsters();
+			CreateL5Dungeon(seed, ENTRY_MAIN);
+			PopulateHeadlessTileMetadata();
+			InitL1Triggers();
+			SetRndSeed(seed);
+			GetLevelMTypes();
+			numthemes = 0;
+			InitMultiView();
+			SetRndSeed(seed);
+			InitGolems();
+			InitObjects();
+			InitMonsters();
+			InitItems();
+			InitMissiles();
+			InitCorpses();
+			StampReliquaryAstralPitCorpses();
+
+			// Run BOTH WFC patrol init and floor-fallback patrol init (first visit + simulated revisit).
+			for (int visit = 0; visit < 2; ++visit) {
+				const PatrolRouteSpan wfcRoutes = GetReliquaryWfcPatrolRoutes();
+				if (visit == 0 && !wfcRoutes.empty()) {
+					InitReliquaryPatrols(wfcRoutes, seed);
+				} else {
+					InitReliquaryFloorPatrols(seed ^ static_cast<uint32_t>(visit));
+				}
+
+				const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
+				ASSERT_TRUE(pit.valid);
+				int balrogsInPit = 0;
+				int balrogsOutsidePit = 0;
+				for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+					const Monster &m = Monsters[ActiveMonsters[i]];
+					if (m.hitPoints <= 0 || m.type().type != MT_BALROG)
+						continue;
+					if (inPit(pit, m.position.tile)) {
+						balrogsInPit++;
+						EXPECT_EQ(m.flags & MFLAG_CAN_OPEN_DOOR, 0U);
+					} else {
+						balrogsOutsidePit++;
+					}
+				}
+				EXPECT_EQ(balrogsInPit, 1) << "mp=" << mp << " seed=" << seed << " visit=" << visit;
+				EXPECT_EQ(balrogsOutsidePit, 0) << "mp=" << mp << " seed=" << seed << " visit=" << visit;
+			}
+
+			// Simulate 220 combat/AI ticks with player in the Observation Alcove (switch unpulled).
+			const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
+			MyPlayer->position.tile = pit.leverTile;
+			MyPlayer->position.future = pit.leverTile;
+			for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+				Monster &m = Monsters[ActiveMonsters[i]];
+				if (m.type().type == MT_BALROG) {
+					m.activeForTicks = UINT8_MAX;
+					m.enemy = MyPlayerId;
+					m.enemyPosition = pit.leverTile;
+					m.flags &= ~MFLAG_NO_ENEMY;
+				}
+			}
+			for (int tick = 0; tick < 220; ++tick) {
+				MyPlayer->_pHitPoints = MyPlayer->_pMaxHP;
+				MyPlayer->_pHPBase = MyPlayer->_pMaxHPBase;
+				ProcessMonsters();
+			}
+			int balrogsInPitAfter = 0;
+			int balrogsOutsideAfter = 0;
+			for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+				const Monster &m = Monsters[ActiveMonsters[i]];
+				if (m.hitPoints <= 0 || m.type().type != MT_BALROG)
+					continue;
+				if (inPit(pit, m.position.tile))
+					balrogsInPitAfter++;
+				else
+					balrogsOutsideAfter++;
+			}
+			EXPECT_EQ(balrogsInPitAfter, 1) << "Escaped Pit after 220 ticks! mp=" << mp << " seed=" << seed;
+			EXPECT_EQ(balrogsOutsideAfter, 0) << "Found outside Pit after 220 ticks! mp=" << mp << " seed=" << seed;
+		}
+	}
+
+	pMegaTiles = std::move(prevMegaTiles);
+}
+
 } // namespace
 } // namespace devilution

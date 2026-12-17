@@ -614,7 +614,7 @@ TEST_F(KadisFuryArcTest, ZeroStructTableAndProtocolPinDrift)
 	while (UniqueItems[activeUniqueCount].UIItemId != UITYPE_INVALID) {
 		activeUniqueCount++;
 	}
-	EXPECT_EQ(activeUniqueCount, 114U);
+	EXPECT_EQ(activeUniqueCount, 115U);
 	EXPECT_EQ(MAX_SPELLS, 52);
 	EXPECT_EQ(NUM_MTYPES, 138);
 

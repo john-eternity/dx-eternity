@@ -606,6 +606,13 @@ std::string DebugCmdGenerateUniqueItem(const string_view parameter)
 	return DebugSpawnUniqueItem(parameter.data());
 }
 
+#ifdef DX_DEV_CHEATS
+std::string DebugCmdSpawnReprieve(const string_view /*parameter*/)
+{
+	return DebugSpawnUniqueItem("reprieve");
+}
+#endif
+
 std::string DebugCmdGenerateItem(const string_view parameter)
 {
 	return DebugSpawnItem(parameter.data());
@@ -1093,6 +1100,9 @@ std::vector<DebugCmdItem> DebugCmdList = {
 	{ "changehp", "Changes health by {value} (Use a negative value to remove health).", "{value}", &DebugCmdChangeHealth },
 	{ "changemp", "Changes mana by {value} (Use a negative value to remove mana).", "{value}", &DebugCmdChangeMana },
 	{ "dropu", "Attempts to generate unique item {name}.", "{name}", &DebugCmdGenerateUniqueItem },
+#ifdef DX_DEV_CHEATS
+	{ "reprieve", "Spawns an identified Reprieve unique ring at the player's feet.", "", &DebugCmdSpawnReprieve },
+#endif
 	{ "drop", "Attempts to generate item {name}.", "{name}", &DebugCmdGenerateItem },
 	{ "talkto", "Interacts with a NPC whose name contains {name}.", "{name}", &DebugCmdTalkToTowner },
 	{ "exit", "Exits the game.", "", &DebugCmdExit },

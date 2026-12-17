@@ -14,6 +14,7 @@
 #include "engine/direction.hpp"
 #include "engine/path.h"
 #include "levels/gendung.h"
+#include "levels/reliquary_wfc.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "objects.h"
@@ -37,10 +38,16 @@ bool CanMonsterPatrol(const Monster &m)
 		return false;
 	if (m.position.tile == Point { 1, 0 })
 		return false;
+	// Never recruit monsters inside sealed Astral Pit/Haven/Vault zones or the L2 Bound Astral Fiend (MT_BALROG).
+	const _monster_id mtype = m.type().type;
+	if (IsReliquaryLevel(currlevel)
+	    && ((currlevel == kReliquaryLevel2 && mtype == MT_BALROG)
+	        || IsReliquaryAstralPitOrHavenTile(m.position.tile))) {
+		return false;
+	}
 	// Teleport-only casters (Counselor/Magistrate/Cabalist/Advocate/Lich/Arch-Lich/Dark Mage)
 	// intentionally skip loading MonsterGraphic::Walk in InitMonsterGFX(); calling Walk() on them
 	// leaves animInfo.sprites null and crashes DrawMonsterHelper().
-	const _monster_id mtype = m.type().type;
 	if (mtype == MT_GOLEM || m.ai == MonsterAIID::Golem)
 		return false;
 	if (IsAnyOf(mtype, MT_COUNSLR, MT_MAGISTR, MT_CABALIST, MT_ADVOCATE, MT_LICH, MT_ARCHLICH, MT_DARKMAGE))

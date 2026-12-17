@@ -739,7 +739,7 @@ int CalculateToHitBonus(int level)
 
 int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 {
-	if (IsAnyOf(power.type, IPL_ACIDPOOL, IPL_APOCPROC, IPL_WORLDBREAKER))
+	if (IsAnyOf(power.type, IPL_ACIDPOOL, IPL_APOCPROC, IPL_WORLDBREAKER, IPL_REPRIEVE))
 		return 0;
 
 	g_tormentMaxRoll = (item.dwBuff & CF_TORMENT) != 0;
@@ -1527,6 +1527,8 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 	for (int j = 0; UniqueItems[j].UIItemId != UITYPE_INVALID; j++) {
 		if (!IsUniqueAvailable(j))
 			continue;
+		if (j == UITEM_REPRIEVE)
+			continue;
 		if (!recreate && IsAnyOf(j, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
 			continue;
 		const unique_base_item baseItemId = AllItemsList[item.IDidx].iItemId;
@@ -1560,7 +1562,7 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 
 void GetUniqueItem(const Player &player, Item &item, _unique_items uid)
 {
-	if (uid < 0 || uid > UITEM_WORLDBREAKER || UniqueItems[uid].UIName == nullptr || UniqueItems[uid].UIItemId == UITYPE_INVALID) {
+	if (uid < 0 || uid > UITEM_REPRIEVE || UniqueItems[uid].UIName == nullptr || UniqueItems[uid].UIItemId == UITYPE_INVALID) {
 		item.clear();
 		return;
 	}
@@ -1576,7 +1578,7 @@ void GetUniqueItem(const Player &player, Item &item, _unique_items uid)
 	CopyUtf8(item._iIName, UniqueItems[uid].UIName, sizeof(item._iIName));
 	item._iIvalue = UniqueItems[uid].UIValue;
 
-	if (item._iMiscId == IMISC_UNIQUE || IsAnyOf(uid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+	if (item._iMiscId == IMISC_UNIQUE || IsAnyOf(uid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER, UITEM_REPRIEVE))
 		item._iSeed = uid;
 
 	item._iUid = uid;
@@ -1630,7 +1632,10 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 	else if (uper == 1)
 		item._iCreateInfo |= CF_UPER1;
 
-	if (item._iMiscId != IMISC_UNIQUE && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_SERENITY), static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER), static_cast<uint32_t>(UITEM_WINDFORCE), static_cast<uint32_t>(UITEM_MINDCRY), static_cast<uint32_t>(UITEM_MESSERREAVER)))) {
+	const bool isDirectReprieve = recreate
+	    && iseed == static_cast<uint32_t>(UITEM_REPRIEVE)
+	    && AllItemsList[static_cast<size_t>(idx)].iItemId == UITYPE_RING;
+	if (item._iMiscId != IMISC_UNIQUE && !isDirectReprieve && !(recreate && IsAnyOf(iseed, static_cast<uint32_t>(UITEM_SERENITY), static_cast<uint32_t>(UITEM_KADISFURY), static_cast<uint32_t>(UITEM_APOSTATESCROOK), static_cast<uint32_t>(UITEM_LOXLEYSBEND), static_cast<uint32_t>(UITEM_WORLDBREAKER), static_cast<uint32_t>(UITEM_WINDFORCE), static_cast<uint32_t>(UITEM_MINDCRY), static_cast<uint32_t>(UITEM_MESSERREAVER)))) {
 		int iblvl = GetItemBLevel(lvl, item._iMiscId, onlygood, uper == 15);
 		if (iblvl != -1) {
 			_unique_items uid = CheckUnique(item, iblvl, uper, recreate);
@@ -1654,7 +1659,7 @@ void SetupAllItemsCore(const Player &player, Item &item, _item_indexes idx, uint
 			    && iseed == static_cast<uint32_t>(UITEM_APOSTATESCROOK)
 			    && baseItemId == UITYPE_QUARSTAFF
 			    && UniqueItems[iseed].UIItemId == UITYPE_COMPSTAFF;
-			if (iseed > static_cast<uint32_t>(UITEM_WORLDBREAKER)
+			if (iseed > static_cast<uint32_t>(UITEM_REPRIEVE)
 			    || UniqueItems[iseed].UIName == nullptr
 			    || UniqueItems[iseed].UIItemId == UITYPE_INVALID
 			    || (baseItemId != UniqueItems[iseed].UIItemId && !isLegacyQuarstaffOmen)) {
@@ -2820,7 +2825,7 @@ uint8_t GetOutlineColor(const Item &item, bool checkReq)
 
 bool IsUniqueAvailable(int i)
 {
-	return gbIsHellfire || i <= 89 || IsAnyOf(i, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER);
+	return gbIsHellfire || i <= 89 || IsAnyOf(i, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER, UITEM_REPRIEVE);
 }
 
 void ClearUniqueItemFlags()
@@ -2961,7 +2966,7 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	auto effectiveItemMaxDam = [](const Item &item) -> int {
 		int maxDam = item._iMaxDam;
 		if (item._iMagical == ITEM_QUALITY_UNIQUE && !item._iIdentified
-		    && item._iUid >= 0 && item._iUid <= UITEM_WORLDBREAKER) {
+		    && item._iUid >= 0 && item._iUid <= UITEM_REPRIEVE) {
 			for (const auto &power : UniqueItems[item._iUid].powers) {
 				if (power.type == IPL_INVALID)
 					break;
@@ -2976,7 +2981,7 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	auto effectiveItemAC = [](const Item &item) -> int {
 		int ac = item._iAC;
 		if (item._iMagical == ITEM_QUALITY_UNIQUE && !item._iIdentified
-		    && item._iUid >= 0 && item._iUid <= UITEM_WORLDBREAKER) {
+		    && item._iUid >= 0 && item._iUid <= UITEM_REPRIEVE) {
 			for (const auto &power : UniqueItems[item._iUid].powers) {
 				if (power.type == IPL_INVALID)
 					break;
@@ -3688,7 +3693,12 @@ Item *SpawnUnique(_unique_items uid, Point position, std::optional<int> level /*
 	while (AllItemsList[idx].iItemId != UniqueItems[uid].UIItemId)
 		idx++;
 
-	if (sgGameInitInfo.nDifficulty == DIFF_NORMAL || IsAnyOf(uid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER)) {
+	if (uid == UITEM_REPRIEVE) {
+		const uint32_t savedSeed = GetLCGEngineState();
+		const int clampedLevel = std::min(std::max(curlv, 0), static_cast<int>(CF_LEVEL));
+		SetupAllItemsCore(*MyPlayer, item, static_cast<_item_indexes>(idx), static_cast<uint32_t>(uid), clampedLevel, 0, false, /*recreate=*/true, /*pregen=*/false, nullptr);
+		SetRndSeed(savedSeed);
+	} else if (sgGameInitInfo.nDifficulty == DIFF_NORMAL || IsAnyOf(uid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER)) {
 		GetItemAttrs(item, static_cast<_item_indexes>(idx), curlv);
 		item._iCreateInfo = curlv;
 		GetUniqueItem(*MyPlayer, item, uid);
@@ -3994,7 +4004,7 @@ struct ScopedUniqueFlagsReset {
 
 bool BuildDefilerCuratedUnique(const Player &player, Item &outItem, _unique_items uid, int8_t mLevel)
 {
-	if (uid < 0 || uid > UITEM_WORLDBREAKER || UniqueItems[uid].UIName == nullptr || UniqueItems[uid].UIItemId == UITYPE_INVALID)
+	if (uid < 0 || uid > UITEM_REPRIEVE || UniqueItems[uid].UIName == nullptr || UniqueItems[uid].UIItemId == UITYPE_INVALID)
 		return false;
 
 	_item_indexes baseIdx = IDI_NONE;
@@ -4822,6 +4832,8 @@ bool DoOil(Player &player, int cii)
 		return _("10% chance: Apocalypse (up to 5 targets)");
 	case IPL_WORLDBREAKER:
 		return _("360 cleave, 10% Stone Curse nova");
+	case IPL_REPRIEVE:
+		return _("Horadric Ward: 25% damage taken staggered over 3s (Unique-Equipped)");
 	default:
 		return _("Another ability (NW)");
 	}
@@ -4873,7 +4885,7 @@ void DrawUniqueInfo(const Surface &out)
 	for (const auto &power : uitem.powers) {
 		if (power.type == IPL_INVALID)
 			break;
-		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+		if (power.type == IPL_INVCURS && IsAnyOf(curruitem._iUid, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER, UITEM_REPRIEVE))
 			continue;
 		const StringOrView powerText = PrintItemPower(power.type, curruitem);
 		const string_view powerSv = powerText.str();
@@ -4948,7 +4960,7 @@ void PrintItemDur(const Item &item)
 	int displayMaxDam = item._iMaxDam;
 	int displayAC = item._iAC;
 	if (item._iMagical == ITEM_QUALITY_UNIQUE && !item._iIdentified
-	    && item._iUid >= 0 && item._iUid <= UITEM_WORLDBREAKER) {
+	    && item._iUid >= 0 && item._iUid <= UITEM_REPRIEVE) {
 		for (const auto &power : UniqueItems[item._iUid].powers) {
 			if (power.type == IPL_INVALID)
 				break;
@@ -5685,6 +5697,15 @@ std::string DebugSpawnUniqueItem(std::string itemName)
 	if (!foundUnique)
 		return "No unique found!";
 
+	if (IsAnyOf(uniqueIndex, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER, UITEM_REPRIEVE)) {
+		Item *spawned = SpawnUnique(static_cast<_unique_items>(uniqueIndex), MyPlayer->position.tile, std::nullopt, false);
+		if (spawned == nullptr)
+			return "No space to generate the item!";
+		spawned->_iIdentified = true;
+		NetSendCmdPItem(false, CMD_SPAWNITEM, spawned->position, *spawned);
+		return StrCat("Item generated successfully: ", uniqueItem.UIName);
+	}
+
 	_item_indexes uniqueBaseIndex = IDI_GOLD;
 	for (std::underlying_type_t<_item_indexes> j = IDI_GOLD; j <= IDI_LAST; j++) {
 		if (!IsItemAvailable(j))
@@ -5795,7 +5816,7 @@ StringOrView Item::getName() const
 	} else if (!_iIdentified || _iCreateInfo == 0 || _iMagical == ITEM_QUALITY_NORMAL) {
 		return GetTranslatedItemName(*this);
 	} else if (_iMagical == ITEM_QUALITY_UNIQUE) {
-		if (_iUid >= 0 && _iUid <= UITEM_WORLDBREAKER && UniqueItems[_iUid].UIName != nullptr)
+		if (_iUid >= 0 && _iUid <= UITEM_REPRIEVE && UniqueItems[_iUid].UIName != nullptr)
 			return _(UniqueItems[_iUid].UIName);
 		return string_view(_iIName);
 	} else {

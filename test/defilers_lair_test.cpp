@@ -432,7 +432,7 @@ TEST_F(DefilersLairTest, PinsAndFrozenTables)
 		if (uniqueItemCount > 256)
 			break;
 	}
-	EXPECT_EQ(uniqueItemCount + 1U, 115U);
+	EXPECT_EQ(uniqueItemCount + 1U, 116U);
 
 	EXPECT_EQ(static_cast<size_t>(SpellID::RuneOfStone) + 1U, 52U);
 	EXPECT_NE(SpellsData[static_cast<size_t>(SpellID::Firebolt)].sNameText, nullptr);

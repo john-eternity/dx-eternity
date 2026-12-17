@@ -266,7 +266,7 @@ bool CanEquip(Player &player, const Item &item, inv_body_loc bodyLocation)
 
 	case INVLOC_RING_LEFT:
 	case INVLOC_RING_RIGHT:
-		return item._iLoc == ILOC_RING;
+		return item._iLoc == ILOC_RING && !WouldEquipDuplicateReprieve(player, item, bodyLocation);
 
 	default:
 		return false;
@@ -445,6 +445,17 @@ void CheckInvPaste(Player &player, Point cursorPosition)
 
 	if (player._pmode > PM_WALK_SIDEWAYS && IsNoneOf(il, ILOC_UNEQUIPABLE, ILOC_BELT))
 		return;
+
+	if (il == ILOC_RING) {
+		const inv_body_loc targetRingSlot = (slot == SLOTXY_RING_LEFT) ? INVLOC_RING_LEFT : INVLOC_RING_RIGHT;
+		if (WouldEquipDuplicateReprieve(player, player.HoldItem, targetRingSlot)) {
+			if (&player == MyPlayer) {
+				PlaySFX(IS_TITLSLCT);
+				player.SaySpecific(HeroSpeech::ICantDoThat);
+			}
+			return;
+		}
+	}
 
 	struct InvPasteSnapshot {
 		std::array<Item, NUM_INVLOC> invBody {};

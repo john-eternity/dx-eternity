@@ -4498,6 +4498,8 @@ void MonstCheckDoors(const Monster &monster)
 		// Doors use _oVar4 to track open/closed state, non-zero values indicate an open door
 		if (!door.isDoor() || door._oVar4 != DOOR_CLOSED)
 			continue;
+		if (IsReliquaryLevel(currlevel) && (door._oSelFlag == 0 || (monster.flags & MFLAG_CAN_OPEN_DOOR) == 0))
+			continue;
 
 		OperateDoor(door, true);
 	}

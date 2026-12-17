@@ -600,5 +600,7 @@ void SpawnGolem(Player &player, Monster &golem, Point position, Missile &missile
 bool CanTalkToMonst(const Monster &monster);
 int encode_enemy(Monster &monster);
 void decode_enemy(Monster &monster, int enemyId);
+bool IsReliquaryReprieveDropper(const Monster &monster);
+bool TryRollReliquaryReprieveDrop(const Monster &monster, bool sendmsg);
 
 } // namespace devilution

@@ -1099,6 +1099,18 @@ void InitDungMsgs(Player &player);
 void PlayDungMsgs();
 bool HasUniqueItem(const Item &item, _unique_items uid);
 bool HasUniqueEquipped(const Player &player, _unique_items uid);
+bool IsReprieveRing(const Item &item);
+bool WouldEquipDuplicateReprieve(const Player &player, const Item &item, inv_body_loc targetSlot);
+
+struct ReprieveStaggerState {
+	int pool = 0;
+	int ticksRemaining = 0;
+};
+constexpr int kReprieveStaggerTicks = 60; // 3.0s at 20 Hz fixed-point sim ticks
+void ResetReprieveStagger(size_t playerId);
+void ResetAllReprieveStagger();
+ReprieveStaggerState GetReprieveStaggerState(size_t playerId);
+
 HeroClass GetPlayerSpriteClass(HeroClass cls);
 
 #ifdef BUILD_TESTING

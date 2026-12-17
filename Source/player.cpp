@@ -2706,6 +2706,7 @@ void InitPlayer(Player &player, bool firstTime)
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
 	ResetKadisFuryArcCooldown(player.getId());
+	ResetReprieveStagger(player.getId());
 	if (hadClassSkill) {
 		CalcPlrInv(player, false);
 	}
@@ -2967,6 +2968,7 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 	player.apocProcCooldown = 0;
 	player.stoneNovaCooldown = 0;
 	ResetKadisFuryArcCooldown(player.getId());
+	ResetReprieveStagger(player.getId());
 	if (hadClassSkill) {
 		CalcPlrInv(player, false);
 	}
@@ -3080,6 +3082,41 @@ void StripTopGold(Player &player)
 	}
 }
 
+namespace {
+
+std::array<ReprieveStaggerState, MAX_PLRS> gReprieveStagger {};
+
+void TickReprieveStagger(Player &player, size_t playerId)
+{
+	if (playerId >= MAX_PLRS)
+		return;
+	ReprieveStaggerState &st = gReprieveStagger[playerId];
+	if (st.pool <= 0 && st.ticksRemaining <= 0)
+		return;
+	if (currlevel == 0 || leveltype == DTYPE_TOWN || (player._pHitPoints >> 6) <= 0 || PlrDeathModeOK(player)) {
+		st = {};
+		return;
+	}
+	const int tickDrain = (st.ticksRemaining <= 1)
+	    ? st.pool
+	    : std::max(1, static_cast<int>((static_cast<int64_t>(st.pool) + st.ticksRemaining - 1) / st.ticksRemaining));
+	st.pool -= tickDrain;
+	if (st.ticksRemaining > 0)
+		st.ticksRemaining--;
+	if (st.pool <= 0)
+		st = {};
+
+	RedrawComponent(PanelDrawComponent::Health);
+	player._pHitPoints -= tickDrain;
+	player._pHPBase -= tickDrain;
+	if ((player._pHitPoints >> 6) <= 0) {
+		st = {};
+		SyncPlrKill(player, DeathReason::MonsterOrTrap);
+	}
+}
+
+} // namespace
+
 void ApplyPlrDamage(DamageType damageType, Player &player, int dam, int minHP /*= 0*/, int frac /*= 0*/, DeathReason deathReason /*= DeathReason::MonsterOrTrap*/)
 {
 	int totalDamage = (dam << 6) + frac;
@@ -3114,6 +3151,19 @@ void ApplyPlrDamage(DamageType damageType, Player &player, int dam, int minHP /*
 
 	if (totalDamage == 0)
 		return;
+
+	if (totalDamage > 0 && currlevel != 0 && leveltype != DTYPE_TOWN && player._pHitPoints > 0 && HasUniqueEquipped(player, UITEM_REPRIEVE)) {
+		const size_t pid = player.getId();
+		if (pid < MAX_PLRS) {
+			const int deferred = totalDamage / 4;
+			if (deferred > 0) {
+				totalDamage -= deferred;
+				ReprieveStaggerState &st = gReprieveStagger[pid];
+				st.pool = static_cast<int>(std::min<int64_t>(INT32_MAX, static_cast<int64_t>(st.pool) + deferred));
+				st.ticksRemaining = kReprieveStaggerTicks;
+			}
+		}
+	}
 
 	RedrawComponent(PanelDrawComponent::Health);
 	player._pHitPoints -= totalDamage;
@@ -3350,6 +3400,7 @@ void ProcessPlayers()
 				player.stoneNovaCooldown--;
 			}
 			TickKadisFuryArcCooldown(pnum);
+			TickReprieveStagger(player, pnum);
 
 			if (!PlrDeathModeOK(player) && (player._pHitPoints >> 6) <= 0) {
 				SyncPlrKill(player, DeathReason::Unknown);
@@ -3887,13 +3938,66 @@ bool HasUniqueItem(const Item &item, _unique_items uid)
 	if (uid == UITEM_WORLDBREAKER) {
 		return name == "Worldbreaker";
 	}
+	if (uid == UITEM_REPRIEVE) {
+		return name == "Reprieve";
+	}
 	return false;
 }
 
 bool HasUniqueEquipped(const Player &player, _unique_items uid)
 {
 	return HasUniqueItem(player.InvBody[INVLOC_HAND_LEFT], uid)
-	    || HasUniqueItem(player.InvBody[INVLOC_HAND_RIGHT], uid);
+	    || HasUniqueItem(player.InvBody[INVLOC_HAND_RIGHT], uid)
+	    || HasUniqueItem(player.InvBody[INVLOC_RING_LEFT], uid)
+	    || HasUniqueItem(player.InvBody[INVLOC_RING_RIGHT], uid);
+}
+
+bool IsReprieveRing(const Item &item)
+{
+	if (item.isEmpty() || item._iMagical != ITEM_QUALITY_UNIQUE || item._itype != ItemType::Ring) {
+		return false;
+	}
+	if (item._iUid == UITEM_REPRIEVE) {
+		return true;
+	}
+	if (item._iSeed == static_cast<uint32_t>(UITEM_REPRIEVE) && (item._iCreateInfo & CF_UNIQUE) != 0) {
+		return true;
+	}
+	return std::string_view(item._iIName) == "Reprieve";
+}
+
+bool WouldEquipDuplicateReprieve(const Player &player, const Item &item, inv_body_loc targetSlot)
+{
+	if (!IsReprieveRing(item)) {
+		return false;
+	}
+	if (targetSlot == INVLOC_RING_LEFT) {
+		return IsReprieveRing(player.InvBody[INVLOC_RING_RIGHT]);
+	}
+	if (targetSlot == INVLOC_RING_RIGHT) {
+		return IsReprieveRing(player.InvBody[INVLOC_RING_LEFT]);
+	}
+	return false;
+}
+
+void ResetReprieveStagger(size_t playerId)
+{
+	if (playerId < MAX_PLRS) {
+		gReprieveStagger[playerId] = {};
+	}
+}
+
+void ResetAllReprieveStagger()
+{
+	gReprieveStagger.fill({});
+}
+
+ReprieveStaggerState GetReprieveStaggerState(size_t playerId)
+{
+	if (playerId >= MAX_PLRS) {
+		return {};
+	}
+	return gReprieveStagger[playerId];
 }
 
 #ifdef BUILD_TESTING

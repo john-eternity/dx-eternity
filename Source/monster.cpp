@@ -1968,6 +1968,7 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 			if (GenerateRnd(50) == 0)
 				SpawnUnique(UITEM_SERENITY, monster.position.tile + Displacement { 0, 1 }, std::nullopt, sendmsg);
 		}
+		TryRollReliquaryReprieveDrop(monster, sendmsg);
 	}
 	return true;
 }
@@ -3147,6 +3148,15 @@ bool IsTileAccessibleInternal(const Monster &monster, Point position)
 				if (nextDist > 6 && nextDist >= curDist)
 					return false;
 			}
+		}
+	}
+
+	if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && monster.type().type == MT_BALROG
+	    && gReliquaryAstralPitAnchor.valid && !gReliquaryAstralPitAnchor.unlocked) {
+		const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
+		if (position.x < pit.pitBoundsMin.x || position.x > pit.pitBoundsMax.x
+		    || position.y < pit.pitBoundsMin.y || position.y > pit.pitBoundsMax.y) {
+			return false;
 		}
 	}
 
@@ -6954,6 +6964,14 @@ bool DirOK(const Monster &monster, Direction mdir)
 			}
 		}
 	}
+	if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && monster.type().type == MT_BALROG
+	    && gReliquaryAstralPitAnchor.valid && !gReliquaryAstralPitAnchor.unlocked) {
+		const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
+		if (futurePosition.x < pit.pitBoundsMin.x || futurePosition.x > pit.pitBoundsMax.x
+		    || futurePosition.y < pit.pitBoundsMin.y || futurePosition.y > pit.pitBoundsMax.y) {
+			return false;
+		}
+	}
 	if (monster.leaderRelation == LeaderRelation::Leashed) {
 		return futurePosition.WalkingDistance(monster.getLeader()->position.future) < 4;
 	}
@@ -7735,6 +7753,33 @@ unsigned int Monster::toHitSpecial(_difficulty difficulty) const
 	}
 
 	return baseToHitSpecial;
+}
+
+bool IsReliquaryReprieveDropper(const Monster &monster)
+{
+	return IsAnyOf(monster.uniqueType,
+	    UniqueMonsterType::ReliquaryAldric,
+	    UniqueMonsterType::ReliquaryMalen,
+	    UniqueMonsterType::ReliquaryGrimspire,
+	    UniqueMonsterType::ReliquaryVane,
+	    UniqueMonsterType::ReliquaryOren,
+	    UniqueMonsterType::ReliquaryPaleShroud,
+	    UniqueMonsterType::ArchWardenKellas);
+}
+
+bool TryRollReliquaryReprieveDrop(const Monster &monster, bool sendmsg)
+{
+	if (gbIsClosedRealm)
+		return false;
+	if (!IsReliquaryLevel(currlevel))
+		return false;
+	if (!IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT))
+		return false;
+	if (!IsReliquaryReprieveDropper(monster))
+		return false;
+	if (GenerateRnd(10000) >= 225)
+		return false;
+	return SpawnUnique(UITEM_REPRIEVE, monster.position.tile, std::nullopt, sendmsg) != nullptr;
 }
 
 } // namespace devilution

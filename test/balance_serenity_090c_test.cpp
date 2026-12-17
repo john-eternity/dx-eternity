@@ -199,7 +199,7 @@ TEST_F(BalanceSerenity090cTest, BuildPinFrozenTablesAndMonsterParity)
 	while (UniqueItems[activeUniqueCount].UIItemId != UITYPE_INVALID) {
 		activeUniqueCount++;
 	}
-	EXPECT_EQ(activeUniqueCount, 114U); // 114 active (0..113) + 1 UITYPE_INVALID sentinel == 115
+	EXPECT_EQ(activeUniqueCount, 115U); // 115 active (0..114) + 1 UITYPE_INVALID sentinel == 116
 	EXPECT_EQ(MAX_SPELLS, 52);
 	EXPECT_EQ(NUM_MTYPES, 138);
 

@@ -548,9 +548,10 @@ const UniqueItem UniqueItems[] = {
 { N_("Omen"),                    UITYPE_COMPSTAFF,           1,        8,    35000, { { IPL_SPLLVLADD,        2,        2 }, { IPL_MAG,             40,       40 }, { IPL_MANA,            80,       80 }, { IPL_GETHIT,           8,        8 }, { IPL_AC_CURSE,        50,       50 }, { IPL_ALLRES,         -30,      -30 }, { IPL_INVCURS, ITEM_LONGSTAFF       }, { IPL_APOCPROC,        10,       10 } }  },
 { N_("Loxley"),                  UITYPE_WARBOW,              1,        8,    35000, { { IPL_KNOCKBACK                     }, { IPL_DEX,             40,       40 }, { IPL_MAXDAM,          30,       30 }, { IPL_STEALMANA,        5,        5 }, { IPL_LIGHT_CURSE,      4,        4 }, { IPL_LIFE_CURSE,      50,       50 }, { IPL_INVCURS, ITEM_STLSHRTBOW      }, { IPL_ACIDPOOL,        15,       15 } }  },
 { N_("Worldbreaker"),            UITYPE_GREATAXE,            1,        6,    30000, { { IPL_TOHIT,          100,      100 }, { IPL_DAMP,           200,      200 }, { IPL_VIT,             25,       25 }, { IPL_FASTATTACK,       2,        2 }, { IPL_ALLRES,         -30,      -30 }, { IPL_WORLDBREAKER,    10,       10 } }  },
+{ N_("Reprieve"),                UITYPE_RING,               15,        5,    45000, { { IPL_ALLRES,          20,       25 }, { IPL_ATTRIBS,          8,       12 }, { IPL_LIFE,            30,       45 }, { IPL_INVCURS, ICURS_EMPYREAN_BAND  }, { IPL_REPRIEVE,        25,        3 } }  },
 { "",                            UITYPE_INVALID,             0,        0,        0, { {                                   }, {                                   }, {                                   }, {                                   }, {                                   }, {                                   } }  },
 	// clang-format on
 };
-static_assert(sizeof(UniqueItems) / sizeof(UniqueItems[0]) == 115U, "UniqueItems must have 114 active entries (0..113 incl. Worldbreaker) plus 1 sentinel");
+static_assert(sizeof(UniqueItems) / sizeof(UniqueItems[0]) == 116U, "UniqueItems must have 115 active entries (0..114 incl. Reprieve) plus 1 sentinel");
 
 } // namespace devilution

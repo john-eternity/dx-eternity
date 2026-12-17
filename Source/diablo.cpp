@@ -126,7 +126,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v1.1d";
+char gszProductName[64] = "DX-Eternity Beta v1.1e";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -151,7 +151,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v1.1d";
+char gszVersionNumber[64] = "Beta v1.1e";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1344,8 +1344,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v1.1d") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v1.1d") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v1.1e") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v1.1e") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -3017,6 +3017,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	_music_id neededTrack = GetLevelMusic(leveltype);
 	ClearFloatingNumbers();
 	ResetKadisFuryArcCooldowns();
+	ResetAllReprieveStagger();
 	ClearKadisFuryArcVisuals();
 	ResetReliquaryPatrols();
 	ResetReliquaryWfcState();
@@ -3184,6 +3185,12 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				InitCorpses();
 				IncProgress();
 				LoadLevel();
+				if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && gReliquaryAstralPitAnchor.valid) {
+					const Object *lever = FindObjectAtPosition(gReliquaryAstralPitAnchor.leverTile);
+					if (lever != nullptr && lever->_otype == OBJ_SWITCHSKL && lever->_oSelFlag == 0) {
+						SetReliquaryAstralPitUnlocked(true);
+					}
+				}
 				IncProgress();
 			}
 			if (IsReliquaryLevel(currlevel)) {

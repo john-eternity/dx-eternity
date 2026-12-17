@@ -927,7 +927,7 @@ TEST_F(ReliquaryWfcTest, EndToEndPhase1BPatrolIntegration)
 			for (size_t i = 0; i < ids.size(); ++i)
 				prevPos[i] = Monsters[static_cast<size_t>(ids[i])].position.tile;
 
-			for (int tick = 0; tick < 1000; ++tick) {
+			for (int tick = 0; tick < 1500; ++tick) {
 				ProcessReliquaryPatrols();
 				AdvanceWalkingMonstersOneTick();
 
