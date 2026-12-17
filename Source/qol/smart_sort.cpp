@@ -1321,7 +1321,7 @@ GridFreeSpaceMetrics EvaluateGridFreeSpace(int gridWidth, int gridHeight, const 
 	// Tertiary: contiguous open columns on right / open rows on bottom
 	int64_t score = 0;
 	score += static_cast<int64_t>(m.free2x3Slots) * 100000000LL;
-	score += static_cast<int64_t>(residual1x2After2x3) * 25000000LL;
+	score += static_cast<int64_t>(residual1x2After2x3) * 500000LL;
 	score += static_cast<int64_t>(m.largestEmptyRectArea) * 2000000LL;
 	score += static_cast<int64_t>(m.fullEmptyColumns) * 1500000LL;
 	if (gridHeight >= 6) {

@@ -75,7 +75,7 @@ Item MakeSizedItem(_item_indexes idx, uint32_t seed, int goldAmount = 0)
 	Item item {};
 	InitializeItem(item, idx);
 	item._iSeed = seed;
-	item._iCreateInfo = static_cast<uint16_t>((seed & 0x0FFEU) | 1U);
+	item._iCreateInfo = 0;
 	if (idx == IDI_GOLD) {
 		item._itype = ItemType::Gold;
 		item._ivalue = goldAmount > 0 ? goldAmount : 500;
@@ -295,6 +295,8 @@ protected:
 		MyPlayer = &Players[0];
 		InspectPlayer = MyPlayer;
 		MyPlayer->_pmode = PM_STAND;
+		MyPlayer->_pHPBase = 100 << 6;
+		MyPlayer->_pMaxHPBase = 100 << 6;
 		MyPlayer->_pHitPoints = 100 << 6;
 		MyPlayer->_pMaxHP = 100 << 6;
 		MyPlayer->HoldItem.clear();
@@ -1007,22 +1009,45 @@ TEST_F(SmartSortTest, PerformanceWithinStrictTimeBudget)
 		batch.reserve(static_cast<size_t>(count));
 		for (int b = 0; b < count; ++b) {
 			std::vector<PackItemInput> items;
+			std::vector<uint8_t> occ(static_cast<size_t>(w * h), 0);
 			int area = 0;
-			const int maxArea = (w * h * 75) / 100;
+			const int maxArea = (w * h * 85) / 100;
 			uint32_t key = 1U;
-			while (area < maxArea && items.size() < static_cast<size_t>(kMaxSortItems)) {
+			for (int attempts = 0; attempts < 80 && area < maxArea && items.size() < static_cast<size_t>(kMaxSortItems); ++attempts) {
 				const auto [iw, ih] = kFootprints[rng() % kFootprints.size()];
 				if (area + iw * ih > maxArea)
-					break;
-				items.push_back(PackItemInput {
-				    static_cast<uint16_t>(items.size()),
-				    iw,
-				    ih,
-				    static_cast<uint8_t>(rng() % 6),
-				    static_cast<uint16_t>(rng() % 30),
-				    key++,
-				});
-				area += iw * ih;
+					continue;
+				bool placed = false;
+				for (int y = 0; y + ih <= h && !placed; ++y) {
+					for (int x = 0; x + iw <= w && !placed; ++x) {
+						bool fits = true;
+						for (int dy = 0; dy < ih && fits; ++dy) {
+							for (int dx = 0; dx < iw; ++dx) {
+								if (occ[static_cast<size_t>((y + dy) * w + (x + dx))] != 0) {
+									fits = false;
+									break;
+								}
+							}
+						}
+						if (fits) {
+							for (int dy = 0; dy < ih; ++dy) {
+								for (int dx = 0; dx < iw; ++dx) {
+									occ[static_cast<size_t>((y + dy) * w + (x + dx))] = 1;
+								}
+							}
+							items.push_back(PackItemInput {
+							    static_cast<uint16_t>(items.size()),
+							    iw,
+							    ih,
+							    static_cast<uint8_t>(rng() % 6),
+							    static_cast<uint16_t>(rng() % 30),
+							    key++,
+							});
+							area += iw * ih;
+							placed = true;
+						}
+					}
+				}
 			}
 			batch.push_back(std::move(items));
 		}
@@ -1085,6 +1110,8 @@ TEST_F(SmartSortTest, MpPeerSyncExactReconstructionAndBufferOverflowGuard)
 	InspectPlayer = MyPlayer;
 	for (Player &p : Players) {
 		p._pmode = PM_STAND;
+		p._pHPBase = 100 << 6;
+		p._pMaxHPBase = 100 << 6;
 		p._pHitPoints = 100 << 6;
 		p._pMaxHP = 100 << 6;
 		p.HoldItem.clear();
