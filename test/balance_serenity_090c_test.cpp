@@ -918,5 +918,199 @@ TEST_F(BalanceSerenity090cTest, SerenityTableLockstepAndDropAvailabilityGating)
 	EXPECT_TRUE(HasUniqueItem(nameOnly, UITEM_SERENITY));
 }
 
+// ============================================================================
+// 9. v0.40 CheckUnique Boss-Unique Leak Fix & Crypt 2 Dreadskull Rename
+// ============================================================================
+
+TEST_F(BalanceSerenity090cTest, CheckUniqueNeverReturnsBossUniquesOnRecreateOrRoll)
+{
+	constexpr std::array<unique_base_item, 5> kSharedBases = {
+		UITYPE_GREATAXE,
+		UITYPE_WARBOW,
+		UITYPE_COMPSTAFF,
+		UITYPE_WARSTAFF,
+		UITYPE_BROADSWR, // UITEM_KADISFURY ("Shockwrath")
+	};
+	constexpr uint32_t kSmokingGunSeed = 3396355834U;
+
+	for (const unique_base_item baseId : kSharedBases) {
+		const _item_indexes baseIdx = FindBaseItemByUniqueType(baseId);
+		ASSERT_NE(baseIdx, IDI_NONE) << "baseId=" << static_cast<int>(baseId);
+		Item item {};
+		GetItemAttrs(item, baseIdx, 30);
+
+		for (int lvl = 1; lvl <= 30; ++lvl) {
+			for (uint32_t i = 0; i <= 500U; ++i) {
+				const uint32_t seed = (i == 0U) ? kSmokingGunSeed : i;
+				for (const bool recreate : { false, true }) {
+					SetRndSeed(seed);
+					const _unique_items rolled = TestCheckUnique(item, lvl, 100, recreate);
+					EXPECT_TRUE(rolled < UITEM_SERENITY || rolled > UITEM_WORLDBREAKER)
+					    << "baseId=" << static_cast<int>(baseId)
+					    << " lvl=" << lvl
+					    << " seed=" << seed
+					    << " recreate=" << recreate
+					    << " rolled=" << static_cast<int>(rolled);
+				}
+			}
+		}
+	}
+}
+
+TEST_F(BalanceSerenity090cTest, SharedBaseClassicUniquesSurviveRecreateItem)
+{
+	sgGameInitInfo.nDifficulty = DIFF_NORMAL;
+
+	struct ClassicUniqueSpec {
+		_unique_items uid;
+		unique_base_item baseId;
+		const char *name;
+	};
+	constexpr std::array<ClassicUniqueSpec, 4> kSpecs = { {
+	    { UITEM_MESSERREAVER, UITYPE_GREATAXE, "Messerschmidt's Reaver" },
+	    { UITEM_WINDFORCE, UITYPE_WARBOW, "Windforce" },
+	    { UITEM_MINDCRY, UITYPE_COMPSTAFF, "Mindcry" },
+	    { UITEM_RODOFONAN, UITYPE_WARSTAFF, "Rod of Onan" },
+	} };
+
+	// Explicit check on the live smoking-gun seed 3396355834 on UITYPE_GREATAXE
+	const _item_indexes greatAxeIdx = FindBaseItemByUniqueType(UITYPE_GREATAXE);
+	ASSERT_NE(greatAxeIdx, IDI_NONE);
+	constexpr uint32_t kSmokingGunSeed = 3396355834U;
+	for (uint16_t lvl = 1; lvl <= 30; ++lvl) {
+		for (const uint16_t uperFlag : { static_cast<uint16_t>(CF_UPER1), static_cast<uint16_t>(CF_UPER15) }) {
+			for (const uint16_t goodFlag : { static_cast<uint16_t>(0), static_cast<uint16_t>(CF_ONLYGOOD) }) {
+				ClearUniqueItemFlags();
+				Item dropped {};
+				const uint16_t rollInfo = static_cast<uint16_t>(lvl | uperFlag | goodFlag);
+				RecreateItem(*MyPlayer, dropped, greatAxeIdx, rollInfo, kSmokingGunSeed, 0, false);
+
+				Item recreated {};
+				const uint16_t recreateInfo = static_cast<uint16_t>(rollInfo | CF_UNIQUE);
+				RecreateItem(*MyPlayer, recreated, greatAxeIdx, recreateInfo, kSmokingGunSeed, 0, false);
+				if (recreated._iMagical == ITEM_QUALITY_UNIQUE) {
+					EXPECT_TRUE(recreated._iUid < UITEM_SERENITY || recreated._iUid > UITEM_WORLDBREAKER)
+					    << "Smoking-gun seed leaked boss unique at lvl=" << lvl;
+				}
+				if (dropped._iMagical == ITEM_QUALITY_UNIQUE && dropped._iUid == UITEM_MESSERREAVER) {
+					EXPECT_EQ(recreated._iMagical, ITEM_QUALITY_UNIQUE);
+					EXPECT_EQ(recreated._iUid, UITEM_MESSERREAVER);
+					EXPECT_STREQ(recreated._iIName, "Messerschmidt's Reaver");
+				}
+			}
+		}
+	}
+
+	// Normal non-direct-iseed drops for all 4 shared-base Classic uniques must survive RecreateItem()
+	for (const auto &spec : kSpecs) {
+		const _item_indexes baseIdx = FindBaseItemByUniqueType(spec.baseId);
+		ASSERT_NE(baseIdx, IDI_NONE) << spec.name;
+
+		bool found = false;
+		for (uint32_t seed = 1000U; seed < 50000U; ++seed) {
+			ClearUniqueItemFlags();
+			Item dropped {};
+			const uint16_t rollInfo = static_cast<uint16_t>(30 | CF_UPER15 | CF_ONLYGOOD);
+			RecreateItem(*MyPlayer, dropped, baseIdx, rollInfo, seed, 0, false);
+			if (dropped._iMagical != ITEM_QUALITY_UNIQUE || dropped._iUid != spec.uid)
+				continue;
+
+			ASSERT_NE(dropped._iSeed, static_cast<uint32_t>(spec.uid));
+			ASSERT_NE((dropped._iCreateInfo & CF_UNIQUE), 0);
+
+			Item recreated {};
+			RecreateItem(*MyPlayer, recreated, dropped.IDidx, dropped._iCreateInfo, dropped._iSeed, dropped._ivalue, false);
+			EXPECT_FALSE(recreated.isEmpty()) << spec.name;
+			EXPECT_EQ(recreated._iMagical, ITEM_QUALITY_UNIQUE) << spec.name;
+			EXPECT_EQ(recreated._iUid, spec.uid) << spec.name;
+			EXPECT_STREQ(recreated._iIName, spec.name) << spec.name;
+			found = true;
+			break;
+		}
+		EXPECT_TRUE(found) << "Failed to roll normal drop for " << spec.name;
+	}
+}
+
+TEST_F(BalanceSerenity090cTest, BossUniquesDirectCfUniqueRoundTrip)
+{
+	sgGameInitInfo.nDifficulty = DIFF_TORMENT;
+
+	struct BossUniqueSpec {
+		_unique_items uid;
+		const char *name;
+	};
+	constexpr std::array<BossUniqueSpec, 5> kBossUniques = { {
+	    { UITEM_SERENITY, "Serenity" },
+	    { UITEM_KADISFURY, "Shockwrath" },
+	    { UITEM_APOSTATESCROOK, "Omen" },
+	    { UITEM_LOXLEYSBEND, "Loxley" },
+	    { UITEM_WORLDBREAKER, "Worldbreaker" },
+	} };
+
+	for (size_t i = 0; i < kBossUniques.size(); ++i) {
+		const auto &spec = kBossUniques[i];
+		ClearUniqueItemFlags();
+		Item *spawnedPtr = SpawnUnique(spec.uid, { 40 + static_cast<int>(i), 42 }, std::nullopt, /*sendmsg=*/false);
+		ASSERT_NE(spawnedPtr, nullptr) << spec.name;
+		const Item spawned = *spawnedPtr;
+
+		EXPECT_EQ(spawned._iMagical, ITEM_QUALITY_UNIQUE) << spec.name;
+		EXPECT_EQ(spawned._iUid, spec.uid) << spec.name;
+		EXPECT_EQ(spawned._iSeed, static_cast<uint32_t>(spec.uid)) << spec.name;
+		EXPECT_NE((spawned._iCreateInfo & CF_UNIQUE), 0) << spec.name;
+		EXPECT_STREQ(spawned._iIName, spec.name) << spec.name;
+		EXPECT_STREQ(spawned._iIName, UniqueItems[spec.uid].UIName) << spec.name;
+
+		Item recreated {};
+		RecreateItem(*MyPlayer, recreated, spawned.IDidx, spawned._iCreateInfo, spawned._iSeed, spawned._ivalue, false);
+		EXPECT_FALSE(recreated.isEmpty()) << spec.name;
+		EXPECT_EQ(recreated._iMagical, ITEM_QUALITY_UNIQUE) << spec.name;
+		EXPECT_EQ(recreated._iUid, spec.uid) << spec.name;
+		EXPECT_EQ(recreated._iSeed, static_cast<uint32_t>(spec.uid)) << spec.name;
+		EXPECT_NE((recreated._iCreateInfo & CF_UNIQUE), 0) << spec.name;
+		EXPECT_STREQ(recreated._iIName, spec.name) << spec.name;
+		EXPECT_EQ(recreated._iIvalue, spawned._iIvalue) << spec.name;
+		EXPECT_EQ(recreated._iMinDam, spawned._iMinDam) << spec.name;
+		EXPECT_EQ(recreated._iMaxDam, spawned._iMaxDam) << spec.name;
+		EXPECT_EQ(recreated._iAC, spawned._iAC) << spec.name;
+		EXPECT_EQ(recreated._iPLToHit, spawned._iPLToHit) << spec.name;
+		EXPECT_EQ(recreated._iPLDam, spawned._iPLDam) << spec.name;
+		EXPECT_EQ(recreated._iPLStr, spawned._iPLStr) << spec.name;
+		EXPECT_EQ(recreated._iPLMag, spawned._iPLMag) << spec.name;
+		EXPECT_EQ(recreated._iPLDex, spawned._iPLDex) << spec.name;
+		EXPECT_EQ(recreated._iPLVit, spawned._iPLVit) << spec.name;
+		EXPECT_EQ(recreated._iPLMana, spawned._iPLMana) << spec.name;
+		EXPECT_EQ(recreated._iPLHP, spawned._iPLHP) << spec.name;
+		EXPECT_EQ(recreated._iPLFR, spawned._iPLFR) << spec.name;
+		EXPECT_EQ(recreated._iPLLR, spawned._iPLLR) << spec.name;
+		EXPECT_EQ(recreated._iPLMR, spawned._iPLMR) << spec.name;
+		EXPECT_EQ(recreated._iFlags, spawned._iFlags) << spec.name;
+		EXPECT_EQ(recreated._iCurs, spawned._iCurs) << spec.name;
+		EXPECT_EQ(recreated._iSplLvlAdd, spawned._iSplLvlAdd) << spec.name;
+		EXPECT_EQ(recreated._iMaxDur, spawned._iMaxDur) << spec.name;
+		EXPECT_EQ(recreated._iFMinDam, spawned._iFMinDam) << spec.name;
+		EXPECT_EQ(recreated._iFMaxDam, spawned._iFMaxDam) << spec.name;
+		EXPECT_EQ(recreated._iLMinDam, spawned._iLMinDam) << spec.name;
+		EXPECT_EQ(recreated._iLMaxDam, spawned._iLMaxDam) << spec.name;
+	}
+}
+
+TEST_F(BalanceSerenity090cTest, Crypt2SkullwingRenamedToDreadskull)
+{
+	EXPECT_EQ(UniqueMonstersData[107].mtype, MT_SKLWING);
+	EXPECT_EQ(UniqueMonstersData[107].mlevel, 22);
+	EXPECT_EQ(std::string(UniqueMonstersData[107].mName), "Dreadskull");
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000911U);
+
+	EXPECT_EQ(static_cast<int>(IDI_LAST), 167);
+	size_t activeUniqueCount = 0;
+	while (UniqueItems[activeUniqueCount].UIItemId != UITYPE_INVALID) {
+		++activeUniqueCount;
+	}
+	EXPECT_EQ(activeUniqueCount, 114U);
+	EXPECT_EQ(MAX_SPELLS, 52);
+	EXPECT_EQ(NUM_MTYPES, 138);
+}
+
 } // namespace
 } // namespace devilution

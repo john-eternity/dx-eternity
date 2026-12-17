@@ -237,7 +237,7 @@ TEST_F(CryptUniquesTest, TableInvariantsAndRetailCryptCoverage)
 	    { 104, MT_LICH, "Malvok the Apostate", "general", 21, 880, MonsterAIID::Lich, UniqueMonsterPack::Leashed, 70 },
 	    { 105, MT_BIGFALL, "Gorehulk the Mangler", "bhka", 22, 1140, MonsterAIID::SkeletonMelee, UniqueMonsterPack::Leashed, 85 },
 	    { 106, MT_LRDSAYTR, "Blighthoof the Gore", "general", 22, 1180, MonsterAIID::SkeletonMelee, UniqueMonsterPack::Leashed, 85 },
-	    { 107, MT_SKLWING, "Dreadpinion", "bhka", 22, 1080, MonsterAIID::SkeletonMelee, UniqueMonsterPack::Leashed, 90 },
+	    { 107, MT_SKLWING, "Dreadskull", "bhka", 22, 1080, MonsterAIID::SkeletonMelee, UniqueMonsterPack::Leashed, 90 },
 	    { 108, MT_CRYPTDMN, "Cindermaw", "general", 22, 1280, MonsterAIID::Magma, UniqueMonsterPack::Leashed, 95 },
 	    { 109, MT_HELLBAT, "Ashscreech", "general", 23, 1060, MonsterAIID::Torchant, UniqueMonsterPack::Leashed, 95 },
 	    { 110, MT_BONEDEMN, "Ossuary Fiend", "general", 23, 1460, MonsterAIID::BoneDemon, UniqueMonsterPack::None, 80 },

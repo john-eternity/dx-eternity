@@ -1525,7 +1525,7 @@ _unique_items CheckUnique(Item &item, int lvl, int uper, bool recreate)
 	for (int j = 0; UniqueItems[j].UIItemId != UITYPE_INVALID; j++) {
 		if (!IsUniqueAvailable(j))
 			continue;
-		if (!recreate && IsAnyOf(j, UITEM_SERENITY, UITEM_KADISFURY, UITEM_APOSTATESCROOK, UITEM_LOXLEYSBEND, UITEM_WORLDBREAKER))
+		if (j >= UITEM_SERENITY && j <= UITEM_WORLDBREAKER)
 			continue;
 		const unique_base_item baseItemId = AllItemsList[item.IDidx].iItemId;
 		const bool matchesBase = UniqueItems[j].UIItemId == baseItemId
