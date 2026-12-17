@@ -68,7 +68,7 @@ ItemLabelMode CycleItemLabelMode();
 ItemLabelMode GetEffectiveItemLabelMode();
 bool ShouldShowGroundItemLabel(const Item &item, ItemLabelMode mode);
 
-FormattedGroundItemLabel FormatGroundItemLabel(const Item &item);
+FormattedGroundItemLabel FormatGroundItemLabel(const Item &item, ItemLabelMode mode = ItemLabelMode::Filtered);
 CompactLabelIcon BuildCompactIconFromRaster(
     const uint8_t *srcPixels,
     int srcWidth,

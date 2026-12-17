@@ -635,6 +635,40 @@ public:
 		Clear();
 	}
 
+	static float ComputeExocetLowercaseTScale(const stbtt_fontinfo &info)
+	{
+		int tx0 = 0;
+		int ty0 = 0;
+		int tx1 = 0;
+		int ty1 = 0;
+		if (stbtt_GetCodepointBox(&info, static_cast<int>('t'), &tx0, &ty0, &tx1, &ty1) == 0 || ty1 <= ty0)
+			return 0.75f;
+		const float tHeight = static_cast<float>(ty1 - ty0);
+
+		float refSum = 0.0f;
+		int refCount = 0;
+		for (int cp : { static_cast<int>('e'), static_cast<int>('n'), static_cast<int>('s') }) {
+			int rx0 = 0;
+			int ry0 = 0;
+			int rx1 = 0;
+			int ry1 = 0;
+			if (stbtt_GetCodepointBox(&info, cp, &rx0, &ry0, &rx1, &ry1) != 0 && ry1 > ry0) {
+				refSum += static_cast<float>(ry1 - ry0);
+				++refCount;
+			}
+		}
+		if (refCount == 0 || refSum <= 0.0f)
+			return 0.75f;
+		const float refHeight = refSum / static_cast<float>(refCount);
+		return std::clamp(refHeight / tHeight, 0.65f, 0.85f);
+	}
+
+	void SetNormalizeExocetLowercaseT(bool enable)
+	{
+		normalizeExocetLowercaseT_ = enable;
+		lowercaseTScale_ = (enable && loaded_) ? ComputeExocetLowercaseTScale(fontInfo_) : 1.0f;
+	}
+
 	bool InitFromCustomPaths(
 	    SDL_Renderer *sdlRenderer,
 	    const std::vector<std::string> &mpqCandidates,
@@ -646,6 +680,8 @@ public:
 			if (LoadMpqAsset(mpqPath, fontBytes_)) {
 				if (stbtt_InitFont(&fontInfo_, fontBytes_.data(), stbtt_GetFontOffsetForIndex(fontBytes_.data(), 0)) != 0) {
 					loaded_ = true;
+					if (normalizeExocetLowercaseT_)
+						lowercaseTScale_ = ComputeExocetLowercaseTScale(fontInfo_);
 					return true;
 				}
 				fontBytes_.clear();
@@ -655,6 +691,8 @@ public:
 			if (LoadFile(diskPath, fontBytes_)) {
 				if (stbtt_InitFont(&fontInfo_, fontBytes_.data(), stbtt_GetFontOffsetForIndex(fontBytes_.data(), 0)) != 0) {
 					loaded_ = true;
+					if (normalizeExocetLowercaseT_)
+						lowercaseTScale_ = ComputeExocetLowercaseTScale(fontInfo_);
 					return true;
 				}
 				fontBytes_.clear();
@@ -862,7 +900,20 @@ public:
 		if (stbtt_PackBegin(&pc, alphaBitmap.data(), atlasDim, atlasDim, 0, 2, nullptr) != 0) {
 			// 2x2 oversampling for smooth Windows ClearType-like anti-aliased outlines
 			stbtt_PackSetOversampling(&pc, 2, 2);
-			stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize), kFirstChar, kCharCount, pf.glyphs.data());
+			if (normalizeExocetLowercaseT_ && lowercaseTScale_ < 0.999f
+			    && static_cast<int>('t') >= kFirstChar && static_cast<int>('t') < kFirstChar + kCharCount) {
+				const int tIdx = static_cast<int>('t') - kFirstChar;
+				if (tIdx > 0) {
+					stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize), kFirstChar, tIdx, pf.glyphs.data());
+				}
+				stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize) * lowercaseTScale_, static_cast<int>('t'), 1, pf.glyphs.data() + tIdx);
+				const int afterCount = kCharCount - tIdx - 1;
+				if (afterCount > 0) {
+					stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize), static_cast<int>('t') + 1, afterCount, pf.glyphs.data() + tIdx + 1);
+				}
+			} else {
+				stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize), kFirstChar, kCharCount, pf.glyphs.data());
+			}
 			stbtt_PackEnd(&pc);
 		}
 
@@ -974,16 +1025,20 @@ public:
 			int iy1 = 0;
 			int penIntX = 0;
 			float shiftX = 0.0f;
+			float glyphScale = 0.0f;
 		};
 		std::vector<GlyphPlacement> glyphs;
 		glyphs.reserve(text.size());
 
+		const float tScale = normalizeExocetLowercaseT_ ? lowercaseTScale_ : 1.0f;
 		float penX = 0.0f;
 		int prevCp = 0;
 		for (unsigned char rawCh : text) {
 			const int cp = (rawCh >= kFirstChar && rawCh < kFirstChar + kCharCount) ? static_cast<int>(rawCh) : static_cast<int>('?');
+			const float glyphScale = (cp == static_cast<int>('t')) ? (scale * tScale) : scale;
 			if (prevCp != 0) {
-				penX += static_cast<float>(stbtt_GetCodepointKernAdvance(&info, prevCp, cp)) * scale;
+				const float kernScale = (prevCp == static_cast<int>('t') || cp == static_cast<int>('t')) ? (scale * tScale) : scale;
+				penX += static_cast<float>(stbtt_GetCodepointKernAdvance(&info, prevCp, cp)) * kernScale;
 			}
 			const int penIntX = static_cast<int>(std::floor(penX));
 			const float shiftX = penX - static_cast<float>(penIntX);
@@ -991,18 +1046,18 @@ public:
 			int iy0 = 0;
 			int ix1 = 0;
 			int iy1 = 0;
-			stbtt_GetCodepointBitmapBoxSubpixel(&info, cp, scale, scale, shiftX, 0.0f, &ix0, &iy0, &ix1, &iy1);
+			stbtt_GetCodepointBitmapBoxSubpixel(&info, cp, glyphScale, glyphScale, shiftX, 0.0f, &ix0, &iy0, &ix1, &iy1);
 			if (ix1 > ix0 && iy1 > iy0) {
 				minX = std::min(minX, penIntX + ix0);
 				minY = std::min(minY, iy0);
 				maxX = std::max(maxX, penIntX + ix1);
 				maxY = std::max(maxY, iy1);
-				glyphs.push_back(GlyphPlacement { cp, ix0, iy0, ix1, iy1, penIntX, shiftX });
+				glyphs.push_back(GlyphPlacement { cp, ix0, iy0, ix1, iy1, penIntX, shiftX, glyphScale });
 			}
 			int adv = 0;
 			int lsb = 0;
 			stbtt_GetCodepointHMetrics(&info, cp, &adv, &lsb);
-			penX += static_cast<float>(adv) * scale;
+			penX += static_cast<float>(adv) * glyphScale;
 			prevCp = cp;
 		}
 
@@ -1023,7 +1078,7 @@ public:
 			if (gw <= 0 || gh <= 0)
 				continue;
 			tmpGlyph.assign(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
-			stbtt_MakeCodepointBitmapSubpixel(&info, tmpGlyph.data(), gw, gh, gw, scale, scale, gp.shiftX, 0.0f, gp.cp);
+			stbtt_MakeCodepointBitmapSubpixel(&info, tmpGlyph.data(), gw, gh, gw, gp.glyphScale, gp.glyphScale, gp.shiftX, 0.0f, gp.cp);
 			const int dstBaseX = (gp.penIntX + gp.ix0) - minX + safePad;
 			const int dstBaseY = gp.iy0 - minY + safePad;
 			for (int gy = 0; gy < gh; ++gy) {
@@ -1294,6 +1349,8 @@ private:
 	stbtt_fontinfo boldInfo_ {};
 	bool loaded_ = false;
 	bool boldLoaded_ = false;
+	bool normalizeExocetLowercaseT_ = false;
+	float lowercaseTScale_ = 1.0f;
 	std::unordered_map<int, PackedFont> cache_;
 };
 
@@ -1363,6 +1420,7 @@ public:
 			diskCandidates.push_back(paths::AssetsPath() + "fonts/excocet.ttf");
 			diskCandidates.push_back(paths::AssetsPath() + "fonts/Exocet.ttf");
 		}
+		exocetTtf_.SetNormalizeExocetLowercaseT(true);
 		exocetTtf_.InitFromCustomPaths(sdlRenderer, mpqCandidates, diskCandidates);
 
 		// Ensure orig_palette has a valid bright UI palette for PCX fallback luminance extraction

@@ -823,6 +823,120 @@ TEST_F(PartyHudTest, ExocetHudRasterizerFallbackAndDiacriticsGuard)
 	EXPECT_FALSE(IsExocetHudFontLoaded());
 }
 
+TEST_F(PartyHudTest, ExocetLowercaseTMatchesSmallCapsHeightAndBaseline)
+{
+	ResetExocetHudFontCache();
+
+	std::vector<uint8_t> exocetBytes;
+	const std::array<const char *, 8> candidatePaths = {
+		"assets/fonts/exocet.ttf",
+		"../assets/fonts/exocet.ttf",
+		"../../assets/fonts/exocet.ttf",
+		"../../../assets/fonts/exocet.ttf",
+		"assets/fonts/lobby.ttf",
+		"../assets/fonts/lobby.ttf",
+		"../../assets/fonts/lobby.ttf",
+		"/home/antigravity/john-eternity/dx-eternity/assets/fonts/lobby.ttf",
+	};
+	for (const char *path : candidatePaths) {
+		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		if (!file.is_open())
+			continue;
+		const std::streamsize sz = file.tellg();
+		if (sz > 0) {
+			file.seekg(0, std::ios::beg);
+			exocetBytes.resize(static_cast<size_t>(sz));
+			if (file.read(reinterpret_cast<char *>(exocetBytes.data()), sz))
+				break;
+			exocetBytes.clear();
+		}
+	}
+	ASSERT_FALSE(exocetBytes.empty()) << "assets/fonts/exocet.ttf must be accessible for Exocet lowercase 't' test";
+	ASSERT_TRUE(LoadExocetHudFontFromMemory(exocetBytes.data(), exocetBytes.size()));
+
+	struct GlyphInkMetrics {
+		int minY = 0;
+		int maxY = 0;
+		int inkH = 0;
+		int maxX = 0;
+	};
+	auto measureGlyphInk = [](const char *glyphStr, float pxHeight) -> GlyphInkMetrics {
+		constexpr int kW = 128;
+		constexpr int kH = 64;
+		std::vector<uint8_t> rgba(static_cast<size_t>(kW) * static_cast<size_t>(kH) * 4U, 0U);
+		constexpr SDL_Color kWhite { 255, 255, 255, 255 };
+		EXPECT_TRUE(RasterizeExocetLineRgba(rgba, kW, kH, 8, 8, glyphStr, pxHeight, kWhite, 1));
+		int minY = kH;
+		int maxY = -1;
+		int maxX = -1;
+		for (int y = 0; y < kH; ++y) {
+			for (int x = 0; x < kW; ++x) {
+				const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(kW) + static_cast<size_t>(x)) * 4U;
+				// Foreground pixels have r > 0 (drop shadow is pure black r=g=b=0).
+				if (rgba[idx + 0] > 0U && rgba[idx + 3] > 0U) {
+					minY = std::min(minY, y);
+					maxY = std::max(maxY, y);
+					maxX = std::max(maxX, x);
+				}
+			}
+		}
+		EXPECT_GE(maxY, minY) << "No foreground ink for " << glyphStr;
+		return GlyphInkMetrics { minY, maxY, maxY - minY + 1, maxX };
+	};
+
+	constexpr float kTestPx = 24.0F;
+	const GlyphInkMetrics mUpperT = measureGlyphInk("T", kTestPx);
+	const GlyphInkMetrics mUpperE = measureGlyphInk("E", kTestPx);
+	const GlyphInkMetrics mLowerT = measureGlyphInk("t", kTestPx);
+	const GlyphInkMetrics mLowerE = measureGlyphInk("e", kTestPx);
+	const GlyphInkMetrics mLowerN = measureGlyphInk("n", kTestPx);
+
+	// Lowercase 't' must be strictly shorter than uppercase 'T' and match small-caps 'e'/'n' within <= 1 px.
+	EXPECT_LT(mLowerT.inkH, mUpperT.inkH);
+	EXPECT_LE(std::abs(mLowerT.inkH - mLowerE.inkH), 1);
+	EXPECT_LE(std::abs(mLowerT.inkH - mLowerN.inkH), 1);
+
+	// Baseline bottom of lowercase 't' aligns within <= 1 px of 'e' and 'n'.
+	EXPECT_LE(std::abs(mLowerT.maxY - mLowerE.maxY), 1);
+	EXPECT_LE(std::abs(mLowerT.maxY - mLowerN.maxY), 1);
+
+	// Uppercase 'T' preserves full cap height.
+	EXPECT_GE(mUpperT.inkH, mUpperE.inkH - 1);
+
+	// Mixed strings: MeasureExocetLine == RasterizeExocetLineRgba width parity with zero negative/clipped advances.
+	for (const char *word : { "Steinberg", "Test", "Tristram", "Battle" }) {
+		int measW = 0;
+		int measH = 0;
+		ASSERT_TRUE(MeasureExocetLine(word, kTestPx, measW, measH)) << word;
+		EXPECT_GT(measW, 0) << word;
+		EXPECT_GT(measH, 0) << word;
+
+		const int atlasW = measW + 32;
+		const int atlasH = measH + 32;
+		constexpr int kDstX = 8;
+		constexpr int kDstY = 8;
+		std::vector<uint8_t> rgba(static_cast<size_t>(atlasW) * static_cast<size_t>(atlasH) * 4U, 0U);
+		constexpr SDL_Color kWhite { 255, 255, 255, 255 };
+		ASSERT_TRUE(RasterizeExocetLineRgba(rgba, atlasW, atlasH, kDstX, kDstY, word, kTestPx, kWhite, 1)) << word;
+
+		int minFgX = atlasW;
+		int maxFgX = -1;
+		for (int y = 0; y < atlasH; ++y) {
+			for (int x = 0; x < atlasW; ++x) {
+				const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(atlasW) + static_cast<size_t>(x)) * 4U;
+				if (rgba[idx + 0] > 0U && rgba[idx + 3] > 0U) {
+					minFgX = std::min(minFgX, x);
+					maxFgX = std::max(maxFgX, x);
+				}
+			}
+		}
+		EXPECT_GE(maxFgX, minFgX) << word;
+		EXPECT_LE(maxFgX - kDstX + 1, measW + 1) << word;
+	}
+
+	ResetExocetHudFontCache();
+}
+
 } // namespace
 } // namespace devilution
 

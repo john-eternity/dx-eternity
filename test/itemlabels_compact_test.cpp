@@ -547,6 +547,97 @@ TEST_F(ItemLabelsCompactTest, BookHeightAndStatElixirPillBounds)
 	EXPECT_LE(rects[6].bounds.size.height, 18);
 }
 
+TEST_F(ItemLabelsCompactTest, AllModeUsesFullTextLabelsAndNoCompactIconsOrGoldShorthand)
+{
+	const Item healPot = MakeItemFromAllItems(IDI_HEAL);
+	const FormattedGroundItemLabel healAll = FormatGroundItemLabel(healPot, ItemLabelMode::All);
+	EXPECT_EQ(healAll.kind, GroundItemLabelKind::Text);
+	EXPECT_EQ(healAll.iconCursId, -1);
+	EXPECT_EQ(healAll.text, "Potion of Healing");
+
+	Item elixMag = MakeItemFromAllItems(IDI_HEAL);
+	elixMag._iMiscId = IMISC_ELIXMAG;
+	elixMag._iCurs = ICURS_ELIXIR_OF_MAGIC;
+	std::strncpy(elixMag._iName, "Elixir of Magic", sizeof(elixMag._iName) - 1);
+	std::strncpy(elixMag._iIName, "Elixir of Magic", sizeof(elixMag._iIName) - 1);
+	const FormattedGroundItemLabel elixAll = FormatGroundItemLabel(elixMag, ItemLabelMode::All);
+	EXPECT_EQ(elixAll.kind, GroundItemLabelKind::Text);
+	EXPECT_EQ(elixAll.iconCursId, -1);
+	EXPECT_EQ(elixAll.text, std::string(string_view(elixMag.getName())));
+
+	Item scrollId = MakeItemFromAllItems(IDI_HEAL);
+	scrollId._iMiscId = IMISC_SCROLL;
+	scrollId._iCurs = ICURS_SCROLL_OF;
+	scrollId._iSpell = SpellID::Identify;
+	std::strncpy(scrollId._iName, "Scroll of Identify", sizeof(scrollId._iName) - 1);
+	std::strncpy(scrollId._iIName, "Scroll of Identify", sizeof(scrollId._iIName) - 1);
+	const FormattedGroundItemLabel scrollAll = FormatGroundItemLabel(scrollId, ItemLabelMode::All);
+	EXPECT_EQ(scrollAll.kind, GroundItemLabelKind::Text);
+	EXPECT_EQ(scrollAll.iconCursId, -1);
+	EXPECT_EQ(scrollAll.text, std::string(string_view(scrollId.getName())));
+
+	Item bookFb = MakeItemFromAllItems(IDI_BOOK1);
+	bookFb._iMiscId = IMISC_BOOK;
+	bookFb._iCurs = ICURS_BOOK_RED;
+	bookFb._iSpell = SpellID::Fireball;
+	std::strncpy(bookFb._iName, "Book of Fireball", sizeof(bookFb._iName) - 1);
+	std::strncpy(bookFb._iIName, "Book of Fireball", sizeof(bookFb._iIName) - 1);
+	const FormattedGroundItemLabel bookAll = FormatGroundItemLabel(bookFb, ItemLabelMode::All);
+	EXPECT_EQ(bookAll.kind, GroundItemLabelKind::Text);
+	EXPECT_EQ(bookAll.iconCursId, -1);
+	EXPECT_EQ(bookAll.text, std::string(string_view(bookFb.getName())));
+
+	Item gold100 = MakeItemFromAllItems(IDI_GOLD);
+	gold100._ivalue = 100;
+	const FormattedGroundItemLabel goldAll = FormatGroundItemLabel(gold100, ItemLabelMode::All);
+	EXPECT_EQ(goldAll.kind, GroundItemLabelKind::Text);
+	EXPECT_EQ(goldAll.iconCursId, -1);
+	EXPECT_EQ(goldAll.text, "100 gold");
+
+	const Item plainSword = MakeSyntheticEquipment(ItemType::Sword, ICLASS_WEAPON, ILOC_ONEHAND, IMISC_NONE, ITEM_QUALITY_NORMAL, 0, "Short Sword");
+	const FormattedGroundItemLabel swordAll = FormatGroundItemLabel(plainSword, ItemLabelMode::All);
+	EXPECT_EQ(swordAll.kind, GroundItemLabelKind::Text);
+	EXPECT_EQ(swordAll.iconCursId, -1);
+	EXPECT_EQ(swordAll.text, std::string(string_view(plainSword.getName())));
+
+	// DrawItemNameLabels in ItemLabelMode::All shows plain white gear + full-width text labels (not <= 24px pills)
+	// with valid non-overlapping hitboxes.
+	SetItemLabelMode(ItemLabelMode::All);
+	Items[0] = healPot;
+	Items[0].position = { 20, 20 };
+	Items[1] = gold100;
+	Items[1].position = { 21, 20 };
+	Items[2] = plainSword;
+	Items[2].position = { 22, 20 };
+
+	OwnedSurface surface { 640, 480 };
+	ASSERT_NE(surface.surface, nullptr);
+
+	AddItemToLabelQueue(0, { 320, 240 });
+	AddItemToLabelQueue(1, { 320, 240 });
+	AddItemToLabelQueue(2, { 320, 240 });
+	MousePosition = { 0, 0 };
+	DrawItemNameLabels(surface);
+
+	const auto &allRects = GetLastRenderedItemLabelRects();
+	ASSERT_EQ(allRects.size(), 3U);
+	EXPECT_GT(allRects[0].bounds.size.width, 24); // Full "Potion of Healing" text, not compact pill
+	EXPECT_GE(allRects[1].bounds.size.width, kMinGroundLabelWidth);
+	EXPECT_GE(allRects[2].bounds.size.width, kMinGroundLabelWidth);
+
+	// Alt-hold while Filtered reveals All mode (shows plain white gear + full text width).
+	SetItemLabelMode(ItemLabelMode::Filtered);
+	HighlightKeyPressed(true);
+	EXPECT_EQ(GetEffectiveItemLabelMode(), ItemLabelMode::All);
+	AddItemToLabelQueue(0, { 320, 240 });
+	AddItemToLabelQueue(2, { 320, 240 });
+	DrawItemNameLabels(surface);
+	const auto &altRects = GetLastRenderedItemLabelRects();
+	ASSERT_EQ(altRects.size(), 2U);
+	EXPECT_GT(altRects[0].bounds.size.width, 24);
+	HighlightKeyPressed(false);
+}
+
 TEST_F(ItemLabelsCompactTest, ZeroProtocolAndBuildVersionDrift)
 {
 	EXPECT_EQ(realm::kClientBuildVersion, 0x00000911U);

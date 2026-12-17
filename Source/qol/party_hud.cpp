@@ -73,6 +73,7 @@ bool gPartyHudVisible = true;
 struct ExocetHudFontState {
 	std::vector<unsigned char> fontBytes;
 	stbtt_fontinfo fontInfo {};
+	float lowercaseTScale = 1.0F;
 	bool attemptedLoad = false;
 	bool loaded = false;
 
@@ -80,12 +81,41 @@ struct ExocetHudFontState {
 	{
 		fontBytes.clear();
 		fontInfo = stbtt_fontinfo {};
+		lowercaseTScale = 1.0F;
 		attemptedLoad = false;
 		loaded = false;
 	}
 };
 
 ExocetHudFontState gExocetFont;
+
+float ComputeExocetLowercaseTScale(const stbtt_fontinfo &info)
+{
+	int tx0 = 0;
+	int ty0 = 0;
+	int tx1 = 0;
+	int ty1 = 0;
+	if (stbtt_GetCodepointBox(&info, static_cast<int>('t'), &tx0, &ty0, &tx1, &ty1) == 0 || ty1 <= ty0)
+		return 0.75F;
+	const float tHeight = static_cast<float>(ty1 - ty0);
+
+	float refSum = 0.0F;
+	int refCount = 0;
+	for (int cp : { static_cast<int>('e'), static_cast<int>('n'), static_cast<int>('s') }) {
+		int rx0 = 0;
+		int ry0 = 0;
+		int rx1 = 0;
+		int ry1 = 0;
+		if (stbtt_GetCodepointBox(&info, cp, &rx0, &ry0, &rx1, &ry1) != 0 && ry1 > ry0) {
+			refSum += static_cast<float>(ry1 - ry0);
+			++refCount;
+		}
+	}
+	if (refCount == 0 || refSum <= 0.0F)
+		return 0.75F;
+	const float refHeight = refSum / static_cast<float>(refCount);
+	return std::clamp(refHeight / tHeight, 0.65F, 0.85F);
+}
 
 bool LoadMpqFontBytes(const char *assetPath, std::vector<unsigned char> &outBytes)
 {
@@ -141,6 +171,7 @@ bool InitExocetFromBytes(std::vector<unsigned char> &&bytes)
 
 	gExocetFont.fontBytes = std::move(bytes);
 	gExocetFont.fontInfo = info;
+	gExocetFont.lowercaseTScale = ComputeExocetLowercaseTScale(info);
 	gExocetFont.attemptedLoad = true;
 	gExocetFont.loaded = true;
 	return true;
@@ -917,13 +948,18 @@ bool MeasureExocetLine(string_view text, float pixelHeight, int &outWidth, int &
 	float penX = 0.0F;
 	int maxRight = 0;
 	int prevGlyph = 0;
+	uint32_t prevCp = 0;
 	for (uint32_t cp : codepoints) {
 		const int glyphIdx = stbtt_FindGlyphIndex(&info, static_cast<int>(cp));
 		if (cp != static_cast<uint32_t>(' ') && glyphIdx == 0)
 			return false;
 
+		const float glyphScale = (cp == static_cast<uint32_t>('t')) ? (scale * gExocetFont.lowercaseTScale) : scale;
 		if (prevGlyph != 0 && glyphIdx != 0) {
-			penX += static_cast<float>(stbtt_GetGlyphKernAdvance(&info, prevGlyph, glyphIdx)) * scale;
+			const float kernScale = (prevCp == static_cast<uint32_t>('t') || cp == static_cast<uint32_t>('t'))
+			    ? (scale * gExocetFont.lowercaseTScale)
+			    : scale;
+			penX += static_cast<float>(stbtt_GetGlyphKernAdvance(&info, prevGlyph, glyphIdx)) * kernScale;
 		}
 		const int penIntX = static_cast<int>(std::floor(penX));
 		const float shiftX = penX - static_cast<float>(penIntX);
@@ -931,15 +967,16 @@ bool MeasureExocetLine(string_view text, float pixelHeight, int &outWidth, int &
 		int iy0 = 0;
 		int ix1 = 0;
 		int iy1 = 0;
-		stbtt_GetGlyphBitmapBoxSubpixel(&info, glyphIdx, scale, scale, shiftX, 0.0F, &ix0, &iy0, &ix1, &iy1);
+		stbtt_GetGlyphBitmapBoxSubpixel(&info, glyphIdx, glyphScale, glyphScale, shiftX, 0.0F, &ix0, &iy0, &ix1, &iy1);
 		if (ix1 > ix0) {
 			maxRight = std::max(maxRight, penIntX + ix1);
 		}
 		int adv = 0;
 		int lsb = 0;
 		stbtt_GetGlyphHMetrics(&info, glyphIdx, &adv, &lsb);
-		penX += static_cast<float>(adv) * scale;
+		penX += static_cast<float>(adv) * glyphScale;
 		prevGlyph = glyphIdx;
+		prevCp = cp;
 	}
 
 	outWidth = std::max(maxRight, static_cast<int>(std::ceil(penX)));
@@ -982,19 +1019,25 @@ bool RasterizeExocetLineRgba(
 		int iy1 = 0;
 		int penIntX = 0;
 		float shiftX = 0.0F;
+		float glyphScale = 0.0F;
 	};
 	std::vector<GlyphPlacement> placements;
 	placements.reserve(codepoints.size());
 
 	float penX = 0.0F;
 	int prevGlyph = 0;
+	uint32_t prevCp = 0;
 	for (uint32_t cp : codepoints) {
 		const int glyphIdx = stbtt_FindGlyphIndex(&info, static_cast<int>(cp));
 		if (cp != static_cast<uint32_t>(' ') && glyphIdx == 0)
 			return false;
 
+		const float glyphScale = (cp == static_cast<uint32_t>('t')) ? (scale * gExocetFont.lowercaseTScale) : scale;
 		if (prevGlyph != 0 && glyphIdx != 0) {
-			penX += static_cast<float>(stbtt_GetGlyphKernAdvance(&info, prevGlyph, glyphIdx)) * scale;
+			const float kernScale = (prevCp == static_cast<uint32_t>('t') || cp == static_cast<uint32_t>('t'))
+			    ? (scale * gExocetFont.lowercaseTScale)
+			    : scale;
+			penX += static_cast<float>(stbtt_GetGlyphKernAdvance(&info, prevGlyph, glyphIdx)) * kernScale;
 		}
 
 		const int penIntX = static_cast<int>(std::floor(penX));
@@ -1003,16 +1046,17 @@ bool RasterizeExocetLineRgba(
 		int iy0 = 0;
 		int ix1 = 0;
 		int iy1 = 0;
-		stbtt_GetGlyphBitmapBoxSubpixel(&info, glyphIdx, scale, scale, shiftX, 0.0F, &ix0, &iy0, &ix1, &iy1);
+		stbtt_GetGlyphBitmapBoxSubpixel(&info, glyphIdx, glyphScale, glyphScale, shiftX, 0.0F, &ix0, &iy0, &ix1, &iy1);
 		if (ix1 > ix0 && iy1 > iy0) {
-			placements.push_back(GlyphPlacement { glyphIdx, ix0, iy0, ix1, iy1, penIntX, shiftX });
+			placements.push_back(GlyphPlacement { glyphIdx, ix0, iy0, ix1, iy1, penIntX, shiftX, glyphScale });
 		}
 
 		int adv = 0;
 		int lsb = 0;
 		stbtt_GetGlyphHMetrics(&info, glyphIdx, &adv, &lsb);
-		penX += static_cast<float>(adv) * scale;
+		penX += static_cast<float>(adv) * glyphScale;
 		prevGlyph = glyphIdx;
+		prevCp = cp;
 	}
 
 	if (placements.empty())
@@ -1035,7 +1079,7 @@ bool RasterizeExocetLineRgba(
 			continue;
 
 		tmpGlyph.assign(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
-		stbtt_MakeGlyphBitmapSubpixel(&info, tmpGlyph.data(), gw, gh, gw, scale, scale, gp.shiftX, 0.0F, gp.glyphIdx);
+		stbtt_MakeGlyphBitmapSubpixel(&info, tmpGlyph.data(), gw, gh, gw, gp.glyphScale, gp.glyphScale, gp.shiftX, 0.0F, gp.glyphIdx);
 
 		const int baseX = dstX + gp.penIntX + gp.ix0 + safeShadowOff;
 		const int baseY = baselineY + gp.iy0 + safeShadowOff;
@@ -1065,7 +1109,7 @@ bool RasterizeExocetLineRgba(
 			continue;
 
 		tmpGlyph.assign(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
-		stbtt_MakeGlyphBitmapSubpixel(&info, tmpGlyph.data(), gw, gh, gw, scale, scale, gp.shiftX, 0.0F, gp.glyphIdx);
+		stbtt_MakeGlyphBitmapSubpixel(&info, tmpGlyph.data(), gw, gh, gw, gp.glyphScale, gp.glyphScale, gp.shiftX, 0.0F, gp.glyphIdx);
 
 		const int baseX = dstX + gp.penIntX + gp.ix0;
 		const int baseY = baselineY + gp.iy0;
