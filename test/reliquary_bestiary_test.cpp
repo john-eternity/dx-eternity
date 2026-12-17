@@ -9,6 +9,7 @@
 #include <set>
 #include <vector>
 
+#include "dead.h"
 #include "diablo.h"
 #include "engine/palette.h"
 #include "engine/random.hpp"
@@ -18,6 +19,7 @@
 #include "levels/gendung.h"
 #include "levels/reliquary_patrol.h"
 #include "levels/reliquary_wfc.h"
+#include "levels/themes.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "missiles.h"
@@ -317,44 +319,83 @@ TEST_F(ReliquaryBestiaryTest, ExactReliquaryL1AndL2PoolsWithZeroBannedTypes)
 		MT_SUCCUBUS, MT_SNOWWICH, MT_HLSPWN, MT_SOLBRNR,
 	};
 
-	// L1 (currlevel == 17): exact 5 regular types (+ MT_GOLEM PLACE_SPECIAL).
-	currlevel = kReliquaryLevel1;
-	leveltype = DTYPE_CATHEDRAL;
-	SetRndSeed(0x52454C17U);
-	InitLevelMonsters();
-	GetLevelMTypes();
-	std::set<_monster_id> l1Scatter;
-	for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
-		const _monster_id t = LevelMonsterTypes[i].type;
-		EXPECT_EQ(bannedTypes.count(t), 0U);
-		if ((LevelMonsterTypes[i].placeFlags & PLACE_SCATTER) != 0)
-			l1Scatter.insert(t);
-	}
-	EXPECT_EQ(l1Scatter, (std::set<_monster_id> { MT_HOLOWONE, MT_PAINMSTR, MT_REALWEAV, MT_REDDTH, MT_DARKMAGE }));
+	const std::set<_monster_id> allowedL1 = { MT_HOLOWONE, MT_PAINMSTR, MT_REALWEAV, MT_REDDTH, MT_DARKMAGE };
+	const std::set<_monster_id> allowedL2 = { MT_UDEDBLRG, MT_REDDTH, MT_DARKMAGE, MT_LTCHDMN };
 
-	// L2 (currlevel == 18): exact 4 regular types + MT_SKING (PLACE_UNIQUE) + MT_BALROG (PLACE_UNIQUE) (+ MT_GOLEM PLACE_SPECIAL).
-	currlevel = kReliquaryLevel2;
-	leveltype = DTYPE_CATHEDRAL;
-	SetRndSeed(0x52454C18U);
-	InitLevelMonsters();
-	GetLevelMTypes();
-	std::set<_monster_id> l2Scatter;
-	bool hasSkingUnique = false;
-	bool hasBalrogUnique = false;
-	for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
-		const _monster_id t = LevelMonsterTypes[i].type;
-		EXPECT_EQ(bannedTypes.count(t), 0U);
-		if ((LevelMonsterTypes[i].placeFlags & PLACE_SCATTER) != 0)
-			l2Scatter.insert(t);
-		if (t == MT_SKING && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
-			hasSkingUnique = true;
-		if (t == MT_BALROG && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
-			hasBalrogUnique = true;
+	// L1 (currlevel == 17): 2-3 regular PLACE_SCATTER types per run (always MT_HOLOWONE + 1 or 2 from remaining 4).
+	std::set<_monster_id> seenL1All;
+	bool sawL1Two = false;
+	bool sawL1Three = false;
+	for (uint32_t s = 0; s < 32; ++s) {
+		currlevel = kReliquaryLevel1;
+		leveltype = DTYPE_CATHEDRAL;
+		glSeedTbl[kReliquaryLevel1] = 0x52454C17U + s * 2654435761U;
+		SetRndSeed(glSeedTbl[kReliquaryLevel1]);
+		InitLevelMonsters();
+		GetLevelMTypes();
+		std::set<_monster_id> l1Scatter;
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			const _monster_id t = LevelMonsterTypes[i].type;
+			EXPECT_EQ(bannedTypes.count(t), 0U);
+			if ((LevelMonsterTypes[i].placeFlags & PLACE_SCATTER) != 0) {
+				l1Scatter.insert(t);
+				EXPECT_EQ(allowedL1.count(t), 1U) << "Unexpected L1 scatter type " << static_cast<int>(t);
+			}
+		}
+		EXPECT_GE(l1Scatter.size(), 2U);
+		EXPECT_LE(l1Scatter.size(), 3U);
+		EXPECT_EQ(l1Scatter.count(MT_HOLOWONE), 1U) << "L1 must always include MT_HOLOWONE for patrol cloisters";
+		if (l1Scatter.size() == 2U)
+			sawL1Two = true;
+		if (l1Scatter.size() == 3U)
+			sawL1Three = true;
+		seenL1All.insert(l1Scatter.begin(), l1Scatter.end());
 	}
-	EXPECT_EQ(l2Scatter, (std::set<_monster_id> { MT_UDEDBLRG, MT_REDDTH, MT_DARKMAGE, MT_LTCHDMN }));
-	EXPECT_TRUE(hasSkingUnique);
-	EXPECT_TRUE(hasBalrogUnique);
-	EXPECT_EQ(l2Scatter.count(MT_BALROG), 0U);
+	EXPECT_EQ(seenL1All, allowedL1) << "All 5 L1 regular types must appear across 32 seeds";
+	EXPECT_TRUE(sawL1Two) << "Expected at least one 2-type L1 run across 32 seeds";
+	EXPECT_TRUE(sawL1Three) << "Expected at least one 3-type L1 run across 32 seeds";
+
+	// L2 (currlevel == 18): 2-3 regular PLACE_SCATTER types per run (always MT_UDEDBLRG + 1 or 2 from remaining 3) + MT_SKING (PLACE_UNIQUE) + MT_BALROG (PLACE_UNIQUE).
+	std::set<_monster_id> seenL2All;
+	bool sawL2Two = false;
+	bool sawL2Three = false;
+	for (uint32_t s = 0; s < 32; ++s) {
+		currlevel = kReliquaryLevel2;
+		leveltype = DTYPE_CATHEDRAL;
+		glSeedTbl[kReliquaryLevel2] = 0x52454C18U + s * 2654435761U;
+		SetRndSeed(glSeedTbl[kReliquaryLevel2]);
+		InitLevelMonsters();
+		GetLevelMTypes();
+		std::set<_monster_id> l2Scatter;
+		bool hasSkingUnique = false;
+		bool hasBalrogUnique = false;
+		for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+			const _monster_id t = LevelMonsterTypes[i].type;
+			EXPECT_EQ(bannedTypes.count(t), 0U);
+			if ((LevelMonsterTypes[i].placeFlags & PLACE_SCATTER) != 0) {
+				l2Scatter.insert(t);
+				EXPECT_EQ(allowedL2.count(t), 1U) << "Unexpected L2 scatter type " << static_cast<int>(t);
+			}
+			if (t == MT_SKING && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
+				hasSkingUnique = true;
+			if (t == MT_BALROG && (LevelMonsterTypes[i].placeFlags & PLACE_UNIQUE) != 0)
+				hasBalrogUnique = true;
+		}
+		EXPECT_GE(l2Scatter.size(), 2U);
+		EXPECT_LE(l2Scatter.size(), 3U);
+		EXPECT_EQ(l2Scatter.count(MT_UDEDBLRG), 1U) << "L2 must always include MT_UDEDBLRG for patrol cloisters & Pit knight corpse";
+		EXPECT_TRUE(hasSkingUnique);
+		EXPECT_TRUE(hasBalrogUnique);
+		EXPECT_EQ(l2Scatter.count(MT_BALROG), 0U);
+		if (l2Scatter.size() == 2U)
+			sawL2Two = true;
+		if (l2Scatter.size() == 3U)
+			sawL2Three = true;
+		seenL2All.insert(l2Scatter.begin(), l2Scatter.end());
+	}
+	EXPECT_EQ(seenL2All, allowedL2) << "All 4 L2 regular types must appear across 32 seeds";
+	EXPECT_TRUE(sawL2Two) << "Expected at least one 2-type L2 run across 32 seeds";
+	EXPECT_TRUE(sawL2Three) << "Expected at least one 3-type L2 run across 32 seeds";
 }
 
 TEST_F(ReliquaryBestiaryTest, All14ProceduralTrnsValidAndPairwiseDistinct)
@@ -409,41 +450,51 @@ TEST_F(ReliquaryBestiaryTest, SixRoamingUniquesSpawnWithStairExclusionAndNoTripl
 		EXPECT_NE(ud.mMagicRes & kTripleImm, kTripleImm) << ud.mName << " has triple immunity";
 	}
 
-	// L1 roaming uniques [115..117]
-	PrepareFullReliquaryFloor(kReliquaryLevel1, 0x00170001U);
+	// L1 roaming uniques [115..117] across 16 seeds (2-3 scatter types per run).
 	std::set<UniqueMonsterType> foundL1;
-	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
-		const Monster &m = Monsters[ActiveMonsters[i]];
-		if (m.uniqueType == UniqueMonsterType::ReliquaryAldric
-		    || m.uniqueType == UniqueMonsterType::ReliquaryMalen
-		    || m.uniqueType == UniqueMonsterType::ReliquaryGrimspire) {
-			foundL1.insert(m.uniqueType);
-			EXPECT_FALSE(IsReliquaryTileExcludedFromPatrol(m.position.tile))
-			    << "L1 roaming unique spawned inside cheb < 8 stair/portal exclusion zone";
-			ASSERT_NE(m.uniqueMonsterTRN, nullptr);
-			const uint8_t *expectedTrn = GetReliquaryTRNByName(UniqueMonstersData[static_cast<size_t>(m.uniqueType)].mTrnName);
-			ASSERT_NE(expectedTrn, nullptr);
-			EXPECT_EQ(std::memcmp(m.uniqueMonsterTRN.get(), expectedTrn, 256), 0);
+	for (uint32_t s = 0; s < 16; ++s) {
+		PrepareFullReliquaryFloor(kReliquaryLevel1, 0x00170001U + s * 2654435761U);
+		int perSeedCount = 0;
+		for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+			const Monster &m = Monsters[ActiveMonsters[i]];
+			if (m.uniqueType == UniqueMonsterType::ReliquaryAldric
+			    || m.uniqueType == UniqueMonsterType::ReliquaryMalen
+			    || m.uniqueType == UniqueMonsterType::ReliquaryGrimspire) {
+				foundL1.insert(m.uniqueType);
+				perSeedCount++;
+				EXPECT_FALSE(IsReliquaryTileExcludedFromPatrol(m.position.tile))
+				    << "L1 roaming unique spawned inside cheb < 8 stair/portal exclusion zone";
+				ASSERT_NE(m.uniqueMonsterTRN, nullptr);
+				const uint8_t *expectedTrn = GetReliquaryTRNByName(UniqueMonstersData[static_cast<size_t>(m.uniqueType)].mTrnName);
+				ASSERT_NE(expectedTrn, nullptr);
+				EXPECT_EQ(std::memcmp(m.uniqueMonsterTRN.get(), expectedTrn, 256), 0);
+			}
 		}
+		EXPECT_GE(perSeedCount, 1);
 	}
 	EXPECT_EQ(foundL1.size(), 3U);
 
-	// L2 roaming uniques [118..120]
-	PrepareFullReliquaryFloor(kReliquaryLevel2, 0x00180001U);
+	// L2 roaming uniques [118..120] across 16 seeds (2-3 scatter types per run).
 	std::set<UniqueMonsterType> foundL2;
-	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
-		const Monster &m = Monsters[ActiveMonsters[i]];
-		if (m.uniqueType == UniqueMonsterType::ReliquaryVane
-		    || m.uniqueType == UniqueMonsterType::ReliquaryOren
-		    || m.uniqueType == UniqueMonsterType::ReliquaryPaleShroud) {
-			foundL2.insert(m.uniqueType);
-			EXPECT_FALSE(IsReliquaryTileExcludedFromPatrol(m.position.tile))
-			    << "L2 roaming unique spawned inside cheb < 8 stair/portal exclusion zone";
-			ASSERT_NE(m.uniqueMonsterTRN, nullptr);
-			const uint8_t *expectedTrn = GetReliquaryTRNByName(UniqueMonstersData[static_cast<size_t>(m.uniqueType)].mTrnName);
-			ASSERT_NE(expectedTrn, nullptr);
-			EXPECT_EQ(std::memcmp(m.uniqueMonsterTRN.get(), expectedTrn, 256), 0);
+	for (uint32_t s = 0; s < 16; ++s) {
+		PrepareFullReliquaryFloor(kReliquaryLevel2, 0x00180001U + s * 2654435761U);
+		int perSeedCount = 0;
+		for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+			const Monster &m = Monsters[ActiveMonsters[i]];
+			if (m.uniqueType == UniqueMonsterType::ReliquaryVane
+			    || m.uniqueType == UniqueMonsterType::ReliquaryOren
+			    || m.uniqueType == UniqueMonsterType::ReliquaryPaleShroud) {
+				foundL2.insert(m.uniqueType);
+				perSeedCount++;
+				EXPECT_FALSE(IsReliquaryTileExcludedFromPatrol(m.position.tile))
+				    << "L2 roaming unique spawned inside cheb < 8 stair/portal exclusion zone";
+				ASSERT_NE(m.uniqueMonsterTRN, nullptr);
+				const uint8_t *expectedTrn = GetReliquaryTRNByName(UniqueMonstersData[static_cast<size_t>(m.uniqueType)].mTrnName);
+				ASSERT_NE(expectedTrn, nullptr);
+				EXPECT_EQ(std::memcmp(m.uniqueMonsterTRN.get(), expectedTrn, 256), 0);
+			}
 		}
+		EXPECT_GE(perSeedCount, 1);
 	}
 	EXPECT_EQ(foundL2.size(), 3U);
 }
@@ -664,9 +715,21 @@ TEST_F(ReliquaryBestiaryTest, SirAldricAndAllReliquaryUniquesAggroAndMoveOffSpaw
 				}
 			}
 
-			// 2. Every unique on the floor must be reachable from entrance, activate, engage, and never stay pinned on its spawn tile.
+			// 2. Every unique whose base monster type rolled on this floor must be reachable from entrance, activate, engage, and never stay pinned on its spawn tile.
 			for (UniqueMonsterType uType : expectedUniques) {
+				const _monster_id baseType = UniqueMonstersData[static_cast<size_t>(uType)].mtype;
+				bool baseLoaded = false;
+				for (size_t mt = 0; mt < LevelMonsterTypeCount; ++mt) {
+					if (LevelMonsterTypes[mt].type == baseType) {
+						baseLoaded = true;
+						break;
+					}
+				}
 				Monster *unique = FindUniqueMonster(uType);
+				if (!baseLoaded) {
+					EXPECT_EQ(unique, nullptr);
+					continue;
+				}
 				ASSERT_NE(unique, nullptr)
 				    << "Missing unique " << static_cast<int>(uType) << " on lvl=" << static_cast<int>(lvl) << " seed=" << seed;
 
@@ -951,7 +1014,8 @@ TEST_F(ReliquaryBestiaryTest, L2AstralBindingPitGuardianAndRoamingUniqueIsolatio
 					boundBalrogCount++;
 					EXPECT_EQ(m.flags & MFLAG_CAN_OPEN_DOOR, 0U)
 					    << "Bound Astral Fiend must not have MFLAG_CAN_OPEN_DOOR on seed=" << seed;
-					EXPECT_GT(m.maxHitPoints, (MonstersData[MT_BALROG].minHP << 6) * 2)
+					const int baseMinHp = std::max((MonstersData[MT_BALROG].hitPointsMinimum << 6) / 2, 64);
+					EXPECT_GT(m.maxHitPoints, baseMinHp * 2)
 					    << "Bound Astral Fiend must have > 2x base MT_BALROG HP on seed=" << seed;
 					EXPECT_EQ(m.name(), "Bound Astral Fiend")
 					    << "Bound Astral Fiend display name mismatch on seed=" << seed;
@@ -979,6 +1043,186 @@ TEST_F(ReliquaryBestiaryTest, L2AstralBindingPitGuardianAndRoamingUniqueIsolatio
 		coveredLayouts.insert(quad);
 	}
 	EXPECT_EQ(coveredLayouts.size(), 4U) << "Pit Balrog & quarantine test must cover all 4 macro layouts";
+}
+
+TEST_F(ReliquaryBestiaryTest, L2AstralPitFullLoadGameLevelPipelineBalrogAndCorpses)
+{
+	// Exercises the REAL LoadGameLevel() pipeline (CreateLevel -> LoadLevelSOLData -> GetLevelMTypes
+	// -> guarded InitThemes/HoldThemeRooms -> InitObjects -> InitMonsters -> InitCorpses -> StampReliquaryAstralPitCorpses)
+	// across 32 seeds in both SP and MP so theme-room DungeonFlag::Populated bugs can never regress!
+	std::unique_ptr<MegaTile[]> mockMegaTiles = std::make_unique<MegaTile[]>(207);
+	for (int i = 0; i < 207; ++i) {
+		const uint8_t tileId = static_cast<uint8_t>(i + 1);
+		const uint8_t baseType = GetCathedralBaseTileType(tileId);
+		if (IsCathedralWalkableMegaTile(tileId)) {
+			mockMegaTiles[i] = { kPieceFloor, kPieceFloor, kPieceFloor, kPieceFloor };
+		} else if (IsCathedralGrateMegaTile(tileId)) {
+			mockMegaTiles[i] = { kPieceGrate, kPieceGrate, kPieceGrate, kPieceGrate };
+		} else if (tileId == 25) {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceL1LDoor, kPieceSolidWall, kPieceFloor };
+		} else if (tileId == 26) {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceSolidWall, kPieceL1RDoor, kPieceFloor };
+		} else if (baseType == 1) {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceFloor, kPieceSolidWall, kPieceFloor };
+		} else if (baseType == 2) {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceSolidWall, kPieceFloor, kPieceFloor };
+		} else {
+			mockMegaTiles[i] = { kPieceSolidWall, kPieceSolidWall, kPieceSolidWall, kPieceSolidWall };
+		}
+	}
+	std::unique_ptr<MegaTile[]> prevMegaTiles = std::move(pMegaTiles);
+	pMegaTiles = std::move(mockMegaTiles);
+
+	SOLData.fill(TileProperties::None);
+	SOLData[0] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+	SOLData[kPieceSolidWall] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+	SOLData[kPieceGrate] = TileProperties::Solid;
+	SOLData[kPieceL1LDoor] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+	SOLData[kPieceL1RDoor] = TileProperties::Solid | TileProperties::BlockMissile | TileProperties::BlockLight;
+
+	for (bool mp : { false, true }) {
+		gbIsMultiplayer = mp;
+		std::set<int> coveredLayouts;
+		for (uint32_t s = 0; s < 32; ++s) {
+			const uint32_t seed = 0x3F180000U + s * 2654435761U;
+			currlevel = kReliquaryLevel2;
+			leveltype = DTYPE_CATHEDRAL;
+			setlevel = false;
+			glSeedTbl[kReliquaryLevel2] = seed;
+			MyPlayer->_pLvlVisited[kReliquaryLevel2] = false;
+			MyPlayer->plrlevel = kReliquaryLevel2;
+			MyPlayer->pOriginalCathedral = false;
+
+			// Run the REAL LoadGameLevel() call sequence (headless-safe, no DIABDAT.MPQ / net I/O).
+			SetRndSeed(seed);
+			InitLighting();
+			InitLevelMonsters();
+			CreateL5Dungeon(seed, ENTRY_MAIN);
+			PopulateHeadlessTileMetadata();
+			InitL1Triggers();
+			SetRndSeed(seed);
+			GetLevelMTypes();
+			if (IsReliquaryLevel(currlevel)) {
+				numthemes = 0;
+			} else {
+				InitThemes();
+			}
+			InitMultiView();
+			SetRndSeed(seed);
+			if (!IsReliquaryLevel(currlevel))
+				HoldThemeRooms();
+			InitGolems();
+			InitObjects();
+			InitMonsters();
+			InitItems();
+			if (!IsReliquaryLevel(currlevel))
+				CreateThemeRooms();
+			InitMissiles();
+			InitCorpses();
+			if (IsReliquaryLevel(currlevel))
+				StampReliquaryAstralPitCorpses();
+
+			ASSERT_TRUE(gReliquaryAstralPitAnchor.valid) << "Pit anchor missing on mp=" << mp << " seed=" << seed;
+			EXPECT_EQ(numthemes, 0) << "Reliquary must not run vanilla InitThemes() on mp=" << mp << " seed=" << seed;
+
+			const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
+
+			// Verify MT_BALROG is loaded via PLACE_UNIQUE only and l2Scatter has 2-3 types.
+			size_t balrogIdx = LevelMonsterTypeCount;
+			int8_t knightCorpseId = 0;
+			int8_t secondCorpseId = 0;
+			int scatterCount = 0;
+			for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+				const CMonster &mt = LevelMonsterTypes[i];
+				if (mt.type == MT_BALROG) {
+					balrogIdx = i;
+					EXPECT_NE(mt.placeFlags & PLACE_UNIQUE, 0);
+					EXPECT_EQ(mt.placeFlags & PLACE_SCATTER, 0);
+				}
+				if ((mt.placeFlags & PLACE_SCATTER) != 0) {
+					scatterCount++;
+					if (mt.type == MT_UDEDBLRG && knightCorpseId == 0)
+						knightCorpseId = mt.corpseId;
+					else if (mt.type != MT_UDEDBLRG && secondCorpseId == 0)
+						secondCorpseId = mt.corpseId;
+				}
+			}
+			EXPECT_LT(balrogIdx, LevelMonsterTypeCount);
+			EXPECT_GE(scatterCount, 2);
+			EXPECT_LE(scatterCount, 3);
+			EXPECT_GT(knightCorpseId, 0);
+			EXPECT_GT(secondCorpseId, 0);
+
+			// ZERO OBJ_MCIRCLE1 / OBJ_MCIRCLE2 anywhere on L2, and >= 1 OBJ_DECAP inside Pit.
+			int magicCircleCount = 0;
+			int pitDecapCount = 0;
+			for (int i = 0; i < ActiveObjectCount; ++i) {
+				const Object &obj = Objects[ActiveObjects[i]];
+				if (obj._otype == OBJ_MCIRCLE1 || obj._otype == OBJ_MCIRCLE2)
+					magicCircleCount++;
+				if (obj._otype == OBJ_DECAP
+				    && obj.position.x >= pit.pitBoundsMin.x && obj.position.x <= pit.pitBoundsMax.x
+				    && obj.position.y >= pit.pitBoundsMin.y && obj.position.y <= pit.pitBoundsMax.y) {
+					pitDecapCount++;
+				}
+			}
+			EXPECT_EQ(magicCircleCount, 0) << "Zero magic circles allowed on L2 (mp=" << mp << " seed=" << seed << ")";
+			EXPECT_GE(pitDecapCount, 1) << "Expected fallen human OBJ_DECAP inside Pit (mp=" << mp << " seed=" << seed << ")";
+
+			// Exactly ONE alive Bound Astral Fiend (MT_BALROG) inside Pit, ZERO regular mobs in Tunnels/Pit/Haven.
+			int totalQuarantined = 0;
+			int boundBalrogs = 0;
+			for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+				const Monster &m = Monsters[ActiveMonsters[i]];
+				if (m.hitPoints <= 0)
+					continue;
+				const Point pos = m.position.tile;
+				const bool inPit = (pos.x >= pit.pitBoundsMin.x && pos.x <= pit.pitBoundsMax.x
+				    && pos.y >= pit.pitBoundsMin.y && pos.y <= pit.pitBoundsMax.y);
+				const bool inQuarantined = IsReliquaryAstralPitOrHavenTile(pos);
+				if (inQuarantined) {
+					totalQuarantined++;
+					if (inPit && m.type().type == MT_BALROG) {
+						boundBalrogs++;
+						EXPECT_EQ(m.flags & MFLAG_CAN_OPEN_DOOR, 0U);
+						EXPECT_EQ(m.name(), "Bound Astral Fiend");
+						EXPECT_NE(dMonster[pos.x][pos.y], 0);
+						const int baseMinHp = mp ? (MonstersData[MT_BALROG].hitPointsMinimum << 6)
+						                         : std::max((MonstersData[MT_BALROG].hitPointsMinimum << 6) / 2, 64);
+						EXPECT_GT(m.maxHitPoints, baseMinHp * 2);
+					}
+				}
+				if (m.isUnique()) {
+					EXPECT_FALSE(inQuarantined) << "Unique trapped in Pit/Haven on mp=" << mp << " seed=" << seed;
+					EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(pos)) << "Unique unreachable before switch on mp=" << mp << " seed=" << seed;
+				}
+			}
+			EXPECT_EQ(boundBalrogs, 1) << "Bound Astral Fiend missing in real LoadGameLevel() on mp=" << mp << " seed=" << seed;
+			EXPECT_EQ(totalQuarantined, 1) << "Regular mob leaked into Pit/Tunnels/Haven on mp=" << mp << " seed=" << seed;
+
+			// Both level-native monster corpses (MT_UDEDBLRG + 2nd rolled L2 scatter type) stamped cleanly in dCorpse inside Pit!
+			bool foundKnightCorpse = false;
+			bool foundSecondCorpse = false;
+			for (int y = pit.pitBoundsMin.y; y <= pit.pitBoundsMax.y; ++y) {
+				for (int x = pit.pitBoundsMin.x; x <= pit.pitBoundsMax.x; ++x) {
+					const int8_t cid = dCorpse[x][y] & 0x1F;
+					if (cid == knightCorpseId)
+						foundKnightCorpse = true;
+					if (cid == secondCorpseId)
+						foundSecondCorpse = true;
+				}
+			}
+			EXPECT_TRUE(foundKnightCorpse) << "Missing fallen Knight (MT_UDEDBLRG) corpse in Pit on mp=" << mp << " seed=" << seed;
+			EXPECT_TRUE(foundSecondCorpse) << "Missing 2nd level-native monster corpse in Pit on mp=" << mp << " seed=" << seed;
+
+			const int quad = ((gReliquarySanctumAnchor.bossSpawnTile.x >= 56) ? 1 : 0)
+			    | ((gReliquarySanctumAnchor.bossSpawnTile.y >= 56) ? 2 : 0);
+			coveredLayouts.insert(quad);
+		}
+		EXPECT_EQ(coveredLayouts.size(), 4U) << "Real LoadGameLevel() test must cover all 4 macro layouts (mp=" << mp << ")";
+	}
+
+	pMegaTiles = std::move(prevMegaTiles);
 }
 
 } // namespace

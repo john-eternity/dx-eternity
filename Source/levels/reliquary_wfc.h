@@ -237,6 +237,9 @@ bool IsObjectGraphicPreloadedForReliquary(object_graphic_id gfxId);
 /** Spawns all authored Reliquary set-piece and curated ambient wing props (implemented in objects.cpp). */
 void SpawnReliquarySetPieceObjects();
 
+/** Stamps 2 fallen level-native L2 monster corpses inside the Astral Binding Pit after InitCorpses() (implemented in monster.cpp). */
+void StampReliquaryAstralPitCorpses();
+
 /** Cathedral mega-tile classification helpers (shared by generator & tests). */
 bool IsCathedralWalkableMegaTile(uint8_t tileId);
 bool IsCathedralGrateMegaTile(uint8_t tileId);

@@ -3932,9 +3932,6 @@ void SpawnReliquarySetPieceObjects()
 		} else if (prop.objId == OBJ_BOOKCASEL || prop.objId == OBJ_BOOKCASER) {
 			// Keep Scriptorium & Protected Haven bookcases permanently book-filled (frames 3/4) and architectural (non-lootable).
 			obj->_oSelFlag = 0;
-		} else if (prop.objId == OBJ_MCIRCLE1 || prop.objId == OBJ_MCIRCLE2) {
-			// Keep Astral Pit ritual circles reactive without triggering Q_BETRAYER teleport.
-			obj->_oVar5 = 0;
 		} else if (prop.objId == OBJ_DECAP) {
 			// Keep Astral Binding Pit fallen adventurer remains purely decorative (non-lootable, zero walkable softlock).
 			obj->_oSelFlag = 0;

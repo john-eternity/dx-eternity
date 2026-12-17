@@ -126,7 +126,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v1.1b";
+char gszProductName[64] = "DX-Eternity Beta v1.1c";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -151,7 +151,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v1.1b";
+char gszVersionNumber[64] = "Beta v1.1c";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1344,8 +1344,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v1.1b") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v1.1b") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v1.1c") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v1.1c") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -3098,7 +3098,11 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 
 		if (leveltype != DTYPE_TOWN) {
 			GetLevelMTypes();
-			InitThemes();
+			if (IsReliquaryLevel(currlevel)) {
+				numthemes = 0;
+			} else {
+				InitThemes();
+			}
 			if (!HeadlessMode)
 				LoadAllGFX();
 		} else if (!HeadlessMode) {
@@ -3146,7 +3150,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 
 		if (leveltype != DTYPE_TOWN) {
 			if (firstflag || lvldir == ENTRY_LOAD || !myPlayer._pLvlVisited[currlevel] || gbIsMultiplayer) {
-				HoldThemeRooms();
+				if (!IsReliquaryLevel(currlevel))
+					HoldThemeRooms();
 				[[maybe_unused]] uint32_t mid1Seed = GetLCGEngineState();
 				InitGolems();
 				InitObjects();
@@ -3160,6 +3165,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				[[maybe_unused]] uint32_t mid3Seed = GetLCGEngineState();
 				InitMissiles();
 				InitCorpses();
+				if (IsReliquaryLevel(currlevel))
+					StampReliquaryAstralPitCorpses();
 #ifdef _DEBUG
 				SetDebugLevelSeedInfos(mid1Seed, mid2Seed, mid3Seed, GetLCGEngineState());
 #endif
@@ -3169,7 +3176,8 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				if (gbIsMultiplayer)
 					DeltaLoadLevel();
 			} else {
-				HoldThemeRooms();
+				if (!IsReliquaryLevel(currlevel))
+					HoldThemeRooms();
 				InitGolems();
 				InitMonsters();
 				InitMissiles();

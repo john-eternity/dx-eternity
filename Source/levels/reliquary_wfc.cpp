@@ -1949,8 +1949,8 @@ bool MaterializeAndValidate(
 		gReliquaryAstralPitAnchor.havenDoorTile = gReliquaryAstralPitAnchor.havenDoorMega.megaToWorld();
 		// Open interior floor tile with >= 2 world tiles of clear walkable space in both +X and +Y foreground directions (zero isometric wall/grate occlusion).
 		gReliquaryAstralPitAnchor.leverTile = Point { alcoveX0, py0 + 3 }.megaToWorld() + Displacement { 1, 1 };
-		gReliquaryAstralPitAnchor.magicCircleTile = Point { pitMidX0 + 1, py0 + 3 }.megaToWorld() + Displacement { 1, 0 };
-		gReliquaryAstralPitAnchor.guardianSpawnTile = Point { pitMidX0 + 1, py0 + 4 }.megaToWorld() + Displacement { 1, 0 };
+		gReliquaryAstralPitAnchor.magicCircleTile = Point { pitMidX0 + 1, py0 + 3 }.megaToWorld() + Displacement { 1, 1 };
+		gReliquaryAstralPitAnchor.guardianSpawnTile = Point { pitMidX0 + 1, py0 + 3 }.megaToWorld() + Displacement { 1, 1 };
 		gReliquaryAstralPitAnchor.alcoveBoundsMin = Point { alcoveX0, py0 }.megaToWorld();
 		gReliquaryAstralPitAnchor.alcoveBoundsMax = Point { alcoveX0 + 1, py0 + 7 }.megaToWorld() + Displacement { 1, 1 };
 		gReliquaryAstralPitAnchor.entryTunnelBoundsMin = Point { entryTunnelX0, py0 }.megaToWorld();
@@ -2079,9 +2079,7 @@ bool MaterializeAndValidate(
 		AddReliquaryProp({ alcoveX0, py0 + 2 }, { 1, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 		AddReliquaryProp({ alcoveX0, py0 + 4 }, { 1, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 
-		// Astral Binding Pit (4x4): UNIQUE glowing Magic Circle on L2, symmetric corner candelabra, and fallen challenger remains.
-		AddReliquaryProp({ pitMidX0 + 1, py0 + 3 }, { 1, 0 }, OBJ_MCIRCLE1, ReliquaryPropCategory::MagicCircle, true);
-		AddReliquaryProp({ pitMidX0 + 2, py0 + 3 }, { 0, 1 }, OBJ_MCIRCLE2, ReliquaryPropCategory::MagicCircle, true);
+		// Astral Binding Pit (4x4): zero magic circles (removed everywhere on Reliquary), symmetric corner candelabra, and 2 fallen human corpses (paired with 2 level-native monster corpses stamped after InitCorpses()).
 		if (bp.pitAlcoveWest) {
 			AddReliquaryProp({ pitMidX0, py0 + 2 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 			AddReliquaryProp({ pitMidX0 + 3, py0 + 5 }, { 1, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
@@ -2090,21 +2088,20 @@ bool MaterializeAndValidate(
 			AddReliquaryProp({ pitMidX0, py0 + 5 }, { 0, 1 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 		}
 		AddReliquaryProp({ pitMidX0, py0 + 3 }, { 1, 1 }, OBJ_DECAP, ReliquaryPropCategory::Corpse, true);
-		AddReliquaryProp({ pitMidX0 + 3, py0 + 3 }, { 0, 1 }, OBJ_DECAP, ReliquaryPropCategory::Corpse, true);
-		AddReliquaryProp({ pitMidX0 + 2, py0 + 5 }, { 0, 0 }, OBJ_DECAP, ReliquaryPropCategory::Corpse, true);
+		AddReliquaryProp({ pitMidX0 + 3, py0 + 4 }, { 0, 1 }, OBJ_DECAP, ReliquaryPropCategory::Corpse, true);
 
 		// Protected Haven: flush lit book-filled bookcases, decorative Horadric lectern, warm candelabra,
 		// and 4 secret-vault reward containers (1 OBJ_WEAPONRACK + 1 OBJ_ARMORSTAND + 2 OBJ_CHEST3).
-		AddReliquaryProp({ havenX0, py0 + 1 }, { -1, 0 }, OBJ_BOOKCASEL, ReliquaryPropCategory::Bookcase, true);
 		AddReliquaryProp({ havenX0, py0 + 2 }, { -1, 0 }, OBJ_BOOKCASEL, ReliquaryPropCategory::Bookcase, true);
+		AddReliquaryProp({ havenX0, py0 + 3 }, { -1, 0 }, OBJ_BOOKCASEL, ReliquaryPropCategory::Bookcase, true);
 		AddReliquaryProp({ havenX0 + 1, py0 }, { 0, -1 }, OBJ_BOOKCASER, ReliquaryPropCategory::Bookcase, true);
 		AddReliquaryProp({ havenX0 + 1, py0 }, { 1, -1 }, OBJ_BOOKCASER, ReliquaryPropCategory::Bookcase, true);
 		AddReliquaryProp({ havenX0 + 1, py0 + 1 }, { 1, 1 }, OBJ_BOOK2L, ReliquaryPropCategory::Lectern, true);
 		AddReliquaryProp({ havenX0 + 1, py0 + 1 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
 		AddReliquaryProp({ havenX0 + 1, py0 + 5 }, { 0, 0 }, OBJ_CANDLE2, ReliquaryPropCategory::Brazier, true);
-		AddReliquaryProp({ havenX0, py0 + 4 }, { 1, 0 }, OBJ_WEAPONRACK, ReliquaryPropCategory::VaultContainer, true);
+		AddReliquaryProp({ havenX0, py0 + 5 }, { 0, 0 }, OBJ_WEAPONRACK, ReliquaryPropCategory::VaultContainer, true);
 		AddReliquaryProp({ havenX0 + 2, py0 + 3 }, { 1, 0 }, OBJ_ARMORSTAND, ReliquaryPropCategory::VaultContainer, true);
-		AddReliquaryProp({ havenX0, py0 + 6 }, { 1, 0 }, OBJ_CHEST3, ReliquaryPropCategory::VaultContainer, true);
+		AddReliquaryProp({ havenX0, py0 + 7 }, { 0, 1 }, OBJ_CHEST3, ReliquaryPropCategory::VaultContainer, true);
 		AddReliquaryProp({ havenX0 + 2, py0 + 5 }, { 1, 1 }, OBJ_CHEST3, ReliquaryPropCategory::VaultContainer, true);
 	}
 

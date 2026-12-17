@@ -5461,17 +5461,36 @@ void GetLevelMTypes()
 	}
 
 	if (IsReliquaryLevel(currlevel)) {
+		uint32_t mix = static_cast<uint32_t>(glSeedTbl[currlevel])
+		    ^ (currlevel == kReliquaryLevel1 ? 0x52454C17U : 0x52454C18U);
+		auto nextMix = [&mix]() -> uint32_t {
+			mix ^= mix >> 16;
+			mix *= 0x7FEB352DU;
+			mix ^= mix >> 15;
+			mix *= 0x846CA68BU;
+			mix ^= mix >> 16;
+			return mix;
+		};
+		const size_t extraCount = 1U + static_cast<size_t>(nextMix() & 1U); // 2 or 3 total PLACE_SCATTER types per run.
+
 		if (currlevel == kReliquaryLevel1) {
 			AddMonsterType(MT_HOLOWONE, PLACE_SCATTER);
-			AddMonsterType(MT_PAINMSTR, PLACE_SCATTER);
-			AddMonsterType(MT_REALWEAV, PLACE_SCATTER);
-			AddMonsterType(MT_REDDTH, PLACE_SCATTER);
-			AddMonsterType(MT_DARKMAGE, PLACE_SCATTER);
+			std::array<_monster_id, 4> extras = { MT_PAINMSTR, MT_REALWEAV, MT_REDDTH, MT_DARKMAGE };
+			for (size_t i = extras.size(); i > 1; --i) {
+				std::swap(extras[i - 1], extras[nextMix() % i]);
+			}
+			for (size_t i = 0; i < extraCount; ++i) {
+				AddMonsterType(extras[i], PLACE_SCATTER);
+			}
 		} else {
 			AddMonsterType(MT_UDEDBLRG, PLACE_SCATTER);
-			AddMonsterType(MT_REDDTH, PLACE_SCATTER);
-			AddMonsterType(MT_DARKMAGE, PLACE_SCATTER);
-			AddMonsterType(MT_LTCHDMN, PLACE_SCATTER);
+			std::array<_monster_id, 3> extras = { MT_REDDTH, MT_DARKMAGE, MT_LTCHDMN };
+			for (size_t i = extras.size(); i > 1; --i) {
+				std::swap(extras[i - 1], extras[nextMix() % i]);
+			}
+			for (size_t i = 0; i < extraCount; ++i) {
+				AddMonsterType(extras[i], PLACE_SCATTER);
+			}
 			AddMonsterType(MT_SKING, PLACE_UNIQUE);
 			AddMonsterType(MT_BALROG, PLACE_UNIQUE);
 		}
@@ -5997,14 +6016,17 @@ void InitMonsters()
 					return InDungeonBounds(p)
 					    && p.x >= pit.pitBoundsMin.x && p.x <= pit.pitBoundsMax.x
 					    && p.y >= pit.pitBoundsMin.y && p.y <= pit.pitBoundsMax.y
-					    && dObject[p.x][p.y] == 0
-					    && CanPlaceMonster(p);
+					    && !IsTileSolid(p)
+					    && !IsTileOccupied(p)
+					    && dMonster[p.x][p.y] == 0
+					    && dPlayer[p.x][p.y] == 0
+					    && dObject[p.x][p.y] == 0;
 				};
 				Point spawnTile { -1, -1 };
 				if (isValidPitDemonTile(pit.guardianSpawnTile)) {
 					spawnTile = pit.guardianSpawnTile;
 				} else {
-					for (int radius = 1; radius <= 4 && !InDungeonBounds(spawnTile); ++radius) {
+					for (int radius = 1; radius <= 8 && !InDungeonBounds(spawnTile); ++radius) {
 						for (int dy = -radius; dy <= radius && !InDungeonBounds(spawnTile); ++dy) {
 							for (int dx = -radius; dx <= radius && !InDungeonBounds(spawnTile); ++dx) {
 								const Point cand = pit.guardianSpawnTile + Displacement { dx, dy };
@@ -6064,6 +6086,70 @@ void InitMonsters()
 		for (int s = -2; s < 2; s++) {
 			for (int t = -2; t < 2; t++)
 				DoUnVision(trigs[i].position + Displacement { s, t }, 15);
+		}
+	}
+}
+
+void StampReliquaryAstralPitCorpses()
+{
+	if (!IsReliquaryLevel(currlevel) || currlevel != kReliquaryLevel2 || !gReliquaryAstralPitAnchor.valid)
+		return;
+
+	const ReliquaryAstralPitAnchor &pit = GetReliquaryAstralPitAnchor();
+
+	// Corpse #1: Fallen Knight (MT_UDEDBLRG — guaranteed loaded on every L2 run).
+	// Corpse #2: Second rolled L2 PLACE_SCATTER monster type (zero extra sprite budget!).
+	int8_t knightCorpseId = 0;
+	int8_t secondCorpseId = 0;
+	for (size_t i = 0; i < LevelMonsterTypeCount; ++i) {
+		const CMonster &mt = LevelMonsterTypes[i];
+		if ((mt.placeFlags & PLACE_SCATTER) == 0 || mt.corpseId <= 0)
+			continue;
+		if (mt.type == MT_UDEDBLRG && knightCorpseId == 0) {
+			knightCorpseId = mt.corpseId;
+		} else if (mt.type != MT_UDEDBLRG && secondCorpseId == 0) {
+			secondCorpseId = mt.corpseId;
+		}
+	}
+
+	const std::array<int8_t, 2> corpseIds = { knightCorpseId, secondCorpseId };
+	const std::array<Direction, 2> corpseDirs = { Direction::SouthEast, Direction::SouthWest };
+	const std::array<Point, 2> preferredOffsets = {
+		pit.guardianSpawnTile + Displacement { -2, -1 },
+		pit.guardianSpawnTile + Displacement { 2, 1 },
+	};
+
+	auto isValidCorpseTile = [&pit](Point p) {
+		return InDungeonBounds(p)
+		    && p.x >= pit.pitBoundsMin.x && p.x <= pit.pitBoundsMax.x
+		    && p.y >= pit.pitBoundsMin.y && p.y <= pit.pitBoundsMax.y
+		    && p != pit.guardianSpawnTile
+		    && !IsTileSolid(p)
+		    && dObject[p.x][p.y] == 0
+		    && dMonster[p.x][p.y] == 0
+		    && dCorpse[p.x][p.y] == 0;
+	};
+
+	for (size_t idx = 0; idx < corpseIds.size(); ++idx) {
+		if (corpseIds[idx] <= 0)
+			continue;
+		Point target { -1, -1 };
+		if (isValidCorpseTile(preferredOffsets[idx])) {
+			target = preferredOffsets[idx];
+		} else {
+			for (int r = 1; r <= 6 && !InDungeonBounds(target); ++r) {
+				for (int dy = -r; dy <= r && !InDungeonBounds(target); ++dy) {
+					for (int dx = -r; dx <= r && !InDungeonBounds(target); ++dx) {
+						const Point cand = preferredOffsets[idx] + Displacement { dx, dy };
+						if (isValidCorpseTile(cand)) {
+							target = cand;
+						}
+					}
+				}
+			}
+		}
+		if (InDungeonBounds(target)) {
+			AddCorpse(target, corpseIds[idx], corpseDirs[idx]);
 		}
 	}
 }

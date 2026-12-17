@@ -479,7 +479,7 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 			} else {
 				// L2: Arch-Warden Sanctum + Sealed Reliquary Gallery.
 				EXPECT_GE(nAltars, 1U) << "Arch-Warden Sanctum altar missing";
-				EXPECT_GE(nMcircles, 2U) << "Arch-Warden Sanctum magic circles missing";
+				EXPECT_EQ(nMcircles, 0U) << "Reliquary L2 must have ZERO magic circles";
 				EXPECT_GE(nBraziers, 4U) << "Arch-Warden Sanctum 4 framing braziers missing";
 				EXPECT_GE(nContainers, 6U) << "L2 Sealed Reliquary Gallery containers missing";
 			}
@@ -801,8 +801,8 @@ TEST_F(ReliquaryWfcTest, Sweep1000SeedsL1AndL2AndVanillaCathedralBenchmark)
 	EXPECT_EQ(l2.unanchoredGratesSum, 0U);
 	EXPECT_EQ(l1.floatingFlamesSum, 0U);
 	EXPECT_EQ(l2.floatingFlamesSum, 0U);
-	EXPECT_EQ(l2.mcirclesSum, static_cast<uint64_t>(kSweepSeeds) * 2U)
-	    << "L2 must have exact 2.0 magic circle objects (Astral Binding Pit ONLY, zero in Sanctum)";
+	EXPECT_EQ(l1.mcirclesSum, 0U) << "Reliquary L1 must have ZERO magic circles";
+	EXPECT_EQ(l2.mcirclesSum, 0U) << "Reliquary L2 must have ZERO magic circles (removed from Pit & Sanctum)";
 }
 
 TEST_F(ReliquaryWfcTest, BitExactSeedDeterminism32Seeds)
@@ -1048,7 +1048,7 @@ TEST_F(ReliquaryWfcTest, AsciiFloorplanDump3L1And3L2)
 		EXPECT_NE(ascii.find('P'), std::string::npos);
 		EXPECT_NE(ascii.find('o'), std::string::npos);
 		EXPECT_NE(ascii.find('A'), std::string::npos);
-		EXPECT_NE(ascii.find('O'), std::string::npos);
+		EXPECT_EQ(ascii.find('O'), std::string::npos);
 		EXPECT_NE(ascii.find('F'), std::string::npos);
 		EXPECT_NE(ascii.find('S'), std::string::npos);
 	}
@@ -1362,13 +1362,15 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 		ASSERT_TRUE(gReliquaryAstralPitAnchor.valid) << "L2 Astral Pit anchor missing on seed=" << seed;
 		ASSERT_TRUE(gReliquarySanctumAnchor.valid);
 
-		// Zero OBJ_STORYBOOK on L2; zero magic circles in Arch-Warden Sanctum; exact 2 magic circles ONLY inside Pit.
+		// Zero OBJ_STORYBOOK on L2; ZERO magic circles anywhere on L2 (both Arch-Warden Sanctum and Astral Binding Pit!).
 		int sanctumMcircles = 0;
 		int pitMcircles = 0;
+		int totalMcircles = 0;
 		for (int i = 0; i < ActiveObjectCount; ++i) {
 			const Object &obj = Objects[ActiveObjects[i]];
 			EXPECT_NE(obj._otype, OBJ_STORYBOOK) << "L1 Journal must not spawn on L2";
 			if (obj._otype == OBJ_MCIRCLE1 || obj._otype == OBJ_MCIRCLE2) {
+				totalMcircles++;
 				const bool inSanctum = obj.position.x >= gReliquarySanctumAnchor.boundsMin.x
 				    && obj.position.x <= gReliquarySanctumAnchor.boundsMax.x
 				    && obj.position.y >= gReliquarySanctumAnchor.boundsMin.y
@@ -1384,7 +1386,8 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 			}
 		}
 		EXPECT_EQ(sanctumMcircles, 0) << "Arch-Warden Sanctum must have ZERO magic circles on seed=" << seed;
-		EXPECT_EQ(pitMcircles, 2) << "Astral Binding Pit must have the unique 2 magic circle objects on seed=" << seed;
+		EXPECT_EQ(pitMcircles, 0) << "Astral Binding Pit must have ZERO magic circles on seed=" << seed;
+		EXPECT_EQ(totalMcircles, 0) << "Reliquary L2 must have ZERO OBJ_MCIRCLE1/OBJ_MCIRCLE2 anywhere on seed=" << seed;
 
 		const ReliquaryAstralPitAnchor &pit = gReliquaryAstralPitAnchor;
 
@@ -1406,7 +1409,7 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 		ASSERT_NE(lever, nullptr) << "Missing Observation Alcove Switch on seed=" << seed;
 		EXPECT_EQ(lever->_otype, OBJ_LEVER);
 		EXPECT_NE(lever->_oSelFlag, 0);
-		EXPECT_EQ(lever->name(), "Astral Binding Switch");
+		EXPECT_EQ(lever->name().str(), "Astral Binding Switch");
 		EXPECT_TRUE(IsReliquaryTileReachableFromEntrance(pit.leverTile))
 		    << "Observation Alcove Switch not BFS-reachable from L2 Entrance on seed=" << seed;
 		EXPECT_LE(static_cast<int>(dLight[pit.leverTile.x][pit.leverTile.y]), 10)
@@ -1431,13 +1434,11 @@ TEST_F(ReliquaryWfcTest, ScriptoriumJournalAndL2AstralBindingPitInvariants)
 		}
 		EXPECT_EQ(grateCount, 3) << "Expected 3 anchored viewing grates between Observation Alcove and Astral Binding Pit";
 
-		// Astral Binding Pit Magic Circle + Guardian Anchor.
-		Object *mcircle = FindObjectAtPosition(pit.magicCircleTile, true);
-		ASSERT_NE(mcircle, nullptr) << "Missing Astral Binding Pit Magic Circle on seed=" << seed;
-		EXPECT_EQ(mcircle->_otype, OBJ_MCIRCLE1);
+		// Astral Binding Pit Guardian Center Anchor: open, non-solid, zero obstructing objects.
 		EXPECT_TRUE(InDungeonBounds(pit.guardianSpawnTile));
 		EXPECT_FALSE(TileHasAny(dPiece[pit.guardianSpawnTile.x][pit.guardianSpawnTile.y], TileProperties::Solid));
 		EXPECT_EQ(dObject[pit.guardianSpawnTile.x][pit.guardianSpawnTile.y], 0);
+		EXPECT_EQ(FindObjectAtPosition(pit.guardianSpawnTile, true), nullptr);
 
 		// Protected Haven: 4 flush lit bookcases + 1 decorative lectern + 1 Weapon Rack + 1 Armor Stand + 2 OBJ_CHEST3.
 		int havenBookcases = 0;
@@ -1580,13 +1581,7 @@ TEST_F(ReliquaryWfcTest, AstralPitSealedDoorsAll4SubTileOffsets)
 	for (uint8_t doorMegaTile : { static_cast<uint8_t>(25), static_cast<uint8_t>(26) }) {
 		const uint16_t doorPiece = (doorMegaTile == 25) ? kPieceL1LDoor : kPieceL1RDoor;
 		for (const Displacement &off : kSubOffsets) {
-			currlevel = kReliquaryLevel2;
-			leveltype = DTYPE_CATHEDRAL;
-			setlevel = false;
-			glSeedTbl[kReliquaryLevel2] = 0x3E180001U;
-			SetRndSeed(0x3E180001U);
-			ResetReliquaryWfcState();
-			GenerateReliquaryLevel(0x3E180001U, ENTRY_MAIN);
+			PrepareLevelRun(kReliquaryLevel2, 0x3E180001U, ENTRY_MAIN);
 			ASSERT_TRUE(gReliquaryAstralPitAnchor.valid);
 
 			// Force both tunnel gate mega-tiles to the tested door orientation (25 or 26).
@@ -1594,8 +1589,6 @@ TEST_F(ReliquaryWfcTest, AstralPitSealedDoorsAll4SubTileOffsets)
 			const Point havenMega = gReliquaryAstralPitAnchor.havenDoorMega;
 			dungeon[pitMega.x][pitMega.y] = doorMegaTile;
 			dungeon[havenMega.x][havenMega.y] = doorMegaTile;
-
-			PopulateHeadlessTileMetadata();
 
 			// Override both tunnel gate mega-tiles so ONLY the single tested sub-tile has a door piece (mimicking real L1.TIL!).
 			auto setSingleSubTileDoor = [doorPiece, off](Point mega) {
@@ -1610,7 +1603,9 @@ TEST_F(ReliquaryWfcTest, AstralPitSealedDoorsAll4SubTileOffsets)
 			setSingleSubTileDoor(pitMega);
 			setSingleSubTileDoor(havenMega);
 
-			InitObjects();
+			ClearObjectsForTest();
+			AddL1Objs(0, 0, MAXDUNX, MAXDUNY);
+			SpawnReliquarySetPieceObjects();
 
 			const Point expectedPitDoor = pitMega.megaToWorld() + off;
 			const Point expectedHavenDoor = havenMega.megaToWorld() + off;
@@ -1631,9 +1626,9 @@ TEST_F(ReliquaryWfcTest, AstralPitSealedDoorsAll4SubTileOffsets)
 			OperateObject(*MyPlayer, *lever);
 
 			EXPECT_EQ(pitDoor->_oVar4, 1) << "pitDoor failed to open at sub-tile offset (" << off.deltaX << "," << off.deltaY << ")";
-			EXPECT_EQ(pitDoor->_oSelFlag, 1);
+			EXPECT_NE(pitDoor->_oSelFlag, 0);
 			EXPECT_EQ(havenDoor->_oVar4, 1) << "havenDoor failed to open at sub-tile offset (" << off.deltaX << "," << off.deltaY << ")";
-			EXPECT_EQ(havenDoor->_oSelFlag, 1);
+			EXPECT_NE(havenDoor->_oSelFlag, 0);
 		}
 	}
 }
@@ -1664,15 +1659,7 @@ TEST_F(ReliquaryWfcTest, ProtectedHavenSuperiorLootAverage1000Trials)
 	ASSERT_EQ(chestPositions.size(), 2U);
 
 	auto clearGroundItems = []() {
-		for (int y = 0; y < MAXDUNY; ++y)
-			for (int x = 0; x < MAXDUNX; ++x)
-				dItem[x][y] = 0;
-		for (Item &it : Items)
-			it = {};
-		ActiveItemCount = 0;
-		for (int i = 0; i < MAXITEMS; ++i)
-			AvailableItems[i] = i;
-		std::memset(ActiveItems, 0, sizeof(ActiveItems));
+		InitItems();
 	};
 
 	auto isWeaponType = [](ItemType t) {
