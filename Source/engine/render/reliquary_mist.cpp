@@ -101,8 +101,8 @@ float EvalPeriodicOctave(float x, float y, int period, uint32_t seed) noexcept
 }
 
 constexpr int kPuffCount = 4;
-constexpr int kPuffW = 28; // 28 half-res px = 56 logical px
-constexpr int kPuffH = 16; // 16 half-res px = 32 logical px
+constexpr int kPuffW = 36; // 36 half-res px = 72 logical px
+constexpr int kPuffH = 20; // 20 half-res px = 40 logical px
 constexpr uint8_t kPeakMistAlpha = 126;
 
 // Pre-baked deterministic wispy cloud puff alpha templates (zero GenerateRnd()).
@@ -147,7 +147,7 @@ void BuildColorLut(
 	for (size_t i = 1; i < 256; ++i) {
 		const float acc = static_cast<float>(i);
 		// Soft-shoulder exponential tone map prevents overlapping puffs from clipping into flat blobs.
-		const float norm = 1.0F - std::exp(-acc * (1.0F / 96.0F));
+		const float norm = 1.0F - std::exp(-acc * (1.0F / 48.0F));
 		const float alphaF = std::clamp(norm * static_cast<float>(kPeakMistAlpha), 0.0F, static_cast<float>(kPeakMistAlpha));
 		const float hiMix = norm * norm;
 		float r = baseR + (hiR - baseR) * hiMix;
@@ -221,7 +221,7 @@ void EnsureNoiseLutInitialized() noexcept
 					const float fbm = o1 * 0.64F + o2 * 0.26F + o3 * 0.10F;
 
 					// High-contrast carving threshold leaves transparent air gaps inside each puff.
-					const float wisp = SmoothStep01(std::clamp((fbm - 0.44F) * 2.15F, 0.0F, 1.0F));
+					const float wisp = SmoothStep01(std::clamp((fbm - 0.46F) * 2.15F, 0.0F, 1.0F));
 					val = radial * wisp * vertWeight;
 					if (val > maxVal) {
 						maxVal = val;
@@ -233,7 +233,6 @@ void EnsureNoiseLutInitialized() noexcept
 
 		// One-time 3x3 Gaussian smoothing pass eliminates steep single-pixel jumps inside puffs.
 		std::array<float, kPuffW * kPuffH> blurred {};
-		maxVal = 0.15F;
 		for (int y = 0; y < kPuffH; ++y) {
 			const float ey = (static_cast<float>(y) + 0.5F - static_cast<float>(kPuffH) * 0.5F)
 			    / (static_cast<float>(kPuffH) * 0.5F);
@@ -261,10 +260,24 @@ void EnsureNoiseLutInitialized() noexcept
 						wSum += w;
 					}
 				}
-				const float bv = (wSum > 0.0F) ? (sum / wSum) : 0.0F;
-				blurred[static_cast<size_t>(y * kPuffW + x)] = bv;
-				if (bv > maxVal) {
-					maxVal = bv;
+				blurred[static_cast<size_t>(y * kPuffW + x)] = (wSum > 0.0F) ? (sum / wSum) : 0.0F;
+			}
+		}
+
+		// Secondary 1D horizontal [1, 2, 1]/4 pass keeps horizontal puff transitions silky under 1/48 tone-mapping.
+		std::array<float, kPuffW * kPuffH> hSmooth {};
+		maxVal = 1.0e-5F;
+		for (int y = 0; y < kPuffH; ++y) {
+			for (int x = 0; x < kPuffW; ++x) {
+				const float ll = (x > 1) ? blurred[static_cast<size_t>(y * kPuffW + (x - 2))] : 0.0F;
+				const float l = (x > 0) ? blurred[static_cast<size_t>(y * kPuffW + (x - 1))] : 0.0F;
+				const float c = blurred[static_cast<size_t>(y * kPuffW + x)];
+				const float r = (x + 1 < kPuffW) ? blurred[static_cast<size_t>(y * kPuffW + (x + 1))] : 0.0F;
+				const float rr = (x + 2 < kPuffW) ? blurred[static_cast<size_t>(y * kPuffW + (x + 2))] : 0.0F;
+				const float v = (ll + 2.0F * l + 2.0F * c + 2.0F * r + rr) * 0.125F;
+				hSmooth[static_cast<size_t>(y * kPuffW + x)] = v;
+				if (v > maxVal) {
+					maxVal = v;
 				}
 			}
 		}
@@ -274,8 +287,8 @@ void EnsureNoiseLutInitialized() noexcept
 			uint8_t rMin = kPuffW;
 			uint8_t rMax = 0;
 			for (int x = 0; x < kPuffW; ++x) {
-				const int ai = static_cast<int>(blurred[static_cast<size_t>(y * kPuffW + x)] * invMax + 0.5F);
-				const uint8_t a = (ai < 6) ? 0 : static_cast<uint8_t>(std::clamp(ai, 0, 255));
+				const int ai = static_cast<int>(hSmooth[static_cast<size_t>(y * kPuffW + x)] * invMax + 0.5F);
+				const uint8_t a = (ai < 8) ? 0 : static_cast<uint8_t>(std::clamp(ai, 0, 255));
 				gPuffAlpha[static_cast<size_t>(t)][static_cast<size_t>(y * kPuffW + x)] = a;
 				if (a > 0) {
 					if (static_cast<uint8_t>(x) < rMin) {
@@ -333,6 +346,7 @@ struct MistState {
 	// Pause-safe visual clock & fixed-rate accumulator
 	PauseSafeVisualClock clock {};
 	uint32_t simAccumMs = 0;
+	bool ambientReplenishEnabled = false;
 	bool levelInitialized = false;
 
 	// Current world pass camera & capture metadata
@@ -366,6 +380,7 @@ struct MistState {
 #ifndef USE_SDL1
 	SDL_Renderer *cachedRenderer = nullptr;
 	uint64_t cachedRendererGen = 0;
+	SDL_Texture *cachedBaseTexture = nullptr;
 	SDL_Texture *mistTex = nullptr;
 	int mistTexW = 0;
 	int mistTexH = 0;
@@ -667,12 +682,26 @@ void StepDiffusionOnly(bool applyVaultReplenish) noexcept
 			const float selfWeight = 1.0F - sumK;
 			float nextVal = selfWeight * src[x][y] + sumNeighbor;
 
-			// Mild dissipation over time so spilled mist naturally thins out.
-			nextVal *= decayScale;
+			const float ambientFloor = (currlevel == kReliquaryLevel2)
+			    ? kReliquaryMistHallwayAmbientFloorL2
+			    : kReliquaryMistHallwayAmbientFloorL1;
 
-			// Subtle replenishment strictly inside vault chambers (never spawns mist out of 0.0 in hallways).
-			if (applyVaultReplenish && gMist.vaultMask[x][y] != 0 && pSelf >= kReliquaryMistOpenTransfer) {
-				nextVal += kReliquaryMistVaultReplenishRate * (kReliquaryMistVaultTargetDensity - nextVal);
+			if (applyVaultReplenish && pSelf >= kReliquaryMistOpenTransfer && gMist.vaultMask[x][y] == 0 && gMist.ambientReplenishEnabled) {
+				// Gentle ambient drift: spilled mist above ambientFloor decays smoothly back to baseline,
+				// while burned/displaced pockets stay clear briefly and refill organically instead of dying to 0.
+				if (nextVal > ambientFloor) {
+					nextVal = ambientFloor + (nextVal - ambientFloor) * decayScale;
+				} else if (nextVal < ambientFloor) {
+					nextVal += kReliquaryMistHallwayReplenishRate * (ambientFloor - nextVal);
+				}
+			} else {
+				// Mild dissipation over time so spilled mist naturally thins out.
+				nextVal *= decayScale;
+
+				// Stronger replenishment strictly inside vault chambers so sealed rooms stay visibly pressurized.
+				if (applyVaultReplenish && gMist.vaultMask[x][y] != 0 && pSelf >= kReliquaryMistOpenTransfer) {
+					nextVal += kReliquaryMistVaultReplenishRate * (kReliquaryMistVaultTargetDensity - nextVal);
+				}
 			}
 
 			dst[x][y] = std::clamp(nextVal, 0.0F, 1.0F);
@@ -858,6 +887,7 @@ void InitializeFromCurrentLevel(Point entranceSeed, int prewarmSteps)
 	gMist.prevMonsterTileValid.fill(false);
 	gMist.monsterRepel.fill(0.0F);
 	gMist.simAccumMs = 0;
+	gMist.ambientReplenishEnabled = true;
 	gMist.clock.reset(HeadlessMode ? 0U : SDL_GetTicks());
 
 	// Locate a valid open seed tile near entranceSeed for deterministic closed-door flood-fill.
@@ -961,8 +991,8 @@ inline uint32_t ApplyPuffPixelOcclusion(
 		return 0;
 	}
 	if (cutawayDepth > puffDepth) {
-		// Attenuate mist behind foreground cutaway walls (~82% scalar -> ~25% final alpha after tone map).
-		alpha = (alpha * 46U) >> 8;
+		// Attenuate mist behind foreground cutaway walls (~91% scalar -> ~24% final alpha after 1/48 tone map).
+		alpha = (alpha * 24U) >> 8;
 	}
 	if (silOccl > 0 && silDepth >= puffDepth) {
 		alpha = (alpha * static_cast<uint32_t>(255U - silOccl)) >> 8;
@@ -1056,7 +1086,7 @@ void UpdateRepelFadeAndCollect(
 
 		const float radius = attacking ? 2.15F : 1.60F;
 		const float push = (attacking ? 0.85F : 0.58F) * strength;
-		const float baseMinA = attacking ? 0.22F : 0.28F;
+		const float baseMinA = attacking ? 0.22F : 0.55F;
 		const float minAlpha = 1.0F - (1.0F - baseMinA) * strength;
 		reps.push_back({ wx, wy, radius * radius, 1.0F / radius, push, minAlpha });
 	}
@@ -1111,7 +1141,7 @@ void UpdateRepelFadeAndCollect(
 
 		const float radius = attacking ? 1.90F : 1.48F;
 		const float push = (attacking ? 0.72F : 0.48F) * strength;
-		const float baseMinA = attacking ? 0.28F : 0.34F;
+		const float baseMinA = attacking ? 0.28F : 0.60F;
 		const float minAlpha = 1.0F - (1.0F - baseMinA) * strength;
 		reps.push_back({ wx, wy, radius * radius, 1.0F / radius, push, minAlpha });
 	}
@@ -1201,7 +1231,7 @@ inline void StampPuff(
 				}
 				uint32_t a = (sa * weight + 128U) >> 8;
 				if (cRow[dx] > puffDepth) {
-					a = (a * 46U + 128U) >> 8;
+					a = (a * 24U + 128U) >> 8;
 				}
 				const uint8_t so = soRow[dx];
 				if (so > 0 && sdRow[dx] >= puffDepth) {
@@ -1291,7 +1321,7 @@ void RasterizeMistToBuffer(
 	const bool useRawCur = (simFrac >= 0.999F);
 
 	constexpr std::array<int, 2> kLayerDy = { 0, -7 };
-	constexpr std::array<float, 2> kLayerAlpha = { 0.62F, 0.46F };
+	constexpr std::array<float, 2> kLayerAlpha = { 0.90F, 0.70F };
 	constexpr std::array<float, 2> kLayerDriftSpeed = { 0.28F, 0.44F };
 
 	// Iterate ONLY over on-screen tiles with density > 0.02f and visible/lit light > 0.
@@ -1470,6 +1500,56 @@ inline ReliquaryMistUiCompositeResult ResolveUiPixel(
 	return { c.r, c.g, c.b, 255 };
 }
 
+void SplitUiPassBpp4(
+    int logicalW,
+    int viewportH,
+    int stateStride,
+    const uint8_t *world8,
+    const uint8_t *palPixels,
+    int palPitch,
+    const uint8_t *uiMask,
+    const std::array<SDL_Color, 256> &palette,
+    const std::array<uint32_t, 256> &palNative,
+    uint8_t *outPixels,
+    int outPitch,
+    uint8_t *uiRgba) noexcept
+{
+	std::array<uint32_t, 256> palRgbaOpaque {};
+	for (size_t i = 0; i < 256; ++i) {
+		const SDL_Color &c = palette[i];
+		const uint8_t bytes[4] = { c.r, c.g, c.b, 255 };
+		std::memcpy(&palRgbaOpaque[i], bytes, 4);
+	}
+
+	for (int y = 0; y < viewportH; ++y) {
+		const uint8_t *palRow = palPixels + static_cast<size_t>(y) * static_cast<size_t>(palPitch);
+		const size_t rowBase = static_cast<size_t>(y) * static_cast<size_t>(stateStride);
+		const uint8_t *worldRow = world8 + rowBase;
+		const uint8_t *maskRow = uiMask + rowBase;
+		auto *ui32 = reinterpret_cast<uint32_t *>(uiRgba + static_cast<size_t>(y) * static_cast<size_t>(logicalW) * 4U);
+		auto *out32 = reinterpret_cast<uint32_t *>(outPixels + static_cast<size_t>(y) * static_cast<size_t>(outPitch));
+
+		for (int x = 0; x < logicalW; ++x) {
+			const uint8_t pre = worldRow[x];
+			const uint8_t post = palRow[x];
+			out32[x] = palNative[pre];
+
+			const uint8_t mask = maskRow[x];
+			if (mask == kUiMaskWorld && post == pre) {
+				ui32[x] = 0U;
+				continue;
+			}
+			if (mask == kUiMaskOpaque || mask == kUiMaskWorld) {
+				ui32[x] = palRgbaOpaque[post];
+				continue;
+			}
+			const ReliquaryMistUiCompositeResult uiPx = ResolveUiPixel(pre, post, mask, palette);
+			const uint8_t bytes[4] = { uiPx.r, uiPx.g, uiPx.b, uiPx.a };
+			std::memcpy(&ui32[x], bytes, 4);
+		}
+	}
+}
+
 #ifndef USE_SDL1
 void DestroySdlTextures() noexcept
 {
@@ -1487,9 +1567,10 @@ void DestroySdlTextures() noexcept
 	gMist.uiTexH = 0;
 	gMist.cachedRenderer = nullptr;
 	gMist.cachedRendererGen = 0;
+	gMist.cachedBaseTexture = nullptr;
 }
 
-bool EnsureSdlTextures(SDL_Renderer *targetRenderer, int halfW, int halfH, int fullW, int fullH) noexcept
+bool EnsureSdlTextures(SDL_Renderer *targetRenderer, SDL_Texture *baseTexture, int halfW, int halfH, int fullW, int fullH) noexcept
 {
 	if (targetRenderer == nullptr || halfW <= 0 || halfH <= 0 || fullW <= 0 || fullH <= 0) {
 		return false;
@@ -1524,6 +1605,7 @@ bool EnsureSdlTextures(SDL_Renderer *targetRenderer, int halfW, int halfH, int f
 		gMist.mistTexH = halfH;
 	}
 
+	bool uiTexRecreated = false;
 	if (gMist.uiTex == nullptr || gMist.uiTexW != fullW || gMist.uiTexH != fullH) {
 		if (gMist.uiTex != nullptr) {
 			SDL_DestroyTexture(gMist.uiTex);
@@ -1539,11 +1621,21 @@ bool EnsureSdlTextures(SDL_Renderer *targetRenderer, int halfW, int halfH, int f
 			return false;
 		}
 		SDL_SetTextureBlendMode(gMist.uiTex, SDL_BLENDMODE_BLEND);
-#if SDL_VERSION_ATLEAST(2, 0, 12)
-		SDL_SetTextureScaleMode(gMist.uiTex, SDL_ScaleModeNearest);
-#endif
 		gMist.uiTexW = fullW;
 		gMist.uiTexH = fullH;
+		uiTexRecreated = true;
+	}
+
+	if (uiTexRecreated || gMist.cachedBaseTexture != baseTexture) {
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+		SDL_ScaleMode baseScaleMode = SDL_ScaleModeNearest;
+		if (baseTexture != nullptr && SDL_GetTextureScaleMode(baseTexture, &baseScaleMode) == 0) {
+			SDL_SetTextureScaleMode(gMist.uiTex, baseScaleMode);
+		} else {
+			SDL_SetTextureScaleMode(gMist.uiTex, SDL_ScaleModeNearest);
+		}
+#endif
+		gMist.cachedBaseTexture = baseTexture;
 	}
 
 	return true;
@@ -1702,6 +1794,20 @@ bool IsReliquaryMistStandalonePillarTile(Point tilePosition)
 	}
 	// Standalone pillars have open walkable floor on at least 3 cardinal sides.
 	return openCardinals >= 3;
+}
+
+ReliquaryMistCaptureMode GetReliquaryMistCellCaptureMode(Point tilePosition) noexcept
+{
+	if (!InDungeonBounds(tilePosition)) {
+		return ReliquaryMistCaptureMode::None;
+	}
+	const uint16_t piece = dPiece[tilePosition.x][tilePosition.y];
+	if (piece == 0 || !TileHasAny(piece, TileProperties::Solid)) {
+		return ReliquaryMistCaptureMode::None;
+	}
+	return IsReliquaryMistStandalonePillarTile(tilePosition)
+	    ? ReliquaryMistCaptureMode::PillarSilhouette
+	    : ReliquaryMistCaptureMode::WallDepth;
 }
 
 void ReliquaryMistCaptureDungeonTile(
@@ -2206,7 +2312,7 @@ void ReliquaryMistPresentSdl(SDL_Renderer *targetRenderer, SDL_Texture *baseText
 	const int logicalW = std::min(gMist.logicalW, std::min(outputSurface->w, PalSurface->w));
 	const int viewportH = std::min(gMist.viewportH, std::min(outputSurface->h, PalSurface->h));
 	if (logicalW <= 0 || viewportH <= 0
-	    || !EnsureSdlTextures(targetRenderer, gMist.halfW, gMist.halfH, logicalW, viewportH)) {
+	    || !EnsureSdlTextures(targetRenderer, baseTexture, gMist.halfW, gMist.halfH, logicalW, viewportH)) {
 		// Graceful fallback to standard baseTexture upload if texture creation failed.
 		SDL_UpdateTexture(baseTexture, nullptr, outputSurface->pixels, outputSurface->pitch);
 		SDL_SetRenderDrawColor(targetRenderer, 0, 0, 0, 255);
@@ -2229,41 +2335,42 @@ void ReliquaryMistPresentSdl(SDL_Renderer *targetRenderer, SDL_Texture *baseText
 	const int palPitch = PalSurface->pitch;
 	const uint8_t bpp = outputSurface->format->BytesPerPixel;
 
-	for (int y = 0; y < viewportH; ++y) {
-		const uint8_t *palRow = palPixels + static_cast<size_t>(y) * static_cast<size_t>(palPitch);
-		const size_t rowBase = static_cast<size_t>(y) * static_cast<size_t>(gMist.logicalW);
-		const uint8_t *worldRow = gMist.worldSnapshot8.data() + rowBase;
-		const uint8_t *maskRow = gMist.uiMask.data() + rowBase;
-		uint8_t *uiRow = gMist.uiRgba.data() + static_cast<size_t>(y) * static_cast<size_t>(logicalW) * 4U;
-		auto *outBytes = static_cast<uint8_t *>(outputSurface->pixels) + static_cast<size_t>(y) * static_cast<size_t>(outputSurface->pitch);
-
-		if (bpp == 4) {
-			auto *out32 = reinterpret_cast<uint32_t *>(outBytes);
-			for (int x = 0; x < logicalW; ++x) {
-				const uint8_t pre = worldRow[x];
-				const uint8_t post = palRow[x];
-				out32[x] = palNative[pre];
-
-				const ReliquaryMistUiCompositeResult uiPx = ResolveUiPixel(pre, post, maskRow[x], system_palette);
-				uiRow[0] = uiPx.r;
-				uiRow[1] = uiPx.g;
-				uiRow[2] = uiPx.b;
-				uiRow[3] = uiPx.a;
-				uiRow += 4;
-			}
-		} else {
+	if (bpp == 4) {
+		SplitUiPassBpp4(
+		    logicalW,
+		    viewportH,
+		    gMist.logicalW,
+		    gMist.worldSnapshot8.data(),
+		    palPixels,
+		    palPitch,
+		    gMist.uiMask.data(),
+		    system_palette,
+		    palNative,
+		    static_cast<uint8_t *>(outputSurface->pixels),
+		    outputSurface->pitch,
+		    gMist.uiRgba.data());
+	} else {
+		for (int y = 0; y < viewportH; ++y) {
+			const uint8_t *palRow = palPixels + static_cast<size_t>(y) * static_cast<size_t>(palPitch);
+			const size_t rowBase = static_cast<size_t>(y) * static_cast<size_t>(gMist.logicalW);
+			const uint8_t *worldRow = gMist.worldSnapshot8.data() + rowBase;
+			const uint8_t *maskRow = gMist.uiMask.data() + rowBase;
+			auto *ui32 = reinterpret_cast<uint32_t *>(gMist.uiRgba.data() + static_cast<size_t>(y) * static_cast<size_t>(logicalW) * 4U);
+			auto *outBytes = static_cast<uint8_t *>(outputSurface->pixels) + static_cast<size_t>(y) * static_cast<size_t>(outputSurface->pitch);
 			for (int x = 0; x < logicalW; ++x) {
 				const uint8_t pre = worldRow[x];
 				const uint8_t post = palRow[x];
 				const uint32_t native = palNative[pre];
 				std::memcpy(outBytes + static_cast<size_t>(x) * static_cast<size_t>(bpp), &native, bpp);
 
-				const ReliquaryMistUiCompositeResult uiPx = ResolveUiPixel(pre, post, maskRow[x], system_palette);
-				uiRow[0] = uiPx.r;
-				uiRow[1] = uiPx.g;
-				uiRow[2] = uiPx.b;
-				uiRow[3] = uiPx.a;
-				uiRow += 4;
+				const uint8_t mask = maskRow[x];
+				if (mask == kUiMaskWorld && post == pre) {
+					ui32[x] = 0U;
+					continue;
+				}
+				const ReliquaryMistUiCompositeResult uiPx = ResolveUiPixel(pre, post, mask, system_palette);
+				const uint8_t bytes[4] = { uiPx.r, uiPx.g, uiPx.b, uiPx.a };
+				std::memcpy(&ui32[x], bytes, 4);
 			}
 		}
 	}
@@ -2286,13 +2393,7 @@ void ReliquaryMistPresentSdl(SDL_Renderer *targetRenderer, SDL_Texture *baseText
 	SDL_UpdateTexture(gMist.mistTex, nullptr, gMist.mistRgba.data(), gMist.halfW * 4);
 	SDL_RenderCopy(targetRenderer, gMist.mistTex, nullptr, &viewportDst);
 
-	// Layer 3: Full-res 32-bit RGBA UI layer (strictly on top of mist, matching baseTexture scale filtering)
-#if SDL_VERSION_ATLEAST(2, 0, 12)
-	SDL_ScaleMode baseScaleMode = SDL_ScaleModeNearest;
-	if (SDL_GetTextureScaleMode(baseTexture, &baseScaleMode) == 0) {
-		SDL_SetTextureScaleMode(gMist.uiTex, baseScaleMode);
-	}
-#endif
+	// Layer 3: Full-res 32-bit RGBA UI layer (strictly on top of mist, scale mode cached in EnsureSdlTextures)
 	SDL_UpdateTexture(gMist.uiTex, nullptr, gMist.uiRgba.data(), logicalW * 4);
 	SDL_RenderCopy(targetRenderer, gMist.uiTex, nullptr, &viewportDst);
 }
@@ -2393,6 +2494,7 @@ void ResetReliquaryMistGridForTest(float initialDensity, bool clearVaultMask)
 	gMist.prevMonsterTileValid.fill(false);
 	gMist.monsterRepel.fill(0.0F);
 	gMist.simAccumMs = 0;
+	gMist.ambientReplenishEnabled = (clamped > 0.0F);
 	gMist.levelInitialized = true;
 }
 
@@ -2541,6 +2643,54 @@ ReliquaryMistUiCompositeResult ResolveReliquaryMistUiPixelForTest(
     const std::array<SDL_Color, 256> &palette)
 {
 	return ResolveUiPixel(preWorldIdx, postPalIdx, uiMask, palette);
+}
+
+void RunReliquaryMistUiSplitPassForTest(
+    int logicalW,
+    int viewportH,
+    const uint8_t *world8,
+    const uint8_t *pal8,
+    int palPitch,
+    const uint8_t *uiMask,
+    const std::array<SDL_Color, 256> &palette,
+    const std::array<uint32_t, 256> &palNative,
+    uint32_t *out32,
+    int outPitchBytes,
+    uint8_t *outUiRgba)
+{
+	SplitUiPassBpp4(
+	    logicalW,
+	    viewportH,
+	    logicalW,
+	    world8,
+	    pal8,
+	    palPitch,
+	    uiMask,
+	    palette,
+	    palNative,
+	    reinterpret_cast<uint8_t *>(out32),
+	    outPitchBytes,
+	    outUiRgba);
+}
+
+void SetReliquaryMistWorldPassActiveForTest(bool active, bool zoomed, int zoomOffsetX)
+{
+	gReliquaryMistWorldPassActive = active;
+	gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+	gMist.zoomed = zoomed;
+	gMist.zoomOffsetX = zoomOffsetX;
+}
+
+void GetReliquaryMistOcclusionPixelForTest(int hx, int hy, int16_t &outWallDepth, int16_t &outCutawayDepth)
+{
+	if (hx < 0 || hx >= gMist.halfW || hy < 0 || hy >= gMist.halfH) {
+		outWallDepth = kDepthUnset;
+		outCutawayDepth = kDepthUnset;
+		return;
+	}
+	const size_t idx = static_cast<size_t>(hy) * static_cast<size_t>(gMist.halfW) + static_cast<size_t>(hx);
+	outWallDepth = gMist.wallDepthBuf[idx];
+	outCutawayDepth = gMist.cutawayDepthBuf[idx];
 }
 
 } // namespace devilution

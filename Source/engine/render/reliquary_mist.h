@@ -44,6 +44,9 @@ inline constexpr float kReliquaryMistVaultReplenishRate = 0.014F;
 inline constexpr float kReliquaryMistVaultTargetDensity = 0.96F;
 inline constexpr float kReliquaryMistHallwaySeedL1 = 0.20F;
 inline constexpr float kReliquaryMistHallwaySeedL2 = 0.23F;
+inline constexpr float kReliquaryMistHallwayAmbientFloorL1 = 0.22F;
+inline constexpr float kReliquaryMistHallwayAmbientFloorL2 = 0.26F;
+inline constexpr float kReliquaryMistHallwayReplenishRate = 0.004F;
 inline constexpr float kReliquaryMistRevisitOpenVaultSeed = 0.55F;
 inline constexpr int kReliquaryMistPrewarmSteps = 35;
 
@@ -209,6 +212,12 @@ private:
 bool IsReliquaryMistStandalonePillarTile(Point tilePosition);
 
 /**
+ * @brief Returns the occlusion capture mode for a dungeon cell in DrawCell().
+ * Non-solid walkable floor tiles always return ReliquaryMistCaptureMode::None.
+ */
+ReliquaryMistCaptureMode GetReliquaryMistCellCaptureMode(Point tilePosition) noexcept;
+
+/**
  * @brief Cold-path occlusion capture for RenderTile() in dun_render.cpp.
  */
 void ReliquaryMistCaptureDungeonTile(
@@ -337,5 +346,21 @@ ReliquaryMistUiCompositeResult ResolveReliquaryMistUiPixelForTest(
     uint8_t postPalIdx,
     uint8_t uiMask,
     const std::array<SDL_Color, 256> &palette);
+
+void RunReliquaryMistUiSplitPassForTest(
+    int logicalW,
+    int viewportH,
+    const uint8_t *world8,
+    const uint8_t *pal8,
+    int palPitch,
+    const uint8_t *uiMask,
+    const std::array<SDL_Color, 256> &palette,
+    const std::array<uint32_t, 256> &palNative,
+    uint32_t *out32,
+    int outPitchBytes,
+    uint8_t *outUiRgba);
+
+void SetReliquaryMistWorldPassActiveForTest(bool active, bool zoomed = false, int zoomOffsetX = 0);
+void GetReliquaryMistOcclusionPixelForTest(int hx, int hy, int16_t &outWallDepth, int16_t &outCutawayDepth);
 
 } // namespace devilution

@@ -811,10 +811,8 @@ void DrawCell(const Surface &out, Point tilePosition, Point targetBufferPosition
 
 	const int cellFootY = targetBufferPosition.y;
 	ReliquaryMistCaptureMode cellCaptureMode = ReliquaryMistCaptureMode::None;
-	if (DVL_UNLIKELY(gReliquaryMistWorldPassActive) && !foliage) {
-		cellCaptureMode = IsReliquaryMistStandalonePillarTile(tilePosition)
-		    ? ReliquaryMistCaptureMode::PillarSilhouette
-		    : ReliquaryMistCaptureMode::WallDepth;
+	if (DVL_UNLIKELY(gReliquaryMistWorldPassActive) && TileHasAny(levelPieceId, TileProperties::Solid)) {
+		cellCaptureMode = GetReliquaryMistCellCaptureMode(tilePosition);
 	}
 	const auto cellRowDepth = static_cast<int16_t>(tilePosition.x + tilePosition.y);
 

@@ -1015,16 +1015,178 @@ TEST_F(ReliquaryMistTest, DiagnosticPerfReadout)
 		const auto rasterEnd = std::chrono::steady_clock::now();
 		const double rasterUsPerFrame = std::chrono::duration<double, std::micro>(rasterEnd - rasterStart).count() / static_cast<double>(kRasterIters);
 
+		// Measure full-res 1024x576 UI-split pass (realistic mix: ~92% untouched world, ~4% opaque UI, ~4% transRect).
+		constexpr int kUiW = 1024;
+		constexpr int kUiH = 576;
+		constexpr size_t kUiPixels = static_cast<size_t>(kUiW) * static_cast<size_t>(kUiH);
+		std::vector<uint8_t> world8(kUiPixels, 42);
+		std::vector<uint8_t> pal8(kUiPixels, 42);
+		std::vector<uint8_t> uiMask(kUiPixels, 0);
+		for (int y = 0; y < kUiH; ++y) {
+			for (int x = 0; x < 40; ++x) {
+				const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(kUiW) + static_cast<size_t>(x);
+				pal8[idx] = 200;
+				uiMask[idx] = 255;
+			}
+			for (int x = 40; x < 80; ++x) {
+				const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(kUiW) + static_cast<size_t>(x);
+				uiMask[idx] = 1;
+				pal8[idx] = paletteTransparencyLookup[0][world8[idx]];
+			}
+		}
+		std::array<SDL_Color, 256> testPal {};
+		std::array<uint32_t, 256> testPalNative {};
+		for (size_t i = 0; i < 256; ++i) {
+			const auto v = static_cast<uint8_t>(i);
+			testPal[i] = SDL_Color { v, v, v, 255 };
+			testPalNative[i] = (0xFFU << 24) | (static_cast<uint32_t>(v) << 16) | (static_cast<uint32_t>(v) << 8) | static_cast<uint32_t>(v);
+		}
+		std::vector<uint32_t> out32(kUiPixels, 0);
+		std::vector<uint8_t> outUiRgba(kUiPixels * 4U, 0);
+
+		constexpr int kUiIters = 50;
+		const auto uiStart = std::chrono::steady_clock::now();
+		for (int i = 0; i < kUiIters; ++i) {
+			RunReliquaryMistUiSplitPassForTest(
+			    kUiW, kUiH, world8.data(), pal8.data(), kUiW, uiMask.data(), testPal, testPalNative, out32.data(), kUiW * 4, outUiRgba.data());
+		}
+		const auto uiEnd = std::chrono::steady_clock::now();
+		const double uiSplitUsPerFrame = std::chrono::duration<double, std::micro>(uiEnd - uiStart).count() / static_cast<double>(kUiIters);
+
 		ActiveMonsterCount = 0;
 		Missiles.clear();
 
 		// Diagnostic stdout readout only; intentionally no wall-clock EXPECT/ASSERT threshold.
 		std::printf(
-		    "[ReliquaryMistDiag] sim=%.1f us/step (112x112), raster=%.1f us/frame (512x288 half-res for 1024x576, 100%% lit 1.0f density)\n",
+		    "[ReliquaryMistDiag] sim=%.1f us/step (112x112), raster=%.1f us/frame (512x288 half-res for 1024x576, 100%% lit 1.0f density), ui_split=%.1f us/frame (1024x576 full-res)\n",
 		    simUsPerStep,
-		    rasterUsPerFrame);
+		    rasterUsPerFrame,
+		    uiSplitUsPerFrame);
 		EXPECT_FALSE(rgba.empty());
+		EXPECT_EQ(outUiRgba[3], 255);
 	}
+}
+
+// (p) Ambient hallway visibility & persistence across 1,500 steps (2+ minutes at 12 Hz).
+TEST_F(ReliquaryMistTest, AmbientHallwayVisibilityAndPersistence)
+{
+	FillRectPieces(18, 18, 36, 36, kTestPieceFloor);
+	MarkRectLitAndExplored(18, 18, 36, 36, 6);
+	MyPlayer->plractive = false;
+	currlevel = kReliquaryLevel1;
+
+	ResetReliquaryMistGridForTest(0.20F, true);
+	StepReliquaryMistSimulationForTest(1500);
+
+	for (int x = 22; x <= 32; ++x) {
+		for (int y = 22; y <= 32; ++y) {
+			EXPECT_GE(GetReliquaryMistTileDensity({ x, y }), 0.16F)
+			    << "Hallway mist evaporated at (" << x << "," << y << ")";
+		}
+	}
+
+	constexpr int kW = 512;
+	constexpr int kH = 288;
+	const int halfW = (kW + 1) / 2;
+	std::vector<uint8_t> rgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, { 20, 20 }, { 128, 32 }, kReliquaryLevel1, 1.5F, rgba, false);
+
+	std::vector<uint8_t> alphas;
+	alphas.reserve(80 * 48);
+	uint8_t peak = 0;
+	size_t nearClear = 0;
+	for (int hy = 56; hy < 104; ++hy) {
+		for (int hx = 88; hx < 168; ++hx) {
+			const uint8_t a = rgba[(static_cast<size_t>(hy) * static_cast<size_t>(halfW) + static_cast<size_t>(hx)) * 4U + 3U];
+			alphas.push_back(a);
+			if (a > peak) {
+				peak = a;
+			}
+			if (a <= 15) {
+				++nearClear;
+			}
+		}
+	}
+	ASSERT_FALSE(alphas.empty());
+	std::sort(alphas.begin(), alphas.end());
+	const uint8_t p95 = alphas[(alphas.size() * 95U) / 100U];
+	EXPECT_GE(p95, 40) << "Ambient hallway mist is too dim/invisible (peak=" << static_cast<int>(peak) << ")";
+	EXPECT_LE(peak, 135);
+	EXPECT_GE(nearClear * 100U, alphas.size() * 15U);
+}
+
+// (q) Walkable (non-solid) floor pieces must never trigger wall/cutaway depth capture or self-occlude puffs.
+TEST_F(ReliquaryMistTest, WalkableFloorDoesNotSelfOcclude)
+{
+	FillRectPieces(18, 18, 36, 36, kTestPieceFloor);
+	MarkRectLitAndExplored(18, 18, 36, 36, 2);
+	ResetReliquaryMistGridForTest(0.80F, true);
+	MyPlayer->plractive = false;
+
+	// Solid wall cluster (non-pillar) at (30, 30) and standalone pillar at (33, 33).
+	dPiece[30][30] = kTestPieceWall;
+	dPiece[31][30] = kTestPieceWall;
+	dPiece[30][31] = kTestPieceWall;
+	dPiece[33][33] = kTestPieceWall;
+
+	EXPECT_EQ(GetReliquaryMistCellCaptureMode({ 26, 26 }), ReliquaryMistCaptureMode::None);
+	EXPECT_EQ(GetReliquaryMistCellCaptureMode({ 0, 0 }), ReliquaryMistCaptureMode::None);
+	EXPECT_EQ(GetReliquaryMistCellCaptureMode({ 30, 30 }), ReliquaryMistCaptureMode::WallDepth);
+	EXPECT_EQ(GetReliquaryMistCellCaptureMode({ 33, 33 }), ReliquaryMistCaptureMode::PillarSilhouette);
+
+	constexpr int kW = 512;
+	constexpr int kH = 288;
+	const Point startTile { 20, 20 };
+	const Displacement startOffset { 128, 32 };
+
+	std::vector<uint8_t> baselineRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, baselineRgba, false);
+
+	OwnedSurface surf(kW, kH);
+	ResetReliquaryMistOcclusionForTest(kW, kH);
+	SetReliquaryMistWorldPassActiveForTest(true);
+
+	// Capture a forward walkable floor tile (26, 26) at its projected screen position (128, 208).
+	{
+		const ReliquaryMistCaptureMode mode = GetReliquaryMistCellCaptureMode({ 26, 26 });
+		ASSERT_EQ(mode, ReliquaryMistCaptureMode::None);
+		const ReliquaryMistScopedCapture scope(mode, static_cast<int16_t>(26 + 26), 208);
+		const LevelCelBlock squareBlock { 1 };
+		ReliquaryMistCaptureDungeonTile(surf, { 128, 208 }, squareBlock, MaskType::Solid);
+		ReliquaryMistCaptureDungeonTile(surf, { 160, 208 }, squareBlock, MaskType::Transparent);
+	}
+
+	// Verify wallDepthBuf and cutawayDepthBuf stayed completely unset.
+	for (int hy = 80; hy <= 112; ++hy) {
+		for (int hx = 60; hx <= 100; ++hx) {
+			int16_t wd = 0;
+			int16_t cd = 0;
+			GetReliquaryMistOcclusionPixelForTest(hx, hy, wd, cd);
+			ASSERT_EQ(wd, -32768) << "Walkable floor wrote wallDepth at (" << hx << "," << hy << ")";
+			ASSERT_EQ(cd, -32768) << "Walkable floor wrote cutawayDepth at (" << hx << "," << hy << ")";
+		}
+	}
+
+	// Rasterizing with occlusion enabled must produce identical output (zero puff culling).
+	std::vector<uint8_t> afterFloorRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, afterFloorRgba, true);
+	EXPECT_EQ(afterFloorRgba, baselineRgba);
+
+	// Sanity-check: a solid wall tile at the same screen rect DOES write wallDepth and occludes puffs behind it.
+	{
+		const ReliquaryMistCaptureMode wallMode = GetReliquaryMistCellCaptureMode({ 30, 30 });
+		ASSERT_EQ(wallMode, ReliquaryMistCaptureMode::WallDepth);
+		const ReliquaryMistScopedCapture scope(wallMode, static_cast<int16_t>(200), 208);
+		const LevelCelBlock squareBlock { 1 };
+		ReliquaryMistCaptureDungeonTile(surf, { 128, 208 }, squareBlock, MaskType::Solid);
+	}
+	int16_t wallWd = 0;
+	int16_t wallCd = 0;
+	GetReliquaryMistOcclusionPixelForTest(70, 98, wallWd, wallCd);
+	EXPECT_EQ(wallWd, 200);
+	EXPECT_EQ(wallCd, -32768);
+
+	SetReliquaryMistWorldPassActiveForTest(false);
 }
 
 } // namespace
