@@ -308,7 +308,17 @@ ReliquaryMistPixelSample EvaluateReliquaryMistPixelForTest(
     int16_t wallDepth,
     uint8_t silhouetteOccl,
     int16_t silhouetteDepth,
-    float timeSec);
+    float timeSec,
+    int16_t cutawayDepth = -32768);
+
+void ResetReliquaryMistOcclusionForTest(int logicalW, int viewportH);
+void SetReliquaryMistOcclusionPixelForTest(
+    int hx,
+    int hy,
+    int16_t wallDepth,
+    int16_t cutawayDepth,
+    uint8_t silhouetteOccl,
+    int16_t silhouetteDepth);
 
 void RasterizeReliquaryMistBufferForTest(
     int logicalW,
@@ -317,7 +327,10 @@ void RasterizeReliquaryMistBufferForTest(
     Displacement startOffset,
     int level,
     float timeSec,
-    std::vector<uint8_t> &outRgba);
+    std::vector<uint8_t> &outRgba,
+    bool useOcclusionBuffers = false,
+    bool zoomed = false,
+    int zoomOffsetX = 0);
 
 ReliquaryMistUiCompositeResult ResolveReliquaryMistUiPixelForTest(
     uint8_t preWorldIdx,

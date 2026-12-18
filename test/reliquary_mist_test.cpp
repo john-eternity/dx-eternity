@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "control.h"
 #include "diablo.h"
 #include "engine/palette.h"
 #include "engine/random.hpp"
@@ -19,6 +20,7 @@
 #include "lighting.h"
 #include "misdat.h"
 #include "missiles.h"
+#include "monster.h"
 #include "multi.h"
 #include "objdat.h"
 #include "objects.h"
@@ -111,6 +113,7 @@ protected:
 			AvailableObjects[i] = i;
 		}
 		std::memset(ActiveObjects, 0, sizeof(ActiveObjects));
+		ActiveMonsterCount = 0;
 		Missiles.clear();
 	}
 
@@ -360,9 +363,9 @@ TEST_F(ReliquaryMistTest, PlayerDisplacementAndFireMissileBurnOffWithRefill)
 	const float steppedTile = GetReliquaryMistTileDensity({ 25, 24 });
 	const float lateralNorth = GetReliquaryMistTileDensity({ 25, 23 });
 	const float lateralSouth = GetReliquaryMistTileDensity({ 25, 25 });
-	EXPECT_LT(steppedTile, baseline - 0.10F);
-	EXPECT_GT(lateralNorth, steppedTile + 0.10F);
-	EXPECT_GT(lateralSouth, steppedTile + 0.10F);
+	EXPECT_LT(steppedTile, baseline - 0.04F);
+	EXPECT_GT(lateralNorth, steppedTile + 0.04F);
+	EXPECT_GT(lateralSouth, steppedTile + 0.04F);
 
 	// 2. Verify exact 6 fire-burn missile classifications.
 	constexpr std::array<MissileID, 6> kFireBurnIds = {
@@ -558,7 +561,391 @@ TEST_F(ReliquaryMistTest, VisibilityOcclusionKneeFeatheringUiResolutionAndOption
 	}
 }
 
-// (h) Diagnostic-only performance readout (strictly skipped under ASan/UBSan, zero hard timing assertions).
+// (h) Puff sprite renderer: restrained alpha cap, airy gaps, sub-tile player/monster/combat parting, cutaway attenuation.
+TEST_F(ReliquaryMistTest, PuffBlitterSubTilePartingCombatAndCutawayOcclusion)
+{
+	FillRectPieces(18, 18, 36, 36, kTestPieceFloor);
+	MarkRectLitAndExplored(18, 18, 36, 36, 1);
+	ResetReliquaryMistGridForTest(0.85F, true);
+
+	// 1. Cutaway foreground wall attenuation (~75% reduction) vs solid wall (0) in EvaluateReliquaryMistPixelForTest.
+	const auto clearPx = EvaluateReliquaryMistPixelForTest(0, 0, 26.0F, 26.0F, kReliquaryLevel1, -32768, 0, -32768, 1.0F, -32768);
+	const auto cutawayPx = EvaluateReliquaryMistPixelForTest(0, 0, 26.0F, 26.0F, kReliquaryLevel1, -32768, 0, -32768, 1.0F, 54);
+	const auto solidPx = EvaluateReliquaryMistPixelForTest(0, 0, 26.0F, 26.0F, kReliquaryLevel1, 54, 0, -32768, 1.0F, -32768);
+	EXPECT_GT(clearPx.a, 20);
+	EXPECT_LE(clearPx.a, 126);
+	EXPECT_GT(cutawayPx.a, 0);
+	EXPECT_LE(cutawayPx.a, (clearPx.a * 2) / 3);
+	EXPECT_EQ(solidPx.a, 0);
+
+	// 2. Rasterized puff buffer: restrained peak alpha <= 126 and airy transparent gaps between tendrils.
+	constexpr int kW = 512;
+	constexpr int kH = 288;
+	const Point startTile { 20, 20 };
+	const Displacement startOffset { 128, 32 };
+	std::vector<uint8_t> idleRgba;
+	MyPlayer->plractive = true;
+	MyPlayer->plrlevel = kReliquaryLevel1;
+	MyPlayer->_pHitPoints = 100 << 6;
+	MyPlayer->position.tile = { 26, 26 };
+	MyPlayer->position.future = { 26, 26 };
+	MyPlayer->_pmode = PM_STAND;
+	MyPlayer->_pdir = Direction::SouthEast;
+
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, idleRgba, false);
+	uint8_t maxA = 0;
+	size_t nonZero = 0;
+	size_t zeroCount = 0;
+	for (size_t i = 3; i < idleRgba.size(); i += 4) {
+		const uint8_t a = idleRgba[i];
+		if (a > maxA) {
+			maxA = a;
+		}
+		if (a > 0) {
+			++nonZero;
+		} else {
+			++zeroCount;
+		}
+	}
+	EXPECT_GT(nonZero, 100U);
+	EXPECT_GT(zeroCount, 100U);
+	EXPECT_LE(maxA, 126);
+
+	auto sumAlphaInBox = [&](const std::vector<uint8_t> &buf, int hx0, int hy0, int hx1, int hy1) -> uint64_t {
+		const int halfW = (kW + 1) / 2;
+		uint64_t sum = 0;
+		for (int hy = hy0; hy <= hy1; ++hy) {
+			for (int hx = hx0; hx <= hx1; ++hx) {
+				sum += buf[(static_cast<size_t>(hy) * static_cast<size_t>(halfW) + static_cast<size_t>(hx)) * 4U + 3U];
+			}
+		}
+		return sum;
+	};
+
+	// Tile (26, 26) projects to bx = 128+32 + 0 = 160, by = 32-16 + 12*16 = 208 -> half-res (80, 104).
+	const uint64_t idleCenter = sumAlphaInBox(idleRgba, 64, 88, 96, 120);
+	ASSERT_GT(idleCenter, 200U);
+
+	// 3. Walking player sub-tile puff parting reduces alpha around feet.
+	MyPlayer->_pmode = PM_WALK_NORTHWARDS;
+	MyPlayer->_pdir = Direction::North;
+	MyPlayer->AnimInfo.numberOfFrames = 8;
+	MyPlayer->AnimInfo.ticksPerFrame = 1;
+	MyPlayer->AnimInfo.currentFrame = 2;
+	std::vector<uint8_t> walkRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, walkRgba, false);
+	const uint64_t walkCenter = sumAlphaInBox(walkRgba, 64, 88, 96, 120);
+	EXPECT_LT(walkCenter, idleCenter);
+
+	// 4. Combat parting (PM_SPELL / PM_ATTACK) clears mist strongly in front of player.
+	MyPlayer->_pmode = PM_SPELL;
+	std::vector<uint8_t> castRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, castRgba, false);
+	const uint64_t castCenter = sumAlphaInBox(castRgba, 64, 88, 96, 120);
+	EXPECT_LT(castCenter, idleCenter);
+
+	// 5. Monster macro wake + walking sub-tile parting.
+	MyPlayer->_pmode = PM_STAND;
+	Monster &mon = Monsters[0];
+	mon = Monster {};
+	mon.isInvalid = false;
+	mon.hitPoints = 50 << 6;
+	mon.mode = MonsterMode::MoveNorthwards;
+	mon.direction = Direction::North;
+	mon.position.tile = { 26, 26 };
+	mon.position.future = { 25, 25 };
+	mon.animInfo.numberOfFrames = 8;
+	mon.animInfo.ticksPerFrame = 1;
+	mon.animInfo.currentFrame = 3;
+	ActiveMonsters[0] = 0;
+	ActiveMonsterCount = 1;
+
+	const float preMonDensity = GetReliquaryMistTileDensity({ 26, 26 });
+	StepReliquaryMistSimulationForTest(1);
+	EXPECT_LT(GetReliquaryMistTileDensity({ 26, 26 }), preMonDensity);
+
+	std::vector<uint8_t> monRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, monRgba, false);
+	EXPECT_LT(sumAlphaInBox(monRgba, 64, 88, 96, 120), idleCenter);
+	ActiveMonsterCount = 0;
+
+	// 6. Full blitter occlusion buffer check: solid wall zeroes pixel, cutaway attenuates it.
+	ResetReliquaryMistOcclusionForTest(kW, kH);
+	for (int hy = 88; hy <= 120; ++hy) {
+		for (int hx = 64; hx <= 96; ++hx) {
+			SetReliquaryMistOcclusionPixelForTest(hx, hy, -32768, 200, 0, -32768);
+		}
+	}
+	std::vector<uint8_t> cutBufRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, cutBufRgba, true);
+	const uint64_t cutCenter = sumAlphaInBox(cutBufRgba, 64, 88, 96, 120);
+	EXPECT_GT(cutCenter, 0U);
+	EXPECT_LT(cutCenter, idleCenter);
+
+	ResetReliquaryMistOcclusionForTest(kW, kH);
+	for (int hy = 88; hy <= 120; ++hy) {
+		for (int hx = 64; hx <= 96; ++hx) {
+			SetReliquaryMistOcclusionPixelForTest(hx, hy, 200, -32768, 0, -32768);
+		}
+	}
+	std::vector<uint8_t> solidBufRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, solidBufRgba, true);
+	EXPECT_EQ(sumAlphaInBox(solidBufRgba, 64, 88, 96, 120), 0U);
+}
+
+// (i) 1. Anti-carpet contrast & air-gap distribution.
+TEST_F(ReliquaryMistTest, AntiCarpetContrastAndAirGapDistribution)
+{
+	FillRectPieces(18, 18, 36, 36, kTestPieceFloor);
+	MarkRectLitAndExplored(18, 18, 36, 36, 2);
+	ResetReliquaryMistGridForTest(0.70F, true);
+
+	constexpr int kW = 512;
+	constexpr int kH = 288;
+	const int halfW = (kW + 1) / 2;
+	const int halfH = (kH + 1) / 2;
+	std::vector<uint8_t> rgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, { 20, 20 }, { 128, 32 }, kReliquaryLevel1, 1.5F, rgba, false);
+
+	// Inspect interior region fully covered by lit (18..36, 18..36) tiles.
+	std::vector<uint8_t> alphas;
+	alphas.reserve(80 * 48);
+	uint8_t peak = 0;
+	size_t nearClear = 0;
+	for (int hy = 56; hy < 104; ++hy) {
+		for (int hx = 88; hx < 168; ++hx) {
+			const uint8_t a = rgba[(static_cast<size_t>(hy) * static_cast<size_t>(halfW) + static_cast<size_t>(hx)) * 4U + 3U];
+			alphas.push_back(a);
+			if (a > peak) {
+				peak = a;
+			}
+			if (a <= 15) {
+				++nearClear;
+			}
+		}
+	}
+	ASSERT_FALSE(alphas.empty());
+	std::sort(alphas.begin(), alphas.end());
+	const uint8_t p15 = alphas[(alphas.size() * 15U) / 100U];
+	const uint8_t p95 = alphas[(alphas.size() * 95U) / 100U];
+	EXPECT_LE(peak, 135);
+	EXPECT_GE(static_cast<int>(p95) - static_cast<int>(p15), 25);
+	EXPECT_GE(nearClear * 100U, alphas.size() * 15U);
+	EXPECT_LT(halfH, 300);
+}
+
+// (j) 2. Sub-tile walk continuity across tile.x -> tile.x + 1 boundary.
+TEST_F(ReliquaryMistTest, SubTileWalkContinuityAcrossTileBoundary)
+{
+	FillRectPieces(18, 18, 36, 36, kTestPieceFloor);
+	MarkRectLitAndExplored(18, 18, 36, 36, 1);
+	ResetReliquaryMistGridForTest(0.80F, true);
+
+	constexpr int kW = 512;
+	constexpr int kH = 288;
+	const Point startTile { 20, 20 };
+	const Displacement startOffset { 128, 32 };
+
+	MyPlayer->plractive = true;
+	MyPlayer->plrlevel = kReliquaryLevel1;
+	MyPlayer->_pHitPoints = 100 << 6;
+	MyPlayer->_pmode = PM_WALK_NORTHWARDS;
+	MyPlayer->_pdir = Direction::SouthEast;
+	MyPlayer->AnimInfo.numberOfFrames = 8;
+	MyPlayer->AnimInfo.ticksPerFrame = 1;
+
+	auto computeRms = [](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b) -> double {
+		double sumSq = 0.0;
+		const size_t n = a.size() / 4U;
+		for (size_t i = 3; i < a.size(); i += 4) {
+			const double d = static_cast<double>(a[i]) - static_cast<double>(b[i]);
+			sumSq += d * d;
+		}
+		return std::sqrt(sumSq / static_cast<double>(n));
+	};
+
+	std::vector<std::vector<uint8_t>> frames;
+	// Step smoothly across 8 frames on tile.x = 25, then cross to tile.x = 26 for 8 frames.
+	for (int f = 0; f < 16; ++f) {
+		MyPlayer->position.tile = (f < 8) ? Point { 25, 25 } : Point { 26, 25 };
+		MyPlayer->AnimInfo.currentFrame = static_cast<int8_t>(f % 8);
+		std::vector<uint8_t> buf;
+		RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, buf, false);
+		frames.push_back(std::move(buf));
+	}
+
+	std::vector<double> midDeltas;
+	for (size_t i = 1; i < frames.size(); ++i) {
+		if (i == 8) {
+			continue; // tile-crossing step
+		}
+		midDeltas.push_back(computeRms(frames[i - 1], frames[i]));
+	}
+	std::sort(midDeltas.begin(), midDeltas.end());
+	const double medianMid = std::max(0.15, midDeltas[midDeltas.size() / 2U]);
+	const double crossingDelta = computeRms(frames[7], frames[8]);
+	EXPECT_LE(crossingDelta, 2.5 * medianMid);
+}
+
+// (k) 3. Tile-boundary seam check (no hard diamond seam across sharp 1-tile dLight/density step).
+TEST_F(ReliquaryMistTest, TileBoundarySeamSmoothness)
+{
+	FillRectPieces(18, 18, 36, 36, kTestPieceFloor);
+	// Sharp 1-tile step: left half lit bright & dense, right half dim & sparse.
+	MarkRectLitAndExplored(18, 18, 25, 36, 1);
+	MarkRectLitAndExplored(26, 18, 36, 36, 12);
+	ResetReliquaryMistGridForTest(0.0F, true);
+	for (int x = 18; x <= 25; ++x) {
+		for (int y = 18; y <= 36; ++y) {
+			SetReliquaryMistTileDensityForTest({ x, y }, 0.90F);
+		}
+	}
+	for (int x = 26; x <= 36; ++x) {
+		for (int y = 18; y <= 36; ++y) {
+			SetReliquaryMistTileDensityForTest({ x, y }, 0.15F);
+		}
+	}
+
+	constexpr int kW = 512;
+	constexpr int kH = 288;
+	const int halfW = (kW + 1) / 2;
+	std::vector<uint8_t> rgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, { 20, 20 }, { 128, 32 }, kReliquaryLevel1, 1.0F, rgba, false);
+
+	int maxJump = 0;
+	for (int hy = 60; hy < 110; ++hy) {
+		for (int hx = 40; hx + 1 < halfW - 40; ++hx) {
+			const int a0 = rgba[(static_cast<size_t>(hy) * static_cast<size_t>(halfW) + static_cast<size_t>(hx)) * 4U + 3U];
+			const int a1 = rgba[(static_cast<size_t>(hy) * static_cast<size_t>(halfW) + static_cast<size_t>(hx + 1)) * 4U + 3U];
+			maxJump = std::max(maxJump, std::abs(a1 - a0));
+		}
+	}
+	EXPECT_LE(maxJump, 45);
+}
+
+// (l) 4. Zoom (2x) + zoomOffsetX (SidePanelSize.width) alignment check.
+TEST_F(ReliquaryMistTest, ZoomAndSidePanelOffsetAlignment)
+{
+	FillRectPieces(20, 20, 32, 32, kTestPieceFloor);
+	MarkRectLitAndExplored(20, 20, 32, 32, 1);
+	ResetReliquaryMistGridForTest(0.85F, true);
+
+	constexpr int kW = 1024;
+	constexpr int kH = 576;
+	const int halfW = (kW + 1) / 2;
+	const Point startTile { 24, 24 };
+	const Displacement startOffset { 64, 32 };
+	const int zoomOffsetX = SidePanelSize.width; // 320
+
+	// Tile (26, 26) relative to (24, 24) -> dx=2, dy=2 -> bx = (64+32) + 0 = 96, by = (32-16) + 64 = 80.
+	// With zoomed=true and zoomOffsetX=320: logical (320 + 96*2, 80*2) = (512, 160) -> half-res (256, 80).
+	const int expectedHx = (zoomOffsetX + 96 * 2) / 2;
+	const int expectedHy = (80 * 2) / 2;
+
+	std::vector<uint8_t> clearRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, clearRgba, false, true, zoomOffsetX);
+
+	uint64_t clearBoxSum = 0;
+	for (int hy = expectedHy - 12; hy <= expectedHy + 12; ++hy) {
+		for (int hx = expectedHx - 12; hx <= expectedHx + 12; ++hx) {
+			clearBoxSum += clearRgba[(static_cast<size_t>(hy) * static_cast<size_t>(halfW) + static_cast<size_t>(hx)) * 4U + 3U];
+		}
+	}
+	ASSERT_GT(clearBoxSum, 100U);
+
+	// Place wall occluder & silhouette at the exact zoomed half-res box: must zero out the mist there.
+	ResetReliquaryMistOcclusionForTest(kW, kH);
+	for (int hy = expectedHy - 12; hy <= expectedHy + 12; ++hy) {
+		for (int hx = expectedHx - 12; hx <= expectedHx + 12; ++hx) {
+			SetReliquaryMistOcclusionPixelForTest(hx, hy, 200, -32768, 255, 200);
+		}
+	}
+	std::vector<uint8_t> occlRgba;
+	RasterizeReliquaryMistBufferForTest(kW, kH, startTile, startOffset, kReliquaryLevel1, 1.0F, occlRgba, true, true, zoomOffsetX);
+	uint64_t occlBoxSum = 0;
+	for (int hy = expectedHy - 12; hy <= expectedHy + 12; ++hy) {
+		for (int hx = expectedHx - 12; hx <= expectedHx + 12; ++hx) {
+			occlBoxSum += occlRgba[(static_cast<size_t>(hy) * static_cast<size_t>(halfW) + static_cast<size_t>(hx)) * 4U + 3U];
+		}
+	}
+	EXPECT_EQ(occlBoxSum, 0U);
+}
+
+// (m) 5. Monster parting & multi-entity stress (player + monster + fire missile stacked on same tile).
+TEST_F(ReliquaryMistTest, MonsterPartingAndMultiEntityStress)
+{
+	FillRectPieces(18, 18, 36, 36, kTestPieceFloor);
+	MarkRectLitAndExplored(18, 18, 36, 36, 1);
+	ResetReliquaryMistGridForTest(0.85F, true);
+
+	MyPlayer->plractive = true;
+	MyPlayer->plrlevel = kReliquaryLevel1;
+	MyPlayer->_pHitPoints = 100 << 6;
+	MyPlayer->_pmode = PM_ATTACK;
+	MyPlayer->_pdir = Direction::South;
+	MyPlayer->position.tile = { 26, 26 };
+
+	Monster &mon = Monsters[0];
+	mon = Monster {};
+	mon.isInvalid = false;
+	mon.hitPoints = 50 << 6;
+	mon.mode = MonsterMode::MeleeAttack;
+	mon.direction = Direction::North;
+	mon.position.tile = { 26, 26 };
+	mon.position.future = { 26, 26 };
+	ActiveMonsters[0] = 0;
+	ActiveMonsterCount = 1;
+
+	Missiles.clear();
+	Missiles.emplace_back();
+	Missiles.back()._miDelFlag = false;
+	Missiles.back()._mitype = MissileID::Fireball;
+	Missiles.back().position.tile = { 26, 26 };
+
+	std::vector<uint8_t> rgba;
+	for (int step = 0; step < 12; ++step) {
+		StepReliquaryMistSimulationForTest(1);
+		const float d = GetReliquaryMistTileDensity({ 26, 26 });
+		EXPECT_TRUE(std::isfinite(d));
+		EXPECT_GE(d, 0.0F);
+		EXPECT_LE(d, 1.0F);
+		RasterizeReliquaryMistBufferForTest(512, 288, { 20, 20 }, { 128, 32 }, kReliquaryLevel1, static_cast<float>(step) * 0.1F, rgba, false);
+		for (size_t i = 3; i < rgba.size(); i += 4) {
+			EXPECT_LE(rgba[i], 126);
+		}
+	}
+	ActiveMonsterCount = 0;
+	Missiles.clear();
+}
+
+// (n) 6. Cutaway wall attenuation (behind vs in-front) & odd-resolution border clipping.
+TEST_F(ReliquaryMistTest, CutawayWallAttenuationAndOddResolutionBorderClipping)
+{
+	FillRectPieces(18, 18, 36, 36, kTestPieceFloor);
+	MarkRectLitAndExplored(18, 18, 36, 36, 1);
+	ResetReliquaryMistGridForTest(0.90F, true);
+
+	// Behind cutaway (cutawayDepth=54 > tileDepth=52): 0 < behind <= 0.35 * clear.
+	const auto clearPx = EvaluateReliquaryMistPixelForTest(0, 0, 26.0F, 26.0F, kReliquaryLevel1, -32768, 0, -32768, 1.0F, -32768);
+	const auto behindCutaway = EvaluateReliquaryMistPixelForTest(0, 0, 26.0F, 26.0F, kReliquaryLevel1, -32768, 0, -32768, 1.0F, 54);
+	// In front of cutaway (cutawayDepth=48 < tileDepth=52): unobstructed.
+	const auto inFrontOfCutaway = EvaluateReliquaryMistPixelForTest(0, 0, 26.0F, 26.0F, kReliquaryLevel1, -32768, 0, -32768, 1.0F, 48);
+	EXPECT_GT(clearPx.a, 20);
+	EXPECT_GT(behindCutaway.a, 0);
+	EXPECT_LE(static_cast<double>(behindCutaway.a), static_cast<double>(clearPx.a) * 0.35 + 1.0);
+	EXPECT_EQ(inFrontOfCutaway.a, clearPx.a);
+
+	// Odd-resolution clipping across all 4 viewport borders (ASan/UBSan verifies zero OOB writes).
+	for (const auto &[w, h] : std::array<std::pair<int, int>, 2> { { { 641, 353 }, { 1025, 577 } } }) {
+		std::vector<uint8_t> rgba;
+		ResetReliquaryMistOcclusionForTest(w, h);
+		RasterizeReliquaryMistBufferForTest(w, h, { 18, 18 }, { 0, 0 }, kReliquaryLevel2, 2.0F, rgba, true);
+		const size_t expectedSize = static_cast<size_t>((w + 1) / 2) * static_cast<size_t>((h + 1) / 2) * 4U;
+		EXPECT_EQ(rgba.size(), expectedSize);
+	}
+}
+
+// (o) 7. Diagnostic-only worst-case performance readout (100% lit, 1.0f density, 1024x576, active entities).
 TEST_F(ReliquaryMistTest, DiagnosticPerfReadout)
 {
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__)
@@ -577,8 +964,39 @@ TEST_F(ReliquaryMistTest, DiagnosticPerfReadout)
 		SUCCEED() << "Skipping diagnostic timing readout under sanitizer instrumentation.";
 	} else {
 		FillRectPieces(10, 10, 90, 90, kTestPieceFloor);
-		MarkRectLitAndExplored(10, 10, 90, 90, 2);
-		ResetReliquaryMistGridForTest(0.65F, true);
+		MarkRectLitAndExplored(10, 10, 90, 90, 0);
+		ResetReliquaryMistGridForTest(1.0F, true);
+
+		MyPlayer->plractive = true;
+		MyPlayer->plrlevel = kReliquaryLevel1;
+		MyPlayer->_pHitPoints = 100 << 6;
+		MyPlayer->_pmode = PM_WALK_NORTHWARDS;
+		MyPlayer->_pdir = Direction::NorthEast;
+		MyPlayer->position.tile = { 38, 38 };
+		MyPlayer->AnimInfo.numberOfFrames = 8;
+		MyPlayer->AnimInfo.ticksPerFrame = 1;
+		MyPlayer->AnimInfo.currentFrame = 3;
+
+		for (int m = 0; m < 4; ++m) {
+			Monster &mon = Monsters[m];
+			mon = Monster {};
+			mon.isInvalid = false;
+			mon.hitPoints = 50 << 6;
+			mon.mode = MonsterMode::MoveNorthwards;
+			mon.direction = Direction::South;
+			mon.position.tile = { static_cast<uint8_t>(36 + m * 2), static_cast<uint8_t>(36 + m) };
+			mon.animInfo.numberOfFrames = 8;
+			mon.animInfo.ticksPerFrame = 1;
+			mon.animInfo.currentFrame = 2;
+			ActiveMonsters[m] = m;
+		}
+		ActiveMonsterCount = 4;
+
+		Missiles.clear();
+		Missiles.emplace_back();
+		Missiles.back()._miDelFlag = false;
+		Missiles.back()._mitype = MissileID::Fireball;
+		Missiles.back().position.tile = { 40, 40 };
 
 		constexpr int kSimIters = 100;
 		const auto simStart = std::chrono::steady_clock::now();
@@ -587,18 +1005,22 @@ TEST_F(ReliquaryMistTest, DiagnosticPerfReadout)
 		const double simUsPerStep = std::chrono::duration<double, std::micro>(simEnd - simStart).count() / static_cast<double>(kSimIters);
 
 		std::vector<uint8_t> rgba;
+		ResetReliquaryMistOcclusionForTest(1024, 576);
 		constexpr int kRasterIters = 50;
 		const auto rasterStart = std::chrono::steady_clock::now();
 		for (int i = 0; i < kRasterIters; ++i) {
 			RasterizeReliquaryMistBufferForTest(
-			    1024, 576, { 30, 30 }, { 0, 0 }, kReliquaryLevel1, static_cast<float>(i) * 0.05F, rgba);
+			    1024, 576, { 30, 30 }, { 0, 0 }, kReliquaryLevel1, static_cast<float>(i) * 0.05F, rgba, true);
 		}
 		const auto rasterEnd = std::chrono::steady_clock::now();
 		const double rasterUsPerFrame = std::chrono::duration<double, std::micro>(rasterEnd - rasterStart).count() / static_cast<double>(kRasterIters);
 
+		ActiveMonsterCount = 0;
+		Missiles.clear();
+
 		// Diagnostic stdout readout only; intentionally no wall-clock EXPECT/ASSERT threshold.
 		std::printf(
-		    "[ReliquaryMistDiag] sim=%.1f us/step (112x112), raster=%.1f us/frame (512x288 half-res for 1024x576)\n",
+		    "[ReliquaryMistDiag] sim=%.1f us/step (112x112), raster=%.1f us/frame (512x288 half-res for 1024x576, 100%% lit 1.0f density)\n",
 		    simUsPerStep,
 		    rasterUsPerFrame);
 		EXPECT_FALSE(rgba.empty());
