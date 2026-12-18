@@ -1077,7 +1077,7 @@ std::string DebugCmdClearSearch(const string_view parameter)
 #ifdef DX_DEV_CHEATS
 std::string DebugCmdSpawnEmber(const string_view /*parameter*/)
 {
-	SpawnItem(IDI_UNSEALING_EMBER, MyPlayer->position.tile, true);
+	SpawnQuestItem(IDI_UNSEALING_EMBER, MyPlayer->position.tile, 0, 1, true);
 	return "Spawned Unsealing Ember.";
 }
 #endif
