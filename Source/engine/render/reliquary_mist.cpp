@@ -147,7 +147,7 @@ void BuildColorLut(
 	for (size_t i = 1; i < 256; ++i) {
 		const float acc = static_cast<float>(i);
 		// Soft-shoulder exponential tone map prevents overlapping puffs from clipping into flat blobs.
-		const float norm = 1.0F - std::exp(-acc * (1.0F / 78.0F));
+		const float norm = 1.0F - std::exp(-acc * (1.0F / 96.0F));
 		const float alphaF = std::clamp(norm * static_cast<float>(kPeakMistAlpha), 0.0F, static_cast<float>(kPeakMistAlpha));
 		const float hiMix = norm * norm;
 		float r = baseR + (hiR - baseR) * hiMix;
@@ -189,20 +189,21 @@ void EnsureNoiseLutInitialized() noexcept
 		const uint32_t seed = kSeeds[static_cast<size_t>(t)];
 		const float ox = static_cast<float>(t) * 0.31F;
 		const float oy = static_cast<float>(t) * 0.19F;
+		std::array<float, kPuffW * kPuffH> rawVals {};
+		float maxVal = 1.0e-5F;
+
 		for (int y = 0; y < kPuffH; ++y) {
 			const float ey = (static_cast<float>(y) + 0.5F - static_cast<float>(kPuffH) * 0.5F)
 			    / (static_cast<float>(kPuffH) * 0.5F);
 			const float ny = (static_cast<float>(y) + 0.5F) / static_cast<float>(kPuffH);
 			// Slightly denser lower floor coil, wispier rising crest.
 			const float vertWeight = 0.80F + 0.20F * SmoothStep01(ny);
-			uint8_t rMin = kPuffW;
-			uint8_t rMax = 0;
 
 			for (int x = 0; x < kPuffW; ++x) {
 				const float ex = (static_cast<float>(x) + 0.5F - static_cast<float>(kPuffW) * 0.5F)
 				    / (static_cast<float>(kPuffW) * 0.5F);
 				const float r2 = ex * ex + ey * ey;
-				uint8_t a = 0;
+				float val = 0.0F;
 				if (r2 < 1.0F) {
 					float radial = 1.0F - r2;
 					radial *= radial; // Strict 0 at ellipse boundary with smooth C1 fade.
@@ -214,18 +215,67 @@ void EnsureNoiseLutInitialized() noexcept
 					const float u = nx * 1.15F + warpX + ox;
 					const float v = ny * 0.90F + warpY + oy;
 
-					const float o1 = EvalPeriodicOctave(u, v, 4, seed);
-					const float o2 = EvalPeriodicOctave(u, v, 8, seed ^ 0xA5A5U);
-					const float o3 = EvalPeriodicOctave(u, v, 16, seed ^ 0x5A5AU);
-					const float fbm = o1 * 0.52F + o2 * 0.32F + o3 * 0.16F;
+					const float o1 = EvalPeriodicOctave(u, v, 2, seed);
+					const float o2 = EvalPeriodicOctave(u, v, 4, seed ^ 0xA5A5U);
+					const float o3 = EvalPeriodicOctave(u, v, 8, seed ^ 0x5A5AU);
+					const float fbm = o1 * 0.64F + o2 * 0.26F + o3 * 0.10F;
 
 					// High-contrast carving threshold leaves transparent air gaps inside each puff.
-					const float wisp = SmoothStep01(std::clamp((fbm - 0.40F) * 2.20F, 0.0F, 1.0F));
-					const float val = radial * wisp * vertWeight;
-					const int ai = static_cast<int>(val * 255.0F + 0.5F);
-					a = static_cast<uint8_t>(std::clamp(ai, 0, 255));
+					const float wisp = SmoothStep01(std::clamp((fbm - 0.44F) * 2.15F, 0.0F, 1.0F));
+					val = radial * wisp * vertWeight;
+					if (val > maxVal) {
+						maxVal = val;
+					}
 				}
+				rawVals[static_cast<size_t>(y * kPuffW + x)] = val;
+			}
+		}
 
+		// One-time 3x3 Gaussian smoothing pass eliminates steep single-pixel jumps inside puffs.
+		std::array<float, kPuffW * kPuffH> blurred {};
+		maxVal = 0.15F;
+		for (int y = 0; y < kPuffH; ++y) {
+			const float ey = (static_cast<float>(y) + 0.5F - static_cast<float>(kPuffH) * 0.5F)
+			    / (static_cast<float>(kPuffH) * 0.5F);
+			for (int x = 0; x < kPuffW; ++x) {
+				const float ex = (static_cast<float>(x) + 0.5F - static_cast<float>(kPuffW) * 0.5F)
+				    / (static_cast<float>(kPuffW) * 0.5F);
+				if (ex * ex + ey * ey >= 1.0F) {
+					continue;
+				}
+				float sum = 0.0F;
+				float wSum = 0.0F;
+				for (int ky = -1; ky <= 1; ++ky) {
+					const int sy = y + ky;
+					if (sy < 0 || sy >= kPuffH) {
+						continue;
+					}
+					const float wy = (ky == 0) ? 2.0F : 1.0F;
+					for (int kx = -1; kx <= 1; ++kx) {
+						const int sx = x + kx;
+						if (sx < 0 || sx >= kPuffW) {
+							continue;
+						}
+						const float w = wy * ((kx == 0) ? 2.0F : 1.0F);
+						sum += rawVals[static_cast<size_t>(sy * kPuffW + sx)] * w;
+						wSum += w;
+					}
+				}
+				const float bv = (wSum > 0.0F) ? (sum / wSum) : 0.0F;
+				blurred[static_cast<size_t>(y * kPuffW + x)] = bv;
+				if (bv > maxVal) {
+					maxVal = bv;
+				}
+			}
+		}
+
+		const float invMax = 255.0F / maxVal;
+		for (int y = 0; y < kPuffH; ++y) {
+			uint8_t rMin = kPuffW;
+			uint8_t rMax = 0;
+			for (int x = 0; x < kPuffW; ++x) {
+				const int ai = static_cast<int>(blurred[static_cast<size_t>(y * kPuffW + x)] * invMax + 0.5F);
+				const uint8_t a = (ai < 6) ? 0 : static_cast<uint8_t>(std::clamp(ai, 0, 255));
 				gPuffAlpha[static_cast<size_t>(t)][static_cast<size_t>(y * kPuffW + x)] = a;
 				if (a > 0) {
 					if (static_cast<uint8_t>(x) < rMin) {
@@ -239,11 +289,11 @@ void EnsureNoiseLutInitialized() noexcept
 		}
 	}
 
-	// L1 (Reliquary 1): warm dusty amber-ash; L2 (Reliquary 2): cool pale silver-blue.
-	BuildColorLut(gColorLutL1, 192.0F, 168.0F, 138.0F, 226.0F, 204.0F, 174.0F, false);
-	BuildColorLut(gColorLutL2, 164.0F, 188.0F, 220.0F, 208.0F, 228.0F, 248.0F, false);
-	BuildColorLut(gColorLutL1Red, 192.0F, 168.0F, 138.0F, 226.0F, 204.0F, 174.0F, true);
-	BuildColorLut(gColorLutL2Red, 164.0F, 188.0F, 220.0F, 208.0F, 228.0F, 248.0F, true);
+	// L1 (Reliquary 1): warm pale dusty amber-ash (r > b); L2 (Reliquary 2): cool pale silver-blue (b > r).
+	BuildColorLut(gColorLutL1, 196.0F, 186.0F, 172.0F, 234.0F, 224.0F, 208.0F, false);
+	BuildColorLut(gColorLutL2, 164.0F, 190.0F, 224.0F, 210.0F, 230.0F, 250.0F, false);
+	BuildColorLut(gColorLutL1Red, 196.0F, 186.0F, 172.0F, 234.0F, 224.0F, 208.0F, true);
+	BuildColorLut(gColorLutL2Red, 164.0F, 190.0F, 224.0F, 210.0F, 230.0F, 250.0F, true);
 
 	gPuffAssetsInitialized = true;
 }
@@ -1132,7 +1182,7 @@ inline void StampPuff(
 
 		if constexpr (!UseOcclusion) {
 			for (int sx = xStart; sx < xEnd; ++sx) {
-				const uint32_t a = (static_cast<uint32_t>(src[sx]) * weight) >> 8;
+				const uint32_t a = (static_cast<uint32_t>(src[sx]) * weight + 128U) >> 8;
 				accRow[dstX0 + sx] = static_cast<uint16_t>(accRow[dstX0 + sx] + a);
 			}
 		} else {
@@ -1149,9 +1199,9 @@ inline void StampPuff(
 				if (wRow[dx] > puffDepth) {
 					continue;
 				}
-				uint32_t a = (sa * weight) >> 8;
+				uint32_t a = (sa * weight + 128U) >> 8;
 				if (cRow[dx] > puffDepth) {
-					a = (a * 46U) >> 8;
+					a = (a * 46U + 128U) >> 8;
 				}
 				const uint8_t so = soRow[dx];
 				if (so > 0 && sdRow[dx] >= puffDepth) {
@@ -1241,7 +1291,7 @@ void RasterizeMistToBuffer(
 	const bool useRawCur = (simFrac >= 0.999F);
 
 	constexpr std::array<int, 2> kLayerDy = { 0, -7 };
-	constexpr std::array<float, 2> kLayerAlpha = { 0.50F, 0.36F };
+	constexpr std::array<float, 2> kLayerAlpha = { 0.62F, 0.46F };
 	constexpr std::array<float, 2> kLayerDriftSpeed = { 0.28F, 0.44F };
 
 	// Iterate ONLY over on-screen tiles with density > 0.02f and visible/lit light > 0.
@@ -1299,7 +1349,8 @@ void RasterizeMistToBuffer(
 
 				const int16_t puffDepth = static_cast<int16_t>(tx + ty);
 				const float baseDensity = std::clamp(rho, 0.0F, 1.0F);
-				const float densityScale = baseDensity * (1.35F - 0.35F * baseDensity) * light;
+				// Per-tile sqrt boost lifts ambient hallways (0.15-0.23) into legible wisps; sprite edges remain smooth.
+				const float densityScale = std::sqrt(baseDensity) * light;
 
 				for (int layer = 0; layer < 2; ++layer) {
 					const uint32_t seed = 0x51A70000U + static_cast<uint32_t>(layer) * 0x9E37U;
@@ -1342,7 +1393,7 @@ void RasterizeMistToBuffer(
 					    densityScale * kLayerAlpha[static_cast<size_t>(layer)] * alphaMul * 255.0F,
 					    0.0F,
 					    255.0F));
-					if (weight < 4U) {
+					if (weight < 2U) {
 						continue;
 					}
 
@@ -2235,7 +2286,13 @@ void ReliquaryMistPresentSdl(SDL_Renderer *targetRenderer, SDL_Texture *baseText
 	SDL_UpdateTexture(gMist.mistTex, nullptr, gMist.mistRgba.data(), gMist.halfW * 4);
 	SDL_RenderCopy(targetRenderer, gMist.mistTex, nullptr, &viewportDst);
 
-	// Layer 3: Full-res 32-bit RGBA UI layer (strictly on top of mist)
+	// Layer 3: Full-res 32-bit RGBA UI layer (strictly on top of mist, matching baseTexture scale filtering)
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+	SDL_ScaleMode baseScaleMode = SDL_ScaleModeNearest;
+	if (SDL_GetTextureScaleMode(baseTexture, &baseScaleMode) == 0) {
+		SDL_SetTextureScaleMode(gMist.uiTex, baseScaleMode);
+	}
+#endif
 	SDL_UpdateTexture(gMist.uiTex, nullptr, gMist.uiRgba.data(), logicalW * 4);
 	SDL_RenderCopy(targetRenderer, gMist.uiTex, nullptr, &viewportDst);
 }
