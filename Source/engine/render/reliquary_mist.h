@@ -39,12 +39,12 @@ namespace devilution {
 inline constexpr float kReliquaryMistOpenTransfer = 0.18F;
 inline constexpr float kReliquaryMistGrateTransfer = 0.05F;
 inline constexpr float kReliquaryMistBlockedTransfer = 0.0F;
-inline constexpr float kReliquaryMistDecayPerStep = 0.004F;
-inline constexpr float kReliquaryMistVaultReplenishRate = 0.010F;
-inline constexpr float kReliquaryMistVaultTargetDensity = 0.94F;
-inline constexpr float kReliquaryMistHallwaySeedL1 = 0.11F;
-inline constexpr float kReliquaryMistHallwaySeedL2 = 0.14F;
-inline constexpr float kReliquaryMistRevisitOpenVaultSeed = 0.45F;
+inline constexpr float kReliquaryMistDecayPerStep = 0.0015F;
+inline constexpr float kReliquaryMistVaultReplenishRate = 0.014F;
+inline constexpr float kReliquaryMistVaultTargetDensity = 0.96F;
+inline constexpr float kReliquaryMistHallwaySeedL1 = 0.20F;
+inline constexpr float kReliquaryMistHallwaySeedL2 = 0.23F;
+inline constexpr float kReliquaryMistRevisitOpenVaultSeed = 0.55F;
 inline constexpr int kReliquaryMistPrewarmSteps = 35;
 
 // Simulation step cadence: 12 Hz (within 10-15 Hz band), clamped dt.

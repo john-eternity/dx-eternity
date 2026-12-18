@@ -337,7 +337,7 @@ TEST_F(ReliquaryMistTest, OpenDoorMonotonicSpillAndBfsVaultInitialization)
 
 	// Verify organic decay over extended steps without vault replenishment.
 	const float peakSpill = prevHallNeighbor;
-	StepReliquaryMistSimulationForTest(160);
+	StepReliquaryMistSimulationForTest(960);
 	EXPECT_LT(GetReliquaryMistTileDensity({ 25, 24 }), peakSpill);
 }
 

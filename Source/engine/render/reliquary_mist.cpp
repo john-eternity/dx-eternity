@@ -236,8 +236,8 @@ inline float SampleTileLightFactor(Point tile) noexcept
 	}
 	const int rawLight = std::clamp(static_cast<int>(dLight[tile.x][tile.y]), 0, static_cast<int>(LightsMax));
 	const float linear = 1.0F - static_cast<float>(rawLight) / static_cast<float>(LightsMax);
-	// Slight warm response curve keeps lit mist glowing gently while dim corners remain atmospheric.
-	return linear * (0.35F + 0.65F * linear);
+	// Gentle response curve keeps lit mist glowing while dim torch-edge corners remain atmospheric.
+	return linear * (0.55F + 0.45F * linear);
 }
 
 void EnsureBuffersSized(int logicalW, int viewportH)
@@ -706,16 +706,19 @@ ReliquaryMistPixelSample EvaluateMistSample(
 		const float rho = SampleBilinearDensity(wx, wy, gradX, gradY);
 		if (rho > 0.004F) {
 			// Density-gradient UV advection billows mist outward from high-density vaults through opened doors.
-			const float advU = gradX * 0.32F;
-			const float advV = gradY * 0.32F;
+			const float advU = gradX * 0.28F;
+			const float advV = gradY * 0.28F;
 
-			const float n1 = SampleNoiseLut(wx * 0.11F + timeSec * 0.022F + advU, wy * 0.11F - timeSec * 0.014F + advV);
-			const float n2 = SampleNoiseLut(wx * 0.19F - timeSec * 0.017F + advU * 1.25F, wy * 0.19F + timeSec * 0.021F + advV * 1.25F);
+			const float n1 = SampleNoiseLut(wx * 0.065F + timeSec * 0.032F + advU, wy * 0.065F - timeSec * 0.022F + advV);
+			const float n2 = SampleNoiseLut(wx * 0.115F - timeSec * 0.024F + advU * 1.25F, wy * 0.115F + timeSec * 0.028F + advV * 1.25F);
 			const float combinedNoise = 0.58F * n1 + 0.42F * n2;
+			// 3-octave averaged noise clusters around [0.36, 0.64]; stretch to [0, 1] for distinct billowing plumes.
+			const float shapedNoise = SmoothStep01(std::clamp((combinedNoise - 0.36F) * (1.0F / 0.28F), 0.0F, 1.0F));
+			const float rhoVis = std::sqrt(rho);
 
 			lightFactor = SampleTileLightFactor({ centerTx, centerTy });
-			baseHaze = rho * (0.56F + 0.44F * combinedNoise) * lightFactor;
-			wispHighlight = combinedNoise;
+			baseHaze = rhoVis * (0.18F + 0.82F * shapedNoise) * lightFactor;
+			wispHighlight = shapedNoise;
 		}
 	}
 
@@ -723,16 +726,17 @@ ReliquaryMistPixelSample EvaluateMistSample(
 		float wGradX = 0.0F;
 		float wGradY = 0.0F;
 		const float wRho = SampleBilinearDensity(wxWisp, wyWisp, wGradX, wGradY);
-		if (wRho > 0.02F) {
+		if (wRho > 0.01F) {
 			// 6-10 px upward curling wisps anchored to the floor tile slightly below this screen pixel.
-			const float advU = wGradX * 0.40F;
-			const float advV = wGradY * 0.40F;
-			const float wn1 = SampleNoiseLut(wxWisp * 0.17F - timeSec * 0.030F + advU, wyWisp * 0.17F - timeSec * 0.030F + advV);
-			const float wn2 = SampleNoiseLut(wxWisp * 0.29F + timeSec * 0.024F + advU, wyWisp * 0.29F - timeSec * 0.036F + advV);
-			const float curl = std::max(0.0F, (wn1 * wn2 - 0.18F) * 2.15F);
+			const float advU = wGradX * 0.36F;
+			const float advV = wGradY * 0.36F;
+			const float wn1 = SampleNoiseLut(wxWisp * 0.095F - timeSec * 0.038F + advU, wyWisp * 0.095F - timeSec * 0.032F + advV);
+			const float wn2 = SampleNoiseLut(wxWisp * 0.160F + timeSec * 0.030F + advU, wyWisp * 0.160F - timeSec * 0.040F + advV);
+			const float curl = SmoothStep01(std::clamp((wn1 * wn2 - 0.16F) * (1.0F / 0.22F), 0.0F, 1.0F));
 			const float wLight = SampleTileLightFactor({ wispTx, wispTy });
-			wispContribution = wRho * curl * wLight * 0.46F;
-			wispHighlight = std::max(wispHighlight, wn1);
+			const float wRhoVis = std::sqrt(wRho);
+			wispContribution = wRhoVis * curl * wLight * 0.58F;
+			wispHighlight = std::max(wispHighlight, curl);
 		}
 	}
 
@@ -754,25 +758,25 @@ ReliquaryMistPixelSample EvaluateMistSample(
 	}
 
 	// Palette-harmonized tinting:
-	// - Reliquary L1 (kiln-fired brick & candlelight gold): warm dusty amber-ash
-	// - Reliquary L2 (weathered alabaster & candlelight gold): cool pale silver-blue spectral mist
-	float baseR = 196.0F;
-	float baseG = 166.0F;
-	float baseB = 132.0F;
+	// - Reliquary L1 (kiln-fired brick & candlelight): pale dusty ash-ivory (distinct from brick floor, r > b)
+	// - Reliquary L2 (weathered alabaster & candlelight): cool pale silver-blue spectral mist
+	float baseR = 186.0F;
+	float baseG = 180.0F;
+	float baseB = 170.0F;
 	float hiR = 228.0F;
-	float hiG = 200.0F;
-	float hiB = 164.0F;
+	float hiG = 222.0F;
+	float hiB = 210.0F;
 
 	if (level == kReliquaryLevel2) {
-		baseR = 166.0F;
-		baseG = 188.0F;
-		baseB = 216.0F;
-		hiR = 208.0F;
-		hiG = 226.0F;
-		hiB = 244.0F;
+		baseR = 162.0F;
+		baseG = 192.0F;
+		baseB = 226.0F;
+		hiR = 212.0F;
+		hiG = 232.0F;
+		hiB = 252.0F;
 	}
 
-	const float hiMix = std::clamp((wispHighlight - 0.35F) * 1.15F, 0.0F, 1.0F);
+	const float hiMix = std::clamp((wispHighlight - 0.25F) * 1.25F, 0.0F, 1.0F);
 	float r = baseR + (hiR - baseR) * hiMix;
 	float g = baseG + (hiG - baseG) * hiMix;
 	float b = baseB + (hiB - baseB) * hiMix;
@@ -785,8 +789,8 @@ ReliquaryMistPixelSample EvaluateMistSample(
 		b = luma * 0.14F;
 	}
 
-	// Cap alpha at ~0.58 so floor flagstones, ground items, and telegraphs stay crisp and readable.
-	const float alphaF = std::clamp(totalIntensity * 148.0F, 0.0F, 148.0F);
+	// Cap alpha at ~0.74 in densest vault plumes so ground items and telegraphs stay readable.
+	const float alphaF = std::clamp(totalIntensity * 188.0F, 0.0F, 188.0F);
 	return {
 		static_cast<uint8_t>(std::clamp(r + 0.5F, 0.0F, 255.0F)),
 		static_cast<uint8_t>(std::clamp(g + 0.5F, 0.0F, 255.0F)),
