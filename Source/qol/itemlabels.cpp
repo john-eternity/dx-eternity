@@ -360,11 +360,23 @@ bool ShouldShowGroundItemLabel(const Item &item, ItemLabelMode mode)
 	return false;
 }
 
-FormattedGroundItemLabel FormatGroundItemLabel(const Item &item)
+FormattedGroundItemLabel FormatGroundItemLabel(const Item &item, ItemLabelMode mode)
 {
 	FormattedGroundItemLabel formatted;
 	if (item.isEmpty())
 		return formatted;
+
+	if (mode != ItemLabelMode::Filtered) {
+		formatted.kind = GroundItemLabelKind::Text;
+		formatted.iconCursId = -1;
+		if (item._itype == ItemType::Gold || item.IDidx == IDI_GOLD) {
+			formatted.text = fmt::format(fmt::runtime(_(/* TRANSLATORS: {:s} is the amount of gold */ "{:s} gold")), FormatInteger(item._ivalue));
+		} else {
+			const StringOrView fullName = item.getName();
+			formatted.text = std::string(string_view(fullName));
+		}
+		return formatted;
+	}
 
 	if (IsCompactPotionItem(item) || IsStatElixirItem(item)) {
 		formatted.kind = GroundItemLabelKind::PotionIcon;
@@ -569,10 +581,11 @@ void AddItemToLabelQueue(int id, Point position)
 		return;
 
 	const Item &item = Items[id];
-	if (!ShouldShowGroundItemLabel(item, GetEffectiveItemLabelMode()))
+	const ItemLabelMode effectiveMode = GetEffectiveItemLabelMode();
+	if (!ShouldShowGroundItemLabel(item, effectiveMode))
 		return;
 
-	FormattedGroundItemLabel formatted = FormatGroundItemLabel(item);
+	FormattedGroundItemLabel formatted = FormatGroundItemLabel(item, effectiveMode);
 	const CompactLabelIcon *icon = nullptr;
 	int labelWidth = kMinGroundLabelWidth;
 	int labelHeight = LabelHeight();
