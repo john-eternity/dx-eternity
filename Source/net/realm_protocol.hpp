@@ -25,7 +25,7 @@ constexpr size_t PacketKxSecretKeySize = 32U;   // X25519 ephemeral secret key
 constexpr uint32_t MaxPayloadSize = 65536U;     // 64 KB max plaintext payload
 constexpr uint32_t MaxWirePayloadSize = MaxPayloadSize + static_cast<uint32_t>(PacketAeadTagSize); // 65552 B max AEAD ciphertext
 constexpr uint16_t DefaultRealmPort = 6112U;
-constexpr uint32_t kClientBuildVersion = 0x00000911U; // Beta v0.30 — Paired w/ Server 0.9l beta (Crypt 1-3 Uniques [101..114])
+constexpr uint32_t kClientBuildVersion = 0x00000912U; // Beta v0.40 — Paired w/ Server 0.9m beta
 constexpr uint32_t ClientBuildVersion = kClientBuildVersion;
 
 enum RealmPacketFlags : uint16_t {

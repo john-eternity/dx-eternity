@@ -640,7 +640,7 @@ TEST_F(ItemLabelsCompactTest, AllModeUsesFullTextLabelsAndNoCompactIconsOrGoldSh
 
 TEST_F(ItemLabelsCompactTest, ZeroProtocolAndBuildVersionDrift)
 {
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000911U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000912U);
 }
 
 } // namespace

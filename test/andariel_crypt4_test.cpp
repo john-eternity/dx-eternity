@@ -185,7 +185,7 @@ protected:
 TEST_F(AndarielCrypt4Test, ProtocolBuildPinAndTableInvariants)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000911U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000912U);
 	EXPECT_EQ(NUM_MTYPES, 138);
 
 	const size_t idx = static_cast<size_t>(UniqueMonsterType::Andariel);
@@ -3569,6 +3569,15 @@ TEST_F(AndarielCrypt4Test, AndarielPentagramRenderedPixelCentroidMatchesFourPill
 
 	std::printf("[PENTAGRAM_PIXEL_CENTROID] runs=%d maxAbsErrX=%.3f maxAbsErrY=%.3f\n", checkedRuns, maxAbsErrX, maxAbsErrY);
 	EXPECT_GE(checkedRuns, 128);
+}
+
+TEST_F(AndarielCrypt4Test, AndarielKillSpeechSfxMapping)
+{
+	EXPECT_EQ(GetAndarielKillSpeechSfx(HeroClass::Warrior), std::optional<_sfx_id>(PS_WARR84));
+	EXPECT_EQ(GetAndarielKillSpeechSfx(HeroClass::Rogue), std::optional<_sfx_id>(PS_ROGUE84));
+	EXPECT_EQ(GetAndarielKillSpeechSfx(HeroClass::Sorcerer), std::optional<_sfx_id>(PS_MAGE84));
+	EXPECT_EQ(GetAndarielKillSpeechSfx(HeroClass::Barbarian), std::optional<_sfx_id>(PS_ROGUE84));
+	EXPECT_EQ(GetAndarielKillSpeechSfx(HeroClass::Monk), std::nullopt);
 }
 
 } // namespace

@@ -6034,6 +6034,23 @@ void M_StartHit(Monster &monster, const Player &player, int dam, bool playSound)
 	M_StartHit(monster, dam, playSound);
 }
 
+std::optional<_sfx_id> GetAndarielKillSpeechSfx(HeroClass heroClass)
+{
+	switch (heroClass) {
+	case HeroClass::Warrior:
+		return PS_WARR84;
+	case HeroClass::Rogue:
+	case HeroClass::Barbarian:
+		return PS_ROGUE84;
+	case HeroClass::Sorcerer:
+		return PS_MAGE84;
+	case HeroClass::Monk:
+		return std::nullopt;
+	default:
+		return std::nullopt;
+	}
+}
+
 void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *killer)
 {
 	if (!gbIsClosedRealm && !monster.isPlayerMinion())
@@ -6084,6 +6101,11 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg, const Player *ki
 	M_ClearSquares(monster);
 	dMonster[monster.position.tile.x][monster.position.tile.y] = monster.getId() + 1;
 	CheckQuestKill(monster, sendmsg);
+	if (currlevel == 24 && monster.uniqueType == UniqueMonsterType::Andariel && MyPlayer != nullptr) {
+		if (const std::optional<_sfx_id> sfx = GetAndarielKillSpeechSfx(MyPlayer->_pClass)) {
+			PlaySFX(*sfx);
+		}
+	}
 	M_FallenFear(monster.position.tile);
 	if (IsAnyOf(monster.type().type, MT_NACID, MT_RACID, MT_BACID, MT_XACID, MT_SPIDLORD, MT_ARACHNON, MT_HORKSPWN))
 		AddMissile(monster.position.tile, { 0, 0 }, Direction::South, MissileID::AcidPuddle, TARGET_PLAYERS, monster.getId(), monster.intelligence + 1, 0);
