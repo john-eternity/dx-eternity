@@ -1333,10 +1333,8 @@ bool MaterializeAndValidate(
 	for (int y = vy0; y <= vy0 + 7; ++y)
 		for (int x = vx0; x <= vx0 + 4; ++x)
 			gSanctumOrVestibuleMega.set(x, y);
-	if (bp.isL2) {
-		// Guarantee pure Dirt at vy0-3..vy0-2 and HWall at vy0-1 for L5STAIRSUP.
-		clearRect(vx0, vy0 - 3, vx0 + 4, vy0 - 1, true);
-	}
+	// Guarantee pure Dirt at vy0-3..vy0-2 and HWall at vy0-1 for L5STAIRSUP on both L1 and L2.
+	clearRect(vx0, vy0 - 3, vx0 + 4, vy0 - 1, true);
 
 	// Vertical dogleg transept connecting Entrance Vestibule to Central Spine (y=19..20).
 	const int entTrX0 = bp.entTranseptCx * kStride + 1;
@@ -1896,15 +1894,15 @@ bool MaterializeAndValidate(
 			for (int dx = 0; dx < 4; ++dx)
 				Protected.set(l1StairsDownMega.x + dx, l1StairsDownMega.y + dy);
 
-		const Point portalMega { vx0 + 2, vy0 + 3 };
-		if (dungeon[portalMega.x][portalMega.y] != kTileFloor)
-			return false;
-		Protected.set(portalMega.x, portalMega.y);
-		ReliquaryReturnPortalPos = portalMega.megaToWorld();
+		L5STAIRSUP.place(l2StairsUpMega);
+		for (int dy = 0; dy < 4; ++dy)
+			for (int dx = 0; dx < 4; ++dx)
+				Protected.set(l2StairsUpMega.x + dx, l2StairsUpMega.y + dy);
+		ReliquaryReturnPortalPos = l2StairsUpMega.megaToWorld() + Displacement { 3, 4 };
 		stairsDownTriggerWorld = l1StairsDownMega.megaToWorld() + Displacement { 3, 3 };
 		entranceWorldRef = ReliquaryReturnPortalPos;
 		exitWorldRef = stairsDownTriggerWorld;
-		ViewPosition = (entry == ENTRY_PREV) ? stairsDownTriggerWorld : (ReliquaryReturnPortalPos + Displacement { 1, 1 });
+		ViewPosition = (entry == ENTRY_PREV) ? stairsDownTriggerWorld : ReliquaryReturnPortalPos;
 
 		gReliquaryJournalAnchor.valid = true;
 		gReliquaryJournalAnchor.worldTile = Point { bp.scrX0 + 5, bp.scrY0 + 4 }.megaToWorld() + Displacement { 0, 1 };

@@ -1722,65 +1722,69 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 			return best;
 		};
 
-		auto hasWalkableStepBack = [&](int mx, int my) -> bool {
-			return isFloorMega(mx + 1, my) || isFloorMega(mx, my + 1)
-			    || isFloorMega(mx - 1, my) || isFloorMega(mx, my - 1);
+		auto canPlaceStairsAt = [&](int mx, int my) -> bool {
+			if (mx < 1 || mx + 4 >= DMAXX || my < 1 || my + 3 >= DMAXY)
+				return false;
+			if (!STAIRSDOWN.matches(Point { mx, my }))
+				return false;
+			for (int dy = 0; dy < 3; ++dy) {
+				for (int dx = 0; dx < 4; ++dx) {
+					if (Protected.test(mx + dx, my + dy) || SetPieceRoom.contains(Point { mx + dx, my + dy }))
+						return false;
+				}
+			}
+			return visited[mx + 1][my + 1];
 		};
 
-		Point bestPos { -1, -1 };
+		Point bestMega { -1, -1 };
 		int bestCheb = -1;
 		bool foundIdeal = false;
-		for (int pass = 0; pass < 2 && !InDungeonBounds(bestPos); ++pass) {
-			const bool strictFloor = (pass == 0);
-			for (int my = 1; my < DMAXY - 1 && !foundIdeal; ++my) {
-				for (int mx = 1; mx < DMAXX - 1; ++mx) {
-					if (strictFloor ? (dungeon[mx][my] != Floor) : !isFloorMega(mx, my))
-						continue;
-					if (Protected.test(mx, my) || !visited[mx][my])
-						continue;
-					if (SetPieceRoom.contains(Point { mx, my }))
-						continue;
-					if (!hasWalkableStepBack(mx, my))
-						continue;
-					const Point wt = Point { mx, my }.megaToWorld();
-					if (!InDungeonBounds(wt))
-						continue;
-					const int cheb = minStairCheb(wt);
-					if (cheb >= 6) {
-						bestPos = wt;
-						foundIdeal = true;
-						break;
-					}
-					if (cheb > bestCheb) {
-						bestCheb = cheb;
-						bestPos = wt;
-					}
+		for (int my = 1; my < DMAXY - 3 && !foundIdeal; ++my) {
+			for (int mx = 1; mx < DMAXX - 4; ++mx) {
+				if (!canPlaceStairsAt(mx, my))
+					continue;
+				const Point wt = Point { mx, my }.megaToWorld() + Displacement { 3, 3 };
+				if (!InDungeonBounds(wt))
+					continue;
+				const int cheb = minStairCheb(wt);
+				if (cheb >= 6) {
+					bestMega = { mx, my };
+					foundIdeal = true;
+					break;
+				}
+				if (cheb > bestCheb) {
+					bestCheb = cheb;
+					bestMega = { mx, my };
 				}
 			}
 		}
 
-		// Guaranteed deterministic walkable fallback if all rooms failed cheb >= 6 or step-back checks.
-		if (!InDungeonBounds(bestPos)) {
-			for (int my = 1; my < DMAXY - 1 && !InDungeonBounds(bestPos); ++my) {
-				for (int mx = 1; mx < DMAXX - 1; ++mx) {
-					if (!isFloorMega(mx, my) || Protected.test(mx, my) || SetPieceRoom.contains(Point { mx, my }))
+		// Guaranteed deterministic fallback if no 4x3 Floor block matched STAIRSDOWN.matches()
+		if (bestMega.x < 0) {
+			for (int my = 1; my < DMAXY - 3 && bestMega.x < 0; ++my) {
+				for (int mx = 1; mx < DMAXX - 4; ++mx) {
+					if (!isFloorMega(mx + 1, my + 1) || Protected.test(mx + 1, my + 1)
+					    || SetPieceRoom.contains(Point { mx + 1, my + 1 }) || !visited[mx + 1][my + 1])
 						continue;
-					if (!visited[mx][my])
-						continue;
-					const Point wt = Point { mx, my }.megaToWorld();
-					if (InDungeonBounds(wt)) {
-						bestPos = wt;
-						break;
-					}
+					bestMega = { mx, my };
+					break;
 				}
 			}
 		}
 
-		ReliquaryCathedral4PortalPos = bestPos;
+		if (bestMega.x >= 0) {
+			STAIRSDOWN.place(bestMega);
+			for (int dy = 0; dy < 3; ++dy) {
+				for (int dx = 0; dx < 4; ++dx) {
+					Protected.set(bestMega.x + dx, bestMega.y + dy);
+				}
+			}
+			Pass3();
+			ReliquaryCathedral4PortalPos = bestMega.megaToWorld() + Displacement { 3, 3 };
+		}
+
 		if (entry == ENTRY_TWARPUP && InDungeonBounds(ReliquaryCathedral4PortalPos)) {
-			const Point adj = ReliquaryCathedral4PortalPos + Displacement { 1, 1 };
-			const bool adjWalkable = InDungeonBounds(adj) && !TileHasAny(dPiece[adj.x][adj.y], TileProperties::Solid);
-			ViewPosition = adjWalkable ? adj : ReliquaryCathedral4PortalPos;
+			ViewPosition = ReliquaryCathedral4PortalPos;
 		}
 	}
 

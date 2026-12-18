@@ -21,6 +21,7 @@
 #include "engine/render/clx_render.hpp"
 #include "hwcursor.hpp"
 #include "init.h"
+#include "levels/trigs.h"
 #include "loadsave.h"
 #include "pfile.h"
 #include "plrmsg.h"
@@ -446,7 +447,8 @@ void ShowProgress(interface_mode uMsg)
 		LoadGameLevel(false, ENTRY_TWARPDN);
 		IncProgress();
 		break;
-	case WM_DIABTWARPUP:
+	case WM_DIABTWARPUP: {
+		const uint8_t fromLevel = currlevel;
 		IncProgress();
 		if (!gbIsMultiplayer) {
 			pfile_save_level();
@@ -455,12 +457,15 @@ void ShowProgress(interface_mode uMsg)
 		}
 		IncProgress();
 		FreeGameMem();
-		currlevel = myPlayer.plrlevel;
-		leveltype = GetLevelType(currlevel);
+		const ReliquaryWarpTarget target = ResolveReliquaryWarpUpTarget(fromLevel, gReliquarySessionUnlocked);
+		currlevel = target.level;
+		leveltype = target.levelType;
+		myPlayer.plrlevel = currlevel;
 		IncProgress();
 		LoadGameLevel(false, ENTRY_TWARPUP);
 		IncProgress();
 		break;
+	}
 	case WM_DIABRETOWN:
 		IncProgress();
 		if (!gbIsMultiplayer) {

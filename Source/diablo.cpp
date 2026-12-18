@@ -126,7 +126,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v1.1g";
+char gszProductName[64] = "DX-Eternity Beta v1.1h";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -151,7 +151,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v1.1g";
+char gszVersionNumber[64] = "Beta v1.1h";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1346,8 +1346,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v1.1g") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v1.1g") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v1.1h") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v1.1h") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -3197,6 +3197,9 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 				InitCorpses();
 				IncProgress();
 				LoadLevel();
+				if (lvldir == ENTRY_TWARPUP && currlevel == 4 && !setlevel && !gbIsClosedRealm && InDungeonBounds(ReliquaryCathedral4PortalPos)) {
+					ViewPosition = ReliquaryCathedral4PortalPos;
+				}
 				if (IsReliquaryLevel(currlevel) && currlevel == kReliquaryLevel2 && gReliquaryAstralPitAnchor.valid) {
 					const Object *lever = FindObjectAtPosition(gReliquaryAstralPitAnchor.leverTile);
 					if (lever != nullptr && lever->_otype == OBJ_SWITCHSKL && lever->_oSelFlag == 0) {

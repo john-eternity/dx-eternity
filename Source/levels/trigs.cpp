@@ -193,6 +193,14 @@ _sfx_id ResolveReliquaryCutSpeechSfx(HeroClass cls, ReliquarySpeechCue cue) noex
 	}
 }
 
+ReliquaryWarpTarget ResolveReliquaryWarpUpTarget(uint8_t fromLevel, bool sessionUnlocked) noexcept
+{
+	if (fromLevel == kReliquaryLevel1 && sessionUnlocked) {
+		return { 4, DTYPE_CATHEDRAL };
+	}
+	return { 0, DTYPE_TOWN };
+}
+
 bool PlayerHasUnsealingEmber(const Player &player) noexcept
 {
 	for (int i = 0; i < player._pNumInv; ++i) {
@@ -270,20 +278,28 @@ void InitL1Triggers()
 	numtrigs = 0;
 	if (IsReliquaryLevel(currlevel)) {
 		if (currlevel == kReliquaryLevel1) {
-			if (InDungeonBounds(ReliquaryReturnPortalPos)) {
-				trigs[numtrigs].position = ReliquaryReturnPortalPos;
-				trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
-				trigs[numtrigs]._tlvl = gReliquarySessionUnlocked ? 4 : 0;
-				numtrigs++;
-			}
+			bool addedUp = false;
 			for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
 				for (WorldTileCoord i = 0; i < MAXDUNX; i++) {
+					if (dPiece[i][j] == 128 && numtrigs < MAXTRIGGERS) {
+						trigs[numtrigs].position = { i, j };
+						trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
+						trigs[numtrigs]._tlvl = gReliquarySessionUnlocked ? 4 : 0;
+						numtrigs++;
+						addedUp = true;
+					}
 					if (dPiece[i][j] == 114 && numtrigs < MAXTRIGGERS) {
 						trigs[numtrigs].position = { i, j };
 						trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
 						numtrigs++;
 					}
 				}
+			}
+			if (!addedUp && InDungeonBounds(ReliquaryReturnPortalPos) && numtrigs < MAXTRIGGERS) {
+				trigs[numtrigs].position = ReliquaryReturnPortalPos;
+				trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
+				trigs[numtrigs]._tlvl = gReliquarySessionUnlocked ? 4 : 0;
+				numtrigs++;
 			}
 		} else {
 			for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
@@ -309,16 +325,17 @@ void InitL1Triggers()
 			}
 			if (dPiece[i][j] == 114) {
 				trigs[numtrigs].position = { i, j };
-				trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
+				if (currlevel == 4 && !setlevel && !gbIsClosedRealm
+				    && InDungeonBounds(ReliquaryCathedral4PortalPos)
+				    && Point { i, j } == ReliquaryCathedral4PortalPos) {
+					trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
+					trigs[numtrigs]._tlvl = kReliquaryLevel1;
+				} else {
+					trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
+				}
 				numtrigs++;
 			}
 		}
-	}
-	if (currlevel == 4 && !setlevel && !gbIsClosedRealm && InDungeonBounds(ReliquaryCathedral4PortalPos) && numtrigs < MAXTRIGGERS) {
-		trigs[numtrigs].position = ReliquaryCathedral4PortalPos;
-		trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-		trigs[numtrigs]._tlvl = kReliquaryLevel1;
-		numtrigs++;
 	}
 	trigflag = false;
 }
@@ -606,20 +623,23 @@ bool ForceTownTrig()
 bool ForceL1Trig()
 {
 	if (IsReliquaryLevel(currlevel)) {
-		if (currlevel == kReliquaryLevel1
-		    && InDungeonBounds(ReliquaryReturnPortalPos)
-		    && IsOnReliquaryPortalFootprint(cursPosition, ReliquaryReturnPortalPos)) {
-			InfoString = gReliquarySessionUnlocked ? _("To Cathedral level 4") : _("To Tristram");
-			cursPosition = ReliquaryReturnPortalPos;
-			return true;
-		}
 		for (const uint16_t tileId : L1UpList) {
 			if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
-				for (int j = 0; j < numtrigs; j++) {
-					if (trigs[j]._tmsg == WM_DIABPREVLVL) {
-						InfoString = _("Up to Reliquary level 1");
-						cursPosition = trigs[j].position;
-						return true;
+				if (currlevel == kReliquaryLevel1) {
+					for (int j = 0; j < numtrigs; j++) {
+						if (trigs[j]._tmsg == WM_DIABTWARPUP) {
+							InfoString = gReliquarySessionUnlocked ? _("Up to Cathedral level 4") : _("To Tristram");
+							cursPosition = trigs[j].position;
+							return true;
+						}
+					}
+				} else {
+					for (int j = 0; j < numtrigs; j++) {
+						if (trigs[j]._tmsg == WM_DIABPREVLVL) {
+							InfoString = _("Up to Reliquary level 1");
+							cursPosition = trigs[j].position;
+							return true;
+						}
 					}
 				}
 			}
@@ -638,16 +658,6 @@ bool ForceL1Trig()
 		return false;
 	}
 
-	if (currlevel == 4 && !setlevel && !gbIsClosedRealm
-	    && InDungeonBounds(ReliquaryCathedral4PortalPos)
-	    && IsOnReliquaryPortalFootprint(cursPosition, ReliquaryCathedral4PortalPos)) {
-		InfoString = (gReliquarySessionUnlocked || PlayerHasUnsealingEmber(*MyPlayer))
-		    ? _("To The Horadric Reliquary")
-		    : _("Sealed Horadric Reliquary");
-		cursPosition = ReliquaryCathedral4PortalPos;
-		return true;
-	}
-
 	for (const uint16_t tileId : L1UpList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
 			for (int j = 0; j < numtrigs; j++) {
@@ -664,6 +674,16 @@ bool ForceL1Trig()
 	}
 	for (const uint16_t tileId : L1DownList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
+			if (currlevel == 4 && !setlevel && !gbIsClosedRealm
+			    && InDungeonBounds(ReliquaryCathedral4PortalPos)
+			    && std::abs(cursPosition.x - ReliquaryCathedral4PortalPos.x) <= 3
+			    && std::abs(cursPosition.y - ReliquaryCathedral4PortalPos.y) <= 3) {
+				InfoString = (gReliquarySessionUnlocked || PlayerHasUnsealingEmber(*MyPlayer))
+				    ? _("To The Horadric Reliquary")
+				    : _("Sealed Horadric Reliquary");
+				cursPosition = ReliquaryCathedral4PortalPos;
+				return true;
+			}
 			for (int j = 0; j < numtrigs; j++) {
 				if (trigs[j]._tmsg == WM_DIABNEXTLVL) {
 					InfoString = fmt::format(fmt::runtime(_("Down to level {:d}")), currlevel + 1);
@@ -1217,7 +1237,7 @@ void CheckTriggers()
 						if (sfx != SFX_NONE)
 							PlaySFX(sfx);
 					}
-					EventPlrMsg(_("The Horadric Reliquary is sealed. Bring an Unsealing Ember from Adria."), UiFlags::ColorWhitegold);
+					EventPlrMsg(_("A Horadric seal bars your path."), UiFlags::ColorWhitegold);
 					Point stepBack = myPlayer.position.tile + Displacement { 1, 1 };
 					constexpr Displacement stepOffsets[] = {
 						{ 1, 1 }, { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }

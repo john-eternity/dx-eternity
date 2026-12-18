@@ -42,6 +42,11 @@ enum class ReliquarySpeechCue : uint8_t {
 	CannotDoThat37,
 };
 _sfx_id ResolveReliquaryCutSpeechSfx(HeroClass cls, ReliquarySpeechCue cue) noexcept;
+struct ReliquaryWarpTarget {
+	uint8_t level;
+	dungeon_type levelType;
+};
+ReliquaryWarpTarget ResolveReliquaryWarpUpTarget(uint8_t fromLevel, bool sessionUnlocked) noexcept;
 bool PlayerHasUnsealingEmber(const Player &player) noexcept;
 bool TryUnlockCathedral4ReliquaryEntrance(Player &player);
 void InitTownTriggers();

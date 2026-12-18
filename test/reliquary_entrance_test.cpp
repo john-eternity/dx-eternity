@@ -271,6 +271,21 @@ TEST(ReliquaryEntranceTest, ReliquaryL1ReturnPortalRoutesToCathedral4WhenUnlocke
 	EXPECT_EQ(trigs[0]._tlvl, 0);
 }
 
+TEST(ReliquaryEntranceTest, ResolveReliquaryWarpUpTargetRoutesToCathedral4WhenUnlocked)
+{
+	const ReliquaryWarpTarget unlocked = ResolveReliquaryWarpUpTarget(kReliquaryLevel1, true);
+	EXPECT_EQ(unlocked.level, 4);
+	EXPECT_EQ(unlocked.levelType, DTYPE_CATHEDRAL);
+
+	const ReliquaryWarpTarget locked = ResolveReliquaryWarpUpTarget(kReliquaryLevel1, false);
+	EXPECT_EQ(locked.level, 0);
+	EXPECT_EQ(locked.levelType, DTYPE_TOWN);
+
+	const ReliquaryWarpTarget otherLevel = ResolveReliquaryWarpUpTarget(5, true);
+	EXPECT_EQ(otherLevel.level, 0);
+	EXPECT_EQ(otherLevel.levelType, DTYPE_TOWN);
+}
+
 TEST(ReliquaryEntranceTest, SealedGateConsumesOneEmberAndResetsOnNewSession)
 {
 	ResetReliquarySessionState();
