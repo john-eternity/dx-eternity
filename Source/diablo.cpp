@@ -35,8 +35,8 @@
 #include "engine/load_cel.hpp"
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
+#include "engine/render/caves_lava_bubbles.h"
 #include "engine/render/day_night.h"
-#include "engine/render/ground_fog.h"
 #include "engine/render/scrollrt.h"
 #include "engine/render/weather.h"
 #include "engine/sound.h"
@@ -126,7 +126,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v1.1i";
+char gszProductName[64] = "DX-Eternity Beta v1.1j";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -151,7 +151,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v1.1i";
+char gszVersionNumber[64] = "Beta v1.1j";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -1346,8 +1346,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v1.1i") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v1.1i") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v1.1j") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v1.1j") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -1653,7 +1653,7 @@ void GameLogic()
 	sound_update();
 	CheckTriggers();
 	CheckQuests();
-	UpdateGroundFogSimulation();
+	UpdateCavesLavaBubblesSimulation();
 	OnWeatherGameTick();
 	RedrawViewport();
 	pfile_update(false);
@@ -3344,7 +3344,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 		music_mute();
 	}
 
-	ResetGroundFogLevel();
+	ResetCavesLavaBubbles();
 	if (gbIsClosedRealm && MyPlayer != nullptr) {
 		GetRealmClient().NotifyFloorTransition(currlevel, MyPlayer->position.tile);
 		RealmTraceLog("[6] Tristram / Level %u Loaded OK (pos=%d,%d hp=%d/%d)",

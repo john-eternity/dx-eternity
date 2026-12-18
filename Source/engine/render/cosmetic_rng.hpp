@@ -2,7 +2,7 @@
  * @file cosmetic_rng.hpp
  *
  * Isolated client-only visual randomness and pause-safe animation timing utilities
- * for rendering systems (Dungeon Ground Fog, Tristram Weather, and Town Day/Night).
+ * for rendering systems (Caves Lava Bubbles, Tristram Weather, and Town Day/Night).
  *
  * MULTIPLAYER DETERMINISM INVARIANT:
  * Rendering/cosmetic systems MUST use these isolated helpers and MUST NEVER call

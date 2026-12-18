@@ -21,10 +21,10 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/dx.h"
 #include "engine/palette.h"
+#include "engine/render/caves_lava_bubbles.h"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/day_night.h"
 #include "engine/render/dun_render.hpp"
-#include "engine/render/ground_fog.h"
 #include "engine/render/text_render.hpp"
 #include "engine/render/weather.h"
 #include "engine/trn.hpp"
@@ -714,9 +714,6 @@ void DrawObject(const Surface &out, Point tilePosition, Point targetBufferPositi
 	} else {
 		ClxDraw(out, screenPosition, sprite);
 	}
-	if (!pre && objectToDraw.position == tilePosition) {
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
-	}
 }
 
 static void DrawDungeon(const Surface & /*out*/, Point /*tilePosition*/, Point /*targetBufferPosition*/);
@@ -812,7 +809,9 @@ void DrawCell(const Surface &out, Point tilePosition, Point targetBufferPosition
 		}
 		DrawWeatherGroundTile(out, tilePosition, targetBufferPosition);
 		DrawAndarielPentagramTile(out, tilePosition, targetBufferPosition, LightTableIndex);
-		DrawGroundFogTileBase(out, tilePosition, targetBufferPosition, LightTableIndex);
+		if (leveltype == DTYPE_CAVES) {
+			DrawCavesLavaBubblesOnTile(out, tilePosition, targetBufferPosition, LightTableIndex);
+		}
 		targetBufferPosition.y -= TILE_HEIGHT;
 	}
 
@@ -964,7 +963,6 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 		ClxDrawOutlineSkipColorZero(out, 233, monsterRenderPosition, sprite);
 	}
 	DrawMonster(out, tilePosition, monsterRenderPosition, monster);
-	DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex, offset);
 }
 
 /**
@@ -984,7 +982,6 @@ void DrawPlayerHelper(const Surface &out, const Player &player, Point tilePositi
 	const Point playerRenderPosition { targetBufferPosition + offset };
 
 	DrawPlayer(out, player, tilePosition, playerRenderPosition);
-	DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex, offset);
 }
 
 /**
@@ -1030,14 +1027,12 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 		} else {
 			ClxDrawLight(out, position, sprite);
 		}
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	DrawObject(out, tilePosition, targetBufferPosition, true);
 	DrawItem(out, tilePosition, targetBufferPosition, true);
 
 	if (TileContainsDeadPlayer(tilePosition)) {
 		DrawDeadPlayer(out, tilePosition, targetBufferPosition);
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
 	}
 	int8_t playerId = dPlayer[tilePosition.x][tilePosition.y];
 	if (static_cast<size_t>(playerId - 1) < Players.size()) {
@@ -1049,9 +1044,6 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 	DrawMissile(out, tilePosition, targetBufferPosition, false);
 	DrawReliquaryGoldenPortal(out, tilePosition, targetBufferPosition);
 	DrawObject(out, tilePosition, targetBufferPosition, false);
-	if (leveltype == DTYPE_CATHEDRAL && dPiece[tilePosition.x][tilePosition.y] == 269) {
-		DrawGroundFogEntitySubmersion(out, tilePosition, targetBufferPosition, LightTableIndex);
-	}
 	DrawItem(out, tilePosition, targetBufferPosition, false);
 
 	if (leveltype != DTYPE_TOWN) {
@@ -1343,7 +1335,6 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	DunRenderStats.clear();
 #endif
 
-	UpdateGroundFogFrame();
 	UpdateWeatherState(out, position, offset);
 	UpdateDayNightFrame();
 	DrawFloor(out, position, Point {} + offset, rows, columns);

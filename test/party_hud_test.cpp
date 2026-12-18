@@ -17,6 +17,7 @@
 #include "multi.h"
 #include "net/realm_client.h"
 #include "net/realm_protocol.hpp"
+#include "options.h"
 #include "player.h"
 #include "qol/party_hud.hpp"
 #include "spelldat.h"
@@ -584,6 +585,28 @@ TEST_F(PartyHudTest, SingleDrawPathAndSoftwareFallback)
 	gnScreenHeight = prevScreenH;
 	gnViewportHeight = prevViewportH;
 #endif
+}
+
+TEST_F(PartyHudTest, EternalOptionsExcludesLegacyGroundFogToggle)
+{
+	const std::vector<OptionEntryBase *> eternalEntries = sgOptions.Eternal.GetEntries();
+	EXPECT_EQ(eternalEntries.size(), 5U);
+	for (const OptionEntryBase *entry : eternalEntries) {
+		ASSERT_NE(entry, nullptr);
+		EXPECT_NE(entry->GetName(), "Dungeon Fog");
+		EXPECT_NE(entry->GetName(), "Ground Fog");
+	}
+	EXPECT_EQ(eternalEntries[0], &sgOptions.Graphics.weatherEffects);
+	EXPECT_EQ(eternalEntries[1], &sgOptions.Graphics.dayNightCycle);
+	EXPECT_EQ(eternalEntries[2], &sgOptions.Graphics.randomizePalette);
+	EXPECT_EQ(eternalEntries[3], &sgOptions.Audio.efxReverb);
+	EXPECT_EQ(eternalEntries[4], &sgOptions.Audio.audioOutput);
+
+	for (const OptionEntryBase *entry : sgOptions.Graphics.GetEntries()) {
+		ASSERT_NE(entry, nullptr);
+		EXPECT_NE(entry->GetName(), "Dungeon Fog");
+		EXPECT_NE(entry->GetName(), "Ground Fog");
+	}
 }
 
 } // namespace

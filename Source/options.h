@@ -573,8 +573,6 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean showFPS;
 	/** @brief Randomize level color palettes (DevilutionXRandomizer). */
 	OptionEntryBoolean randomizePalette;
-	/** @brief Enable 3D isometric dungeon ground fog with entity dispersion. */
-	OptionEntryBoolean groundFog;
 	/** @brief Enable Tristram weather effects (Rain, Snow, AshStorm, lightning). */
 	OptionEntryBoolean weatherEffects;
 	/** @brief Enable Tristram 24-minute Day & Night cycle and warm Town lantern lighting. */
