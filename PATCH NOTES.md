@@ -1,3 +1,12 @@
+## Beta v0.40 *(Dec 18, 2026)*
+
+- Fixed an issue where normal monster unique drops could turn into boss-exclusive uniques
+- Renamed the Crypt 2 Skullwing unique monster to Dreadskull
+- Compact ground item icons now apply only in Filtered label mode; All mode and holding Alt now show full text labels
+- Fixed Exocet/Diablo font rendering in the Lobby and Party HUD
+- Worldbreaker now uses its dedicated unique artwork 
+- Elixir of Magic now renders in hot pink to stand out clearly from other elixirs
+- Added hero victory line upon defeating Andariel for Warrior, Rogue, Sorcerer and Slayer
 
 ## Beta v0.30 *(Dec 14, 2026)*
 - Added 14 unique monsters to **The Crypt** (one for each monster type)
