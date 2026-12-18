@@ -151,6 +151,7 @@ struct MistState {
 	// Double-buffered 112x112 diffusion grids
 	std::array<std::array<float, MAXDUNY>, MAXDUNX> densityA {};
 	std::array<std::array<float, MAXDUNY>, MAXDUNX> densityB {};
+	std::array<std::array<float, MAXDUNY>, MAXDUNX> smoothLight {};
 	std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> vaultMask {};
 	bool useBufferB = false;
 
@@ -218,6 +219,11 @@ inline const std::array<std::array<float, MAXDUNY>, MAXDUNX> &CurrentDensityCons
 	return gMist.useBufferB ? gMist.densityB : gMist.densityA;
 }
 
+inline const std::array<std::array<float, MAXDUNY>, MAXDUNX> &PrevDensityConst() noexcept
+{
+	return gMist.useBufferB ? gMist.densityA : gMist.densityB;
+}
+
 inline bool IsTileVisibilityAllowed(Point tile) noexcept
 {
 	if (!InDungeonBounds(tile)) {
@@ -238,6 +244,38 @@ inline float SampleTileLightFactor(Point tile) noexcept
 	const float linear = 1.0F - static_cast<float>(rawLight) / static_cast<float>(LightsMax);
 	// Gentle response curve keeps lit mist glowing while dim torch-edge corners remain atmospheric.
 	return linear * (0.55F + 0.45F * linear);
+}
+
+void SyncSmoothLightImmediate() noexcept
+{
+	for (int x = 0; x < MAXDUNX; ++x) {
+		for (int y = 0; y < MAXDUNY; ++y) {
+			gMist.smoothLight[x][y] = SampleTileLightFactor({ x, y });
+		}
+	}
+}
+
+void UpdateSmoothLight(uint32_t dtMs) noexcept
+{
+	if (dtMs == 0) {
+		return;
+	}
+	const float dtSec = static_cast<float>(dtMs) * 0.001F;
+	// Smooth ~160ms fade-in / ~240ms fade-out prevents 1-frame tile popping when LOS or dLight steps.
+	const float alphaIn = 1.0F - std::exp(-dtSec * (1.0F / 0.16F));
+	const float alphaOut = 1.0F - std::exp(-dtSec * (1.0F / 0.24F));
+	for (int x = 0; x < MAXDUNX; ++x) {
+		for (int y = 0; y < MAXDUNY; ++y) {
+			const float target = SampleTileLightFactor({ x, y });
+			float cur = gMist.smoothLight[x][y];
+			const float diff = target - cur;
+			if (std::fabs(diff) < 1.0e-4F) {
+				gMist.smoothLight[x][y] = target;
+			} else {
+				gMist.smoothLight[x][y] = cur + diff * ((diff > 0.0F) ? alphaIn : alphaOut);
+			}
+		}
+	}
 }
 
 void EnsureBuffersSized(int logicalW, int viewportH)
@@ -438,6 +476,51 @@ void StepDiffusionOnly(bool applyVaultReplenish) noexcept
 	gMist.useBufferB = !gMist.useBufferB;
 }
 
+void DisplaceTileMist(std::array<std::array<float, MAXDUNY>, MAXDUNX> &cur, Point tile, float fraction, float pushRatio, int moveDx, int moveDy) noexcept
+{
+	if (!InDungeonBounds(tile) || ClassifyReliquaryMistTile(tile) != ReliquaryMistTileKind::Open) {
+		return;
+	}
+	const float centerVal = cur[tile.x][tile.y];
+	if (centerVal <= 0.001F) {
+		return;
+	}
+	const float displaced = centerVal * fraction;
+	cur[tile.x][tile.y] = std::max(0.0F, centerVal - displaced);
+
+	float weights[4] {};
+	float totalWeight = 0.0F;
+	const bool hasDir = (moveDx != 0 || moveDy != 0);
+	for (int d = 0; d < 4; ++d) {
+		const Point n { tile.x + kDirDx[d], tile.y + kDirDy[d] };
+		if (InDungeonBounds(n) && ClassifyReliquaryMistTile(n) == ReliquaryMistTileKind::Open) {
+			float w = 1.0F;
+			if (hasDir) {
+				// Bias displaced mist laterally (perpendicular to travel) so walking parts a visible wake.
+				const int dot = kDirDx[d] * moveDx + kDirDy[d] * moveDy;
+				if (dot == 0) {
+					w = 1.75F;
+				} else if (dot > 0) {
+					w = 0.85F;
+				} else {
+					w = 0.45F;
+				}
+			}
+			weights[d] = w;
+			totalWeight += w;
+		}
+	}
+	if (totalWeight > 0.0F) {
+		const float invTotal = (displaced * pushRatio) / totalWeight;
+		for (int d = 0; d < 4; ++d) {
+			if (weights[d] > 0.0F) {
+				const Point n { tile.x + kDirDx[d], tile.y + kDirDy[d] };
+				cur[n.x][n.y] = std::min(1.0F, cur[n.x][n.y] + weights[d] * invTotal);
+			}
+		}
+	}
+}
+
 void ApplyPlayerMovementDisplacement() noexcept
 {
 	auto &cur = CurrentDensity();
@@ -449,41 +532,34 @@ void ApplyPlayerMovementDisplacement() noexcept
 			continue;
 		}
 		const Point tile = plr.position.tile;
-		const bool moved = gMist.prevPlayerTileValid[i] && (gMist.prevPlayerTile[i] != tile);
+		const bool hadPrev = gMist.prevPlayerTileValid[i];
+		const Point prevTile = gMist.prevPlayerTile[i];
+		const bool moved = hadPrev && (prevTile != tile);
 		gMist.prevPlayerTile[i] = tile;
 		gMist.prevPlayerTileValid[i] = true;
 
-		if (!plr.isWalking() && !moved) {
-			continue;
-		}
-		if (!InDungeonBounds(tile) || ClassifyReliquaryMistTile(tile) != ReliquaryMistTileKind::Open) {
-			continue;
-		}
-
-		const float centerVal = cur[tile.x][tile.y];
-		if (centerVal <= 0.001F) {
+		const bool attacking = (plr._pmode == PM_ATTACK || plr._pmode == PM_RATTACK || plr._pmode == PM_SPELL);
+		if (!plr.isWalking() && !moved && !attacking) {
 			continue;
 		}
 
-		const float displaced = centerVal * 0.34F;
-		cur[tile.x][tile.y] = std::max(0.0F, centerVal - displaced);
-
-		int openNeighbors = 0;
-		for (int d = 0; d < 4; ++d) {
-			const Point n { tile.x + kDirDx[d], tile.y + kDirDy[d] };
-			if (InDungeonBounds(n) && ClassifyReliquaryMistTile(n) == ReliquaryMistTileKind::Open) {
-				++openNeighbors;
-			}
+		int moveDx = moved ? (tile.x - prevTile.x) : 0;
+		int moveDy = moved ? (tile.y - prevTile.y) : 0;
+		if (!moved) {
+			const Displacement dirDisp = Displacement(plr._pdir);
+			moveDx = dirDisp.deltaX;
+			moveDy = dirDisp.deltaY;
 		}
-		if (openNeighbors > 0) {
-			// Push 60% of displaced mist outward to open neighbors (rest dissipates into wake).
-			const float pushEach = (displaced * 0.60F) / static_cast<float>(openNeighbors);
-			for (int d = 0; d < 4; ++d) {
-				const Point n { tile.x + kDirDx[d], tile.y + kDirDy[d] };
-				if (InDungeonBounds(n) && ClassifyReliquaryMistTile(n) == ReliquaryMistTileKind::Open) {
-					cur[n.x][n.y] = std::min(1.0F, cur[n.x][n.y] + pushEach);
-				}
-			}
+
+		if (plr.isWalking() || moved) {
+			// Carve a crisp wake on the player's tile and curl 82% outward into billowing lateral banks.
+			DisplaceTileMist(cur, tile, 0.76F, 0.82F, moveDx, moveDy);
+		}
+		if (attacking) {
+			// Swinging a weapon or casting a spell parts mist in front of the player.
+			DisplaceTileMist(cur, tile, 0.45F, 0.85F, moveDx, moveDy);
+			const Point frontTile = tile + Displacement(plr._pdir);
+			DisplaceTileMist(cur, frontTile, 0.65F, 0.80F, moveDx, moveDy);
 		}
 	}
 }
@@ -504,11 +580,11 @@ void ApplyFireMissileBurnOff() noexcept
 		    || m._mitype == MissileID::FireWall
 		    || m._mitype == MissileID::FlameWave
 		    || m._mitype == MissileID::Inferno);
-		const float centerBurn = heavyFlame ? 0.62F : 0.42F;
-		const float haloBurn = heavyFlame ? 0.24F : 0.14F;
+		const float centerBurn = heavyFlame ? 0.88F : 0.70F;
+		const float haloBurn = heavyFlame ? 0.48F : 0.28F;
 
 		if (ClassifyReliquaryMistTile(tile) != ReliquaryMistTileKind::Blocked) {
-			cur[tile.x][tile.y] = std::max(0.0F, cur[tile.x][tile.y] * (1.0F - centerBurn) - 0.08F);
+			cur[tile.x][tile.y] = std::max(0.0F, cur[tile.x][tile.y] * (1.0F - centerBurn) - 0.16F);
 		}
 		for (int d = 0; d < 4; ++d) {
 			const Point n { tile.x + kDirDx[d], tile.y + kDirDy[d] };
@@ -625,41 +701,84 @@ void InitializeFromCurrentLevel(Point entranceSeed, int prewarmSteps)
 		StepDiffusionOnly(/*applyVaultReplenish=*/true);
 	}
 
+	SyncSmoothLightImmediate();
 	gMist.levelInitialized = true;
 }
 
-// Bilinearly sample density at continuous world tile coordinates (wx, wy),
-// zeroing blocked wall corners so high vault density never leaks across solid walls visually.
-float SampleBilinearDensity(float wx, float wy, float &outGradX, float &outGradY) noexcept
+inline float SmoothDensityCurve(float rho) noexcept
+{
+	const float t = std::clamp(rho, 0.0F, 1.0F);
+	// Smooth concave boost with finite slope at 0 (unlike sqrt, avoids hard edge cliffs at tile borders).
+	return t * (1.75F - 0.75F * t);
+}
+
+inline float ComputeWallKeep(int16_t wallDepth, float sampleDepth) noexcept
+{
+	if (wallDepth == kDepthUnset) {
+		return 1.0F;
+	}
+	const float diff = static_cast<float>(wallDepth) - sampleDepth;
+	return 1.0F - SmoothStep01(std::clamp((diff - 0.15F) * (1.0F / 0.55F), 0.0F, 1.0F));
+}
+
+// Combined C1 smoothstep-bilinear sampling of density and visibility/light at continuous world tile coords.
+// Eliminates nearest-neighbor diamond seams and hard 1-frame LOS/light pops while never leaking across walls.
+inline void SampleBilinearField(
+    float wx,
+    float wy,
+    bool useSmoothLight,
+    float simFrac,
+    float &outRho,
+    float &outLight,
+    float &outGradX,
+    float &outGradY) noexcept
 {
 	const float fx = std::floor(wx);
 	const float fy = std::floor(wy);
 	const int tx0 = static_cast<int>(fx);
 	const int ty0 = static_cast<int>(fy);
-	const float tx = wx - fx;
-	const float ty = wy - fy;
+	const float tx = SmoothStep01(wx - fx);
+	const float ty = SmoothStep01(wy - fy);
 
-	const auto &grid = CurrentDensityConst();
-	auto fetch = [&grid](int x, int y) -> float {
-		if (x < 0 || x >= MAXDUNX || y < 0 || y >= MAXDUNY) {
-			return 0.0F;
+	const auto &curGrid = CurrentDensityConst();
+	const auto &prevGrid = PrevDensityConst();
+	const float invFrac = 1.0F - simFrac;
+
+	auto fetch = [&](int x, int y, float &d, float &l) {
+		if (static_cast<unsigned>(x) >= static_cast<unsigned>(MAXDUNX)
+		    || static_cast<unsigned>(y) >= static_cast<unsigned>(MAXDUNY)) {
+			d = 0.0F;
+			l = 0.0F;
+			return;
 		}
-		if (!IsTileVisibilityAllowed({ x, y })) {
-			return 0.0F;
+		l = useSmoothLight ? gMist.smoothLight[x][y] : SampleTileLightFactor({ x, y });
+		if (l <= 1.0e-4F) {
+			d = 0.0F;
+			l = 0.0F;
+			return;
 		}
-		return grid[x][y];
+		d = (simFrac >= 0.999F) ? curGrid[x][y] : (prevGrid[x][y] * invFrac + curGrid[x][y] * simFrac);
 	};
 
-	const float d00 = fetch(tx0, ty0);
-	const float d10 = fetch(tx0 + 1, ty0);
-	const float d01 = fetch(tx0, ty0 + 1);
-	const float d11 = fetch(tx0 + 1, ty0 + 1);
+	float d00 = 0.0F, l00 = 0.0F;
+	float d10 = 0.0F, l10 = 0.0F;
+	float d01 = 0.0F, l01 = 0.0F;
+	float d11 = 0.0F, l11 = 0.0F;
+	fetch(tx0, ty0, d00, l00);
+	fetch(tx0 + 1, ty0, d10, l10);
+	fetch(tx0, ty0 + 1, d01, l01);
+	fetch(tx0 + 1, ty0 + 1, d11, l11);
 
 	const float dx0 = d00 + (d10 - d00) * tx;
 	const float dx1 = d01 + (d11 - d01) * tx;
+	outRho = dx0 + (dx1 - dx0) * ty;
+
+	const float lx0 = l00 + (l10 - l00) * tx;
+	const float lx1 = l01 + (l11 - l01) * tx;
+	outLight = lx0 + (lx1 - lx0) * ty;
+
 	outGradX = ((d10 - d00) * (1.0F - ty)) + ((d11 - d01) * ty);
 	outGradY = ((d01 - d00) * (1.0F - tx)) + ((d11 - d10) * tx);
-	return dx0 + (dx1 - dx0) * ty;
 }
 
 ReliquaryMistPixelSample EvaluateMistSample(
@@ -672,70 +791,62 @@ ReliquaryMistPixelSample EvaluateMistSample(
     uint8_t silhouetteOccl,
     int16_t silhouetteDepth,
     float timeSec,
-    bool applyRedBackTint) noexcept
+    bool applyRedBackTint,
+    bool useSmoothLight,
+    float simFrac) noexcept
 {
-	const int centerTx = static_cast<int>(std::floor(wx + 0.5F));
-	const int centerTy = static_cast<int>(std::floor(wy + 0.5F));
-	const int wispTx = static_cast<int>(std::floor(wxWisp + 0.5F));
-	const int wispTy = static_cast<int>(std::floor(wyWisp + 0.5F));
-
-	const bool centerVis = IsTileVisibilityAllowed({ centerTx, centerTy });
-	const bool wispVis = IsTileVisibilityAllowed({ wispTx, wispTy });
-	if (!centerVis && !wispVis) {
-		return {};
-	}
-
 	const float floorDepth = wx + wy;
 	const float wispDepth = wxWisp + wyWisp;
 
-	// Foreground wall rowDepth occlusion: a wall closer to camera than the floor tile clips mist.
-	const bool centerBlockedByWall = (wallDepth != kDepthUnset) && (static_cast<float>(wallDepth) > floorDepth + 0.35F);
-	const bool wispBlockedByWall = (wallDepth != kDepthUnset) && (static_cast<float>(wallDepth) > wispDepth + 0.35F);
-	if (centerBlockedByWall && wispBlockedByWall) {
+	// Feathered foreground wall rowDepth occlusion (avoids jagged rectangular cliffs).
+	const float centerWallKeep = ComputeWallKeep(wallDepth, floorDepth);
+	const float wispWallKeep = ComputeWallKeep(wallDepth, wispDepth);
+	if (centerWallKeep <= 0.001F && wispWallKeep <= 0.001F) {
 		return {};
 	}
 
 	float baseHaze = 0.0F;
 	float wispContribution = 0.0F;
-	float lightFactor = 0.0F;
 	float wispHighlight = 0.0F;
 
-	if (centerVis && !centerBlockedByWall) {
+	if (centerWallKeep > 0.001F) {
+		float rho = 0.0F;
+		float lightFactor = 0.0F;
 		float gradX = 0.0F;
 		float gradY = 0.0F;
-		const float rho = SampleBilinearDensity(wx, wy, gradX, gradY);
-		if (rho > 0.004F) {
-			// Density-gradient UV advection billows mist outward from high-density vaults through opened doors.
-			const float advU = gradX * 0.28F;
-			const float advV = gradY * 0.28F;
+		SampleBilinearField(wx, wy, useSmoothLight, simFrac, rho, lightFactor, gradX, gradY);
+		if (rho > 0.003F && lightFactor > 0.001F) {
+			// Strong density-gradient UV advection billows and curls mist around wakes, fire, and opened doors.
+			const float advU = gradX * 0.55F;
+			const float advV = gradY * 0.55F;
 
 			const float n1 = SampleNoiseLut(wx * 0.065F + timeSec * 0.032F + advU, wy * 0.065F - timeSec * 0.022F + advV);
 			const float n2 = SampleNoiseLut(wx * 0.115F - timeSec * 0.024F + advU * 1.25F, wy * 0.115F + timeSec * 0.028F + advV * 1.25F);
 			const float combinedNoise = 0.58F * n1 + 0.42F * n2;
 			// 3-octave averaged noise clusters around [0.36, 0.64]; stretch to [0, 1] for distinct billowing plumes.
 			const float shapedNoise = SmoothStep01(std::clamp((combinedNoise - 0.36F) * (1.0F / 0.28F), 0.0F, 1.0F));
-			const float rhoVis = std::sqrt(rho);
+			const float rhoVis = SmoothDensityCurve(rho);
 
-			lightFactor = SampleTileLightFactor({ centerTx, centerTy });
-			baseHaze = rhoVis * (0.18F + 0.82F * shapedNoise) * lightFactor;
+			baseHaze = rhoVis * (0.18F + 0.82F * shapedNoise) * lightFactor * centerWallKeep;
 			wispHighlight = shapedNoise;
 		}
 	}
 
-	if (wispVis && !wispBlockedByWall) {
+	if (wispWallKeep > 0.001F) {
+		float wRho = 0.0F;
+		float wLight = 0.0F;
 		float wGradX = 0.0F;
 		float wGradY = 0.0F;
-		const float wRho = SampleBilinearDensity(wxWisp, wyWisp, wGradX, wGradY);
-		if (wRho > 0.01F) {
+		SampleBilinearField(wxWisp, wyWisp, useSmoothLight, simFrac, wRho, wLight, wGradX, wGradY);
+		if (wRho > 0.006F && wLight > 0.001F) {
 			// 6-10 px upward curling wisps anchored to the floor tile slightly below this screen pixel.
-			const float advU = wGradX * 0.36F;
-			const float advV = wGradY * 0.36F;
+			const float advU = wGradX * 0.65F;
+			const float advV = wGradY * 0.65F;
 			const float wn1 = SampleNoiseLut(wxWisp * 0.095F - timeSec * 0.038F + advU, wyWisp * 0.095F - timeSec * 0.032F + advV);
 			const float wn2 = SampleNoiseLut(wxWisp * 0.160F + timeSec * 0.030F + advU, wyWisp * 0.160F - timeSec * 0.040F + advV);
 			const float curl = SmoothStep01(std::clamp((wn1 * wn2 - 0.16F) * (1.0F / 0.22F), 0.0F, 1.0F));
-			const float wLight = SampleTileLightFactor({ wispTx, wispTy });
-			const float wRhoVis = std::sqrt(wRho);
-			wispContribution = wRhoVis * curl * wLight * 0.58F;
+			const float wRhoVis = SmoothDensityCurve(wRho);
+			wispContribution = wRhoVis * curl * wLight * 0.56F * wispWallKeep;
 			wispHighlight = std::max(wispHighlight, curl);
 		}
 	}
@@ -789,8 +900,8 @@ ReliquaryMistPixelSample EvaluateMistSample(
 		b = luma * 0.14F;
 	}
 
-	// Cap alpha at ~0.74 in densest vault plumes so ground items and telegraphs stay readable.
-	const float alphaF = std::clamp(totalIntensity * 188.0F, 0.0F, 188.0F);
+	// Cap alpha at ~0.72 in densest vault plumes so ground items and telegraphs stay readable.
+	const float alphaF = std::clamp(totalIntensity * 184.0F, 0.0F, 184.0F);
 	return {
 		static_cast<uint8_t>(std::clamp(r + 0.5F, 0.0F, 255.0F)),
 		static_cast<uint8_t>(std::clamp(g + 0.5F, 0.0F, 255.0F)),
@@ -810,6 +921,8 @@ void RasterizeMistToBuffer(
     float timeSec,
     bool useOcclusionBuffers,
     bool applyRedBackTint,
+    bool useSmoothLight,
+    float simFrac,
     std::vector<uint8_t> &outRgba) noexcept
 {
 	EnsureNoiseLutInitialized();
@@ -859,7 +972,8 @@ void RasterizeMistToBuffer(
 			const int16_t silDepth = canSampleOccl ? gMist.silhouetteDepthBuf[idx] : kDepthUnset;
 
 			const ReliquaryMistPixelSample sample = EvaluateMistSample(
-			    wx, wy, wxWisp, wyWisp, level, wallDepth, silOccl, silDepth, timeSec, applyRedBackTint);
+			    wx, wy, wxWisp, wyWisp, level, wallDepth, silOccl, silDepth,
+			    timeSec, applyRedBackTint, useSmoothLight, simFrac);
 
 			dst[0] = sample.r;
 			dst[1] = sample.g;
@@ -1467,9 +1581,10 @@ void ReliquaryMistCaptureWorldAndRender(const Surface &out)
 	gMist.redBackApplied = false;
 	gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::UiMask;
 
-	// 3. Advance pause-safe 12 Hz diffusion simulation (clamped dt, zero GenerateRnd()).
+	// 3. Advance pause-safe 12 Hz diffusion simulation (clamped dt, zero GenerateRnd()) and smooth per-tile light.
 	const bool isPaused = (PauseMode != 0) || (!gbIsMultiplayer && gmenu_is_active());
 	const uint32_t dtMs = gMist.clock.advance(SDL_GetTicks(), isPaused, kReliquaryMistMaxFrameDeltaMs);
+	UpdateSmoothLight(dtMs);
 	gMist.simAccumMs += dtMs;
 
 	int steps = 0;
@@ -1481,6 +1596,11 @@ void ReliquaryMistCaptureWorldAndRender(const Surface &out)
 	if (gMist.simAccumMs > kReliquaryMistStepIntervalMs * 2U) {
 		gMist.simAccumMs = kReliquaryMistStepIntervalMs;
 	}
+
+	const float simFrac = std::clamp(
+	    static_cast<float>(gMist.simAccumMs) / static_cast<float>(kReliquaryMistStepIntervalMs),
+	    0.0F,
+	    1.0F);
 
 	// 4. Rasterize half-logical-res 32-bit RGBA mist using captured world occlusion buffers.
 	const float timeSec = static_cast<float>(gMist.clock.visualTicks) * 0.001F;
@@ -1495,6 +1615,8 @@ void ReliquaryMistCaptureWorldAndRender(const Surface &out)
 	    timeSec,
 	    /*useOcclusionBuffers=*/true,
 	    /*applyRedBackTint=*/false,
+	    /*useSmoothLight=*/true,
+	    simFrac,
 	    gMist.mistRgba);
 
 	gMist.frameReady = true;
@@ -1804,6 +1926,7 @@ void ResetReliquaryMistGridForTest(float initialDensity, bool clearVaultMask)
 			gMist.vaultMask[x].fill(0);
 		}
 	}
+	SyncSmoothLightImmediate();
 	gMist.useBufferB = false;
 	gMist.prevPlayerTileValid.fill(false);
 	gMist.simAccumMs = 0;
@@ -1881,7 +2004,9 @@ ReliquaryMistPixelSample EvaluateReliquaryMistPixelForTest(
 	    silhouetteOccl,
 	    silhouetteDepth,
 	    timeSec,
-	    /*applyRedBackTint=*/false);
+	    /*applyRedBackTint=*/false,
+	    /*useSmoothLight=*/false,
+	    /*simFrac=*/1.0F);
 }
 
 void RasterizeReliquaryMistBufferForTest(
@@ -1904,6 +2029,8 @@ void RasterizeReliquaryMistBufferForTest(
 	    timeSec,
 	    /*useOcclusionBuffers=*/false,
 	    /*applyRedBackTint=*/false,
+	    /*useSmoothLight=*/false,
+	    /*simFrac=*/1.0F,
 	    outRgba);
 }
 
