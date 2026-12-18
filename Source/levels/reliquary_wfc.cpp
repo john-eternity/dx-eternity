@@ -512,20 +512,12 @@ void BuildStage1Blueprint(FloorBlueprint &bp, bool isL2, uint32_t attemptSeed)
 			PinSetPieceChunk(bp, bp.vestCx0 + dx, bp.vestCy0 + dy, true);
 		}
 	}
-	if (isL2) {
-		// Solid Dirt directly North of L2 Vestibule for L5STAIRSUP miniset.
-		PinSetPieceChunk(bp, bp.vestCx0, bp.vestCy0 - 1, false);
-		PinSetPieceChunk(bp, bp.vestCx0 + 1, bp.vestCy0 - 1, false);
-		// Open South flanking grate viewing gallery outside Vestibule.
-		RequireOpenWfcChunk(bp, bp.vestCx0, bp.vestCy0 + 3);
-		RequireOpenWfcChunk(bp, bp.vestCx0 + 1, bp.vestCy0 + 3);
-	} else {
-		// Open BOTH North & South flanking grate viewing galleries around L1 Vestibule.
-		RequireOpenWfcChunk(bp, bp.vestCx0, bp.vestCy0 - 1);
-		RequireOpenWfcChunk(bp, bp.vestCx0 + 1, bp.vestCy0 - 1);
-		RequireOpenWfcChunk(bp, bp.vestCx0, bp.vestCy0 + 3);
-		RequireOpenWfcChunk(bp, bp.vestCx0 + 1, bp.vestCy0 + 3);
-	}
+	// Solid Dirt directly North of Vestibule for L5STAIRSUP miniset on both L1 and L2.
+	PinSetPieceChunk(bp, bp.vestCx0, bp.vestCy0 - 1, false);
+	PinSetPieceChunk(bp, bp.vestCx0 + 1, bp.vestCy0 - 1, false);
+	// Open South flanking grate viewing gallery outside Vestibule.
+	RequireOpenWfcChunk(bp, bp.vestCx0, bp.vestCy0 + 3);
+	RequireOpenWfcChunk(bp, bp.vestCx0 + 1, bp.vestCy0 + 3);
 
 	// 2. Central Axial Spine + Sealed Reliquary Gallery (cy = 5..7) + Dogleg Transepts!
 	for (int cx = bp.spineStartCx; cx <= bp.spineEndCx; ++cx) {
@@ -1894,6 +1886,8 @@ bool MaterializeAndValidate(
 			for (int dx = 0; dx < 4; ++dx)
 				Protected.set(l1StairsDownMega.x + dx, l1StairsDownMega.y + dy);
 
+		if (!L5STAIRSUP.matches(l2StairsUpMega))
+			return false;
 		L5STAIRSUP.place(l2StairsUpMega);
 		for (int dy = 0; dy < 4; ++dy)
 			for (int dx = 0; dx < 4; ++dx)
@@ -1974,9 +1968,8 @@ bool MaterializeAndValidate(
 	// 6. Stamp Rhythmic Symmetrical Colonnade Pillars (all-or-nothing pairs).
 	// -------------------------------------------------------------------------
 	if (!bp.isL2) {
-		// L1 Entrance Vestibule pillars.
-		const int vestPillarX = bp.entranceEast ? (vx0 + 1) : (vx0 + 3);
-		TryPlaceSymmetricPillarPair({ vestPillarX, vy0 + 1 }, { vestPillarX, vy0 + 6 });
+		// L1 Entrance Vestibule pillars (clear of L5STAIRSUP at vy0-2..vy0+1).
+		TryPlaceSymmetricPillarPair({ vx0 + 1, vy0 + 6 }, { vx0 + 3, vy0 + 6 });
 		// L1 Horadric Scriptorium pillars.
 		const int sx0 = bp.scrX0;
 		const int sy0 = bp.scrY0;

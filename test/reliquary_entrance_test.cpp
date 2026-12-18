@@ -75,13 +75,23 @@ TEST(ReliquaryEntranceTest, Cathedral4EntrancePlacementAcross100Seeds)
 	constexpr uint16_t kFloorPiece = 1;
 	constexpr uint16_t kClosedDoorPiece = 2;
 	constexpr uint16_t kWallPiece = 3;
+	constexpr uint16_t kStairsDownTrig = 114;
+	constexpr uint16_t kStairsUpTrig = 128;
 	SOLData[kClosedDoorPiece] = TileProperties::Solid;
 	SOLData[kWallPiece] = TileProperties::Solid;
 
 	for (int t = 1; t <= 256; ++t) {
+		if (t == 59) {
+			pMegaTiles[t - 1] = { kFloorPiece, kStairsDownTrig, kFloorPiece, kFloorPiece };
+			continue;
+		}
+		if (t == 64) {
+			pMegaTiles[t - 1] = { kWallPiece, kStairsUpTrig, kFloorPiece, kFloorPiece };
+			continue;
+		}
 		uint16_t piece = kWallPiece;
 		if (t == 13 || t == 102 || (t >= 104 && t <= 106) || t == 118 || t == 120 || t == 121
-		    || t == 122 || t == 123 || t == 124 || t == 125 || (t >= 133 && t <= 145)
+		    || t == 122 || t == 123 || t == 124 || t == 125 || (t >= 128 && t <= 130) || (t >= 133 && t <= 145)
 		    || t == 147 || (t >= 149 && t <= 153) || t == 159 || (t >= 161 && t <= 163)
 		    || (t >= 171 && t <= 174) || t == 182 || t == 184
 		    || (t >= 57 && t <= 68) || (t >= 72 && t <= 78)
@@ -107,20 +117,34 @@ TEST(ReliquaryEntranceTest, Cathedral4EntrancePlacementAcross100Seeds)
 	for (uint32_t seed = 1000; seed < 1100; ++seed) {
 		CreateL5Dungeon(seed, ENTRY_MAIN);
 		ASSERT_TRUE(InDungeonBounds(ReliquaryCathedral4PortalPos)) << "seed=" << seed;
+		EXPECT_EQ(dPiece[ReliquaryCathedral4PortalPos.x][ReliquaryCathedral4PortalPos.y], kStairsDownTrig) << "seed=" << seed;
 		EXPECT_FALSE(TileHasAny(dPiece[ReliquaryCathedral4PortalPos.x][ReliquaryCathedral4PortalPos.y], TileProperties::Solid)) << "seed=" << seed;
 
-		// Check cheb >= 6 from all L1UpList/L1DownList stair tiles
-		for (WorldTileCoord y = 0; y < MAXDUNY; ++y) {
-			for (WorldTileCoord x = 0; x < MAXDUNX; ++x) {
-				const uint16_t piece = dPiece[x][y];
-				if (piece == 114 || piece == 128) {
-					const int cheb = std::max(
-					    std::abs(ReliquaryCathedral4PortalPos.x - x),
-					    std::abs(ReliquaryCathedral4PortalPos.y - y));
-					EXPECT_GE(cheb, 6) << "seed=" << seed;
-				}
+		InitL1Triggers();
+		int upCount = 0;
+		int nextCount = 0;
+		int reliquaryCount = 0;
+		for (int i = 0; i < numtrigs; ++i) {
+			if (trigs[i]._tmsg == WM_DIABPREVLVL) {
+				++upCount;
+				const int cheb = std::max(
+				    std::abs(ReliquaryCathedral4PortalPos.x - trigs[i].position.x),
+				    std::abs(ReliquaryCathedral4PortalPos.y - trigs[i].position.y));
+				EXPECT_GE(cheb, 6) << "seed=" << seed;
+			} else if (trigs[i]._tmsg == WM_DIABNEXTLVL) {
+				++nextCount;
+				const int cheb = std::max(
+				    std::abs(ReliquaryCathedral4PortalPos.x - trigs[i].position.x),
+				    std::abs(ReliquaryCathedral4PortalPos.y - trigs[i].position.y));
+				EXPECT_GE(cheb, 6) << "seed=" << seed;
+			} else if (trigs[i]._tmsg == WM_DIABTOWNWARP && trigs[i]._tlvl == kReliquaryLevel1) {
+				++reliquaryCount;
+				EXPECT_EQ(trigs[i].position, ReliquaryCathedral4PortalPos) << "seed=" << seed;
 			}
 		}
+		EXPECT_EQ(upCount, 1) << "seed=" << seed;
+		EXPECT_EQ(nextCount, 1) << "seed=" << seed;
+		EXPECT_EQ(reliquaryCount, 1) << "seed=" << seed;
 
 		// Verify reachability from ViewPosition when closed doors are openable (only walls block)
 		auto isWalkableThroughDoors = [](Point p) -> bool {
@@ -146,7 +170,15 @@ TEST(ReliquaryEntranceTest, Cathedral4EntrancePlacementAcross100Seeds)
 		EXPECT_TRUE(visited[ReliquaryCathedral4PortalPos.x][ReliquaryCathedral4PortalPos.y]) << "seed=" << seed;
 	}
 
+	// Verify ENTRY_TWARPUP lands beside the Reliquary stairs (not on the trigger tile itself, and not solid)
+	CreateL5Dungeon(1000, ENTRY_TWARPUP);
+	ASSERT_TRUE(InDungeonBounds(ReliquaryCathedral4PortalPos));
+	EXPECT_NE(ViewPosition, ReliquaryCathedral4PortalPos);
+	EXPECT_EQ(std::max(std::abs(ViewPosition.x - ReliquaryCathedral4PortalPos.x), std::abs(ViewPosition.y - ReliquaryCathedral4PortalPos.y)), 1);
+	EXPECT_FALSE(TileHasAny(dPiece[ViewPosition.x][ViewPosition.y], TileProperties::Solid));
+
 	MyPlayer = nullptr;
+	memset(dPiece, 0, sizeof(dPiece));
 	SOLData.fill(TileProperties::None);
 }
 
@@ -254,6 +286,7 @@ TEST(ReliquaryEntranceTest, EnsureAdriaUnsealingEmberBackfillsLoadedHellSaveAndE
 
 TEST(ReliquaryEntranceTest, ReliquaryL1ReturnPortalRoutesToCathedral4WhenUnlocked)
 {
+	memset(dPiece, 0, sizeof(dPiece));
 	setlevel = false;
 	currlevel = kReliquaryLevel1;
 	ReliquaryReturnPortalPos = { 40, 40 };

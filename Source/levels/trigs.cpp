@@ -323,11 +323,11 @@ void InitL1Triggers()
 				trigs[numtrigs]._tmsg = WM_DIABPREVLVL;
 				numtrigs++;
 			}
-			if (dPiece[i][j] == 114) {
+			if (dPiece[i][j] == 114 && numtrigs < MAXTRIGGERS) {
 				trigs[numtrigs].position = { i, j };
 				if (currlevel == 4 && !setlevel && !gbIsClosedRealm
 				    && InDungeonBounds(ReliquaryCathedral4PortalPos)
-				    && Point { i, j } == ReliquaryCathedral4PortalPos) {
+				    && std::max(std::abs(i - ReliquaryCathedral4PortalPos.x), std::abs(j - ReliquaryCathedral4PortalPos.y)) <= 2) {
 					trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
 					trigs[numtrigs]._tlvl = kReliquaryLevel1;
 				} else {
@@ -682,6 +682,12 @@ bool ForceL1Trig()
 				    ? _("To The Horadric Reliquary")
 				    : _("Sealed Horadric Reliquary");
 				cursPosition = ReliquaryCathedral4PortalPos;
+				for (int j = 0; j < numtrigs; j++) {
+					if (trigs[j]._tmsg == WM_DIABTOWNWARP && trigs[j]._tlvl == kReliquaryLevel1) {
+						cursPosition = trigs[j].position;
+						break;
+					}
+				}
 				return true;
 			}
 			for (int j = 0; j < numtrigs; j++) {

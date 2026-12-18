@@ -1369,6 +1369,156 @@ void PrepareCrypt4AndarielSanctuary()
 	AndarielSanctuaryWorldCenter = { initPillarSumX / 4, initPillarSumY / 4 };
 }
 
+Point ReliquaryCathedral4StairsMega { -1, -1 };
+
+bool PlaceCathedral4ReliquaryStairsDown()
+{
+	ReliquaryCathedral4StairsMega = { -1, -1 };
+	if (setlevel || currlevel != 4 || leveltype != DTYPE_CATHEDRAL || gbIsClosedRealm)
+		return true;
+
+	const uint32_t savedRngState = GetLCGEngineState();
+
+	auto isFloorMega = [](int mx, int my) -> bool {
+		if (mx < 0 || mx >= DMAXX || my < 0 || my >= DMAXY)
+			return false;
+		const uint8_t t = dungeon[mx][my];
+		return t < sizeof(BaseTypes) && BaseTypes[t] == Floor;
+	};
+
+	auto isMegaTraversable = [&](int mx, int my) -> bool {
+		if (mx < 0 || mx >= DMAXX || my < 0 || my >= DMAXY)
+			return false;
+		if (isFloorMega(mx, my))
+			return true;
+		const uint8_t t = dungeon[mx][my];
+		if ((t >= 57 && t <= 68) || (t >= 72 && t <= 78))
+			return true; // Stairs up / down
+		if (IsAnyOf(t, HFenceVWall, DFence, VFenceEnd, VFence, HFence, HWallVFence))
+			return false; // Solid fences
+		if (IsAnyOf(t, DArch, HArchEnd, VArchEnd, HArchVWall, VArch, HArch, HWallVArch,
+		        VDoor, HDoor, HDoorVDoor, VDoorEnd, HDoorEnd, VArchEnd2, HArchVWall2,
+		        HArchVFence, HArchVDoor, HArchVWall3, HWallVArch2, VArch5, HArchShadow, HArchShadow2))
+			return true;
+		if (t < sizeof(BaseTypes) && IsAnyOf(BaseTypes[t], DArch, HArchEnd, VArchEnd, HArchVWall,
+		        VArch, HArch, HWallVArch, VDoor, HDoor, HDoorVDoor, VDoorEnd, HDoorEnd))
+			return true;
+		return false;
+	};
+
+	std::vector<Point> stairTiles;
+	for (int my = 0; my < DMAXY; ++my) {
+		for (int mx = 0; mx < DMAXX; ++mx) {
+			const uint8_t t = dungeon[mx][my];
+			if ((t >= 57 && t <= 68) || (t >= 72 && t <= 78))
+				stairTiles.push_back(Point { mx, my }.megaToWorld());
+		}
+	}
+
+	Point bfsStartMega { -1, -1 };
+	for (int my = 0; my < DMAXY && bfsStartMega.x < 0; ++my) {
+		for (int mx = 0; mx < DMAXX; ++mx) {
+			if (dungeon[mx][my] == EntranceStairs) {
+				bfsStartMega = { mx, my };
+				break;
+			}
+		}
+	}
+	if (bfsStartMega.x < 0) {
+		const Point vm = ViewPosition.worldToMega();
+		if (isMegaTraversable(vm.x, vm.y))
+			bfsStartMega = vm;
+	}
+	if (bfsStartMega.x < 0) {
+		for (int my = 0; my < DMAXY && bfsStartMega.x < 0; ++my) {
+			for (int mx = 0; mx < DMAXX; ++mx) {
+				if (isMegaTraversable(mx, my)) {
+					bfsStartMega = { mx, my };
+					break;
+				}
+			}
+		}
+	}
+
+	std::array<std::array<bool, DMAXY>, DMAXX> visited {};
+	std::vector<Point> queue;
+	if (bfsStartMega.x >= 0 && bfsStartMega.x < DMAXX && bfsStartMega.y >= 0 && bfsStartMega.y < DMAXY) {
+		visited[bfsStartMega.x][bfsStartMega.y] = true;
+		queue.push_back(bfsStartMega);
+	}
+	for (size_t head = 0; head < queue.size(); ++head) {
+		const Point cur = queue[head];
+		constexpr Displacement dirs[4] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		for (const Displacement &d : dirs) {
+			const Point nxt = cur + d;
+			if (isMegaTraversable(nxt.x, nxt.y) && !visited[nxt.x][nxt.y]) {
+				visited[nxt.x][nxt.y] = true;
+				queue.push_back(nxt);
+			}
+		}
+	}
+
+	auto minStairCheb = [&](Point p) -> int {
+		int best = 999;
+		for (const Point &s : stairTiles) {
+			const int cheb = std::max(std::abs(p.x - s.x), std::abs(p.y - s.y));
+			if (cheb < best)
+				best = cheb;
+		}
+		return best;
+	};
+
+	auto canPlaceStairsAt = [&](int mx, int my) -> bool {
+		if (mx < 1 || mx + 4 >= DMAXX || my < 1 || my + 3 >= DMAXY)
+			return false;
+		if (!STAIRSDOWN.matches(Point { mx, my }, /*respectProtected=*/true))
+			return false;
+		for (int dy = 0; dy < 3; ++dy) {
+			for (int dx = 0; dx < 4; ++dx) {
+				if (Protected.test(mx + dx, my + dy) || SetPieceRoom.contains(Point { mx + dx, my + dy }))
+					return false;
+			}
+		}
+		return visited[mx + 1][my + 1];
+	};
+
+	Point bestMega { -1, -1 };
+	int bestCheb = -1;
+	bool foundIdeal = false;
+	for (int my = 1; my < DMAXY - 3 && !foundIdeal; ++my) {
+		for (int mx = 1; mx < DMAXX - 4; ++mx) {
+			if (!canPlaceStairsAt(mx, my))
+				continue;
+			const Point wt = Point { mx, my }.megaToWorld() + Displacement { 3, 2 };
+			if (!InDungeonBounds(wt))
+				continue;
+			const int cheb = minStairCheb(wt);
+			if (cheb >= 6) {
+				bestMega = { mx, my };
+				foundIdeal = true;
+				break;
+			}
+			if (cheb > bestCheb) {
+				bestCheb = cheb;
+				bestMega = { mx, my };
+			}
+		}
+	}
+
+	if (bestMega.x >= 0) {
+		STAIRSDOWN.place(bestMega, /*protect=*/true);
+		for (int dy = 0; dy < 3; ++dy) {
+			for (int dx = 0; dx < 4; ++dx) {
+				Protected.set(bestMega.x + dx, bestMega.y + dy);
+			}
+		}
+		ReliquaryCathedral4StairsMega = bestMega;
+	}
+
+	SetRndSeed(savedRngState);
+	return bestMega.x >= 0;
+}
+
 void GenerateLevel(lvl_entry entry)
 {
 	size_t minarea = 761;
@@ -1398,7 +1548,7 @@ void GenerateLevel(lvl_entry entry)
 		FixTilesPatterns();
 		AddWall();
 		FloodTransparencyValues(13);
-		if (PlaceStairs(entry))
+		if (PlaceStairs(entry) && PlaceCathedral4ReliquaryStairsDown())
 			break;
 	}
 
@@ -1612,6 +1762,7 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 	AndarielSanctuaryMegaRect = {};
 	AndarielSanctuaryWorldCenter = { -1, -1 };
 	AndarielSanctuaryWorldBounds = {};
+	ReliquaryCathedral4StairsMega = { -1, -1 };
 
 	if (IsReliquaryLevel(currlevel)) {
 		GenerateReliquaryLevel(rseed, entry);
@@ -1623,168 +1774,23 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 
 	if (!setlevel && currlevel == 4 && leveltype == DTYPE_CATHEDRAL && !gbIsClosedRealm) {
 		ReliquaryCathedral4PortalPos = { -1, -1 };
-
-		auto isFloorMega = [](int mx, int my) -> bool {
-			if (mx < 0 || mx >= DMAXX || my < 0 || my >= DMAXY)
-				return false;
-			const uint8_t t = dungeon[mx][my];
-			return t < sizeof(BaseTypes) && BaseTypes[t] == Floor;
-		};
-
-		auto isMegaTraversable = [&](int mx, int my) -> bool {
-			if (mx < 0 || mx >= DMAXX || my < 0 || my >= DMAXY)
-				return false;
-			if (isFloorMega(mx, my))
-				return true;
-			const uint8_t t = dungeon[mx][my];
-			if ((t >= 57 && t <= 68) || (t >= 72 && t <= 78))
-				return true; // Stairs up / down
-			if (IsAnyOf(t, HFenceVWall, DFence, VFenceEnd, VFence, HFence, HWallVFence))
-				return false; // Solid fences
-			if (IsAnyOf(t, DArch, HArchEnd, VArchEnd, HArchVWall, VArch, HArch, HWallVArch,
-			        VDoor, HDoor, HDoorVDoor, VDoorEnd, HDoorEnd, VArchEnd2, HArchVWall2,
-			        HArchVFence, HArchVDoor, HArchVWall3, HWallVArch2, VArch5, HArchShadow, HArchShadow2))
-				return true;
-			if (t < sizeof(BaseTypes) && IsAnyOf(BaseTypes[t], DArch, HArchEnd, VArchEnd, HArchVWall,
-			        VArch, HArch, HWallVArch, VDoor, HDoor, HDoorVDoor, VDoorEnd, HDoorEnd))
-				return true;
-			return false;
-		};
-
-		std::vector<Point> stairTiles;
-		for (WorldTileCoord y = 0; y < MAXDUNY; ++y) {
-			for (WorldTileCoord x = 0; x < MAXDUNX; ++x) {
-				const uint16_t piece = dPiece[x][y];
-				if (piece == 114 || piece == 128)
-					stairTiles.push_back({ x, y });
-			}
-		}
-		if (stairTiles.empty()) {
-			for (int my = 0; my < DMAXY; ++my) {
-				for (int mx = 0; mx < DMAXX; ++mx) {
-					const uint8_t t = dungeon[mx][my];
-					if ((t >= 57 && t <= 68) || (t >= 72 && t <= 78))
-						stairTiles.push_back(Point { mx, my }.megaToWorld());
-				}
-			}
-		}
-
-		Point bfsStartMega { -1, -1 };
-		for (int my = 0; my < DMAXY && bfsStartMega.x < 0; ++my) {
-			for (int mx = 0; mx < DMAXX; ++mx) {
-				if (dungeon[mx][my] == EntranceStairs) {
-					bfsStartMega = { mx, my };
-					break;
-				}
-			}
-		}
-		if (bfsStartMega.x < 0) {
-			const Point vm = ViewPosition.worldToMega();
-			if (isMegaTraversable(vm.x, vm.y))
-				bfsStartMega = vm;
-		}
-		if (bfsStartMega.x < 0) {
-			for (int my = 0; my < DMAXY && bfsStartMega.x < 0; ++my) {
-				for (int mx = 0; mx < DMAXX; ++mx) {
-					if (isMegaTraversable(mx, my)) {
-						bfsStartMega = { mx, my };
+		if (ReliquaryCathedral4StairsMega.x >= 0) {
+			const Point wt0 = ReliquaryCathedral4StairsMega.megaToWorld();
+			for (int dy = 0; dy < 6 && !InDungeonBounds(ReliquaryCathedral4PortalPos); ++dy) {
+				for (int dx = 0; dx < 8; ++dx) {
+					const Point p = wt0 + Displacement { dx, dy };
+					if (InDungeonBounds(p) && dPiece[p.x][p.y] == 114) {
+						ReliquaryCathedral4PortalPos = p;
 						break;
 					}
 				}
 			}
-		}
-
-		std::array<std::array<bool, DMAXY>, DMAXX> visited {};
-		std::vector<Point> queue;
-		if (bfsStartMega.x >= 0 && bfsStartMega.x < DMAXX && bfsStartMega.y >= 0 && bfsStartMega.y < DMAXY) {
-			visited[bfsStartMega.x][bfsStartMega.y] = true;
-			queue.push_back(bfsStartMega);
-		}
-		for (size_t head = 0; head < queue.size(); ++head) {
-			const Point cur = queue[head];
-			constexpr Displacement dirs[4] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-			for (const Displacement &d : dirs) {
-				const Point nxt = cur + d;
-				if (isMegaTraversable(nxt.x, nxt.y) && !visited[nxt.x][nxt.y]) {
-					visited[nxt.x][nxt.y] = true;
-					queue.push_back(nxt);
-				}
+			if (!InDungeonBounds(ReliquaryCathedral4PortalPos)) {
+				ReliquaryCathedral4PortalPos = wt0 + Displacement { 3, 2 };
 			}
-		}
-
-		auto minStairCheb = [&](Point p) -> int {
-			int best = 999;
-			for (const Point &s : stairTiles) {
-				const int cheb = std::max(std::abs(p.x - s.x), std::abs(p.y - s.y));
-				if (cheb < best)
-					best = cheb;
+			if (entry == ENTRY_TWARPUP) {
+				ViewPosition = wt0 + Displacement { 3, 3 };
 			}
-			return best;
-		};
-
-		auto canPlaceStairsAt = [&](int mx, int my) -> bool {
-			if (mx < 1 || mx + 4 >= DMAXX || my < 1 || my + 3 >= DMAXY)
-				return false;
-			if (!STAIRSDOWN.matches(Point { mx, my }))
-				return false;
-			for (int dy = 0; dy < 3; ++dy) {
-				for (int dx = 0; dx < 4; ++dx) {
-					if (Protected.test(mx + dx, my + dy) || SetPieceRoom.contains(Point { mx + dx, my + dy }))
-						return false;
-				}
-			}
-			return visited[mx + 1][my + 1];
-		};
-
-		Point bestMega { -1, -1 };
-		int bestCheb = -1;
-		bool foundIdeal = false;
-		for (int my = 1; my < DMAXY - 3 && !foundIdeal; ++my) {
-			for (int mx = 1; mx < DMAXX - 4; ++mx) {
-				if (!canPlaceStairsAt(mx, my))
-					continue;
-				const Point wt = Point { mx, my }.megaToWorld() + Displacement { 3, 3 };
-				if (!InDungeonBounds(wt))
-					continue;
-				const int cheb = minStairCheb(wt);
-				if (cheb >= 6) {
-					bestMega = { mx, my };
-					foundIdeal = true;
-					break;
-				}
-				if (cheb > bestCheb) {
-					bestCheb = cheb;
-					bestMega = { mx, my };
-				}
-			}
-		}
-
-		// Guaranteed deterministic fallback if no 4x3 Floor block matched STAIRSDOWN.matches()
-		if (bestMega.x < 0) {
-			for (int my = 1; my < DMAXY - 3 && bestMega.x < 0; ++my) {
-				for (int mx = 1; mx < DMAXX - 4; ++mx) {
-					if (!isFloorMega(mx + 1, my + 1) || Protected.test(mx + 1, my + 1)
-					    || SetPieceRoom.contains(Point { mx + 1, my + 1 }) || !visited[mx + 1][my + 1])
-						continue;
-					bestMega = { mx, my };
-					break;
-				}
-			}
-		}
-
-		if (bestMega.x >= 0) {
-			STAIRSDOWN.place(bestMega);
-			for (int dy = 0; dy < 3; ++dy) {
-				for (int dx = 0; dx < 4; ++dx) {
-					Protected.set(bestMega.x + dx, bestMega.y + dy);
-				}
-			}
-			Pass3();
-			ReliquaryCathedral4PortalPos = bestMega.megaToWorld() + Displacement { 3, 3 };
-		}
-
-		if (entry == ENTRY_TWARPUP && InDungeonBounds(ReliquaryCathedral4PortalPos)) {
-			ViewPosition = ReliquaryCathedral4PortalPos;
 		}
 	}
 
