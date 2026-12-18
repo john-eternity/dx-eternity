@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "engine/render/blit_impl.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/scrollrt.h"
 #include "utils/attributes.h"
 #include "utils/clx_decode.hpp"
@@ -1353,26 +1354,41 @@ std::string ClxDescribe(ClxSprite clx)
 
 void ClxDraw(const Surface &out, Point position, ClxSprite clx)
 {
+	if (DVL_UNLIKELY(IsReliquaryMistClxCaptureActive())) {
+		ReliquaryMistCaptureClxSprite(out, position, clx);
+	}
 	DoRenderBackwards(out, position, clx.pixelData(), clx.pixelDataSize(), clx.width(), clx.height(), BlitDirect {});
 }
 
 void ClxDrawTRN(const Surface &out, Point position, ClxSprite clx, const uint8_t *trn)
 {
+	if (DVL_UNLIKELY(IsReliquaryMistClxCaptureActive())) {
+		ReliquaryMistCaptureClxSprite(out, position, clx);
+	}
 	DoRenderBackwards(out, position, clx.pixelData(), clx.pixelDataSize(), clx.width(), clx.height(), BlitWithMap { trn });
 }
 
 void ClxDrawBlendedTRN(const Surface &out, Point position, ClxSprite clx, const uint8_t *trn)
 {
+	if (DVL_UNLIKELY(IsReliquaryMistClxCaptureActive())) {
+		ReliquaryMistCaptureClxSprite(out, position, clx);
+	}
 	DoRenderBackwards(out, position, clx.pixelData(), clx.pixelDataSize(), clx.width(), clx.height(), BlitBlendedWithMap { trn });
 }
 
 void ClxDrawOutline(const Surface &out, uint8_t col, Point position, ClxSprite clx)
 {
+	if (DVL_UNLIKELY(IsReliquaryMistUiCaptureActive())) {
+		ReliquaryMistCaptureClxOutline(out, position, clx, /*skipColorZero=*/false);
+	}
 	RenderClxOutline</*SkipColorIndexZero=*/false>(out, position, clx.pixelData(), clx.pixelDataSize(), clx.width(), col);
 }
 
 void ClxDrawOutlineSkipColorZero(const Surface &out, uint8_t col, Point position, ClxSprite clx)
 {
+	if (DVL_UNLIKELY(IsReliquaryMistUiCaptureActive())) {
+		ReliquaryMistCaptureClxOutline(out, position, clx, /*skipColorZero=*/true);
+	}
 	RenderClxOutline</*SkipColorIndexZero=*/true>(out, position, clx.pixelData(), clx.pixelDataSize(), clx.width(), col);
 }
 

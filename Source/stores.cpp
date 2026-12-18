@@ -19,6 +19,7 @@
 #include "engine/palette.h"
 #include "engine/random.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
 #include "init.h"
@@ -369,6 +370,7 @@ void DrawSTextBack(const Surface &out)
 	const Point uiPosition = GetUIRectangle().position;
 	ClxDraw(out, { uiPosition.x + 320 + 24, 327 + uiPosition.y }, (*pSTextBoxCels)[0]);
 	DrawHalfTransparentRectTo(out, uiPosition.x + 347, uiPosition.y + 28, 265, 297);
+	ReliquaryMistMarkTransRect(out, uiPosition.x + 347, uiPosition.y + 28, 265, 297);
 }
 
 void DrawSSlider(const Surface &out, int y1, int y2)

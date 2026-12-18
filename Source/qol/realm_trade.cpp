@@ -23,6 +23,7 @@
 #include "engine/palette.h"
 #include "engine/rectangle.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/text_render.hpp"
 #include "inv.h"
 #include "items.h"
@@ -225,8 +226,10 @@ void DrawBoxBorder(const Surface &out, const Rectangle &rect, uint8_t color)
 void DrawButton(const Surface &out, const Rectangle &rect, string_view label, UiFlags textColor, uint8_t borderColor, bool hovered, bool disabled)
 {
 	DrawHalfTransparentRectTo(out, rect.position.x, rect.position.y, rect.size.width, rect.size.height);
+	ReliquaryMistMarkTransRect(out, rect.position.x, rect.position.y, rect.size.width, rect.size.height);
 	if (hovered && !disabled) {
 		DrawHalfTransparentRectTo(out, rect.position.x + 1, rect.position.y + 1, rect.size.width - 2, rect.size.height - 2);
+		ReliquaryMistMarkTransRect(out, rect.position.x + 1, rect.position.y + 1, rect.size.width - 2, rect.size.height - 2);
 	}
 	DrawBoxBorder(out, rect, disabled ? static_cast<uint8_t>(PAL16_GRAY + 11) : borderColor);
 	DrawString(out, label, rect, UiFlags::AlignCenter | UiFlags::VerticalCenter | textColor);
@@ -1724,7 +1727,9 @@ void DrawRealmTrade(const Surface &out)
 
 	// Deep Gothic dark background (double-pass half-transparent shading)
 	DrawHalfTransparentRectTo(out, origin.x, origin.y, panel.size.width, panel.size.height);
+	ReliquaryMistMarkTransRect(out, origin.x, origin.y, panel.size.width, panel.size.height);
 	DrawHalfTransparentRectTo(out, origin.x + 2, origin.y + 2, panel.size.width - 4, panel.size.height - 4);
+	ReliquaryMistMarkTransRect(out, origin.x + 2, origin.y + 2, panel.size.width - 4, panel.size.height - 4);
 
 	// Double bronze/gold Gothic frame
 	DrawBoxBorder(out, panel, static_cast<uint8_t>(PAL16_BEIGE + 5));
@@ -1750,6 +1755,7 @@ void DrawRealmTrade(const Surface &out)
 	for (int i = 0; i < kTradeVisibleSlots; ++i) {
 		const Rectangle slotRect = GetPartnerSlotRect(i);
 		DrawHalfTransparentRectTo(out, slotRect.position.x, slotRect.position.y, slotRect.size.width, slotRect.size.height);
+		ReliquaryMistMarkTransRect(out, slotRect.position.x, slotRect.position.y, slotRect.size.width, slotRect.size.height);
 		DrawBoxBorder(out, slotRect, static_cast<uint8_t>(PAL16_BEIGE + 11));
 		if (i < static_cast<int>(gTrade.partnerItemCount) && !gTrade.partnerItems[i].isEmpty()) {
 			DrawTradeSlotItem(out, slotRect, gTrade.partnerItems[i], gTrade.hoveredSlot == i);
@@ -1776,6 +1782,7 @@ void DrawRealmTrade(const Surface &out)
 	for (int i = 0; i < kTradeVisibleSlots; ++i) {
 		const Rectangle slotRect = GetSelfSlotRect(i);
 		DrawHalfTransparentRectTo(out, slotRect.position.x, slotRect.position.y, slotRect.size.width, slotRect.size.height);
+		ReliquaryMistMarkTransRect(out, slotRect.position.x, slotRect.position.y, slotRect.size.width, slotRect.size.height);
 		DrawBoxBorder(out, slotRect, static_cast<uint8_t>(PAL16_BEIGE + 11));
 		if (MyPlayer != nullptr && static_cast<size_t>(i) < gTrade.offeredInvIndices.size()) {
 			const int invIdx = gTrade.offeredInvIndices[i];
@@ -1794,7 +1801,9 @@ void DrawRealmTrade(const Surface &out)
 
 	const Rectangle goldBoxRect = ToPanelRect(kGoldInputRectRel);
 	DrawHalfTransparentRectTo(out, goldBoxRect.position.x, goldBoxRect.position.y, goldBoxRect.size.width, goldBoxRect.size.height);
+	ReliquaryMistMarkTransRect(out, goldBoxRect.position.x, goldBoxRect.position.y, goldBoxRect.size.width, goldBoxRect.size.height);
 	DrawHalfTransparentRectTo(out, goldBoxRect.position.x + 1, goldBoxRect.position.y + 1, goldBoxRect.size.width - 2, goldBoxRect.size.height - 2);
+	ReliquaryMistMarkTransRect(out, goldBoxRect.position.x + 1, goldBoxRect.position.y + 1, goldBoxRect.size.width - 2, goldBoxRect.size.height - 2);
 	DrawBoxBorder(
 	    out,
 	    goldBoxRect,
@@ -1889,7 +1898,9 @@ void DrawRealmTradeInvitePopup(const Surface &out)
 	const TradeInvitePopupLayout lay = GetTradeInvitePopupLayout(out.w());
 	// Double half-transparent dark obsidian backdrop for crisp contrast over Tristram ground
 	DrawHalfTransparentRectTo(out, lay.box.position.x, lay.box.position.y, lay.box.size.width, lay.box.size.height);
+	ReliquaryMistMarkTransRect(out, lay.box.position.x, lay.box.position.y, lay.box.size.width, lay.box.size.height);
 	DrawHalfTransparentRectTo(out, lay.box.position.x + 1, lay.box.position.y + 1, lay.box.size.width - 2, lay.box.size.height - 2);
+	ReliquaryMistMarkTransRect(out, lay.box.position.x + 1, lay.box.position.y + 1, lay.box.size.width - 2, lay.box.size.height - 2);
 
 	// Double Gothic bronze/gold border
 	DrawBoxBorder(out, lay.box, static_cast<uint8_t>(PAL16_YELLOW + 2));

@@ -17,6 +17,7 @@
 #include "engine/assets.hpp"
 #include "engine/point.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/text_render.hpp"
 #include "engine/surface.hpp"
 #include "gmenu.h"
@@ -210,13 +211,18 @@ void BlitCompactIcon(const Surface &out, Point origin, const CompactLabelIcon &i
 	const int startX = std::max(0, -origin.x);
 	const int endX = std::min(icon.width, out.w() - origin.x);
 
+	const bool markMistUi = DVL_UNLIKELY(IsReliquaryMistUiCaptureActive());
 	for (int y = startY; y < endY; ++y) {
 		const uint8_t *srcRow = icon.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(icon.width);
 		uint8_t *dstRow = out.at(origin.x + startX, origin.y + y);
 		for (int x = startX; x < endX; ++x) {
 			const uint8_t px = srcRow[x];
-			if (px != icon.transparentKey)
+			if (px != icon.transparentKey) {
 				dstRow[x - startX] = px;
+				if (markMistUi) {
+					ReliquaryMistMarkOpaqueRect(out, origin.x + x, origin.y + y, 1, 1);
+				}
+			}
 		}
 	}
 }
@@ -693,10 +699,13 @@ void DrawItemNameLabels(const Surface &out)
 			}
 		}
 
-		if (pcursitem == label.id && stextflag == TalkID::None)
+		if (pcursitem == label.id && stextflag == TalkID::None) {
 			FillRect(clippedOut, label.pos.x, label.pos.y, label.width, label.height, PAL8_BLUE + 6);
-		else
+			ReliquaryMistMarkOpaqueRect(clippedOut, label.pos.x, label.pos.y, label.width, label.height);
+		} else {
 			DrawHalfTransparentRectTo(clippedOut, label.pos.x, label.pos.y, label.width, label.height);
+			ReliquaryMistMarkTransRect(clippedOut, label.pos.x, label.pos.y, label.width, label.height);
+		}
 
 		if (label.kind == GroundItemLabelKind::PotionIcon && label.icon != nullptr) {
 			const int iconX = label.pos.x + (label.width - label.icon->width) / 2;

@@ -11,6 +11,7 @@
 #include <fmt/format.h>
 
 #include "control.h"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/text_render.hpp"
 #include "inv.h"
 #include "qol/chatlog.h"
@@ -178,6 +179,7 @@ void DrawPlrMsg(const Surface &out)
 		y -= message.lineHeight * chatlines;
 
 		DrawHalfTransparentRectTo(out, x - 3, y, width + 6, message.lineHeight * chatlines);
+		ReliquaryMistMarkTransRect(out, x - 3, y, width + 6, message.lineHeight * chatlines);
 		if (message.colorizeClassNames && HasClassColorSpan(text)) {
 			const auto spans = SplitClassColorSpans(text);
 			std::string fmtStr;

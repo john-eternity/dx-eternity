@@ -25,6 +25,7 @@
 #include "engine/render/clx_render.hpp"
 #include "engine/render/day_night.h"
 #include "engine/render/dun_render.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/text_render.hpp"
 #include "engine/render/weather.h"
 #include "engine/trn.hpp"
@@ -627,14 +628,22 @@ void DrawPlayer(const Surface &out, const Player &player, Point tilePosition, Po
 	if (static_cast<size_t>(pcursplr) < Players.size() && &player == &Players[pcursplr])
 		ClxDrawOutlineSkipColorZero(out, 165, spriteBufferPosition, sprite);
 
+	const auto rowDepth = static_cast<int16_t>(tilePosition.x + tilePosition.y);
+
 	if (&player == MyPlayer && IsNoneOf(leveltype, DTYPE_NEST, DTYPE_CRYPT)) {
-		ClxDraw(out, spriteBufferPosition, sprite);
+		{
+			const ReliquaryMistScopedCapture mistScope(ReliquaryMistCaptureMode::EntitySilhouette, rowDepth, targetBufferPosition.y);
+			ClxDraw(out, spriteBufferPosition, sprite);
+		}
 		DrawPlayerIcons(out, player, targetBufferPosition, false);
 		return;
 	}
 
 	if (!IsTileLit(tilePosition) || ((MyPlayer->_pInfraFlag || MyPlayer->isOnArenaLevel()) && LightTableIndex > 8)) {
-		ClxDrawTRN(out, spriteBufferPosition, sprite, GetInfravisionTRN());
+		{
+			const ReliquaryMistScopedCapture mistScope(ReliquaryMistCaptureMode::EntitySilhouette, rowDepth, targetBufferPosition.y);
+			ClxDrawTRN(out, spriteBufferPosition, sprite, GetInfravisionTRN());
+		}
 		DrawPlayerIcons(out, player, targetBufferPosition, true);
 		return;
 	}
@@ -645,10 +654,13 @@ void DrawPlayer(const Surface &out, const Player &player, Point tilePosition, Po
 	else
 		LightTableIndex -= 5;
 
-	if (LightTableIndex != 0 && player._pClass == HeroClass::Barbarian) {
-		ClxDrawTRN(out, spriteBufferPosition, sprite, GetSlayerLightTRN(LightTableIndex));
-	} else {
-		ClxDrawLight(out, spriteBufferPosition, sprite);
+	{
+		const ReliquaryMistScopedCapture mistScope(ReliquaryMistCaptureMode::EntitySilhouette, rowDepth, targetBufferPosition.y);
+		if (LightTableIndex != 0 && player._pClass == HeroClass::Barbarian) {
+			ClxDrawTRN(out, spriteBufferPosition, sprite, GetSlayerLightTRN(LightTableIndex));
+		} else {
+			ClxDrawLight(out, spriteBufferPosition, sprite);
+		}
 	}
 	DrawPlayerIcons(out, player, targetBufferPosition, false);
 
@@ -709,6 +721,23 @@ void DrawObject(const Surface &out, Point tilePosition, Point targetBufferPositi
 	if (&objectToDraw == ObjectUnderCursor) {
 		ClxDrawOutlineSkipColorZero(out, 194, screenPosition, sprite);
 	}
+
+	ReliquaryMistCaptureMode objCaptureMode = ReliquaryMistCaptureMode::None;
+	if (DVL_UNLIKELY(gReliquaryMistWorldPassActive)) {
+		const bool isReliquaryDoor = (objectToDraw._otype == OBJ_L1LDOOR || objectToDraw._otype == OBJ_L1RDOOR);
+		if (isReliquaryDoor) {
+			if (objectToDraw._oVar4 == 0) {
+				objCaptureMode = ReliquaryMistCaptureMode::WallDepth;
+			}
+		} else if (!objectToDraw._oPreFlag || objectToDraw._oSolidFlag || objectToDraw._otype == OBJ_SARC) {
+			objCaptureMode = ReliquaryMistCaptureMode::EntitySilhouette;
+		}
+	}
+	const ReliquaryMistScopedCapture mistScope(
+	    objCaptureMode,
+	    static_cast<int16_t>(objectToDraw.position.x + objectToDraw.position.y),
+	    screenPosition.y);
+
 	if (objectToDraw.applyLighting) {
 		ClxDrawLight(out, screenPosition, sprite);
 	} else {
@@ -780,29 +809,41 @@ void DrawCell(const Surface &out, Point tilePosition, Point targetBufferPosition
 		return MaskType::Solid;
 	};
 
+	const int cellFootY = targetBufferPosition.y;
+	ReliquaryMistCaptureMode cellCaptureMode = ReliquaryMistCaptureMode::None;
+	if (DVL_UNLIKELY(gReliquaryMistWorldPassActive) && !foliage) {
+		cellCaptureMode = IsReliquaryMistStandalonePillarTile(tilePosition)
+		    ? ReliquaryMistCaptureMode::PillarSilhouette
+		    : ReliquaryMistCaptureMode::WallDepth;
+	}
+	const auto cellRowDepth = static_cast<int16_t>(tilePosition.x + tilePosition.y);
+
 	// The first micro tile may be rendered with a foliage mask.
 	// Only `TransparentSquare` tiles are rendered when `foliage` is true.
 	{
 		{
-			const LevelCelBlock levelCelBlock { pMap->mt[0] };
-			const TileType tileType = levelCelBlock.type();
-			const MaskType maskType = getFirstTileMaskLeft(tileType);
-			if (levelCelBlock.hasValue()) {
-				if (maskType != MaskType::LeftFoliage || tileType == TileType::TransparentSquare) {
-					RenderTile(out, targetBufferPosition,
-					    levelCelBlock, maskType, tbl);
+			const ReliquaryMistScopedCapture mistScope(cellCaptureMode, cellRowDepth, cellFootY);
+			{
+				const LevelCelBlock levelCelBlock { pMap->mt[0] };
+				const TileType tileType = levelCelBlock.type();
+				const MaskType maskType = getFirstTileMaskLeft(tileType);
+				if (levelCelBlock.hasValue()) {
+					if (maskType != MaskType::LeftFoliage || tileType == TileType::TransparentSquare) {
+						RenderTile(out, targetBufferPosition,
+						    levelCelBlock, maskType, tbl);
+					}
 				}
 			}
-		}
-		{
-			const LevelCelBlock levelCelBlock { pMap->mt[1] };
-			const TileType tileType = levelCelBlock.type();
-			const MaskType maskType = getFirstTileMaskRight(tileType);
-			if (levelCelBlock.hasValue()) {
-				if (transparency || !foliage || levelCelBlock.type() == TileType::TransparentSquare) {
-					if (maskType != MaskType::RightFoliage || tileType == TileType::TransparentSquare) {
-						RenderTile(out, targetBufferPosition + Displacement { TILE_WIDTH / 2, 0 },
-						    levelCelBlock, maskType, tbl);
+			{
+				const LevelCelBlock levelCelBlock { pMap->mt[1] };
+				const TileType tileType = levelCelBlock.type();
+				const MaskType maskType = getFirstTileMaskRight(tileType);
+				if (levelCelBlock.hasValue()) {
+					if (transparency || !foliage || levelCelBlock.type() == TileType::TransparentSquare) {
+						if (maskType != MaskType::RightFoliage || tileType == TileType::TransparentSquare) {
+							RenderTile(out, targetBufferPosition + Displacement { TILE_WIDTH / 2, 0 },
+							    levelCelBlock, maskType, tbl);
+						}
 					}
 				}
 			}
@@ -815,24 +856,27 @@ void DrawCell(const Surface &out, Point tilePosition, Point targetBufferPosition
 		targetBufferPosition.y -= TILE_HEIGHT;
 	}
 
-	for (uint_fast8_t i = 2, n = MicroTileLen; i < n; i += 2) {
-		{
-			const LevelCelBlock levelCelBlock { pMap->mt[i] };
-			if (levelCelBlock.hasValue()) {
-				RenderTile(out, targetBufferPosition,
-				    levelCelBlock,
-				    transparency ? MaskType::Transparent : MaskType::Solid, tbl);
+	{
+		const ReliquaryMistScopedCapture mistScope(cellCaptureMode, cellRowDepth, cellFootY);
+		for (uint_fast8_t i = 2, n = MicroTileLen; i < n; i += 2) {
+			{
+				const LevelCelBlock levelCelBlock { pMap->mt[i] };
+				if (levelCelBlock.hasValue()) {
+					RenderTile(out, targetBufferPosition,
+					    levelCelBlock,
+					    transparency ? MaskType::Transparent : MaskType::Solid, tbl);
+				}
 			}
-		}
-		{
-			const LevelCelBlock levelCelBlock { pMap->mt[i + 1] };
-			if (levelCelBlock.hasValue()) {
-				RenderTile(out, targetBufferPosition + Displacement { TILE_WIDTH / 2, 0 },
-				    levelCelBlock,
-				    transparency ? MaskType::Transparent : MaskType::Solid, tbl);
+			{
+				const LevelCelBlock levelCelBlock { pMap->mt[i + 1] };
+				if (levelCelBlock.hasValue()) {
+					RenderTile(out, targetBufferPosition + Displacement { TILE_WIDTH / 2, 0 },
+					    levelCelBlock,
+					    transparency ? MaskType::Transparent : MaskType::Solid, tbl);
+				}
 			}
+			targetBufferPosition.y -= TILE_HEIGHT;
 		}
-		targetBufferPosition.y -= TILE_HEIGHT;
 	}
 }
 
@@ -962,7 +1006,13 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 	if (mi == pcursmonst) {
 		ClxDrawOutlineSkipColorZero(out, 233, monsterRenderPosition, sprite);
 	}
-	DrawMonster(out, tilePosition, monsterRenderPosition, monster);
+	{
+		const ReliquaryMistScopedCapture mistScope(
+		    ReliquaryMistCaptureMode::EntitySilhouette,
+		    static_cast<int16_t>(tilePosition.x + tilePosition.y),
+		    monsterRenderPosition.y);
+		DrawMonster(out, tilePosition, monsterRenderPosition, monster);
+	}
 }
 
 /**
@@ -1057,6 +1107,9 @@ void DrawDungeon(const Surface &out, Point tilePosition, Point targetBufferPosit
 			if (transparency) {
 				ClxDrawLightBlended(out, targetBufferPosition, (*pSpecialCels)[bArch - 1]);
 			} else {
+				const ReliquaryMistScopedCapture mistScope(
+				    ReliquaryMistCaptureMode::WallDepth,
+				    static_cast<int16_t>(tilePosition.x + tilePosition.y));
 				ClxDrawLight(out, targetBufferPosition, (*pSpecialCels)[bArch - 1]);
 			}
 		}
@@ -1335,6 +1388,11 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	DunRenderStats.clear();
 #endif
 
+	const int zoomOffsetX = (*sgOptions.Graphics.zoom && CanPanelsCoverView() && IsLeftPanelOpen())
+	    ? SidePanelSize.width
+	    : 0;
+	ReliquaryMistBeginWorldPass(fullOut.w(), gnViewportHeight, position, offset, *sgOptions.Graphics.zoom, zoomOffsetX);
+
 	UpdateWeatherState(out, position, offset);
 	UpdateDayNightFrame();
 	DrawFloor(out, position, Point {} + offset, rows, columns);
@@ -1342,6 +1400,8 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	DrawTileContent(out, position, Point {} + offset, rows, columns);
 	DrawKadisFuryArcEffects(out, position, offset);
 	DrawWeatherAir(out, position, offset);
+
+	ReliquaryMistEndWorldPass();
 
 	if (*sgOptions.Graphics.zoom) {
 		Zoom(fullOut.subregionY(0, gnViewportHeight));
@@ -1380,6 +1440,7 @@ void DrawView(const Surface &out, Point startPosition)
 	Displacement offset = {};
 	CalcFirstTilePosition(startPosition, offset);
 	DrawGame(out, startPosition, offset);
+	ReliquaryMistCaptureWorldAndRender(out);
 	if (AutomapActive) {
 		DrawAutomap(out.subregionY(0, gnViewportHeight));
 	}
@@ -1489,6 +1550,8 @@ void DrawView(const Surface &out, Point startPosition)
 	}
 	DrawGoldWithdraw(out, WithdrawGoldValue);
 	if (HelpFlag) {
+		const Point uiPos = GetUIRectangle().position;
+		ReliquaryMistMarkTransRect(out, uiPos.x + 27, uiPos.y + 28, 585, 297);
 		DrawHelp(out);
 	}
 	if (ChatLogFlag) {
@@ -1827,6 +1890,7 @@ extern SDL_Surface *PalSurface;
 
 void ClearScreenBuffer()
 {
+	ClearReliquaryMistFrame();
 	if (HeadlessMode)
 		return;
 
@@ -1903,6 +1967,7 @@ void EnableFrameCount()
 
 void scrollrt_draw_game_screen()
 {
+	ClearReliquaryMistFrame();
 	if (HeadlessMode)
 		return;
 
@@ -1994,6 +2059,8 @@ void DrawAndBlit()
 #endif
 	DrawFPS(out);
 	DrawRealmPing(out);
+
+	ReliquaryMistEndUiCapture(out);
 
 	DrawMain(out, hgt, drawInfoBox, drawHealth, drawMana, drawBelt, drawControlButtons);
 

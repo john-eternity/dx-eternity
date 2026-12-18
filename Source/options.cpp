@@ -1300,6 +1300,7 @@ GraphicsOptions::GraphicsOptions()
     , weatherEffects("Tristram Weather", OptionEntryFlags::None, N_("Tristram Weather"), N_("Enables Tristram rain, snow, volcanic ash storms, and lightning."), true)
     , dayNightCycle("Tristram Day & Night", OptionEntryFlags::None, N_("Tristram Day & Night"), N_("Enables the 24-minute Tristram Day & Night cycle with warm town lanterns and moonlit shadows."), true)
     , automapOpacity("Automap Opacity", OptionEntryFlags::None, N_("Automap Opacity"), N_("Adjusts automap overlay opacity in 10% steps (Shift+Scroll in-game)."), 100, { 20, 30, 40, 50, 60, 70, 80, 90, 100 })
+    , reliquaryMist("ReliquaryMist", OptionEntryFlags::None, N_("Reliquary Mist"), N_("Enables dynamic atmospheric mist inside The Reliquary."), true)
 {
 	resolution.SetValueChangedCallback(ResizeWindow);
 	fullscreen.SetValueChangedCallback(SetFullscreenMode);
@@ -1341,6 +1342,7 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 		&automapOpacity,
 		&showFPS,
 		&colorCycling,
+		&reliquaryMist,
 		&alternateNestArt,
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 		&hardwareCursor,

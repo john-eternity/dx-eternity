@@ -579,6 +579,8 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean dayNightCycle;
 	/** @brief Automap overlay opacity percentage in [20, 100] (10% steps). */
 	OptionEntryInt<int> automapOpacity;
+	/** @brief Enable atmospheric dynamic mist in The Reliquary. */
+	OptionEntryBoolean reliquaryMist;
 };
 
 struct EternalOptions : OptionCategoryBase {

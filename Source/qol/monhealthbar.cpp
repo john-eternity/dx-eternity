@@ -14,6 +14,7 @@
 #include "engine/clx_sprite.hpp"
 #include "engine/load_clx.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "options.h"
 #include "utils/language.h"
 #include "utils/str_cat.hpp"
@@ -105,6 +106,7 @@ void DrawMonsterHealthBar(const Surface &out)
 
 	RenderClxSprite(out, (*healthBox)[0], position);
 	DrawHalfTransparentRectTo(out, position.x + border, position.y + border, width - (border * 2), height - (border * 2));
+	ReliquaryMistMarkTransRect(out, position.x + border, position.y + border, width - (border * 2), height - (border * 2));
 	int barProgress = (barWidth * currLife) / monster.maxHitPoints;
 	if (barProgress != 0) {
 		RenderClxSprite(

@@ -18,6 +18,7 @@
 #ifndef USE_SDL1
 #include "DiabloUI/eternity_lobby.hpp"
 #include "controls/touch/renderers.h"
+#include "engine/render/reliquary_mist.h"
 #include "qol/party_hud.hpp"
 #endif
 
@@ -116,6 +117,7 @@ void dx_cleanup()
 	RendererTextureSurface = nullptr;
 #ifndef USE_SDL1
 	ShutdownPartyHudSdl();
+	ShutdownReliquaryMistSdl();
 	texture = nullptr;
 	if (*sgOptions.Graphics.upscale)
 		SDL_DestroyRenderer(renderer);
@@ -234,20 +236,24 @@ void RenderPresent()
 
 #ifndef USE_SDL1
 	if (renderer != nullptr) {
-		if (SDL_UpdateTexture(texture.get(), nullptr, surface->pixels, surface->pitch) <= -1) { // pitch is 2560
-			ErrSdl();
-		}
+		if (HasReliquaryMistPresentFrame()) {
+			ReliquaryMistPresentSdl(renderer, texture.get(), surface);
+		} else {
+			if (SDL_UpdateTexture(texture.get(), nullptr, surface->pixels, surface->pitch) <= -1) { // pitch is 2560
+				ErrSdl();
+			}
 
-		// Clear buffer to avoid artifacts in case the window was resized
-		if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) <= -1) { // TODO only do this if window was resized
-			ErrSdl();
-		}
+			// Clear buffer to avoid artifacts in case the window was resized
+			if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) <= -1) { // TODO only do this if window was resized
+				ErrSdl();
+			}
 
-		if (SDL_RenderClear(renderer) <= -1) {
-			ErrSdl();
-		}
-		if (SDL_RenderCopy(renderer, texture.get(), nullptr, nullptr) <= -1) {
-			ErrSdl();
+			if (SDL_RenderClear(renderer) <= -1) {
+				ErrSdl();
+			}
+			if (SDL_RenderCopy(renderer, texture.get(), nullptr, nullptr) <= -1) {
+				ErrSdl();
+			}
 		}
 		if (ControlMode == ControlTypes::VirtualGamepad) {
 			RenderVirtualGamepad(renderer);

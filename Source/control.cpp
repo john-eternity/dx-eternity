@@ -25,6 +25,7 @@
 #include "engine/palette.h"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/infobox_layout.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
 #include "error.h"
@@ -1546,6 +1547,7 @@ void DrawDurIcon(const Surface &out)
 
 void RedBack(const Surface &out)
 {
+	ReliquaryMistNotifyRedBack();
 	uint8_t *dst = out.begin();
 	uint8_t *tbl = GetPauseTRN();
 	for (int h = gnViewportHeight; h != 0; h--, dst += out.pitch() - gnScreenWidth) {

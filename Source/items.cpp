@@ -29,6 +29,7 @@
 #include "engine/random.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/infobox_layout.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/text_render.hpp"
 #include "init.h"
 #include "inv_iterators.hpp"
@@ -1933,7 +1934,10 @@ void PrintItemOil(char iDidx)
 void DrawUniqueInfoWindow(const Surface &out)
 {
 	ClxDraw(out, GetPanelPosition(UiPanels::Inventory, { 24 - SidePanelSize.width, 327 }), (*pSTextBoxCels)[0]);
-	DrawHalfTransparentRectTo(out, GetRightPanel().position.x - SidePanelSize.width + 27, GetRightPanel().position.y + 28, 265, 297);
+	const int rectX = GetRightPanel().position.x - SidePanelSize.width + 27;
+	const int rectY = GetRightPanel().position.y + 28;
+	DrawHalfTransparentRectTo(out, rectX, rectY, 265, 297);
+	ReliquaryMistMarkTransRect(out, rectX, rectY, 265, 297);
 }
 
 void printItemMiscKBM(const Item &item, const bool isOil, const bool isCastOnTarget)

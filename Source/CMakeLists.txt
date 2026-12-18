@@ -118,6 +118,7 @@ set(libdevilutionx_SRCS
   engine/render/clx_render.cpp
   engine/render/day_night.cpp
   engine/render/dun_render.cpp
+  engine/render/reliquary_mist.cpp
   engine/render/scrollrt.cpp
   engine/render/text_render.cpp
   engine/render/weather.cpp
@@ -270,7 +271,7 @@ endif()
 file(GENERATE OUTPUT ${CONFIG_PATH} CONTENT
 "#pragma once
 #define PROJECT_NAME \"DevilutionX: Eternity\"
-#define PROJECT_VERSION \"Beta v1.1j\"
+#define PROJECT_VERSION \"Beta v1.1k\"
 #define PROJECT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}
 #define PROJECT_VERSION_MINOR ${PROJECT_VERSION_MINOR}
 #define PROJECT_VERSION_PATCH ${PROJECT_VERSION_PATCH}

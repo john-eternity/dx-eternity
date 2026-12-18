@@ -1,0 +1,1915 @@
+/**
+ * @file reliquary_mist.cpp
+ *
+ * Client-side volumetric floor mist for the Reliquary (levels 17 and 18).
+ *
+ * Architecture summary:
+ * 1. Unconditionally stable 112x112 double-buffered 4-neighbor diffusion
+ *    (k_open = 0.18f, k_grate = 0.05f, k_wall/closed_door = 0.0f => 1 - sum(k) >= 0.28f >= 0),
+ *    stepped at ~12 Hz with pause-safe clamped dt and zero GenerateRnd() calls.
+ * 2. Half-logical-res 32-bit RGBA mist rasterization with static deterministic tileable
+ *    3-octave noise LUT, dual-layer counter-drifting advection, density-gradient doorway flow,
+ *    6-10 px upward wisps, live D1 tile light & dFlags LOS/Explored gating, isometric wall
+ *    rowDepth occlusion, and knee-level entity/pillar/sarcophagus silhouette feathering.
+ * 3. Zero-artifact 3-layer SDL2 presentation strictly between dungeon world and ALL 8-bit/SDL2 UI:
+ *    Layer 1: baseTexture (pure world viewport + bottom panel)
+ *    Layer 2: half-res mistTex_ (RGBA32, linear scale, SDL_BLENDMODE_BLEND)
+ *    Layer 3: full-res uiTex_ (RGBA32, nearest scale, preserving opaque index-0 black UI and
+ *             exact stacked DrawHalfTransparentRectTo darkening)
+ *    Followed by RenderVirtualGamepad() and DrawPartyHudSdl() strictly on top.
+ */
+#include "engine/render/reliquary_mist.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <queue>
+#include <vector>
+
+#include <SDL.h>
+
+#include "diablo.h"
+#include "engine/dx.h"
+#include "engine/palette.h"
+#include "engine/render/cosmetic_rng.hpp"
+#include "engine/trn.hpp"
+#include "gmenu.h"
+#include "levels/gendung.h"
+#include "levels/reliquary_wfc.h"
+#include "lighting.h"
+#include "missiles.h"
+#include "objects.h"
+#include "options.h"
+#include "player.h"
+#include "utils/clx_decode.hpp"
+#include "utils/display.h"
+
+namespace devilution {
+
+ReliquaryMistCaptureMode gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+bool gReliquaryMistWorldPassActive = false;
+
+namespace {
+
+constexpr int kNoiseSize = 64;
+constexpr int kNoiseMask = kNoiseSize - 1;
+constexpr int16_t kDepthUnset = std::numeric_limits<int16_t>::min();
+constexpr uint8_t kUiMaskWorld = 0;
+constexpr uint8_t kUiMaskMaxTransPasses = 7;
+constexpr uint8_t kUiMaskOpaque = 255;
+
+constexpr int kDirDx[4] = { 0, 1, 0, -1 };
+constexpr int kDirDy[4] = { -1, 0, 1, 0 };
+
+// Static deterministic 64x64 tileable procedural noise LUT (zero GenerateRnd()).
+std::array<uint8_t, kNoiseSize * kNoiseSize> gNoiseLut {};
+bool gNoiseLutInitialized = false;
+
+float SmoothStep01(float t) noexcept
+{
+	return t * t * (3.0F - 2.0F * t);
+}
+
+float EvalPeriodicOctave(float x, float y, int period, uint32_t seed) noexcept
+{
+	const int mask = period - 1;
+	const float fx = x * static_cast<float>(period);
+	const float fy = y * static_cast<float>(period);
+	const int ix0 = static_cast<int>(std::floor(fx));
+	const int iy0 = static_cast<int>(std::floor(fy));
+	const float tx = SmoothStep01(fx - static_cast<float>(ix0));
+	const float ty = SmoothStep01(fy - static_cast<float>(iy0));
+
+	const uint32_t x0 = static_cast<uint32_t>(ix0 & mask);
+	const uint32_t x1 = static_cast<uint32_t>((ix0 + 1) & mask);
+	const uint32_t y0 = static_cast<uint32_t>(iy0 & mask);
+	const uint32_t y1 = static_cast<uint32_t>((iy0 + 1) & mask);
+
+	auto lattice = [seed](uint32_t lx, uint32_t ly) -> float {
+		const uint32_t h = CosmeticHashLattice(lx, ly, seed);
+		return static_cast<float>(h & 0xFFFFU) * (1.0F / 65535.0F);
+	};
+
+	const float v00 = lattice(x0, y0);
+	const float v10 = lattice(x1, y0);
+	const float v01 = lattice(x0, y1);
+	const float v11 = lattice(x1, y1);
+
+	const float vx0 = v00 + (v10 - v00) * tx;
+	const float vx1 = v01 + (v11 - v01) * tx;
+	return vx0 + (vx1 - vx0) * ty;
+}
+
+void EnsureNoiseLutInitialized() noexcept
+{
+	if (gNoiseLutInitialized) {
+		return;
+	}
+	for (int y = 0; y < kNoiseSize; ++y) {
+		const float ny = static_cast<float>(y) * (1.0F / static_cast<float>(kNoiseSize));
+		for (int x = 0; x < kNoiseSize; ++x) {
+			const float nx = static_cast<float>(x) * (1.0F / static_cast<float>(kNoiseSize));
+			const float o1 = EvalPeriodicOctave(nx, ny, 8, 0x52454C31U);
+			const float o2 = EvalPeriodicOctave(nx, ny, 16, 0x4D495354U);
+			const float o3 = EvalPeriodicOctave(nx, ny, 32, 0x5641554CU);
+			const float v = std::clamp(o1 * 0.54F + o2 * 0.30F + o3 * 0.16F, 0.0F, 1.0F);
+			gNoiseLut[static_cast<size_t>(y * kNoiseSize + x)] = static_cast<uint8_t>(v * 255.0F + 0.5F);
+		}
+	}
+	gNoiseLutInitialized = true;
+}
+
+float SampleNoiseLut(float u, float v) noexcept
+{
+	const float su = u * static_cast<float>(kNoiseSize);
+	const float sv = v * static_cast<float>(kNoiseSize);
+	const int ix0 = static_cast<int>(std::floor(su));
+	const int iy0 = static_cast<int>(std::floor(sv));
+	const float tx = su - static_cast<float>(ix0);
+	const float ty = sv - static_cast<float>(iy0);
+
+	const int x0 = ix0 & kNoiseMask;
+	const int x1 = (ix0 + 1) & kNoiseMask;
+	const int y0 = iy0 & kNoiseMask;
+	const int y1 = (iy0 + 1) & kNoiseMask;
+
+	const float v00 = static_cast<float>(gNoiseLut[static_cast<size_t>(y0 * kNoiseSize + x0)]);
+	const float v10 = static_cast<float>(gNoiseLut[static_cast<size_t>(y0 * kNoiseSize + x1)]);
+	const float v01 = static_cast<float>(gNoiseLut[static_cast<size_t>(y1 * kNoiseSize + x0)]);
+	const float v11 = static_cast<float>(gNoiseLut[static_cast<size_t>(y1 * kNoiseSize + x1)]);
+
+	const float vx0 = v00 + (v10 - v00) * tx;
+	const float vx1 = v01 + (v11 - v01) * tx;
+	return (vx0 + (vx1 - vx0) * ty) * (1.0F / 255.0F);
+}
+
+struct MistState {
+	// Double-buffered 112x112 diffusion grids
+	std::array<std::array<float, MAXDUNY>, MAXDUNX> densityA {};
+	std::array<std::array<float, MAXDUNY>, MAXDUNX> densityB {};
+	std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> vaultMask {};
+	bool useBufferB = false;
+
+	// Track player tiles for movement displacement even between animation ticks
+	std::array<Point, MAX_PLRS> prevPlayerTile {};
+	std::array<bool, MAX_PLRS> prevPlayerTileValid {};
+
+	// Pause-safe visual clock & fixed-rate accumulator
+	PauseSafeVisualClock clock {};
+	uint32_t simAccumMs = 0;
+	bool levelInitialized = false;
+
+	// Current world pass camera & capture metadata
+	int logicalW = 0;
+	int viewportH = 0;
+	int halfW = 0;
+	int halfH = 0;
+	Point startTile {};
+	Displacement startOffset {};
+	bool zoomed = false;
+	int zoomOffsetX = 0;
+	int16_t activeDepth = 0;
+	int activeFootY = 0;
+
+	// Half-res occlusion buffers & half-res RGBA32 mist output
+	std::vector<int16_t> wallDepthBuf;
+	std::vector<uint8_t> silhouetteOcclBuf;
+	std::vector<int16_t> silhouetteDepthBuf;
+	std::vector<uint8_t> mistRgba;
+
+	// Full-res world snapshot, UI mask, and RGBA32 UI overlay
+	std::vector<uint8_t> worldSnapshot8;
+	std::vector<uint8_t> uiMask;
+	std::vector<uint8_t> uiRgba;
+
+	bool redBackApplied = false;
+	bool frameReady = false;
+
+#ifndef USE_SDL1
+	SDL_Renderer *cachedRenderer = nullptr;
+	uint64_t cachedRendererGen = 0;
+	SDL_Texture *mistTex = nullptr;
+	int mistTexW = 0;
+	int mistTexH = 0;
+	SDL_Texture *uiTex = nullptr;
+	int uiTexW = 0;
+	int uiTexH = 0;
+#endif
+};
+
+MistState gMist;
+
+inline std::array<std::array<float, MAXDUNY>, MAXDUNX> &CurrentDensity() noexcept
+{
+	return gMist.useBufferB ? gMist.densityB : gMist.densityA;
+}
+
+inline std::array<std::array<float, MAXDUNY>, MAXDUNX> &NextDensity() noexcept
+{
+	return gMist.useBufferB ? gMist.densityA : gMist.densityB;
+}
+
+inline const std::array<std::array<float, MAXDUNY>, MAXDUNX> &CurrentDensityConst() noexcept
+{
+	return gMist.useBufferB ? gMist.densityB : gMist.densityA;
+}
+
+inline bool IsTileVisibilityAllowed(Point tile) noexcept
+{
+	if (!InDungeonBounds(tile)) {
+		return false;
+	}
+	if (!HasAllOf(dFlags[tile.x][tile.y], DungeonFlag::Explored | DungeonFlag::Lit)) {
+		return false;
+	}
+	return static_cast<int>(dLight[tile.x][tile.y]) < static_cast<int>(LightsMax);
+}
+
+inline float SampleTileLightFactor(Point tile) noexcept
+{
+	if (!IsTileVisibilityAllowed(tile)) {
+		return 0.0F;
+	}
+	const int rawLight = std::clamp(static_cast<int>(dLight[tile.x][tile.y]), 0, static_cast<int>(LightsMax));
+	const float linear = 1.0F - static_cast<float>(rawLight) / static_cast<float>(LightsMax);
+	// Slight warm response curve keeps lit mist glowing gently while dim corners remain atmospheric.
+	return linear * (0.35F + 0.65F * linear);
+}
+
+void EnsureBuffersSized(int logicalW, int viewportH)
+{
+	const int clampedW = std::max(0, logicalW);
+	const int clampedH = std::max(0, viewportH);
+	const int halfW = (clampedW + 1) / 2;
+	const int halfH = (clampedH + 1) / 2;
+
+	gMist.logicalW = clampedW;
+	gMist.viewportH = clampedH;
+	gMist.halfW = halfW;
+	gMist.halfH = halfH;
+
+	const size_t halfPixels = static_cast<size_t>(halfW) * static_cast<size_t>(halfH);
+	const size_t fullPixels = static_cast<size_t>(clampedW) * static_cast<size_t>(clampedH);
+
+	if (gMist.wallDepthBuf.size() != halfPixels) {
+		gMist.wallDepthBuf.resize(halfPixels);
+		gMist.silhouetteOcclBuf.resize(halfPixels);
+		gMist.silhouetteDepthBuf.resize(halfPixels);
+		gMist.mistRgba.resize(halfPixels * 4U);
+	}
+	if (gMist.worldSnapshot8.size() != fullPixels) {
+		gMist.worldSnapshot8.resize(fullPixels);
+		gMist.uiMask.resize(fullPixels);
+		gMist.uiRgba.resize(fullPixels * 4U);
+	}
+}
+
+bool ResolveSurfaceOriginInPalSurface(const Surface &out, int &outOriginX, int &outOriginY) noexcept
+{
+	if (PalSurface == nullptr || PalSurface->pixels == nullptr || out.begin() == nullptr) {
+		return false;
+	}
+	const auto *palBase = static_cast<const uint8_t *>(PalSurface->pixels);
+	const ptrdiff_t palSize = static_cast<ptrdiff_t>(PalSurface->pitch) * static_cast<ptrdiff_t>(PalSurface->h);
+	const ptrdiff_t offset = out.begin() - palBase;
+	if (offset < 0 || offset >= palSize || PalSurface->pitch <= 0) {
+		return false;
+	}
+	outOriginY = static_cast<int>(offset / PalSurface->pitch);
+	outOriginX = static_cast<int>(offset % PalSurface->pitch);
+	return true;
+}
+
+inline void RecordWallDepthSpanHalfRes(int outX0, int outX1, int outY) noexcept
+{
+	if (outX1 <= outX0) {
+		return;
+	}
+	const int logicalY = gMist.zoomed ? (outY * 2) : outY;
+	if (logicalY < 0 || logicalY >= gMist.viewportH) {
+		return;
+	}
+	const int hy = logicalY >> 1;
+	if (hy < 0 || hy >= gMist.halfH) {
+		return;
+	}
+
+	const int logicalX0 = gMist.zoomed ? (gMist.zoomOffsetX + outX0 * 2) : outX0;
+	const int logicalX1 = gMist.zoomed ? (gMist.zoomOffsetX + outX1 * 2) : outX1;
+	const int hx0 = std::max(0, logicalX0 >> 1);
+	const int hx1 = std::min(gMist.halfW, (logicalX1 + 1) >> 1);
+	if (hx0 >= hx1) {
+		return;
+	}
+
+	int16_t *row = gMist.wallDepthBuf.data() + static_cast<size_t>(hy) * static_cast<size_t>(gMist.halfW);
+	const int16_t depth = gMist.activeDepth;
+	for (int hx = hx0; hx < hx1; ++hx) {
+		if (depth > row[hx]) {
+			row[hx] = depth;
+		}
+	}
+}
+
+inline void RecordSilhouetteSpanHalfRes(int outX0, int outX1, int outY) noexcept
+{
+	if (outX1 <= outX0) {
+		return;
+	}
+	const int zoomScale = gMist.zoomed ? 2 : 1;
+	const uint8_t occl = ComputeReliquaryMistKneeOcclusion(outY, gMist.activeFootY, zoomScale);
+	if (occl == 0) {
+		return;
+	}
+
+	const int logicalY = gMist.zoomed ? (outY * 2) : outY;
+	if (logicalY < 0 || logicalY >= gMist.viewportH) {
+		return;
+	}
+	const int hy = logicalY >> 1;
+	if (hy < 0 || hy >= gMist.halfH) {
+		return;
+	}
+
+	const int logicalX0 = gMist.zoomed ? (gMist.zoomOffsetX + outX0 * 2) : outX0;
+	const int logicalX1 = gMist.zoomed ? (gMist.zoomOffsetX + outX1 * 2) : outX1;
+	const int hx0 = std::max(0, logicalX0 >> 1);
+	const int hx1 = std::min(gMist.halfW, (logicalX1 + 1) >> 1);
+	if (hx0 >= hx1) {
+		return;
+	}
+
+	const size_t rowOffset = static_cast<size_t>(hy) * static_cast<size_t>(gMist.halfW);
+	uint8_t *occlRow = gMist.silhouetteOcclBuf.data() + rowOffset;
+	int16_t *depthRow = gMist.silhouetteDepthBuf.data() + rowOffset;
+	const int16_t depth = gMist.activeDepth;
+	for (int hx = hx0; hx < hx1; ++hx) {
+		if (depth > depthRow[hx]) {
+			depthRow[hx] = depth;
+			occlRow[hx] = occl;
+		} else if (depth == depthRow[hx] && occl > occlRow[hx]) {
+			occlRow[hx] = occl;
+		}
+	}
+}
+
+inline void StampUiMaskOpaqueSpan(int palX0, int palX1, int palY) noexcept
+{
+	if (palY < 0 || palY >= gMist.viewportH) {
+		return;
+	}
+	const int x0 = std::max(0, palX0);
+	const int x1 = std::min(gMist.logicalW, palX1);
+	if (x0 >= x1) {
+		return;
+	}
+	uint8_t *row = gMist.uiMask.data() + static_cast<size_t>(palY) * static_cast<size_t>(gMist.logicalW);
+	std::memset(row + x0, kUiMaskOpaque, static_cast<size_t>(x1 - x0));
+}
+
+inline void StampUiMaskOpaquePixel(int palX, int palY) noexcept
+{
+	if (palX < 0 || palX >= gMist.logicalW || palY < 0 || palY >= gMist.viewportH) {
+		return;
+	}
+	gMist.uiMask[static_cast<size_t>(palY) * static_cast<size_t>(gMist.logicalW) + static_cast<size_t>(palX)] = kUiMaskOpaque;
+}
+
+void StepDiffusionOnly(bool applyVaultReplenish) noexcept
+{
+	const auto &src = CurrentDensityConst();
+	auto &dst = NextDensity();
+
+	// Pre-classify permeability per tile once for this step so all 4-neighbor edges are consistent.
+	std::array<std::array<float, MAXDUNY>, MAXDUNX> perm {};
+	for (int x = 0; x < MAXDUNX; ++x) {
+		for (int y = 0; y < MAXDUNY; ++y) {
+			perm[x][y] = GetReliquaryMistTilePermeability({ x, y });
+		}
+	}
+
+	const float decayScale = 1.0F - kReliquaryMistDecayPerStep;
+
+	for (int x = 0; x < MAXDUNX; ++x) {
+		for (int y = 0; y < MAXDUNY; ++y) {
+			const float pSelf = perm[x][y];
+			if (pSelf <= 0.0F) {
+				dst[x][y] = 0.0F;
+				continue;
+			}
+
+			float sumK = 0.0F;
+			float sumNeighbor = 0.0F;
+			for (int d = 0; d < 4; ++d) {
+				const int nx = x + kDirDx[d];
+				const int ny = y + kDirDy[d];
+				if (nx < 0 || nx >= MAXDUNX || ny < 0 || ny >= MAXDUNY) {
+					continue;
+				}
+				const float pNeigh = perm[nx][ny];
+				if (pNeigh <= 0.0F) {
+					continue;
+				}
+				// Edge permeability k = min(pSelf, pNeigh) <= 0.18f => 1 - sum(k) >= 0.28f >= 0.
+				const float k = std::min(pSelf, pNeigh);
+				sumK += k;
+				sumNeighbor += k * src[nx][ny];
+			}
+
+			const float selfWeight = 1.0F - sumK;
+			float nextVal = selfWeight * src[x][y] + sumNeighbor;
+
+			// Mild dissipation over time so spilled mist naturally thins out.
+			nextVal *= decayScale;
+
+			// Subtle replenishment strictly inside vault chambers (never spawns mist out of 0.0 in hallways).
+			if (applyVaultReplenish && gMist.vaultMask[x][y] != 0 && pSelf >= kReliquaryMistOpenTransfer) {
+				nextVal += kReliquaryMistVaultReplenishRate * (kReliquaryMistVaultTargetDensity - nextVal);
+			}
+
+			dst[x][y] = std::clamp(nextVal, 0.0F, 1.0F);
+		}
+	}
+
+	gMist.useBufferB = !gMist.useBufferB;
+}
+
+void ApplyPlayerMovementDisplacement() noexcept
+{
+	auto &cur = CurrentDensity();
+	const size_t count = std::min<size_t>(Players.size(), MAX_PLRS);
+	for (size_t i = 0; i < count; ++i) {
+		const Player &plr = Players[i];
+		if (!plr.plractive || !plr.isOnActiveLevel() || plr._pHitPoints <= 0) {
+			gMist.prevPlayerTileValid[i] = false;
+			continue;
+		}
+		const Point tile = plr.position.tile;
+		const bool moved = gMist.prevPlayerTileValid[i] && (gMist.prevPlayerTile[i] != tile);
+		gMist.prevPlayerTile[i] = tile;
+		gMist.prevPlayerTileValid[i] = true;
+
+		if (!plr.isWalking() && !moved) {
+			continue;
+		}
+		if (!InDungeonBounds(tile) || ClassifyReliquaryMistTile(tile) != ReliquaryMistTileKind::Open) {
+			continue;
+		}
+
+		const float centerVal = cur[tile.x][tile.y];
+		if (centerVal <= 0.001F) {
+			continue;
+		}
+
+		const float displaced = centerVal * 0.34F;
+		cur[tile.x][tile.y] = std::max(0.0F, centerVal - displaced);
+
+		int openNeighbors = 0;
+		for (int d = 0; d < 4; ++d) {
+			const Point n { tile.x + kDirDx[d], tile.y + kDirDy[d] };
+			if (InDungeonBounds(n) && ClassifyReliquaryMistTile(n) == ReliquaryMistTileKind::Open) {
+				++openNeighbors;
+			}
+		}
+		if (openNeighbors > 0) {
+			// Push 60% of displaced mist outward to open neighbors (rest dissipates into wake).
+			const float pushEach = (displaced * 0.60F) / static_cast<float>(openNeighbors);
+			for (int d = 0; d < 4; ++d) {
+				const Point n { tile.x + kDirDx[d], tile.y + kDirDy[d] };
+				if (InDungeonBounds(n) && ClassifyReliquaryMistTile(n) == ReliquaryMistTileKind::Open) {
+					cur[n.x][n.y] = std::min(1.0F, cur[n.x][n.y] + pushEach);
+				}
+			}
+		}
+	}
+}
+
+void ApplyFireMissileBurnOff() noexcept
+{
+	auto &cur = CurrentDensity();
+	for (const Missile &m : Missiles) {
+		if (m._miDelFlag || !IsReliquaryMistFireBurnMissile(m._mitype)) {
+			continue;
+		}
+		const Point tile = m.position.tile;
+		if (!InDungeonBounds(tile)) {
+			continue;
+		}
+
+		const bool heavyFlame = (m._mitype == MissileID::Fireball
+		    || m._mitype == MissileID::FireWall
+		    || m._mitype == MissileID::FlameWave
+		    || m._mitype == MissileID::Inferno);
+		const float centerBurn = heavyFlame ? 0.62F : 0.42F;
+		const float haloBurn = heavyFlame ? 0.24F : 0.14F;
+
+		if (ClassifyReliquaryMistTile(tile) != ReliquaryMistTileKind::Blocked) {
+			cur[tile.x][tile.y] = std::max(0.0F, cur[tile.x][tile.y] * (1.0F - centerBurn) - 0.08F);
+		}
+		for (int d = 0; d < 4; ++d) {
+			const Point n { tile.x + kDirDx[d], tile.y + kDirDy[d] };
+			if (InDungeonBounds(n) && ClassifyReliquaryMistTile(n) == ReliquaryMistTileKind::Open) {
+				cur[n.x][n.y] = std::max(0.0F, cur[n.x][n.y] * (1.0F - haloBurn));
+			}
+		}
+	}
+}
+
+void StepFullSimulationOnce() noexcept
+{
+	StepDiffusionOnly(/*applyVaultReplenish=*/true);
+	ApplyPlayerMovementDisplacement();
+	ApplyFireMissileBurnOff();
+}
+
+void InitializeFromCurrentLevel(Point entranceSeed, int prewarmSteps)
+{
+	EnsureNoiseLutInitialized();
+
+	for (int x = 0; x < MAXDUNX; ++x) {
+		gMist.densityA[x].fill(0.0F);
+		gMist.densityB[x].fill(0.0F);
+		gMist.vaultMask[x].fill(0);
+	}
+	gMist.useBufferB = false;
+	gMist.prevPlayerTileValid.fill(false);
+	gMist.simAccumMs = 0;
+	gMist.clock.reset(HeadlessMode ? 0U : SDL_GetTicks());
+
+	// Locate a valid open seed tile near entranceSeed for deterministic closed-door flood-fill.
+	Point bfsStart = entranceSeed;
+	if (!InDungeonBounds(bfsStart) || ClassifyReliquaryMistTile(bfsStart) != ReliquaryMistTileKind::Open) {
+		bool found = false;
+		for (int radius = 1; radius <= 8 && !found; ++radius) {
+			for (int dy = -radius; dy <= radius && !found; ++dy) {
+				for (int dx = -radius; dx <= radius && !found; ++dx) {
+					const Point candidate { entranceSeed.x + dx, entranceSeed.y + dy };
+					if (InDungeonBounds(candidate) && ClassifyReliquaryMistTile(candidate) == ReliquaryMistTileKind::Open) {
+						bfsStart = candidate;
+						found = true;
+					}
+				}
+			}
+		}
+		if (!found) {
+			for (int y = 0; y < MAXDUNY && !found; ++y) {
+				for (int x = 0; x < MAXDUNX && !found; ++x) {
+					if (ClassifyReliquaryMistTile({ x, y }) == ReliquaryMistTileKind::Open) {
+						bfsStart = { x, y };
+						found = true;
+					}
+				}
+			}
+		}
+	}
+
+	// Deterministic flood-fill through Open tiles only (stops at walls, grates, and closed doors).
+	std::array<std::array<uint8_t, MAXDUNY>, MAXDUNX> reachable {};
+	if (InDungeonBounds(bfsStart) && ClassifyReliquaryMistTile(bfsStart) == ReliquaryMistTileKind::Open) {
+		std::queue<Point> q;
+		reachable[bfsStart.x][bfsStart.y] = 1;
+		q.push(bfsStart);
+		while (!q.empty()) {
+			const Point p = q.front();
+			q.pop();
+			for (int d = 0; d < 4; ++d) {
+				const Point n { p.x + kDirDx[d], p.y + kDirDy[d] };
+				if (!InDungeonBounds(n) || reachable[n.x][n.y] != 0) {
+					continue;
+				}
+				if (ClassifyReliquaryMistTile(n) != ReliquaryMistTileKind::Open) {
+					continue;
+				}
+				reachable[n.x][n.y] = 1;
+				q.push(n);
+			}
+		}
+	}
+
+	const float hallwaySeed = (currlevel == kReliquaryLevel2) ? kReliquaryMistHallwaySeedL2 : kReliquaryMistHallwaySeedL1;
+	const bool hasWfcVaults = (gReliquaryVaultCount > 0);
+	auto &cur = CurrentDensity();
+
+	for (int x = 0; x < MAXDUNX; ++x) {
+		for (int y = 0; y < MAXDUNY; ++y) {
+			const ReliquaryMistTileKind kind = ClassifyReliquaryMistTile({ x, y });
+			if (kind != ReliquaryMistTileKind::Open) {
+				cur[x][y] = 0.0F;
+				gMist.vaultMask[x][y] = 0;
+				continue;
+			}
+			const bool isWfcVault = hasWfcVaults && IsReliquaryVaultInteriorTile({ x, y });
+			const bool sealedBehindDoor = (reachable[x][y] == 0);
+
+			if (sealedBehindDoor) {
+				// Sealed vault behind closed door/grate starts pressurized to 1.0f.
+				cur[x][y] = 1.0F;
+				gMist.vaultMask[x][y] = 1;
+			} else if (isWfcVault) {
+				// SP revisit of an already-opened WFC vault keeps lingering haze & vault replenishment.
+				cur[x][y] = kReliquaryMistRevisitOpenVaultSeed;
+				gMist.vaultMask[x][y] = 1;
+			} else {
+				cur[x][y] = hallwaySeed;
+				gMist.vaultMask[x][y] = 0;
+			}
+		}
+	}
+
+	const int clampedPrewarm = std::max(0, prewarmSteps);
+	for (int step = 0; step < clampedPrewarm; ++step) {
+		StepDiffusionOnly(/*applyVaultReplenish=*/true);
+	}
+
+	gMist.levelInitialized = true;
+}
+
+// Bilinearly sample density at continuous world tile coordinates (wx, wy),
+// zeroing blocked wall corners so high vault density never leaks across solid walls visually.
+float SampleBilinearDensity(float wx, float wy, float &outGradX, float &outGradY) noexcept
+{
+	const float fx = std::floor(wx);
+	const float fy = std::floor(wy);
+	const int tx0 = static_cast<int>(fx);
+	const int ty0 = static_cast<int>(fy);
+	const float tx = wx - fx;
+	const float ty = wy - fy;
+
+	const auto &grid = CurrentDensityConst();
+	auto fetch = [&grid](int x, int y) -> float {
+		if (x < 0 || x >= MAXDUNX || y < 0 || y >= MAXDUNY) {
+			return 0.0F;
+		}
+		if (!IsTileVisibilityAllowed({ x, y })) {
+			return 0.0F;
+		}
+		return grid[x][y];
+	};
+
+	const float d00 = fetch(tx0, ty0);
+	const float d10 = fetch(tx0 + 1, ty0);
+	const float d01 = fetch(tx0, ty0 + 1);
+	const float d11 = fetch(tx0 + 1, ty0 + 1);
+
+	const float dx0 = d00 + (d10 - d00) * tx;
+	const float dx1 = d01 + (d11 - d01) * tx;
+	outGradX = ((d10 - d00) * (1.0F - ty)) + ((d11 - d01) * ty);
+	outGradY = ((d01 - d00) * (1.0F - tx)) + ((d11 - d10) * tx);
+	return dx0 + (dx1 - dx0) * ty;
+}
+
+ReliquaryMistPixelSample EvaluateMistSample(
+    float wx,
+    float wy,
+    float wxWisp,
+    float wyWisp,
+    int level,
+    int16_t wallDepth,
+    uint8_t silhouetteOccl,
+    int16_t silhouetteDepth,
+    float timeSec,
+    bool applyRedBackTint) noexcept
+{
+	const int centerTx = static_cast<int>(std::floor(wx + 0.5F));
+	const int centerTy = static_cast<int>(std::floor(wy + 0.5F));
+	const int wispTx = static_cast<int>(std::floor(wxWisp + 0.5F));
+	const int wispTy = static_cast<int>(std::floor(wyWisp + 0.5F));
+
+	const bool centerVis = IsTileVisibilityAllowed({ centerTx, centerTy });
+	const bool wispVis = IsTileVisibilityAllowed({ wispTx, wispTy });
+	if (!centerVis && !wispVis) {
+		return {};
+	}
+
+	const float floorDepth = wx + wy;
+	const float wispDepth = wxWisp + wyWisp;
+
+	// Foreground wall rowDepth occlusion: a wall closer to camera than the floor tile clips mist.
+	const bool centerBlockedByWall = (wallDepth != kDepthUnset) && (static_cast<float>(wallDepth) > floorDepth + 0.35F);
+	const bool wispBlockedByWall = (wallDepth != kDepthUnset) && (static_cast<float>(wallDepth) > wispDepth + 0.35F);
+	if (centerBlockedByWall && wispBlockedByWall) {
+		return {};
+	}
+
+	float baseHaze = 0.0F;
+	float wispContribution = 0.0F;
+	float lightFactor = 0.0F;
+	float wispHighlight = 0.0F;
+
+	if (centerVis && !centerBlockedByWall) {
+		float gradX = 0.0F;
+		float gradY = 0.0F;
+		const float rho = SampleBilinearDensity(wx, wy, gradX, gradY);
+		if (rho > 0.004F) {
+			// Density-gradient UV advection billows mist outward from high-density vaults through opened doors.
+			const float advU = gradX * 0.32F;
+			const float advV = gradY * 0.32F;
+
+			const float n1 = SampleNoiseLut(wx * 0.11F + timeSec * 0.022F + advU, wy * 0.11F - timeSec * 0.014F + advV);
+			const float n2 = SampleNoiseLut(wx * 0.19F - timeSec * 0.017F + advU * 1.25F, wy * 0.19F + timeSec * 0.021F + advV * 1.25F);
+			const float combinedNoise = 0.58F * n1 + 0.42F * n2;
+
+			lightFactor = SampleTileLightFactor({ centerTx, centerTy });
+			baseHaze = rho * (0.56F + 0.44F * combinedNoise) * lightFactor;
+			wispHighlight = combinedNoise;
+		}
+	}
+
+	if (wispVis && !wispBlockedByWall) {
+		float wGradX = 0.0F;
+		float wGradY = 0.0F;
+		const float wRho = SampleBilinearDensity(wxWisp, wyWisp, wGradX, wGradY);
+		if (wRho > 0.02F) {
+			// 6-10 px upward curling wisps anchored to the floor tile slightly below this screen pixel.
+			const float advU = wGradX * 0.40F;
+			const float advV = wGradY * 0.40F;
+			const float wn1 = SampleNoiseLut(wxWisp * 0.17F - timeSec * 0.030F + advU, wyWisp * 0.17F - timeSec * 0.030F + advV);
+			const float wn2 = SampleNoiseLut(wxWisp * 0.29F + timeSec * 0.024F + advU, wyWisp * 0.29F - timeSec * 0.036F + advV);
+			const float curl = std::max(0.0F, (wn1 * wn2 - 0.18F) * 2.15F);
+			const float wLight = SampleTileLightFactor({ wispTx, wispTy });
+			wispContribution = wRho * curl * wLight * 0.46F;
+			wispHighlight = std::max(wispHighlight, wn1);
+		}
+	}
+
+	float totalIntensity = std::clamp(baseHaze + wispContribution, 0.0F, 1.0F);
+	if (totalIntensity <= 0.002F) {
+		return {};
+	}
+
+	// Knee-level entity / pillar / sarcophagus silhouette feathering:
+	// occludes mist when the entity is at or in front of the mist's floor depth.
+	const float effectiveDepth = (baseHaze > 0.0F) ? floorDepth : wispDepth;
+	if (silhouetteOccl > 0 && silhouetteDepth != kDepthUnset
+	    && static_cast<float>(silhouetteDepth) >= effectiveDepth - 0.55F) {
+		const float keep = static_cast<float>(255U - static_cast<unsigned>(silhouetteOccl)) * (1.0F / 255.0F);
+		totalIntensity *= keep;
+		if (totalIntensity <= 0.002F) {
+			return {};
+		}
+	}
+
+	// Palette-harmonized tinting:
+	// - Reliquary L1 (kiln-fired brick & candlelight gold): warm dusty amber-ash
+	// - Reliquary L2 (weathered alabaster & candlelight gold): cool pale silver-blue spectral mist
+	float baseR = 196.0F;
+	float baseG = 166.0F;
+	float baseB = 132.0F;
+	float hiR = 228.0F;
+	float hiG = 200.0F;
+	float hiB = 164.0F;
+
+	if (level == kReliquaryLevel2) {
+		baseR = 166.0F;
+		baseG = 188.0F;
+		baseB = 216.0F;
+		hiR = 208.0F;
+		hiG = 226.0F;
+		hiB = 244.0F;
+	}
+
+	const float hiMix = std::clamp((wispHighlight - 0.35F) * 1.15F, 0.0F, 1.0F);
+	float r = baseR + (hiR - baseR) * hiMix;
+	float g = baseG + (hiG - baseG) * hiMix;
+	float b = baseB + (hiB - baseB) * hiMix;
+
+	if (applyRedBackTint) {
+		// Match GetPauseTRN() crimson tint on pause/death screens.
+		const float luma = r * 0.30F + g * 0.59F + b * 0.11F;
+		r = std::min(255.0F, luma * 0.85F);
+		g = luma * 0.16F;
+		b = luma * 0.14F;
+	}
+
+	// Cap alpha at ~0.58 so floor flagstones, ground items, and telegraphs stay crisp and readable.
+	const float alphaF = std::clamp(totalIntensity * 148.0F, 0.0F, 148.0F);
+	return {
+		static_cast<uint8_t>(std::clamp(r + 0.5F, 0.0F, 255.0F)),
+		static_cast<uint8_t>(std::clamp(g + 0.5F, 0.0F, 255.0F)),
+		static_cast<uint8_t>(std::clamp(b + 0.5F, 0.0F, 255.0F)),
+		static_cast<uint8_t>(alphaF + 0.5F),
+	};
+}
+
+void RasterizeMistToBuffer(
+    int logicalW,
+    int viewportH,
+    Point startTile,
+    Displacement startOffset,
+    bool zoomed,
+    int zoomOffsetX,
+    int level,
+    float timeSec,
+    bool useOcclusionBuffers,
+    bool applyRedBackTint,
+    std::vector<uint8_t> &outRgba) noexcept
+{
+	EnsureNoiseLutInitialized();
+
+	const int halfW = (logicalW + 1) / 2;
+	const int halfH = (viewportH + 1) / 2;
+	const size_t pixelCount = static_cast<size_t>(halfW) * static_cast<size_t>(halfH);
+	if (outRgba.size() != pixelCount * 4U) {
+		outRgba.resize(pixelCount * 4U);
+	}
+	if (halfW <= 0 || halfH <= 0) {
+		return;
+	}
+
+	const float originCenterX = static_cast<float>(startOffset.deltaX + TILE_WIDTH / 2);
+	const float originCenterY = static_cast<float>(startOffset.deltaY - TILE_HEIGHT / 2);
+	const float invZoom = zoomed ? 0.5F : 1.0F;
+	const float wispDeltaBy = 8.0F * invZoom; // 8 logical px upward wisp reach (within 6-10 px band)
+
+	const bool canSampleOccl = useOcclusionBuffers
+	    && gMist.wallDepthBuf.size() == pixelCount
+	    && gMist.silhouetteOcclBuf.size() == pixelCount
+	    && gMist.silhouetteDepthBuf.size() == pixelCount;
+
+	for (int hy = 0; hy < halfH; ++hy) {
+		const float sy = static_cast<float>(hy * 2) + 0.5F;
+		const float by = sy * invZoom;
+		const float ry = by - originCenterY;
+		const float ryWisp = (by + wispDeltaBy) - originCenterY;
+
+		const size_t rowIdx = static_cast<size_t>(hy) * static_cast<size_t>(halfW);
+		uint8_t *dst = outRgba.data() + rowIdx * 4U;
+
+		for (int hx = 0; hx < halfW; ++hx) {
+			const float sx = static_cast<float>(hx * 2) + 0.5F;
+			const float bx = (sx - static_cast<float>(zoomOffsetX)) * invZoom;
+			const float rx = bx - originCenterX;
+
+			const float wx = static_cast<float>(startTile.x) + (2.0F * ry + rx) * (1.0F / 64.0F);
+			const float wy = static_cast<float>(startTile.y) + (2.0F * ry - rx) * (1.0F / 64.0F);
+			const float wxWisp = static_cast<float>(startTile.x) + (2.0F * ryWisp + rx) * (1.0F / 64.0F);
+			const float wyWisp = static_cast<float>(startTile.y) + (2.0F * ryWisp - rx) * (1.0F / 64.0F);
+
+			const size_t idx = rowIdx + static_cast<size_t>(hx);
+			const int16_t wallDepth = canSampleOccl ? gMist.wallDepthBuf[idx] : kDepthUnset;
+			const uint8_t silOccl = canSampleOccl ? gMist.silhouetteOcclBuf[idx] : 0;
+			const int16_t silDepth = canSampleOccl ? gMist.silhouetteDepthBuf[idx] : kDepthUnset;
+
+			const ReliquaryMistPixelSample sample = EvaluateMistSample(
+			    wx, wy, wxWisp, wyWisp, level, wallDepth, silOccl, silDepth, timeSec, applyRedBackTint);
+
+			dst[0] = sample.r;
+			dst[1] = sample.g;
+			dst[2] = sample.b;
+			dst[3] = sample.a;
+			dst += 4;
+		}
+	}
+}
+
+inline ReliquaryMistUiCompositeResult ResolveUiPixel(
+    uint8_t preWorldIdx,
+    uint8_t postPalIdx,
+    uint8_t uiMask,
+    const std::array<SDL_Color, 256> &palette) noexcept
+{
+	if (uiMask == kUiMaskOpaque) {
+		const SDL_Color &c = palette[postPalIdx];
+		return { c.r, c.g, c.b, 255 };
+	}
+
+	if (uiMask >= 1 && uiMask <= kUiMaskMaxTransPasses) {
+		uint8_t expected = preWorldIdx;
+		for (uint8_t pass = 0; pass < uiMask; ++pass) {
+			expected = paletteTransparencyLookup[0][expected];
+		}
+		if (postPalIdx == expected) {
+			// Exact k-pass 50% darkening over World+Mist (even when preWorldIdx == 0).
+			const uint8_t alpha = static_cast<uint8_t>(255U - (255U >> uiMask));
+			return { 0, 0, 0, alpha };
+		}
+		// Non-CLX opaque UI (border line, HP fill bar, highlight) drew on top of transRect.
+		const SDL_Color &c = palette[postPalIdx];
+		return { c.r, c.g, c.b, 255 };
+	}
+
+	// uiMask == 0: untouched world unless a non-CLX drawer (automap line, debug grid, etc.) modified it.
+	if (postPalIdx == preWorldIdx) {
+		return { 0, 0, 0, 0 };
+	}
+	const SDL_Color &c = palette[postPalIdx];
+	return { c.r, c.g, c.b, 255 };
+}
+
+#ifndef USE_SDL1
+void DestroySdlTextures() noexcept
+{
+	if (gMist.mistTex != nullptr) {
+		SDL_DestroyTexture(gMist.mistTex);
+		gMist.mistTex = nullptr;
+	}
+	if (gMist.uiTex != nullptr) {
+		SDL_DestroyTexture(gMist.uiTex);
+		gMist.uiTex = nullptr;
+	}
+	gMist.mistTexW = 0;
+	gMist.mistTexH = 0;
+	gMist.uiTexW = 0;
+	gMist.uiTexH = 0;
+	gMist.cachedRenderer = nullptr;
+	gMist.cachedRendererGen = 0;
+}
+
+bool EnsureSdlTextures(SDL_Renderer *targetRenderer, int halfW, int halfH, int fullW, int fullH) noexcept
+{
+	if (targetRenderer == nullptr || halfW <= 0 || halfH <= 0 || fullW <= 0 || fullH <= 0) {
+		return false;
+	}
+
+	const uint64_t liveGen = GetRendererGeneration();
+	if (gMist.cachedRenderer != targetRenderer || gMist.cachedRendererGen != liveGen) {
+		DestroySdlTextures();
+		gMist.cachedRenderer = targetRenderer;
+		gMist.cachedRendererGen = liveGen;
+	}
+
+	if (gMist.mistTex == nullptr || gMist.mistTexW != halfW || gMist.mistTexH != halfH) {
+		if (gMist.mistTex != nullptr) {
+			SDL_DestroyTexture(gMist.mistTex);
+			gMist.mistTex = nullptr;
+		}
+		gMist.mistTex = SDL_CreateTexture(
+		    targetRenderer,
+		    SDL_PIXELFORMAT_RGBA32,
+		    SDL_TEXTUREACCESS_STREAMING,
+		    halfW,
+		    halfH);
+		if (gMist.mistTex == nullptr) {
+			return false;
+		}
+		SDL_SetTextureBlendMode(gMist.mistTex, SDL_BLENDMODE_BLEND);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+		SDL_SetTextureScaleMode(gMist.mistTex, SDL_ScaleModeLinear);
+#endif
+		gMist.mistTexW = halfW;
+		gMist.mistTexH = halfH;
+	}
+
+	if (gMist.uiTex == nullptr || gMist.uiTexW != fullW || gMist.uiTexH != fullH) {
+		if (gMist.uiTex != nullptr) {
+			SDL_DestroyTexture(gMist.uiTex);
+			gMist.uiTex = nullptr;
+		}
+		gMist.uiTex = SDL_CreateTexture(
+		    targetRenderer,
+		    SDL_PIXELFORMAT_RGBA32,
+		    SDL_TEXTUREACCESS_STREAMING,
+		    fullW,
+		    fullH);
+		if (gMist.uiTex == nullptr) {
+			return false;
+		}
+		SDL_SetTextureBlendMode(gMist.uiTex, SDL_BLENDMODE_BLEND);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+		SDL_SetTextureScaleMode(gMist.uiTex, SDL_ScaleModeNearest);
+#endif
+		gMist.uiTexW = fullW;
+		gMist.uiTexH = fullH;
+	}
+
+	return true;
+}
+#endif
+
+} // namespace
+
+bool IsReliquaryMistActive()
+{
+#ifdef USE_SDL1
+	return false;
+#else
+	if (HeadlessMode || renderer == nullptr || RenderDirectlyToOutputSurface) {
+		return false;
+	}
+	if (setlevel || !IsReliquaryLevel(currlevel)) {
+		return false;
+	}
+	return *sgOptions.Graphics.reliquaryMist;
+#endif
+}
+
+void OnReliquaryMistLevelLoad()
+{
+	gMist.frameReady = false;
+	gMist.redBackApplied = false;
+	gReliquaryMistWorldPassActive = false;
+	gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+
+	if (setlevel || !IsReliquaryLevel(currlevel)) {
+		gMist.levelInitialized = false;
+		return;
+	}
+
+	Point entranceSeed = ViewPosition;
+	if (MyPlayer != nullptr && InDungeonBounds(MyPlayer->position.tile)) {
+		entranceSeed = MyPlayer->position.tile;
+	}
+	InitializeFromCurrentLevel(entranceSeed, kReliquaryMistPrewarmSteps);
+}
+
+void ClearReliquaryMistFrame()
+{
+	gMist.frameReady = false;
+	gMist.redBackApplied = false;
+	gReliquaryMistWorldPassActive = false;
+	gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+}
+
+void ShutdownReliquaryMistSdl()
+{
+	ClearReliquaryMistFrame();
+#ifndef USE_SDL1
+	DestroySdlTextures();
+#endif
+}
+
+void ReliquaryMistBeginWorldPass(
+    int logicalW,
+    int viewportH,
+    Point startTile,
+    Displacement startOffset,
+    bool zoomed,
+    int zoomOffsetX)
+{
+	gMist.frameReady = false;
+	gMist.redBackApplied = false;
+	gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+
+	if (!IsReliquaryMistActive() || logicalW <= 0 || viewportH <= 0) {
+		gReliquaryMistWorldPassActive = false;
+		return;
+	}
+
+	if (!gMist.levelInitialized) {
+		OnReliquaryMistLevelLoad();
+	}
+
+	EnsureBuffersSized(logicalW, viewportH);
+	gMist.startTile = startTile;
+	gMist.startOffset = startOffset;
+	gMist.zoomed = zoomed;
+	gMist.zoomOffsetX = zoomOffsetX;
+	gMist.activeDepth = 0;
+	gMist.activeFootY = 0;
+
+	std::fill(gMist.wallDepthBuf.begin(), gMist.wallDepthBuf.end(), kDepthUnset);
+	std::fill(gMist.silhouetteOcclBuf.begin(), gMist.silhouetteOcclBuf.end(), static_cast<uint8_t>(0));
+	std::fill(gMist.silhouetteDepthBuf.begin(), gMist.silhouetteDepthBuf.end(), kDepthUnset);
+
+	gReliquaryMistWorldPassActive = true;
+}
+
+void ReliquaryMistEndWorldPass()
+{
+	gReliquaryMistWorldPassActive = false;
+	gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+}
+
+void ReliquaryMistPushCaptureTarget(
+    ReliquaryMistCaptureMode mode,
+    int16_t rowDepth,
+    int footY,
+    ReliquaryMistCaptureMode &outPrevMode,
+    int16_t &outPrevDepth,
+    int &outPrevFootY) noexcept
+{
+	outPrevMode = gReliquaryMistCaptureMode;
+	outPrevDepth = gMist.activeDepth;
+	outPrevFootY = gMist.activeFootY;
+	gReliquaryMistCaptureMode = mode;
+	gMist.activeDepth = rowDepth;
+	gMist.activeFootY = footY;
+}
+
+void ReliquaryMistPopCaptureTarget(
+    ReliquaryMistCaptureMode prevMode,
+    int16_t prevDepth,
+    int prevFootY) noexcept
+{
+	gReliquaryMistCaptureMode = prevMode;
+	gMist.activeDepth = prevDepth;
+	gMist.activeFootY = prevFootY;
+}
+
+bool IsReliquaryMistStandalonePillarTile(Point tilePosition)
+{
+	if (!InDungeonBounds(tilePosition)) {
+		return false;
+	}
+	const uint16_t piece = dPiece[tilePosition.x][tilePosition.y];
+	if (piece == 0 || !TileHasAny(piece, TileProperties::Solid) || !TileHasAny(piece, TileProperties::BlockMissile)) {
+		return false;
+	}
+	// Never classify doors as standalone pillars.
+	const int8_t rawObj = dObject[tilePosition.x][tilePosition.y];
+	if (rawObj != 0) {
+		const int oi = rawObj > 0 ? (static_cast<int>(rawObj) - 1) : (-static_cast<int>(rawObj) - 1);
+		if (oi >= 0 && oi < MAXOBJECTS) {
+			const _object_id otype = Objects[oi]._otype;
+			if (otype == OBJ_L1LDOOR || otype == OBJ_L1RDOOR) {
+				return false;
+			}
+		}
+	}
+
+	int openCardinals = 0;
+	for (int d = 0; d < 4; ++d) {
+		const Point n { tilePosition.x + kDirDx[d], tilePosition.y + kDirDy[d] };
+		if (InDungeonBounds(n) && dPiece[n.x][n.y] != 0
+		    && !TileHasAny(dPiece[n.x][n.y], TileProperties::Solid)) {
+			++openCardinals;
+		}
+	}
+	// Standalone pillars have open walkable floor on at least 3 cardinal sides.
+	return openCardinals >= 3;
+}
+
+void ReliquaryMistCaptureDungeonTile(
+    const Surface &out,
+    Point position,
+    LevelCelBlock levelCelBlock,
+    MaskType maskType)
+{
+	if (!gReliquaryMistWorldPassActive || !IsReliquaryMistTileCaptureActive()) {
+		return;
+	}
+	// Skip cutaway semi-transparent foreground walls so mist behind them stays visible.
+	if (maskType == MaskType::Transparent || maskType == MaskType::Left || maskType == MaskType::Right) {
+		return;
+	}
+
+	constexpr int kTileW = TILE_WIDTH / 2; // 32
+	const TileType tileType = levelCelBlock.type();
+	const int tileH = (tileType == TileType::LeftTriangle || tileType == TileType::RightTriangle) ? 31 : 32;
+	if (position.x + kTileW <= 0 || position.x >= out.w() || position.y < 0 || position.y - tileH + 1 >= out.h()) {
+		return;
+	}
+
+	const bool isPillar = (gReliquaryMistCaptureMode == ReliquaryMistCaptureMode::PillarSilhouette);
+	auto emitSpan = [isPillar, &out](int x0, int x1, int py) {
+		if (py < 0 || py >= out.h()) {
+			return;
+		}
+		const int cx0 = std::max(0, x0);
+		const int cx1 = std::min(out.w(), x1);
+		if (cx0 >= cx1) {
+			return;
+		}
+		if (isPillar) {
+			RecordSilhouetteSpanHalfRes(cx0, cx1, py);
+		} else {
+			RecordWallDepthSpanHalfRes(cx0, cx1, py);
+		}
+	};
+
+	switch (tileType) {
+	case TileType::Square:
+		for (int row = 0; row < 32; ++row) {
+			emitSpan(position.x, position.x + kTileW, position.y - row);
+		}
+		break;
+
+	case TileType::LeftTriangle:
+		for (int row = 0; row < 16; ++row) {
+			const int w = 2 * (row + 1);
+			emitSpan(position.x + kTileW - w, position.x + kTileW, position.y - row);
+		}
+		for (int row = 0; row < 15; ++row) {
+			const int w = 2 * (15 - row);
+			emitSpan(position.x + kTileW - w, position.x + kTileW, position.y - 16 - row);
+		}
+		break;
+
+	case TileType::RightTriangle:
+		for (int row = 0; row < 16; ++row) {
+			const int w = 2 * (row + 1);
+			emitSpan(position.x, position.x + w, position.y - row);
+		}
+		for (int row = 0; row < 15; ++row) {
+			const int w = 2 * (15 - row);
+			emitSpan(position.x, position.x + w, position.y - 16 - row);
+		}
+		break;
+
+	case TileType::LeftTrapezoid:
+		for (int row = 0; row < 16; ++row) {
+			const int w = 2 * (row + 1);
+			emitSpan(position.x + kTileW - w, position.x + kTileW, position.y - row);
+		}
+		for (int row = 16; row < 32; ++row) {
+			emitSpan(position.x, position.x + kTileW, position.y - row);
+		}
+		break;
+
+	case TileType::RightTrapezoid:
+		for (int row = 0; row < 16; ++row) {
+			const int w = 2 * (row + 1);
+			emitSpan(position.x, position.x + w, position.y - row);
+		}
+		for (int row = 16; row < 32; ++row) {
+			emitSpan(position.x, position.x + kTileW, position.y - row);
+		}
+		break;
+
+	case TileType::TransparentSquare: {
+		if (pDungeonCels == nullptr) {
+			return;
+		}
+		const auto *pFrameTable = reinterpret_cast<const uint32_t *>(pDungeonCels.get());
+		const uint8_t *src = reinterpret_cast<const uint8_t *>(&pDungeonCels[SDL_SwapLE32(pFrameTable[levelCelBlock.frame()])]);
+		for (int row = 0; row < 32; ++row) {
+			const int py = position.y - row;
+			int col = 0;
+			while (col < kTileW) {
+				const auto v = static_cast<int8_t>(*src++);
+				if (v > 0) {
+					const int run = static_cast<int>(v);
+					emitSpan(position.x + col, position.x + col + run, py);
+					src += run;
+					col += run;
+				} else {
+					col += -static_cast<int>(v);
+				}
+			}
+		}
+		break;
+	}
+	}
+}
+
+void ReliquaryMistCaptureClxSprite(const Surface &out, Point position, ClxSprite clx)
+{
+	const ReliquaryMistCaptureMode mode = gReliquaryMistCaptureMode;
+	if (mode == ReliquaryMistCaptureMode::None || mode == ReliquaryMistCaptureMode::PillarSilhouette) {
+		return;
+	}
+
+	const int width = static_cast<int>(clx.width());
+	const int height = static_cast<int>(clx.height());
+	if (width <= 0 || height <= 0) {
+		return;
+	}
+	if (position.y < 0 || position.y - height + 1 >= out.h() || position.x + width <= 0 || position.x >= out.w()) {
+		return;
+	}
+
+	int palOriginX = 0;
+	int palOriginY = 0;
+	if (mode == ReliquaryMistCaptureMode::UiMask) {
+		if (!ResolveSurfaceOriginInPalSurface(out, palOriginX, palOriginY)) {
+			return;
+		}
+	} else if (!gReliquaryMistWorldPassActive) {
+		return;
+	}
+
+	const uint8_t *src = clx.pixelData();
+	const uint8_t *end = src + clx.pixelDataSize();
+	int x = 0;
+	int y = position.y;
+	const int minY = std::max(0, position.y - height + 1);
+
+	while (src < end && y >= minY) {
+		const BlitCommand cmd = ClxGetBlitCommand(src);
+		const int len = static_cast<int>(cmd.length);
+		src = cmd.srcEnd;
+
+		if (cmd.type == BlitType::Transparent) {
+			x += len;
+			while (x >= width) {
+				x -= width;
+				--y;
+			}
+			continue;
+		}
+
+		// Opaque Fill or Pixels run (can theoretically wrap if malformed, handle safely).
+		int rem = len;
+		while (rem > 0 && y >= minY) {
+			const int seg = std::min(rem, width - x);
+			if (y >= 0 && y < out.h()) {
+				const int sx0 = std::max(0, position.x + x);
+				const int sx1 = std::min(out.w(), position.x + x + seg);
+				if (sx0 < sx1) {
+					if (mode == ReliquaryMistCaptureMode::UiMask) {
+						StampUiMaskOpaqueSpan(palOriginX + sx0, palOriginX + sx1, palOriginY + y);
+					} else if (mode == ReliquaryMistCaptureMode::EntitySilhouette) {
+						RecordSilhouetteSpanHalfRes(sx0, sx1, y);
+					} else if (mode == ReliquaryMistCaptureMode::WallDepth) {
+						RecordWallDepthSpanHalfRes(sx0, sx1, y);
+					}
+				}
+			}
+			x += seg;
+			rem -= seg;
+			if (x >= width) {
+				x -= width;
+				--y;
+			}
+		}
+	}
+}
+
+void ReliquaryMistCaptureClxOutline(const Surface &out, Point position, ClxSprite clx, bool skipColorZero)
+{
+	if (gReliquaryMistCaptureMode != ReliquaryMistCaptureMode::UiMask) {
+		return;
+	}
+
+	const int width = static_cast<int>(clx.width());
+	const int height = static_cast<int>(clx.height());
+	if (width <= 0 || height <= 0) {
+		return;
+	}
+	if (position.y < -1 || position.y - height >= out.h() || position.x + width < 0 || position.x > out.w()) {
+		return;
+	}
+
+	int palOriginX = 0;
+	int palOriginY = 0;
+	if (!ResolveSurfaceOriginInPalSurface(out, palOriginX, palOriginY)) {
+		return;
+	}
+
+	const uint8_t *src = clx.pixelData();
+	const uint8_t *end = src + clx.pixelDataSize();
+	int x = 0;
+	int y = position.y;
+	const int minY = std::max(-1, position.y - height + 1);
+
+	auto stamp4Neighbors = [palOriginX, palOriginY, &out](int sx, int sy) {
+		if (sy - 1 >= 0 && sy - 1 < out.h() && sx >= 0 && sx < out.w()) {
+			StampUiMaskOpaquePixel(palOriginX + sx, palOriginY + sy - 1);
+		}
+		if (sy + 1 >= 0 && sy + 1 < out.h() && sx >= 0 && sx < out.w()) {
+			StampUiMaskOpaquePixel(palOriginX + sx, palOriginY + sy + 1);
+		}
+		if (sy >= 0 && sy < out.h()) {
+			if (sx - 1 >= 0 && sx - 1 < out.w()) {
+				StampUiMaskOpaquePixel(palOriginX + sx - 1, palOriginY + sy);
+			}
+			if (sx + 1 >= 0 && sx + 1 < out.w()) {
+				StampUiMaskOpaquePixel(palOriginX + sx + 1, palOriginY + sy);
+			}
+		}
+	};
+
+	while (src < end && y >= minY) {
+		const uint8_t *cmdStart = src;
+		const BlitCommand cmd = ClxGetBlitCommand(src);
+		const int len = static_cast<int>(cmd.length);
+		src = cmd.srcEnd;
+
+		if (cmd.type == BlitType::Transparent) {
+			x += len;
+			while (x >= width) {
+				x -= width;
+				--y;
+			}
+			continue;
+		}
+
+		if (cmd.type == BlitType::Fill) {
+			if (skipColorZero && cmd.color == 0) {
+				x += len;
+				while (x >= width) {
+					x -= width;
+					--y;
+				}
+				continue;
+			}
+			int rem = len;
+			while (rem > 0 && y >= minY) {
+				const int seg = std::min(rem, width - x);
+				const int sx0 = std::max(0, position.x + x);
+				const int sx1 = std::min(out.w(), position.x + x + seg);
+				if (sx0 < sx1) {
+					if (y - 1 >= 0 && y - 1 < out.h()) {
+						StampUiMaskOpaqueSpan(palOriginX + sx0, palOriginX + sx1, palOriginY + y - 1);
+					}
+					if (y + 1 >= 0 && y + 1 < out.h()) {
+						StampUiMaskOpaqueSpan(palOriginX + sx0, palOriginX + sx1, palOriginY + y + 1);
+					}
+					if (y >= 0 && y < out.h()) {
+						const int lx0 = std::max(0, position.x + x - 1);
+						const int lx1 = std::min(out.w(), position.x + x + seg + 1);
+						StampUiMaskOpaqueSpan(palOriginX + lx0, palOriginX + lx1, palOriginY + y);
+					}
+				}
+				x += seg;
+				rem -= seg;
+				if (x >= width) {
+					x -= width;
+					--y;
+				}
+			}
+			continue;
+		}
+
+		// BlitType::Pixels
+		const uint8_t *pix = cmdStart + 1;
+		for (int k = 0; k < len && y >= minY; ++k) {
+			if (!skipColorZero || pix[k] != 0) {
+				stamp4Neighbors(position.x + x, y);
+			}
+			++x;
+			if (x >= width) {
+				x -= width;
+				--y;
+			}
+		}
+	}
+}
+
+void ReliquaryMistCaptureWorldAndRender(const Surface &out)
+{
+	if (!IsReliquaryMistActive() || PalSurface == nullptr || PalSurface->pixels == nullptr) {
+		gMist.frameReady = false;
+		gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+		return;
+	}
+
+	const int logicalW = std::min(static_cast<int>(gnScreenWidth), out.w());
+	const int viewportH = std::min(static_cast<int>(gnViewportHeight), out.h());
+	if (logicalW <= 0 || viewportH <= 0) {
+		gMist.frameReady = false;
+		gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+		return;
+	}
+
+	EnsureBuffersSized(logicalW, viewportH);
+
+	// 1. Copy 8-bit pure world viewport (1 memcpy block) before any UI draws.
+	const auto *palPixels = static_cast<const uint8_t *>(PalSurface->pixels);
+	const int palPitch = PalSurface->pitch;
+	for (int y = 0; y < viewportH; ++y) {
+		std::memcpy(
+		    gMist.worldSnapshot8.data() + static_cast<size_t>(y) * static_cast<size_t>(logicalW),
+		    palPixels + static_cast<size_t>(y) * static_cast<size_t>(palPitch),
+		    static_cast<size_t>(logicalW));
+	}
+
+	// 2. Clear UI mask and arm UI capture for all subsequent UI draws in DrawView() & DrawAndBlit().
+	std::fill(gMist.uiMask.begin(), gMist.uiMask.end(), kUiMaskWorld);
+	gMist.redBackApplied = false;
+	gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::UiMask;
+
+	// 3. Advance pause-safe 12 Hz diffusion simulation (clamped dt, zero GenerateRnd()).
+	const bool isPaused = (PauseMode != 0) || (!gbIsMultiplayer && gmenu_is_active());
+	const uint32_t dtMs = gMist.clock.advance(SDL_GetTicks(), isPaused, kReliquaryMistMaxFrameDeltaMs);
+	gMist.simAccumMs += dtMs;
+
+	int steps = 0;
+	while (gMist.simAccumMs >= kReliquaryMistStepIntervalMs && steps < kReliquaryMistMaxStepsPerFrame) {
+		StepFullSimulationOnce();
+		gMist.simAccumMs -= kReliquaryMistStepIntervalMs;
+		++steps;
+	}
+	if (gMist.simAccumMs > kReliquaryMistStepIntervalMs * 2U) {
+		gMist.simAccumMs = kReliquaryMistStepIntervalMs;
+	}
+
+	// 4. Rasterize half-logical-res 32-bit RGBA mist using captured world occlusion buffers.
+	const float timeSec = static_cast<float>(gMist.clock.visualTicks) * 0.001F;
+	RasterizeMistToBuffer(
+	    logicalW,
+	    viewportH,
+	    gMist.startTile,
+	    gMist.startOffset,
+	    gMist.zoomed,
+	    gMist.zoomOffsetX,
+	    static_cast<int>(currlevel),
+	    timeSec,
+	    /*useOcclusionBuffers=*/true,
+	    /*applyRedBackTint=*/false,
+	    gMist.mistRgba);
+
+	gMist.frameReady = true;
+}
+
+void ReliquaryMistMarkTransRectImpl(const Surface &out, int x, int y, int w, int h)
+{
+	if (!gMist.frameReady || w <= 0 || h <= 0) {
+		return;
+	}
+	int originX = 0;
+	int originY = 0;
+	if (!ResolveSurfaceOriginInPalSurface(out, originX, originY)) {
+		return;
+	}
+
+	const int cx0 = std::max(0, originX + std::max(0, x));
+	const int cy0 = std::max(0, originY + std::max(0, y));
+	const int cx1 = std::min(gMist.logicalW, originX + std::min(out.w(), x + w));
+	const int cy1 = std::min(gMist.viewportH, originY + std::min(out.h(), y + h));
+	if (cx0 >= cx1 || cy0 >= cy1) {
+		return;
+	}
+
+	for (int py = cy0; py < cy1; ++py) {
+		uint8_t *row = gMist.uiMask.data() + static_cast<size_t>(py) * static_cast<size_t>(gMist.logicalW);
+		for (int px = cx0; px < cx1; ++px) {
+			if (row[px] < kUiMaskMaxTransPasses) {
+				++row[px];
+			}
+		}
+	}
+}
+
+void ReliquaryMistMarkOpaqueRectImpl(const Surface &out, int x, int y, int w, int h)
+{
+	if (!gMist.frameReady || w <= 0 || h <= 0) {
+		return;
+	}
+	int originX = 0;
+	int originY = 0;
+	if (!ResolveSurfaceOriginInPalSurface(out, originX, originY)) {
+		return;
+	}
+
+	const int cx0 = std::max(0, originX + std::max(0, x));
+	const int cy0 = std::max(0, originY + std::max(0, y));
+	const int cx1 = std::min(gMist.logicalW, originX + std::min(out.w(), x + w));
+	const int cy1 = std::min(gMist.viewportH, originY + std::min(out.h(), y + h));
+	if (cx0 >= cx1 || cy0 >= cy1) {
+		return;
+	}
+
+	for (int py = cy0; py < cy1; ++py) {
+		StampUiMaskOpaqueSpan(cx0, cx1, py);
+	}
+}
+
+void ReliquaryMistNotifyRedBack()
+{
+	if (!gMist.frameReady || gReliquaryMistCaptureMode != ReliquaryMistCaptureMode::UiMask) {
+		return;
+	}
+	if (PalSurface == nullptr || PalSurface->pixels == nullptr) {
+		return;
+	}
+
+	const uint8_t *pauseTrn = GetPauseTRN();
+	const auto *palPixels = static_cast<const uint8_t *>(PalSurface->pixels);
+	const int palPitch = PalSurface->pitch;
+	const int w = gMist.logicalW;
+	const int h = gMist.viewportH;
+
+	// Called right before RedBack() remaps PalSurface in-place:
+	// 1. Any non-CLX UI already drawn onto PalSurface (e.g. automap lines, pre-RedBack transRect)
+	//    is promoted to opaque so its post-RedBack red-tinted color is preserved verbatim.
+	// 2. Pure world pixels in worldSnapshot8 are remapped with pauseTrn so post == pre holds after RedBack().
+	for (int y = 0; y < h; ++y) {
+		const uint8_t *palRow = palPixels + static_cast<size_t>(y) * static_cast<size_t>(palPitch);
+		const size_t rowBase = static_cast<size_t>(y) * static_cast<size_t>(w);
+		uint8_t *worldRow = gMist.worldSnapshot8.data() + rowBase;
+		uint8_t *maskRow = gMist.uiMask.data() + rowBase;
+		for (int x = 0; x < w; ++x) {
+			if (maskRow[x] != kUiMaskWorld || palRow[x] != worldRow[x]) {
+				maskRow[x] = kUiMaskOpaque;
+			}
+			worldRow[x] = pauseTrn[worldRow[x]];
+		}
+	}
+
+	if (!gMist.redBackApplied) {
+		gMist.redBackApplied = true;
+		// Tint already-rasterized mist RGBA buffer to match the crimson RedBack pause/death look.
+		const size_t n = static_cast<size_t>(gMist.halfW) * static_cast<size_t>(gMist.halfH);
+		for (size_t i = 0; i < n; ++i) {
+			uint8_t *px = gMist.mistRgba.data() + i * 4U;
+			if (px[3] == 0) {
+				continue;
+			}
+			const float luma = static_cast<float>(px[0]) * 0.30F
+			    + static_cast<float>(px[1]) * 0.59F
+			    + static_cast<float>(px[2]) * 0.11F;
+			px[0] = static_cast<uint8_t>(std::clamp(luma * 0.85F + 0.5F, 0.0F, 255.0F));
+			px[1] = static_cast<uint8_t>(std::clamp(luma * 0.16F + 0.5F, 0.0F, 255.0F));
+			px[2] = static_cast<uint8_t>(std::clamp(luma * 0.14F + 0.5F, 0.0F, 255.0F));
+		}
+	}
+}
+
+void ReliquaryMistEndUiCapture(const Surface & /*out*/)
+{
+	gReliquaryMistCaptureMode = ReliquaryMistCaptureMode::None;
+}
+
+bool HasReliquaryMistPresentFrame()
+{
+#ifdef USE_SDL1
+	return false;
+#else
+	return gMist.frameReady && IsReliquaryMistActive() && PalSurface != nullptr && PalSurface->pixels != nullptr;
+#endif
+}
+
+#ifndef USE_SDL1
+void ReliquaryMistPresentSdl(SDL_Renderer *targetRenderer, SDL_Texture *baseTexture, SDL_Surface *outputSurface)
+{
+	if (targetRenderer == nullptr || baseTexture == nullptr || outputSurface == nullptr
+	    || outputSurface->pixels == nullptr || outputSurface->format == nullptr
+	    || PalSurface == nullptr || PalSurface->pixels == nullptr) {
+		return;
+	}
+
+	const int logicalW = std::min(gMist.logicalW, std::min(outputSurface->w, PalSurface->w));
+	const int viewportH = std::min(gMist.viewportH, std::min(outputSurface->h, PalSurface->h));
+	if (logicalW <= 0 || viewportH <= 0
+	    || !EnsureSdlTextures(targetRenderer, gMist.halfW, gMist.halfH, logicalW, viewportH)) {
+		// Graceful fallback to standard baseTexture upload if texture creation failed.
+		SDL_UpdateTexture(baseTexture, nullptr, outputSurface->pixels, outputSurface->pitch);
+		SDL_SetRenderDrawColor(targetRenderer, 0, 0, 0, 255);
+		SDL_RenderClear(targetRenderer);
+		SDL_RenderCopy(targetRenderer, baseTexture, nullptr, nullptr);
+		return;
+	}
+
+	// Precompute 256-entry palette LUT in outputSurface's exact native pixel format.
+	std::array<uint32_t, 256> palNative {};
+	for (size_t i = 0; i < 256; ++i) {
+		const SDL_Color &c = system_palette[i];
+		palNative[i] = SDL_MapRGBA(outputSurface->format, c.r, c.g, c.b, 255);
+	}
+
+	// Single linear pass:
+	// - Writes pure World pixels into outputSurface[0..viewportH) (preserving bottom bar below viewportH).
+	// - Writes zero-artifact RGBA32 UI pixels (opaque black index-0 + exact transRect darkening) into uiRgba.
+	const auto *palPixels = static_cast<const uint8_t *>(PalSurface->pixels);
+	const int palPitch = PalSurface->pitch;
+	const uint8_t bpp = outputSurface->format->BytesPerPixel;
+
+	for (int y = 0; y < viewportH; ++y) {
+		const uint8_t *palRow = palPixels + static_cast<size_t>(y) * static_cast<size_t>(palPitch);
+		const size_t rowBase = static_cast<size_t>(y) * static_cast<size_t>(gMist.logicalW);
+		const uint8_t *worldRow = gMist.worldSnapshot8.data() + rowBase;
+		const uint8_t *maskRow = gMist.uiMask.data() + rowBase;
+		uint8_t *uiRow = gMist.uiRgba.data() + static_cast<size_t>(y) * static_cast<size_t>(logicalW) * 4U;
+		auto *outBytes = static_cast<uint8_t *>(outputSurface->pixels) + static_cast<size_t>(y) * static_cast<size_t>(outputSurface->pitch);
+
+		if (bpp == 4) {
+			auto *out32 = reinterpret_cast<uint32_t *>(outBytes);
+			for (int x = 0; x < logicalW; ++x) {
+				const uint8_t pre = worldRow[x];
+				const uint8_t post = palRow[x];
+				out32[x] = palNative[pre];
+
+				const ReliquaryMistUiCompositeResult uiPx = ResolveUiPixel(pre, post, maskRow[x], system_palette);
+				uiRow[0] = uiPx.r;
+				uiRow[1] = uiPx.g;
+				uiRow[2] = uiPx.b;
+				uiRow[3] = uiPx.a;
+				uiRow += 4;
+			}
+		} else {
+			for (int x = 0; x < logicalW; ++x) {
+				const uint8_t pre = worldRow[x];
+				const uint8_t post = palRow[x];
+				const uint32_t native = palNative[pre];
+				std::memcpy(outBytes + static_cast<size_t>(x) * static_cast<size_t>(bpp), &native, bpp);
+
+				const ReliquaryMistUiCompositeResult uiPx = ResolveUiPixel(pre, post, maskRow[x], system_palette);
+				uiRow[0] = uiPx.r;
+				uiRow[1] = uiPx.g;
+				uiRow[2] = uiPx.b;
+				uiRow[3] = uiPx.a;
+				uiRow += 4;
+			}
+		}
+	}
+
+	// Scale mist smoothly with PaletteFadeIn / PaletteFadeOut.
+	const uint8_t fadeMod = (logical_palette[255].r > 0)
+	    ? static_cast<uint8_t>(std::min<int>(255, (static_cast<int>(system_palette[255].r) * 255) / static_cast<int>(logical_palette[255].r)))
+	    : system_palette[255].r;
+	SDL_SetTextureColorMod(gMist.mistTex, fadeMod, fadeMod, fadeMod);
+
+	// Layer 1: Pure World viewport + bottom control bar
+	SDL_UpdateTexture(baseTexture, nullptr, outputSurface->pixels, outputSurface->pitch);
+	SDL_SetRenderDrawColor(targetRenderer, 0, 0, 0, 255);
+	SDL_RenderClear(targetRenderer);
+	SDL_RenderCopy(targetRenderer, baseTexture, nullptr, nullptr);
+
+	const SDL_Rect viewportDst { 0, 0, logicalW, viewportH };
+
+	// Layer 2: Half-res 32-bit RGBA mist (GPU bilinear upscaled, strictly below all UI)
+	SDL_UpdateTexture(gMist.mistTex, nullptr, gMist.mistRgba.data(), gMist.halfW * 4);
+	SDL_RenderCopy(targetRenderer, gMist.mistTex, nullptr, &viewportDst);
+
+	// Layer 3: Full-res 32-bit RGBA UI layer (strictly on top of mist)
+	SDL_UpdateTexture(gMist.uiTex, nullptr, gMist.uiRgba.data(), logicalW * 4);
+	SDL_RenderCopy(targetRenderer, gMist.uiTex, nullptr, &viewportDst);
+}
+#endif
+
+// --- Pure / Testable Helpers ---
+
+ReliquaryMistTileKind ClassifyReliquaryMistTile(Point tile)
+{
+	if (!InDungeonBounds(tile)) {
+		return ReliquaryMistTileKind::Blocked;
+	}
+	const uint16_t piece = dPiece[tile.x][tile.y];
+	if (piece == 0) {
+		return ReliquaryMistTileKind::Blocked;
+	}
+
+	// Check L1 cathedral doors explicitly: closed doors block 100%, opened doors pass 100%.
+	const int8_t rawObj = dObject[tile.x][tile.y];
+	if (rawObj != 0) {
+		const int oi = rawObj > 0 ? (static_cast<int>(rawObj) - 1) : (-static_cast<int>(rawObj) - 1);
+		if (oi >= 0 && oi < MAXOBJECTS) {
+			const Object &obj = Objects[oi];
+			if (obj._otype == OBJ_L1LDOOR || obj._otype == OBJ_L1RDOOR) {
+				// DOOR_CLOSED == 0; DOOR_OPEN == 1, DOOR_BLOCKED == 2.
+				return (obj._oVar4 == 0) ? ReliquaryMistTileKind::Blocked : ReliquaryMistTileKind::Open;
+			}
+		}
+	}
+
+	if (!TileHasAny(piece, TileProperties::Solid)) {
+		return ReliquaryMistTileKind::Open;
+	}
+	// Iron grates are Solid without BlockMissile (nSolidTable && !nMissileTable).
+	if (!TileHasAny(piece, TileProperties::BlockMissile)) {
+		return ReliquaryMistTileKind::Grate;
+	}
+	return ReliquaryMistTileKind::Blocked;
+}
+
+float GetReliquaryMistTilePermeability(Point tile)
+{
+	switch (ClassifyReliquaryMistTile(tile)) {
+	case ReliquaryMistTileKind::Open:
+		return kReliquaryMistOpenTransfer;
+	case ReliquaryMistTileKind::Grate:
+		return kReliquaryMistGrateTransfer;
+	case ReliquaryMistTileKind::Blocked:
+	default:
+		return kReliquaryMistBlockedTransfer;
+	}
+}
+
+bool IsReliquaryMistFireBurnMissile(MissileID id) noexcept
+{
+	switch (id) {
+	case MissileID::Firebolt:
+	case MissileID::Fireball:
+	case MissileID::FireWall:
+	case MissileID::FlameWave:
+	case MissileID::Guardian:
+	case MissileID::Inferno:
+		return true;
+	default:
+		return false;
+	}
+}
+
+uint8_t ComputeReliquaryMistKneeOcclusion(int pixelY, int footY, int zoomScale) noexcept
+{
+	const int scale = std::max(1, zoomScale);
+	const int heightAboveFootPx = (footY - pixelY) * scale;
+	if (heightAboveFootPx >= kReliquaryMistKneeSolidHeightPx) {
+		return 255;
+	}
+	if (heightAboveFootPx <= kReliquaryMistFootFreeBandPx) {
+		return 0;
+	}
+	const int bandPos = heightAboveFootPx - kReliquaryMistFootFreeBandPx;
+	return static_cast<uint8_t>((bandPos * 255 + (kReliquaryMistKneeBandPx / 2)) / kReliquaryMistKneeBandPx);
+}
+
+void ResetReliquaryMistGridForTest(float initialDensity, bool clearVaultMask)
+{
+	EnsureNoiseLutInitialized();
+	const float clamped = std::clamp(initialDensity, 0.0F, 1.0F);
+	for (int x = 0; x < MAXDUNX; ++x) {
+		gMist.densityA[x].fill(clamped);
+		gMist.densityB[x].fill(clamped);
+		if (clearVaultMask) {
+			gMist.vaultMask[x].fill(0);
+		}
+	}
+	gMist.useBufferB = false;
+	gMist.prevPlayerTileValid.fill(false);
+	gMist.simAccumMs = 0;
+	gMist.levelInitialized = true;
+}
+
+void SetReliquaryMistTileDensityForTest(Point tile, float density)
+{
+	if (!InDungeonBounds(tile)) {
+		return;
+	}
+	const float clamped = std::clamp(density, 0.0F, 1.0F);
+	gMist.densityA[tile.x][tile.y] = clamped;
+	gMist.densityB[tile.x][tile.y] = clamped;
+}
+
+void SetReliquaryMistVaultTileForTest(Point tile, bool isVault)
+{
+	if (!InDungeonBounds(tile)) {
+		return;
+	}
+	gMist.vaultMask[tile.x][tile.y] = isVault ? 1 : 0;
+}
+
+float GetReliquaryMistTileDensity(Point tile)
+{
+	if (!InDungeonBounds(tile)) {
+		return 0.0F;
+	}
+	return CurrentDensityConst()[tile.x][tile.y];
+}
+
+bool IsReliquaryMistVaultTile(Point tile)
+{
+	if (!InDungeonBounds(tile)) {
+		return false;
+	}
+	return gMist.vaultMask[tile.x][tile.y] != 0;
+}
+
+void InitializeReliquaryMistFromLevelStateForTest(Point entranceTile, int prewarmSteps)
+{
+	InitializeFromCurrentLevel(entranceTile, prewarmSteps);
+}
+
+void StepReliquaryMistSimulationForTest(int steps)
+{
+	EnsureNoiseLutInitialized();
+	const int count = std::max(0, steps);
+	for (int i = 0; i < count; ++i) {
+		StepFullSimulationOnce();
+	}
+}
+
+ReliquaryMistPixelSample EvaluateReliquaryMistPixelForTest(
+    int /*hx*/,
+    int /*hy*/,
+    float wx,
+    float wy,
+    int level,
+    int16_t wallDepth,
+    uint8_t silhouetteOccl,
+    int16_t silhouetteDepth,
+    float timeSec)
+{
+	EnsureNoiseLutInitialized();
+	// 8 px lower on screen corresponds to (+0.25, +0.25) in isometric world tile coords.
+	return EvaluateMistSample(
+	    wx,
+	    wy,
+	    wx + 0.25F,
+	    wy + 0.25F,
+	    level,
+	    wallDepth,
+	    silhouetteOccl,
+	    silhouetteDepth,
+	    timeSec,
+	    /*applyRedBackTint=*/false);
+}
+
+void RasterizeReliquaryMistBufferForTest(
+    int logicalW,
+    int viewportH,
+    Point startTile,
+    Displacement startOffset,
+    int level,
+    float timeSec,
+    std::vector<uint8_t> &outRgba)
+{
+	RasterizeMistToBuffer(
+	    logicalW,
+	    viewportH,
+	    startTile,
+	    startOffset,
+	    /*zoomed=*/false,
+	    /*zoomOffsetX=*/0,
+	    level,
+	    timeSec,
+	    /*useOcclusionBuffers=*/false,
+	    /*applyRedBackTint=*/false,
+	    outRgba);
+}
+
+ReliquaryMistUiCompositeResult ResolveReliquaryMistUiPixelForTest(
+    uint8_t preWorldIdx,
+    uint8_t postPalIdx,
+    uint8_t uiMask,
+    const std::array<SDL_Color, 256> &palette)
+{
+	return ResolveUiPixel(preWorldIdx, postPalIdx, uiMask, palette);
+}
+
+} // namespace devilution

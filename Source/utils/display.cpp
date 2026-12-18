@@ -30,6 +30,9 @@
 #include "controls/touch/gamepad.h"
 #include "engine/backbuffer_state.hpp"
 #include "engine/dx.h"
+#ifndef USE_SDL1
+#include "engine/render/reliquary_mist.h"
+#endif
 #include "options.h"
 #include "qol/party_hud.hpp"
 #include "utils/eternity_icon_data.hpp"
@@ -191,6 +194,7 @@ void FreeRenderer()
 
 	ClearRealmTransitionFadeOut();
 	ShutdownPartyHudSdl();
+	ShutdownReliquaryMistSdl();
 
 	if (renderer != nullptr) {
 		SDL_DestroyRenderer(renderer);

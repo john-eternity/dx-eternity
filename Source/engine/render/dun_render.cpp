@@ -19,6 +19,7 @@
 #include <cstdint>
 
 #include "engine/render/blit_impl.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "lighting.h"
 #include "options.h"
 #include "utils/attributes.h"
@@ -1142,6 +1143,10 @@ void RenderTile(const Surface &out, Point position,
 	const Clip clip = CalculateClip(position.x, position.y, Width, GetTileHeight(tile), out);
 	if (clip.width <= 0 || clip.height <= 0)
 		return;
+
+	if (DVL_UNLIKELY(IsReliquaryMistTileCaptureActive())) {
+		ReliquaryMistCaptureDungeonTile(out, position, levelCelBlock, maskType);
+	}
 
 	const auto *pFrameTable = reinterpret_cast<const uint32_t *>(pDungeonCels.get());
 	const auto *src = reinterpret_cast<const uint8_t *>(&pDungeonCels[SDL_SwapLE32(pFrameTable[levelCelBlock.frame()])]);

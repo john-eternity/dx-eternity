@@ -15,6 +15,7 @@
 #include "engine/dx.h"
 #include "engine/load_cel.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/text_render.hpp"
 #include "levels/reliquary_wfc.h"
 #include "playerdat.hpp"
@@ -270,6 +271,7 @@ void DrawQTextBack(const Surface &out)
 	const Point uiPosition = GetUIRectangle().position;
 	ClxDraw(out, uiPosition + Displacement { 24, 327 }, (*pTextBoxCels)[0]);
 	DrawHalfTransparentRectTo(out, uiPosition.x + 27, uiPosition.y + 28, 585, 297);
+	ReliquaryMistMarkTransRect(out, uiPosition.x + 27, uiPosition.y + 28, 585, 297);
 }
 
 void DrawQText(const Surface &out)

@@ -37,6 +37,7 @@
 #include "engine/random.hpp"
 #include "engine/render/caves_lava_bubbles.h"
 #include "engine/render/day_night.h"
+#include "engine/render/reliquary_mist.h"
 #include "engine/render/scrollrt.h"
 #include "engine/render/weather.h"
 #include "engine/sound.h"
@@ -126,7 +127,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v1.1j";
+char gszProductName[64] = "DX-Eternity Beta v1.1k";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -151,7 +152,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v1.1j";
+char gszVersionNumber[64] = "Beta v1.1k";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -213,6 +214,7 @@ void FreeGame()
 	FreeGameMem();
 	ResetTormentSessionTownWarps();
 	ResetReliquarySessionState();
+	ClearReliquaryMistFrame();
 	ResetWeatherState();
 	sound_stop();
 	stream_stop();
@@ -1029,6 +1031,7 @@ void RunGameLoop(interface_mode uMsg)
 #ifndef USE_SDL1
 			if (event.type == SDL_RENDER_TARGETS_RESET || event.type == SDL_RENDER_DEVICE_RESET) {
 				ShutdownPartyHudSdl();
+				ShutdownReliquaryMistSdl();
 			}
 #endif
 			HandleMessage(event, modState);
@@ -1346,8 +1349,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v1.1j") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v1.1j") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v1.1k") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v1.1k") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -3345,6 +3348,7 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	}
 
 	ResetCavesLavaBubbles();
+	OnReliquaryMistLevelLoad();
 	if (gbIsClosedRealm && MyPlayer != nullptr) {
 		GetRealmClient().NotifyFloorTransition(currlevel, MyPlayer->position.tile);
 		RealmTraceLog("[6] Tristram / Level %u Loaded OK (pos=%d,%d hp=%d/%d)",
