@@ -167,6 +167,11 @@ void ResetExocetHudFontCache();
 bool IsExocetHudFontLoaded();
 
 /**
+ * @brief Returns the computed lowercase 't' -> uppercase 'T' scale factor for the loaded Exocet HUD font.
+ */
+float GetExocetLowercaseTScale();
+
+/**
  * @brief Rasterizes a single UTF-8 line using the loaded Exocet TTF font with anti-aliased
  * stb_truetype coverage and a 1px dark drop shadow at (+shadowOffset, +shadowOffset).
  * Returns false (leaving fallback to GameFont12) if the font is not loaded, UTF-8 is invalid,

@@ -858,7 +858,9 @@ TEST_F(PartyHudTest, ExocetLowercaseTMatchesSmallCapsHeightAndBaseline)
 		int minY = 0;
 		int maxY = 0;
 		int inkH = 0;
+		int minX = 0;
 		int maxX = 0;
+		int topRowWidth = 0;
 	};
 	auto measureGlyphInk = [](const char *glyphStr, float pxHeight) -> GlyphInkMetrics {
 		constexpr int kW = 128;
@@ -868,6 +870,7 @@ TEST_F(PartyHudTest, ExocetLowercaseTMatchesSmallCapsHeightAndBaseline)
 		EXPECT_TRUE(RasterizeExocetLineRgba(rgba, kW, kH, 8, 8, glyphStr, pxHeight, kWhite, 1));
 		int minY = kH;
 		int maxY = -1;
+		int minX = kW;
 		int maxX = -1;
 		for (int y = 0; y < kH; ++y) {
 			for (int x = 0; x < kW; ++x) {
@@ -876,29 +879,48 @@ TEST_F(PartyHudTest, ExocetLowercaseTMatchesSmallCapsHeightAndBaseline)
 				if (rgba[idx + 0] > 0U && rgba[idx + 3] > 0U) {
 					minY = std::min(minY, y);
 					maxY = std::max(maxY, y);
+					minX = std::min(minX, x);
 					maxX = std::max(maxX, x);
 				}
 			}
 		}
 		EXPECT_GE(maxY, minY) << "No foreground ink for " << glyphStr;
-		return GlyphInkMetrics { minY, maxY, maxY - minY + 1, maxX };
+		int topRowWidth = 0;
+		for (int y = minY; y <= std::min(maxY, minY + 1); ++y) {
+			int rowMinX = kW;
+			int rowMaxX = -1;
+			for (int x = 0; x < kW; ++x) {
+				const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(kW) + static_cast<size_t>(x)) * 4U;
+				if (rgba[idx + 0] > 0U && rgba[idx + 3] > 0U) {
+					rowMinX = std::min(rowMinX, x);
+					rowMaxX = std::max(rowMaxX, x);
+				}
+			}
+			if (rowMaxX >= rowMinX) {
+				topRowWidth = std::max(topRowWidth, rowMaxX - rowMinX + 1);
+			}
+		}
+		return GlyphInkMetrics { minY, maxY, maxY - minY + 1, minX, maxX, topRowWidth };
 	};
 
 	constexpr float kTestPx = 24.0F;
 	const GlyphInkMetrics mUpperT = measureGlyphInk("T", kTestPx);
 	const GlyphInkMetrics mUpperE = measureGlyphInk("E", kTestPx);
 	const GlyphInkMetrics mLowerT = measureGlyphInk("t", kTestPx);
-	const GlyphInkMetrics mLowerE = measureGlyphInk("e", kTestPx);
 	const GlyphInkMetrics mLowerN = measureGlyphInk("n", kTestPx);
+	const GlyphInkMetrics mLowerS = measureGlyphInk("s", kTestPx);
 
-	// Lowercase 't' must be strictly shorter than uppercase 'T' and match small-caps 'e'/'n' within <= 1 px.
-	EXPECT_LT(mLowerT.inkH, mUpperT.inkH);
-	EXPECT_LE(std::abs(mLowerT.inkH - mLowerE.inkH), 1);
+	// Lowercase 't' must match 'n' and 's' height and baseline within <= 1 px.
 	EXPECT_LE(std::abs(mLowerT.inkH - mLowerN.inkH), 1);
-
-	// Baseline bottom of lowercase 't' aligns within <= 1 px of 'e' and 'n'.
-	EXPECT_LE(std::abs(mLowerT.maxY - mLowerE.maxY), 1);
+	EXPECT_LE(std::abs(mLowerT.inkH - mLowerS.inkH), 1);
 	EXPECT_LE(std::abs(mLowerT.maxY - mLowerN.maxY), 1);
+	EXPECT_LE(std::abs(mLowerT.maxY - mLowerS.maxY), 1);
+
+	// Lowercase 't' must render using the 'T' glyph shape (wide top crossbar matching scaled 'T').
+	const float tScale = GetExocetLowercaseTScale();
+	const int expectedCrossbarW = static_cast<int>(std::lround(static_cast<float>(mUpperT.topRowWidth) * tScale));
+	EXPECT_LE(std::abs(mLowerT.topRowWidth - expectedCrossbarW), 2);
+	EXPECT_GE(mLowerT.topRowWidth, ((mLowerT.maxX - mLowerT.minX + 1) * 2) / 3);
 
 	// Uppercase 'T' preserves full cap height.
 	EXPECT_GE(mUpperT.inkH, mUpperE.inkH - 1);
@@ -933,6 +955,212 @@ TEST_F(PartyHudTest, ExocetLowercaseTMatchesSmallCapsHeightAndBaseline)
 		EXPECT_GE(maxFgX, minFgX) << word;
 		EXPECT_LE(maxFgX - kDstX + 1, measW + 1) << word;
 	}
+
+	ResetExocetHudFontCache();
+}
+
+namespace {
+
+std::vector<uint8_t> BuildUnicaseExocetTestTtf()
+{
+	auto appendU16 = [](std::vector<uint8_t> &buf, uint16_t v) {
+		buf.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFU));
+		buf.push_back(static_cast<uint8_t>(v & 0xFFU));
+	};
+	auto appendI16 = [&](std::vector<uint8_t> &buf, int16_t v) {
+		appendU16(buf, static_cast<uint16_t>(v));
+	};
+	auto appendU32 = [](std::vector<uint8_t> &buf, uint32_t v) {
+		buf.push_back(static_cast<uint8_t>((v >> 24U) & 0xFFU));
+		buf.push_back(static_cast<uint8_t>((v >> 16U) & 0xFFU));
+		buf.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFU));
+		buf.push_back(static_cast<uint8_t>(v & 0xFFU));
+	};
+
+	struct RectSpec {
+		int16_t x0;
+		int16_t y0;
+		int16_t x1;
+		int16_t y1;
+	};
+	auto makeSimpleRectGlyph = [&](const std::vector<RectSpec> &rects) {
+		std::vector<uint8_t> g;
+		if (rects.empty())
+			return g;
+		int16_t minX = rects[0].x0;
+		int16_t minY = rects[0].y0;
+		int16_t maxX = rects[0].x1;
+		int16_t maxY = rects[0].y1;
+		for (const auto &r : rects) {
+			minX = std::min(minX, r.x0);
+			minY = std::min(minY, r.y0);
+			maxX = std::max(maxX, r.x1);
+			maxY = std::max(maxY, r.y1);
+		}
+		appendI16(g, static_cast<int16_t>(rects.size()));
+		appendI16(g, minX);
+		appendI16(g, minY);
+		appendI16(g, maxX);
+		appendI16(g, maxY);
+		for (size_t i = 0; i < rects.size(); ++i) {
+			appendU16(g, static_cast<uint16_t>(i * 4U + 3U));
+		}
+		appendU16(g, 0); // instructionLength = 0
+		const size_t numPts = rects.size() * 4U;
+		for (size_t i = 0; i < numPts; ++i) {
+			g.push_back(0x01U); // on-curve, 16-bit x and y
+		}
+		int16_t curX = 0;
+		for (const auto &r : rects) {
+			const int16_t xs[4] = { r.x0, r.x1, r.x1, r.x0 };
+			for (int16_t x : xs) {
+				appendI16(g, static_cast<int16_t>(x - curX));
+				curX = x;
+			}
+		}
+		int16_t curY = 0;
+		for (const auto &r : rects) {
+			const int16_t ys[4] = { r.y0, r.y0, r.y1, r.y1 };
+			for (int16_t y : ys) {
+				appendI16(g, static_cast<int16_t>(y - curY));
+				curY = y;
+			}
+		}
+		while ((g.size() % 2U) != 0U)
+			g.push_back(0);
+		return g;
+	};
+
+	// Glyph 0: .notdef (empty), 1: 'T', 2: 'n', 3: 's', 4: 'c', 5: 't' (cross '+')
+	std::vector<std::vector<uint8_t>> glyphs(6);
+	glyphs[1] = makeSimpleRectGlyph({ { 50, 580, 550, 700 }, { 240, 0, 360, 580 } });
+	glyphs[2] = makeSimpleRectGlyph({ { 50, 0, 550, 700 } });
+	glyphs[3] = makeSimpleRectGlyph({ { 50, 0, 550, 700 } });
+	glyphs[4] = makeSimpleRectGlyph({ { 50, 0, 550, 700 } });
+	glyphs[5] = makeSimpleRectGlyph({ { 250, 100, 350, 600 }, { 100, 300, 500, 400 } });
+
+	std::vector<uint8_t> glyf;
+	std::vector<uint8_t> loca;
+	for (const auto &g : glyphs) {
+		appendU16(loca, static_cast<uint16_t>(glyf.size() / 2U));
+		glyf.insert(glyf.end(), g.begin(), g.end());
+	}
+	appendU16(loca, static_cast<uint16_t>(glyf.size() / 2U));
+
+	std::vector<uint8_t> head(54, 0);
+	head[0] = 0; head[1] = 1; // version 1.0
+	head[12] = 0x5FU; head[13] = 0x0FU; head[14] = 0x3CU; head[15] = 0xF5U; // magicNumber
+	head[18] = static_cast<uint8_t>(1000U >> 8U);
+	head[19] = static_cast<uint8_t>(1000U & 0xFFU);
+	// xMin=50, yMin=0, xMax=550, yMax=700, indexToLocFormat=0 (short)
+	head[36] = 0; head[37] = 50;
+	head[40] = static_cast<uint8_t>(550U >> 8U); head[41] = static_cast<uint8_t>(550U & 0xFFU);
+	head[42] = static_cast<uint8_t>(700U >> 8U); head[43] = static_cast<uint8_t>(700U & 0xFFU);
+
+	std::vector<uint8_t> hhea(36, 0);
+	hhea[0] = 0; hhea[1] = 1;
+	hhea[4] = static_cast<uint8_t>(800U >> 8U); hhea[5] = static_cast<uint8_t>(800U & 0xFFU); // ascent
+	hhea[6] = 0xFFU; hhea[7] = 0x38U; // descent = -200
+	hhea[34] = 0; hhea[35] = 6; // numberOfHMetrics
+
+	std::vector<uint8_t> maxp(6, 0);
+	maxp[0] = 0; maxp[1] = 1;
+	maxp[4] = 0; maxp[5] = 6; // numGlyphs = 6
+
+	std::vector<uint8_t> hmtx;
+	for (int i = 0; i < 6; ++i) {
+		appendU16(hmtx, 600);
+		appendI16(hmtx, 50);
+	}
+
+	// cmap format 4 mapping 'T'(84)->1, 'c'(99)->4, 'n'(110)->2, 's'(115)->3, 't'(116)->5, 0xFFFF->0
+	const std::array<uint16_t, 6> endCodes = { 84, 99, 110, 115, 116, 0xFFFF };
+	const std::array<uint16_t, 6> startCodes = { 84, 99, 110, 115, 116, 0xFFFF };
+	const std::array<int16_t, 6> idDeltas = { 1 - 84, 4 - 99, 2 - 110, 3 - 115, 5 - 116, 1 };
+	std::vector<uint8_t> cmap;
+	appendU16(cmap, 0); // version
+	appendU16(cmap, 1); // numTables
+	appendU16(cmap, 3); // platformID
+	appendU16(cmap, 1); // encodingID
+	appendU32(cmap, 12); // offset
+	constexpr uint16_t segCount = 6;
+	constexpr uint16_t subLen = 16 + segCount * 8;
+	appendU16(cmap, 4); // format
+	appendU16(cmap, subLen);
+	appendU16(cmap, 0); // language
+	appendU16(cmap, segCount * 2);
+	appendU16(cmap, 8); // searchRange
+	appendU16(cmap, 2); // entrySelector
+	appendU16(cmap, segCount * 2 - 8); // rangeShift
+	for (uint16_t c : endCodes)
+		appendU16(cmap, c);
+	appendU16(cmap, 0); // reservedPad
+	for (uint16_t c : startCodes)
+		appendU16(cmap, c);
+	for (int16_t d : idDeltas)
+		appendI16(cmap, d);
+	for (uint16_t i = 0; i < segCount; ++i)
+		appendU16(cmap, 0); // idRangeOffset
+
+	struct TableEntry {
+		const char *tag;
+		std::vector<uint8_t> data;
+	};
+	std::vector<TableEntry> tables = {
+		{ "cmap", cmap },
+		{ "glyf", glyf },
+		{ "head", head },
+		{ "hhea", hhea },
+		{ "hmtx", hmtx },
+		{ "loca", loca },
+		{ "maxp", maxp },
+	};
+
+	std::vector<uint8_t> ttf;
+	appendU32(ttf, 0x00010000U);
+	appendU16(ttf, static_cast<uint16_t>(tables.size()));
+	appendU16(ttf, 64);
+	appendU16(ttf, 2);
+	appendU16(ttf, static_cast<uint16_t>(tables.size() * 16U - 64U));
+
+	uint32_t offset = 12U + static_cast<uint32_t>(tables.size()) * 16U;
+	for (const auto &t : tables) {
+		for (int i = 0; i < 4; ++i)
+			ttf.push_back(static_cast<uint8_t>(t.tag[i]));
+		appendU32(ttf, 0); // checkSum
+		appendU32(ttf, offset);
+		appendU32(ttf, static_cast<uint32_t>(t.data.size()));
+		offset += static_cast<uint32_t>((t.data.size() + 3U) & ~3U);
+	}
+	for (const auto &t : tables) {
+		ttf.insert(ttf.end(), t.data.begin(), t.data.end());
+		while ((ttf.size() % 4U) != 0U)
+			ttf.push_back(0);
+	}
+	return ttf;
+}
+
+} // namespace
+
+TEST_F(PartyHudTest, ExocetUnicaseLowercaseTRendersFullHeightTAndNoShrink)
+{
+	ResetExocetHudFontCache();
+
+	const std::vector<uint8_t> unicaseTtf = BuildUnicaseExocetTestTtf();
+	ASSERT_TRUE(LoadExocetHudFontFromMemory(unicaseTtf.data(), unicaseTtf.size()));
+	EXPECT_FLOAT_EQ(GetExocetLowercaseTScale(), 1.0F);
+
+	constexpr int kW = 96;
+	constexpr int kH = 48;
+	constexpr float kPx = 24.0F;
+	constexpr SDL_Color kWhite { 255, 255, 255, 255 };
+
+	std::vector<uint8_t> rgbaUpperT(static_cast<size_t>(kW) * static_cast<size_t>(kH) * 4U, 0U);
+	std::vector<uint8_t> rgbaLowerT(static_cast<size_t>(kW) * static_cast<size_t>(kH) * 4U, 0U);
+	ASSERT_TRUE(RasterizeExocetLineRgba(rgbaUpperT, kW, kH, 8, 8, "T", kPx, kWhite, 1));
+	ASSERT_TRUE(RasterizeExocetLineRgba(rgbaLowerT, kW, kH, 8, 8, "t", kPx, kWhite, 1));
+
+	EXPECT_EQ(rgbaLowerT, rgbaUpperT);
 
 	ResetExocetHudFontCache();
 }

@@ -95,13 +95,13 @@ float ComputeExocetLowercaseTScale(const stbtt_fontinfo &info)
 	int ty0 = 0;
 	int tx1 = 0;
 	int ty1 = 0;
-	if (stbtt_GetCodepointBox(&info, static_cast<int>('t'), &tx0, &ty0, &tx1, &ty1) == 0 || ty1 <= ty0)
-		return 0.75F;
-	const float tHeight = static_cast<float>(ty1 - ty0);
+	if (stbtt_GetCodepointBox(&info, static_cast<int>('T'), &tx0, &ty0, &tx1, &ty1) == 0 || ty1 <= ty0)
+		return 1.0F;
+	const float capTHeight = static_cast<float>(ty1 - ty0);
 
 	float refSum = 0.0F;
 	int refCount = 0;
-	for (int cp : { static_cast<int>('e'), static_cast<int>('n'), static_cast<int>('s') }) {
+	for (int cp : { static_cast<int>('n'), static_cast<int>('s'), static_cast<int>('c') }) {
 		int rx0 = 0;
 		int ry0 = 0;
 		int rx1 = 0;
@@ -112,9 +112,9 @@ float ComputeExocetLowercaseTScale(const stbtt_fontinfo &info)
 		}
 	}
 	if (refCount == 0 || refSum <= 0.0F)
-		return 0.75F;
+		return 1.0F;
 	const float refHeight = refSum / static_cast<float>(refCount);
-	return std::clamp(refHeight / tHeight, 0.65F, 0.85F);
+	return std::clamp(refHeight / capTHeight, 0.65F, 1.0F);
 }
 
 bool LoadMpqFontBytes(const char *assetPath, std::vector<unsigned char> &outBytes)
@@ -922,6 +922,11 @@ bool IsExocetHudFontLoaded()
 	return gExocetFont.loaded;
 }
 
+float GetExocetLowercaseTScale()
+{
+	return gExocetFont.loaded ? gExocetFont.lowercaseTScale : 1.0F;
+}
+
 bool MeasureExocetLine(string_view text, float pixelHeight, int &outWidth, int &outHeight)
 {
 	outWidth = 0;
@@ -948,15 +953,17 @@ bool MeasureExocetLine(string_view text, float pixelHeight, int &outWidth, int &
 	float penX = 0.0F;
 	int maxRight = 0;
 	int prevGlyph = 0;
-	uint32_t prevCp = 0;
+	bool prevWasLowerT = false;
 	for (uint32_t cp : codepoints) {
-		const int glyphIdx = stbtt_FindGlyphIndex(&info, static_cast<int>(cp));
+		const bool isLowerT = (cp == static_cast<uint32_t>('t'));
+		const uint32_t glyphCp = isLowerT ? static_cast<uint32_t>('T') : cp;
+		const int glyphIdx = stbtt_FindGlyphIndex(&info, static_cast<int>(glyphCp));
 		if (cp != static_cast<uint32_t>(' ') && glyphIdx == 0)
 			return false;
 
-		const float glyphScale = (cp == static_cast<uint32_t>('t')) ? (scale * gExocetFont.lowercaseTScale) : scale;
+		const float glyphScale = isLowerT ? (scale * gExocetFont.lowercaseTScale) : scale;
 		if (prevGlyph != 0 && glyphIdx != 0) {
-			const float kernScale = (prevCp == static_cast<uint32_t>('t') || cp == static_cast<uint32_t>('t'))
+			const float kernScale = (prevWasLowerT || isLowerT)
 			    ? (scale * gExocetFont.lowercaseTScale)
 			    : scale;
 			penX += static_cast<float>(stbtt_GetGlyphKernAdvance(&info, prevGlyph, glyphIdx)) * kernScale;
@@ -976,7 +983,7 @@ bool MeasureExocetLine(string_view text, float pixelHeight, int &outWidth, int &
 		stbtt_GetGlyphHMetrics(&info, glyphIdx, &adv, &lsb);
 		penX += static_cast<float>(adv) * glyphScale;
 		prevGlyph = glyphIdx;
-		prevCp = cp;
+		prevWasLowerT = isLowerT;
 	}
 
 	outWidth = std::max(maxRight, static_cast<int>(std::ceil(penX)));
@@ -1026,15 +1033,17 @@ bool RasterizeExocetLineRgba(
 
 	float penX = 0.0F;
 	int prevGlyph = 0;
-	uint32_t prevCp = 0;
+	bool prevWasLowerT = false;
 	for (uint32_t cp : codepoints) {
-		const int glyphIdx = stbtt_FindGlyphIndex(&info, static_cast<int>(cp));
+		const bool isLowerT = (cp == static_cast<uint32_t>('t'));
+		const uint32_t glyphCp = isLowerT ? static_cast<uint32_t>('T') : cp;
+		const int glyphIdx = stbtt_FindGlyphIndex(&info, static_cast<int>(glyphCp));
 		if (cp != static_cast<uint32_t>(' ') && glyphIdx == 0)
 			return false;
 
-		const float glyphScale = (cp == static_cast<uint32_t>('t')) ? (scale * gExocetFont.lowercaseTScale) : scale;
+		const float glyphScale = isLowerT ? (scale * gExocetFont.lowercaseTScale) : scale;
 		if (prevGlyph != 0 && glyphIdx != 0) {
-			const float kernScale = (prevCp == static_cast<uint32_t>('t') || cp == static_cast<uint32_t>('t'))
+			const float kernScale = (prevWasLowerT || isLowerT)
 			    ? (scale * gExocetFont.lowercaseTScale)
 			    : scale;
 			penX += static_cast<float>(stbtt_GetGlyphKernAdvance(&info, prevGlyph, glyphIdx)) * kernScale;
@@ -1056,7 +1065,7 @@ bool RasterizeExocetLineRgba(
 		stbtt_GetGlyphHMetrics(&info, glyphIdx, &adv, &lsb);
 		penX += static_cast<float>(adv) * glyphScale;
 		prevGlyph = glyphIdx;
-		prevCp = cp;
+		prevWasLowerT = isLowerT;
 	}
 
 	if (placements.empty())

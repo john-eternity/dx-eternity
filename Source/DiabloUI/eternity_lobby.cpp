@@ -641,13 +641,13 @@ public:
 		int ty0 = 0;
 		int tx1 = 0;
 		int ty1 = 0;
-		if (stbtt_GetCodepointBox(&info, static_cast<int>('t'), &tx0, &ty0, &tx1, &ty1) == 0 || ty1 <= ty0)
-			return 0.75f;
-		const float tHeight = static_cast<float>(ty1 - ty0);
+		if (stbtt_GetCodepointBox(&info, static_cast<int>('T'), &tx0, &ty0, &tx1, &ty1) == 0 || ty1 <= ty0)
+			return 1.0f;
+		const float capTHeight = static_cast<float>(ty1 - ty0);
 
 		float refSum = 0.0f;
 		int refCount = 0;
-		for (int cp : { static_cast<int>('e'), static_cast<int>('n'), static_cast<int>('s') }) {
+		for (int cp : { static_cast<int>('n'), static_cast<int>('s'), static_cast<int>('c') }) {
 			int rx0 = 0;
 			int ry0 = 0;
 			int rx1 = 0;
@@ -658,9 +658,9 @@ public:
 			}
 		}
 		if (refCount == 0 || refSum <= 0.0f)
-			return 0.75f;
+			return 1.0f;
 		const float refHeight = refSum / static_cast<float>(refCount);
-		return std::clamp(refHeight / tHeight, 0.65f, 0.85f);
+		return std::clamp(refHeight / capTHeight, 0.65f, 1.0f);
 	}
 
 	void SetNormalizeExocetLowercaseT(bool enable)
@@ -900,13 +900,13 @@ public:
 		if (stbtt_PackBegin(&pc, alphaBitmap.data(), atlasDim, atlasDim, 0, 2, nullptr) != 0) {
 			// 2x2 oversampling for smooth Windows ClearType-like anti-aliased outlines
 			stbtt_PackSetOversampling(&pc, 2, 2);
-			if (normalizeExocetLowercaseT_ && lowercaseTScale_ < 0.999f
+			if (normalizeExocetLowercaseT_
 			    && static_cast<int>('t') >= kFirstChar && static_cast<int>('t') < kFirstChar + kCharCount) {
 				const int tIdx = static_cast<int>('t') - kFirstChar;
 				if (tIdx > 0) {
 					stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize), kFirstChar, tIdx, pf.glyphs.data());
 				}
-				stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize) * lowercaseTScale_, static_cast<int>('t'), 1, pf.glyphs.data() + tIdx);
+				stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize) * lowercaseTScale_, static_cast<int>('T'), 1, pf.glyphs.data() + tIdx);
 				const int afterCount = kCharCount - tIdx - 1;
 				if (afterCount > 0) {
 					stbtt_PackFontRange(&pc, ttfData, 0, static_cast<float>(clampedSize), static_cast<int>('t') + 1, afterCount, pf.glyphs.data() + tIdx + 1);
@@ -1033,12 +1033,15 @@ public:
 		const float tScale = normalizeExocetLowercaseT_ ? lowercaseTScale_ : 1.0f;
 		float penX = 0.0f;
 		int prevCp = 0;
+		bool prevWasRemappedLowerT = false;
 		for (unsigned char rawCh : text) {
-			const int cp = (rawCh >= kFirstChar && rawCh < kFirstChar + kCharCount) ? static_cast<int>(rawCh) : static_cast<int>('?');
-			const float glyphScale = (cp == static_cast<int>('t')) ? (scale * tScale) : scale;
+			const int rawCp = (rawCh >= kFirstChar && rawCh < kFirstChar + kCharCount) ? static_cast<int>(rawCh) : static_cast<int>('?');
+			const bool isRemappedLowerT = normalizeExocetLowercaseT_ && (rawCp == static_cast<int>('t'));
+			const int glyphCp = isRemappedLowerT ? static_cast<int>('T') : rawCp;
+			const float glyphScale = isRemappedLowerT ? (scale * tScale) : scale;
 			if (prevCp != 0) {
-				const float kernScale = (prevCp == static_cast<int>('t') || cp == static_cast<int>('t')) ? (scale * tScale) : scale;
-				penX += static_cast<float>(stbtt_GetCodepointKernAdvance(&info, prevCp, cp)) * kernScale;
+				const float kernScale = (prevWasRemappedLowerT || isRemappedLowerT) ? (scale * tScale) : scale;
+				penX += static_cast<float>(stbtt_GetCodepointKernAdvance(&info, prevCp, glyphCp)) * kernScale;
 			}
 			const int penIntX = static_cast<int>(std::floor(penX));
 			const float shiftX = penX - static_cast<float>(penIntX);
@@ -1046,19 +1049,20 @@ public:
 			int iy0 = 0;
 			int ix1 = 0;
 			int iy1 = 0;
-			stbtt_GetCodepointBitmapBoxSubpixel(&info, cp, glyphScale, glyphScale, shiftX, 0.0f, &ix0, &iy0, &ix1, &iy1);
+			stbtt_GetCodepointBitmapBoxSubpixel(&info, glyphCp, glyphScale, glyphScale, shiftX, 0.0f, &ix0, &iy0, &ix1, &iy1);
 			if (ix1 > ix0 && iy1 > iy0) {
 				minX = std::min(minX, penIntX + ix0);
 				minY = std::min(minY, iy0);
 				maxX = std::max(maxX, penIntX + ix1);
 				maxY = std::max(maxY, iy1);
-				glyphs.push_back(GlyphPlacement { cp, ix0, iy0, ix1, iy1, penIntX, shiftX, glyphScale });
+				glyphs.push_back(GlyphPlacement { glyphCp, ix0, iy0, ix1, iy1, penIntX, shiftX, glyphScale });
 			}
 			int adv = 0;
 			int lsb = 0;
-			stbtt_GetCodepointHMetrics(&info, cp, &adv, &lsb);
+			stbtt_GetCodepointHMetrics(&info, glyphCp, &adv, &lsb);
 			penX += static_cast<float>(adv) * glyphScale;
-			prevCp = cp;
+			prevCp = glyphCp;
+			prevWasRemappedLowerT = isRemappedLowerT;
 		}
 
 		if (glyphs.empty() || maxX <= minX || maxY <= minY)
