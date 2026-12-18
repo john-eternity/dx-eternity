@@ -74,7 +74,7 @@ int MaxGold = GOLD_MAX_LIMIT;
 int8_t ItemCAnimTbl[] = {
 	20, 16, 16, 16, 4, 4, 4, 12, 12, 12,
 	12, 12, 12, 12, 12, 21, 21, 25, 12, 28,
-	28, 28, 38, 38, 38, 32, 38, 38, 38, 24,
+	28, 28, 38, 38, 38, 32, 38, 38, 32, 24,
 	24, 26, 2, 25, 22, 23, 24, 21, 27, 27,
 	29, 0, 0, 0, 12, 12, 12, 12, 12, 0,
 	8, 8, 0, 8, 8, 8, 8, 8, 8, 6,
@@ -3386,8 +3386,8 @@ void InitializeItem(Item &item, _item_indexes itemData)
 	item._iMinStr = pAllItem.iMinStr;
 	item._iMinMag = pAllItem.iMinMag;
 	item._iMinDex = pAllItem.iMinDex;
-	item._ivalue = pAllItem.iValue;
-	item._iIvalue = pAllItem.iValue;
+	item._ivalue = (itemData == IDI_UNSEALING_EMBER) ? 75000 : pAllItem.iValue;
+	item._iIvalue = item._ivalue;
 	item._iPrePower = IPL_INVALID;
 	item._iSufPower = IPL_INVALID;
 	item._iMagical = ITEM_QUALITY_NORMAL;
@@ -3618,8 +3618,8 @@ void GetItemAttrs(Item &item, _item_indexes itemData, int lvl)
 	item._iMiscId = baseItemData.iMiscId;
 	item._iSpell = baseItemData.iSpell;
 	item._iMagical = ITEM_QUALITY_NORMAL;
-	item._ivalue = baseItemData.iValue;
-	item._iIvalue = baseItemData.iValue;
+	item._ivalue = (itemData == IDI_UNSEALING_EMBER) ? 75000 : baseItemData.iValue;
+	item._iIvalue = item._ivalue;
 	item._iDurability = baseItemData.iDurability;
 	item._iMaxDur = baseItemData.iDurability;
 	item._iMinStr = baseItemData.iMinStr;
@@ -5337,6 +5337,20 @@ void SpawnWitch(int lvl)
 	}
 
 	SortVendor(witchitem + PinnedItemCount);
+
+	if (!gbIsClosedRealm && (sgGameInitInfo.nDifficulty == DIFF_HELL || sgGameInitInfo.nDifficulty == DIFF_TORMENT)) {
+		for (int i = WITCH_ITEMS - 1; i > PinnedItemCount; --i) {
+			witchitem[i] = std::move(witchitem[i - 1]);
+		}
+		Item &ember = witchitem[PinnedItemCount];
+		ember = {};
+		const uint32_t savedRngState = GetLCGEngineState();
+		GetItemAttrs(ember, IDI_UNSEALING_EMBER, 1);
+		SetRndSeed(savedRngState);
+		ember._iCreateInfo = lvl;
+		ember._iStatFlag = true;
+		ember._iIdentified = true;
+	}
 }
 
 void SpawnBoy(int lvl)

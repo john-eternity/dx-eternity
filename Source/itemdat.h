@@ -73,8 +73,9 @@ enum _item_indexes : int16_t { // TODO defines all indexes in AllItemsList
 	IDI_RUNEOFSTONE = 165,
 	IDI_SORCERER_DIABLO,
 	IDI_ARENAPOT,
+	IDI_UNSEALING_EMBER,
 
-	IDI_LAST = IDI_ARENAPOT,
+	IDI_LAST = IDI_UNSEALING_EMBER,
 	IDI_NONE = -1,
 };
 
@@ -124,6 +125,7 @@ enum item_cursor_graphic : uint8_t {
 	ICURS_EAR_WARRIOR                 = 20,
 	ICURS_EAR_ROGUE                   = 21,
 	ICURS_BLOOD_STONE                 = 25,
+	ITEM_JPYRIMID                     = 28,
 	ICURS_OIL                         = 30,
 	ICURS_ELIXIR_OF_VITALITY          = 31,
 	ICURS_POTION_OF_HEALING           = 32,

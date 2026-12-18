@@ -13,6 +13,7 @@
 #include "levels/crypt.h"
 #include "levels/gendung.h"
 #include "levels/reliquary_wfc.h"
+#include "net/realm_client.h"
 #include "player.h"
 #include "quests.h"
 #include "utils/bitset2d.hpp"
@@ -1619,6 +1620,90 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 	}
 
 	Pass3();
+
+	if (!setlevel && currlevel == 4 && leveltype == DTYPE_CATHEDRAL && !gbIsClosedRealm) {
+		ReliquaryCathedral4PortalPos = { -1, -1 };
+		std::vector<Point> stairTiles;
+		for (WorldTileCoord y = 0; y < MAXDUNY; ++y) {
+			for (WorldTileCoord x = 0; x < MAXDUNX; ++x) {
+				const uint16_t piece = dPiece[x][y];
+				if (piece == 114 || piece == 128)
+					stairTiles.push_back({ x, y });
+			}
+		}
+
+		auto isWalkable = [](Point p) -> bool {
+			return InDungeonBounds(p) && !TileHasAny(dPiece[p.x][p.y], TileProperties::Solid);
+		};
+
+		Point bfsStart = ViewPosition;
+		if (!isWalkable(bfsStart)) {
+			for (WorldTileCoord y = 0; y < MAXDUNY && !isWalkable(bfsStart); ++y) {
+				for (WorldTileCoord x = 0; x < MAXDUNX && !isWalkable(bfsStart); ++x) {
+					if (isWalkable({ x, y }))
+						bfsStart = { x, y };
+				}
+			}
+		}
+
+		std::array<std::array<bool, MAXDUNY>, MAXDUNX> visited {};
+		std::vector<Point> queue;
+		if (isWalkable(bfsStart)) {
+			visited[bfsStart.x][bfsStart.y] = true;
+			queue.push_back(bfsStart);
+		}
+		for (size_t head = 0; head < queue.size(); ++head) {
+			const Point cur = queue[head];
+			constexpr Displacement dirs[4] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+			for (const Displacement &d : dirs) {
+				const Point nxt = cur + d;
+				if (isWalkable(nxt) && !visited[nxt.x][nxt.y]) {
+					visited[nxt.x][nxt.y] = true;
+					queue.push_back(nxt);
+				}
+			}
+		}
+
+		auto minStairCheb = [&](Point p) -> int {
+			int best = 999;
+			for (const Point &s : stairTiles) {
+				const int cheb = std::max(std::abs(p.x - s.x), std::abs(p.y - s.y));
+				if (cheb < best)
+					best = cheb;
+			}
+			return best;
+		};
+
+		Point bestPos { -1, -1 };
+		int bestCheb = -1;
+		for (int my = 1; my < DMAXY - 1; ++my) {
+			for (int mx = 1; mx < DMAXX - 1; ++mx) {
+				if (dungeon[mx][my] != Floor || Protected.test(mx, my))
+					continue;
+				const Point wt = Point { mx, my }.megaToWorld();
+				if (!InDungeonBounds(wt) || !visited[wt.x][wt.y])
+					continue;
+				if (SetPieceRoom.contains(Point { mx, my }))
+					continue;
+				const int cheb = minStairCheb(wt);
+				if (cheb >= 6) {
+					bestPos = wt;
+					break;
+				}
+				if (cheb > bestCheb) {
+					bestCheb = cheb;
+					bestPos = wt;
+				}
+			}
+			if (bestCheb == -1 && InDungeonBounds(bestPos))
+				break;
+		}
+		ReliquaryCathedral4PortalPos = bestPos;
+		if (entry == ENTRY_TWARPUP && InDungeonBounds(ReliquaryCathedral4PortalPos)) {
+			const Point adj = ReliquaryCathedral4PortalPos + Displacement { 1, 1 };
+			ViewPosition = isWalkable(adj) ? adj : ReliquaryCathedral4PortalPos;
+		}
+	}
 
 	if (leveltype == DTYPE_CRYPT) {
 		if (currlevel == 24)

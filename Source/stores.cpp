@@ -2043,7 +2043,7 @@ bool WitchBuyItem(Item &item)
 		StoreAutoPlace(item, true);
 	}
 
-	if (idx >= 3) {
+	if (idx >= 3 && item.IDidx != IDI_UNSEALING_EMBER) {
 		if (idx == WITCH_ITEMS - 1) {
 			witchitem[WITCH_ITEMS - 1].clear();
 		} else {

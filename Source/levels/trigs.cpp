@@ -160,8 +160,12 @@ bool IsWarpOpen(dungeon_type type)
 
 bool IsReliquaryPortalOpenInTown()
 {
+#ifdef DX_DEV_CHEATS
 	// Guard off Closed Realm until Phase 4 server parity so it can never trigger Closed Realm floor-gate rejects.
 	return !gbIsClosedRealm;
+#else
+	return false;
+#endif
 }
 
 bool IsOnReliquaryPortalFootprint(Point cursor, Point portalPos)
@@ -170,6 +174,46 @@ bool IsOnReliquaryPortalFootprint(Point cursor, Point portalPos)
 	    || cursor == portalPos + Displacement { 0, -1 }
 	    || cursor == portalPos + Displacement { -1, 0 }
 	    || cursor == portalPos + Displacement { -1, -1 };
+}
+
+_sfx_id ResolveReliquaryCutSpeechSfx(HeroClass cls, ReliquarySpeechCue cue) noexcept
+{
+	switch (cls) {
+	case HeroClass::Warrior:
+		return (cue == ReliquarySpeechCue::BadFeeling47) ? PS_WARR47 : PS_WARR37;
+	case HeroClass::Rogue:
+	case HeroClass::Barbarian:
+		return (cue == ReliquarySpeechCue::BadFeeling47) ? PS_ROGUE47 : PS_ROGUE37;
+	case HeroClass::Sorcerer:
+		return (cue == ReliquarySpeechCue::BadFeeling47) ? PS_MAGE47 : PS_MAGE37;
+	case HeroClass::Monk:
+		return SFX_NONE;
+	default:
+		return SFX_NONE;
+	}
+}
+
+bool PlayerHasUnsealingEmber(const Player &player) noexcept
+{
+	for (int i = 0; i < player._pNumInv; ++i) {
+		if (!player.InvList[i].isEmpty() && player.InvList[i].IDidx == IDI_UNSEALING_EMBER)
+			return true;
+	}
+	return false;
+}
+
+bool TryUnlockCathedral4ReliquaryEntrance(Player &player)
+{
+	if (gReliquarySessionUnlocked)
+		return true;
+	for (int i = 0; i < player._pNumInv; ++i) {
+		if (!player.InvList[i].isEmpty() && player.InvList[i].IDidx == IDI_UNSEALING_EMBER) {
+			player.RemoveInvItem(i);
+			gReliquarySessionUnlocked = true;
+			return true;
+		}
+	}
+	return false;
 }
 
 void InitTownTriggers()
@@ -229,7 +273,7 @@ void InitL1Triggers()
 			if (InDungeonBounds(ReliquaryReturnPortalPos)) {
 				trigs[numtrigs].position = ReliquaryReturnPortalPos;
 				trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
-				trigs[numtrigs]._tlvl = 0;
+				trigs[numtrigs]._tlvl = gReliquarySessionUnlocked ? 4 : 0;
 				numtrigs++;
 			}
 			for (WorldTileCoord j = 0; j < MAXDUNY; j++) {
@@ -269,6 +313,12 @@ void InitL1Triggers()
 				numtrigs++;
 			}
 		}
+	}
+	if (currlevel == 4 && !setlevel && !gbIsClosedRealm && InDungeonBounds(ReliquaryCathedral4PortalPos) && numtrigs < MAXTRIGGERS) {
+		trigs[numtrigs].position = ReliquaryCathedral4PortalPos;
+		trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
+		trigs[numtrigs]._tlvl = kReliquaryLevel1;
+		numtrigs++;
 	}
 	trigflag = false;
 }
@@ -559,7 +609,7 @@ bool ForceL1Trig()
 		if (currlevel == kReliquaryLevel1
 		    && InDungeonBounds(ReliquaryReturnPortalPos)
 		    && IsOnReliquaryPortalFootprint(cursPosition, ReliquaryReturnPortalPos)) {
-			InfoString = _("To Tristram");
+			InfoString = gReliquarySessionUnlocked ? _("To Cathedral level 4") : _("To Tristram");
 			cursPosition = ReliquaryReturnPortalPos;
 			return true;
 		}
@@ -586,6 +636,16 @@ bool ForceL1Trig()
 			}
 		}
 		return false;
+	}
+
+	if (currlevel == 4 && !setlevel && !gbIsClosedRealm
+	    && InDungeonBounds(ReliquaryCathedral4PortalPos)
+	    && IsOnReliquaryPortalFootprint(cursPosition, ReliquaryCathedral4PortalPos)) {
+		InfoString = (gReliquarySessionUnlocked || PlayerHasUnsealingEmber(*MyPlayer))
+		    ? _("To The Horadric Reliquary")
+		    : _("Sealed Horadric Reliquary");
+		cursPosition = ReliquaryCathedral4PortalPos;
+		return true;
 	}
 
 	for (const uint16_t tileId : L1UpList) {
@@ -1145,6 +1205,23 @@ void CheckTriggers()
 					NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, position);
 					return;
 				}
+			}
+
+			if (trigs[i]._tlvl == kReliquaryLevel1 && currlevel == 4 && !setlevel) {
+				if (!TryUnlockCathedral4ReliquaryEntrance(myPlayer)) {
+					static uint32_t lastDeniedTick = 0;
+					const uint32_t now = SDL_GetTicks();
+					if (lastDeniedTick == 0 || (now - lastDeniedTick) >= 2000U) {
+						lastDeniedTick = now;
+						const _sfx_id sfx = ResolveReliquaryCutSpeechSfx(myPlayer._pClass, ReliquarySpeechCue::CannotDoThat37);
+						if (sfx != SFX_NONE)
+							PlaySFX(sfx);
+					}
+					EventPlrMsg(_("The Horadric Reliquary is sealed. Bring an Unsealing Ember from Adria."), UiFlags::ColorWhitegold);
+					NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, { myPlayer.position.tile.x + 1, myPlayer.position.tile.y + 1 });
+					return;
+				}
+				gReliquaryPendingEntranceSpeech = true;
 			}
 
 			StartNewLvl(myPlayer, trigs[i]._tmsg, trigs[i]._tlvl);

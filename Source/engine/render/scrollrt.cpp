@@ -350,9 +350,14 @@ void DrawMissile(const Surface &out, Point tilePosition, Point targetBufferPosit
 
 void DrawReliquaryGoldenPortal(const Surface &out, Point tilePosition, Point targetBufferPosition)
 {
+#ifdef DX_DEV_CHEATS
 	const bool isTownPortal = (leveltype == DTYPE_TOWN && IsReliquaryPortalOpenInTown() && tilePosition == kTristramReliquaryPortalPos);
+#else
+	const bool isTownPortal = false;
+#endif
+	const bool isCathedral4Portal = (!setlevel && currlevel == 4 && !gbIsClosedRealm && InDungeonBounds(ReliquaryCathedral4PortalPos) && tilePosition == ReliquaryCathedral4PortalPos);
 	const bool isReliquaryReturn = (!setlevel && currlevel == kReliquaryLevel1 && InDungeonBounds(ReliquaryReturnPortalPos) && tilePosition == ReliquaryReturnPortalPos);
-	if (!isTownPortal && !isReliquaryReturn)
+	if (!isTownPortal && !isCathedral4Portal && !isReliquaryReturn)
 		return;
 
 	MissileFileData &portalData = GetMissileSpriteData(MissileGraphicID::TownPortal);
@@ -369,8 +374,11 @@ void DrawReliquaryGoldenPortal(const Surface &out, Point tilePosition, Point tar
 		return;
 
 	// Match vanilla open TownPortal cadence: 50ms game tick * (animDelay(1) + 1) = 100ms/frame.
+	// Sealed Cathedral L4 entrance holds static frame 0 until unsealed for the session.
 	const uint32_t frameMs = 50U * (static_cast<uint32_t>(portalData.animDelay(kReliquaryGoldenPortalAnimDir)) + 1U);
-	const uint32_t frame = (SDL_GetTicks() / frameMs) % frameCount;
+	const uint32_t frame = (isCathedral4Portal && !gReliquarySessionUnlocked)
+	    ? 0U
+	    : ((SDL_GetTicks() / frameMs) % frameCount);
 	const Point renderPosition { targetBufferPosition - Displacement { portalData.animWidth2, 0 } };
 	ClxDrawTRN(out, renderPosition, (*sprites)[frame], GetReliquaryGoldenPortalTRN());
 }

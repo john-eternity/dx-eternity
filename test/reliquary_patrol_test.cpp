@@ -452,6 +452,7 @@ TEST_F(ReliquaryPatrolTest, GoldenPortalsNeverTouchPlayerPortalsArray)
 	gbIsClosedRealm = false;
 	currlevel = 0;
 	leveltype = DTYPE_TOWN;
+#ifdef DX_DEV_CHEATS
 	EXPECT_TRUE(IsReliquaryPortalOpenInTown());
 	InitTownTriggers();
 
@@ -465,6 +466,9 @@ TEST_F(ReliquaryPatrolTest, GoldenPortalsNeverTouchPlayerPortalsArray)
 		}
 	}
 	EXPECT_TRUE(foundTownGoldenTrigger);
+#else
+	EXPECT_FALSE(IsReliquaryPortalOpenInTown());
+#endif
 
 	// Closed Realm guard: must NOT expose Tristram Golden Portal on Closed Realm.
 	gbIsClosedRealm = true;
@@ -526,6 +530,7 @@ TEST_F(ReliquaryPatrolTest, StandardMultiplayerReliquaryLifecycleAndCounselorExc
 	// 1. Tristram Golden Portal open in standard MP (non-Closed Realm).
 	currlevel = 0;
 	leveltype = DTYPE_TOWN;
+#ifdef DX_DEV_CHEATS
 	EXPECT_TRUE(IsReliquaryPortalOpenInTown());
 	InitTownTriggers();
 	bool foundTownWarp = false;
@@ -538,6 +543,9 @@ TEST_F(ReliquaryPatrolTest, StandardMultiplayerReliquaryLifecycleAndCounselorExc
 		}
 	}
 	EXPECT_TRUE(foundTownWarp);
+#else
+	EXPECT_FALSE(IsReliquaryPortalOpenInTown());
+#endif
 
 	// 2. Reliquary L1 (17) & L2 (18) GetLevelMTypes must never leak Hellfire Hive monsters.
 	for (int lvl : { kReliquaryLevel1, kReliquaryLevel2 }) {

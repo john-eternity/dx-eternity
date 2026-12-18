@@ -126,7 +126,7 @@ bool HeadlessMode = false;
 clicktype sgbMouseDown;
 uint16_t gnTickDelay = 50;
 std::optional<bool> gbForceSkipToRealm;
-char gszProductName[64] = "DX-Eternity Beta v1.1e";
+char gszProductName[64] = "DX-Eternity Beta v1.1f";
 
 #ifdef _DEBUG
 bool DebugDisableNetworkTimeout = false;
@@ -151,7 +151,7 @@ extern void plrctrls_after_game_logic();
 
 namespace {
 
-char gszVersionNumber[64] = "Beta v1.1e";
+char gszVersionNumber[64] = "Beta v1.1f";
 
 bool gbGameLoopStartup;
 bool forceSpawn;
@@ -176,6 +176,7 @@ void StartGame(interface_mode uMsg)
 #endif
 	assert(HeadlessMode || ghMainWnd);
 	ResetTormentSessionTownWarps();
+	ResetReliquarySessionState();
 	OnWeatherNewGame();
 	OnDayNightNewGame();
 	sound_stop();
@@ -211,6 +212,7 @@ void FreeGame()
 #endif
 	FreeGameMem();
 	ResetTormentSessionTownWarps();
+	ResetReliquarySessionState();
 	ResetWeatherState();
 	sound_stop();
 	stream_stop();
@@ -1344,8 +1346,8 @@ void DiabloInitScreen()
 
 void SetApplicationVersions()
 {
-	*BufCopy(gszProductName, "DX-Eternity Beta v1.1e") = '\0';
-	*BufCopy(gszVersionNumber, "Beta v1.1e") = '\0';
+	*BufCopy(gszProductName, "DX-Eternity Beta v1.1f") = '\0';
+	*BufCopy(gszVersionNumber, "Beta v1.1f") = '\0';
 }
 
 void CheckArchivesUpToDate()
@@ -2595,6 +2597,7 @@ void FreeGameMem()
 		player.teleportCooldownTicks = 0;
 	}
 	ResetTormentSessionTownWarps();
+	ResetReliquarySessionState();
 
 	pDungeonCels = nullptr;
 	pMegaTiles = nullptr;
@@ -3138,6 +3141,15 @@ void LoadGameLevel(bool firstflag, lvl_entry lvldir)
 		}
 
 		PlayDungMsgs();
+		if (currlevel != 4 || setlevel) {
+			ReliquaryCathedral4PortalPos = { -1, -1 };
+		}
+		if (!setlevel && currlevel == kReliquaryLevel1 && lvldir == ENTRY_TWARPDN && gReliquaryPendingEntranceSpeech) {
+			gReliquaryPendingEntranceSpeech = false;
+			const _sfx_id sfx = ResolveReliquaryCutSpeechSfx(myPlayer._pClass, ReliquarySpeechCue::BadFeeling47);
+			if (sfx != SFX_NONE)
+				PlaySFX(sfx);
+		}
 		InitMultiView();
 		IncProgress();
 

@@ -34,6 +34,16 @@ uint8_t GetTormentSessionTownWarps() noexcept;
 bool IsWarpOpen(dungeon_type type);
 bool IsReliquaryPortalOpenInTown();
 bool IsOnReliquaryPortalFootprint(Point cursor, Point portalPos);
+struct Player;
+enum class HeroClass : uint8_t;
+enum _sfx_id : int16_t;
+enum class ReliquarySpeechCue : uint8_t {
+	BadFeeling47,
+	CannotDoThat37,
+};
+_sfx_id ResolveReliquaryCutSpeechSfx(HeroClass cls, ReliquarySpeechCue cue) noexcept;
+bool PlayerHasUnsealingEmber(const Player &player) noexcept;
+bool TryUnlockCathedral4ReliquaryEntrance(Player &player);
 void InitTownTriggers();
 void InitL1Triggers();
 void InitL2Triggers();

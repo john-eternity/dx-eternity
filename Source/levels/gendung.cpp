@@ -353,11 +353,21 @@ void InitGlobals()
 	SetPieceRoom = { { 0, 0 }, { 0, 0 } };
 	SetPiece = { { 0, 0 }, { 0, 0 } };
 	ReliquaryReturnPortalPos = { -1, -1 };
+	ReliquaryCathedral4PortalPos = { -1, -1 };
 }
 
 } // namespace
 
 Point ReliquaryReturnPortalPos { -1, -1 };
+Point ReliquaryCathedral4PortalPos { -1, -1 };
+bool gReliquarySessionUnlocked = false;
+bool gReliquaryPendingEntranceSpeech = false;
+
+void ResetReliquarySessionState() noexcept
+{
+	gReliquarySessionUnlocked = false;
+	gReliquaryPendingEntranceSpeech = false;
+}
 
 #ifdef BUILD_TESTING
 std::optional<WorldTileSize> GetSizeForThemeRoom()

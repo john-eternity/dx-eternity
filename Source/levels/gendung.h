@@ -199,6 +199,13 @@ extern dungeon_type setlvltype;
 extern DVL_API_FOR_TEST Point ViewPosition;
 /** World tile of the Golden Return Portal at Reliquary L1 entrance ({-1, -1} when inactive). */
 extern DVL_API_FOR_TEST Point ReliquaryReturnPortalPos;
+/** World tile of the Reliquary entrance portal on Cathedral Level 4 ({-1, -1} when inactive). */
+extern DVL_API_FOR_TEST Point ReliquaryCathedral4PortalPos;
+/** Transient per-session unlock state for the Cathedral L4 Reliquary entrance (reset on new game/session). */
+extern DVL_API_FOR_TEST bool gReliquarySessionUnlocked;
+/** One-shot flag set when warping into Reliquary L1 via the Reliquary entrance (triggers Sound 47 once). */
+extern DVL_API_FOR_TEST bool gReliquaryPendingEntranceSpeech;
+void ResetReliquarySessionState() noexcept;
 extern uint_fast8_t MicroTileLen;
 extern int8_t TransVal;
 /** Specifies the active transparency indices. */

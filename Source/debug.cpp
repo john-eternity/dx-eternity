@@ -1074,8 +1074,19 @@ std::string DebugCmdClearSearch(const string_view parameter)
 	return "Now you have to find it yourself.";
 }
 
+#ifdef DX_DEV_CHEATS
+std::string DebugCmdSpawnEmber(const string_view /*parameter*/)
+{
+	SpawnItem(IDI_UNSEALING_EMBER, MyPlayer->position.tile, true);
+	return "Spawned Unsealing Ember.";
+}
+#endif
+
 std::vector<DebugCmdItem> DebugCmdList = {
 	{ "help", "Prints help overview or help for a specific command.", "({command})", &DebugCmdHelp },
+#ifdef DX_DEV_CHEATS
+	{ "ember", "Spawns an Unsealing Ember at the player's feet.", "", &DebugCmdSpawnEmber },
+#endif
 	{ "givegold", "Fills the inventory with gold.", "", &DebugCmdGiveGoldCheat },
 	{ "givexp", "Levels the player up (min 1 level or {levels}).", "({levels})", &DebugCmdLevelUp },
 	{ "maxstats", "Sets all stat values to maximum.", "", &DebugCmdMaxStats },
