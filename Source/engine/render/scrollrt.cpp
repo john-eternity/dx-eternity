@@ -863,7 +863,11 @@ void DrawItem(const Surface &out, Point tilePosition, Point targetBufferPosition
 	if (stextflag == TalkID::None && (bItem - 1 == pcursitem || AutoMapShowItems)) {
 		ClxDrawOutlineSkipColorZero(out, GetOutlineColor(item, false), position, sprite);
 	}
-	ClxDrawLight(out, position, sprite);
+	if (const uint8_t *tintTrn = GetItemTintTRN(item); tintTrn != nullptr) {
+		ClxDrawTRN(out, position, sprite, tintTrn);
+	} else {
+		ClxDrawLight(out, position, sprite);
+	}
 	if (item.AnimInfo.isLastFrame() || item._iCurs == ICURS_MAGIC_ROCK)
 		AddItemToLabelQueue(bItem - 1, position);
 }

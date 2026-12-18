@@ -2726,7 +2726,11 @@ void PrintSString(const Surface &out, int margin, int line, string_view text, Ui
 			rect.position.y + (TextHeight() * 3 + sprite.height()) / 2
 		};
 		if (useHalfSize || !useRed) {
-			ClxDraw(out, position, sprite);
+			if (!useHalfSize && cursId == ICURS_ELIXIR_OF_MAGIC) {
+				ClxDrawTRN(out, position, sprite, GetPinkElixirTRN());
+			} else {
+				ClxDraw(out, position, sprite);
+			}
 		} else {
 			ClxDrawTRN(out, position, sprite, GetInfravisionTRN());
 		}

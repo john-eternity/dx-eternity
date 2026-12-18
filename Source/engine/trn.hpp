@@ -40,6 +40,7 @@ const uint8_t *GetVenomfletchArrowTRN();
 const uint8_t *GetDiabloFireBoneSpiritTRN();
 const uint8_t *GetDefilerFireTRN();
 const uint8_t *GetDefilerFirePuddleTRN();
+const uint8_t *GetPinkElixirTRN();
 std::optional<std::array<uint8_t, 256>> GetClassTRN(Player &player);
 std::optional<SplitClassTRN> GetSplitClassTRN(Player &player, bool isDeath);
 

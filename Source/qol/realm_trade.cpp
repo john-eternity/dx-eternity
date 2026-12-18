@@ -988,7 +988,7 @@ void DrawTradeSlotItem(const Surface &out, const Rectangle &rect, const Item &it
 
 	// Full-size native inventory sprite (max 56x84) centered inside 70x92 vertical slot
 	// across all resolutions (480p, 540p, 576p) using GetLeftPanel()-relative coordinates.
-	const ClxSprite sprite = GetInvItemSprite(item._iCurs + CURSOR_FIRSTITEM);
+	const ClxSprite sprite = GetInvItemSprite(GetItemDisplayCursId(item));
 	const int spriteW = static_cast<int>(sprite.width());
 	const int spriteH = static_cast<int>(sprite.height());
 	if (spriteW <= 0 || spriteH <= 0)

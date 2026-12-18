@@ -78,4 +78,10 @@ void FreeHalfSizeItemSprites();
 /** Returns the width and height for an inventory index. */
 Size GetInvItemSize(int cursId);
 
+/** Returns the display cursor ID for an item (with client-side overrides when assets are available). */
+int GetItemDisplayCursId(const Item &item);
+
+/** Returns a render-time TRN for an item (e.g. Pink Elixir of Magic), or nullptr for default rendering. */
+const uint8_t *GetItemTintTRN(const Item &item);
+
 } // namespace devilution

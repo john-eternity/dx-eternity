@@ -1125,4 +1125,29 @@ const uint8_t *GetDefilerFirePuddleTRN()
 	return Table.data();
 }
 
+const uint8_t *GetPinkElixirTRN()
+{
+	// Render-time Hot Pink (option E) TRN for Elixir of Magic (IMISC_ELIXMAG):
+	// In objcurs.cel (ICURS_ELIXIR_OF_MAGIC = 34), the liquid is strictly PAL8_ORANGE (152..158) + PAL16_ORANGE+14 (222).
+	// Leaves gold ribbon (PAL16_YELLOW), cork (PAL16_BEIGE), glass (PAL16_GRAY), and 0..127 strictly untouched.
+	static const std::array<uint8_t, 256> Table = []() {
+		std::array<uint8_t, 256> trn {};
+		for (size_t i = 0; i < 256; ++i) {
+			trn[i] = static_cast<uint8_t>(i);
+		}
+		constexpr std::array<uint8_t, 8> kOrange8ToHotPink = {
+			240, 224, 136, 225, 137, 228, 229, 234
+		};
+		for (size_t i = 0; i < kOrange8ToHotPink.size(); ++i) {
+			trn[PAL8_ORANGE + i] = kOrange8ToHotPink[i];
+		}
+		trn[PAL16_ORANGE + 14] = 236;
+		trn[PAL16_ORANGE + 15] = 239;
+		trn[0] = 0;
+		trn[255] = 0;
+		return trn;
+	}();
+	return Table.data();
+}
+
 } // namespace devilution
