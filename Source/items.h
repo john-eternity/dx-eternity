@@ -596,6 +596,7 @@ bool UseItemOpensGrave(const Item &item, Point position);
 void SpawnSmith(int lvl);
 void SpawnPremium(const Player &player);
 void SpawnWitch(int lvl);
+void EnsureAdriaUnsealingEmber(int lvl);
 void SpawnBoy(int lvl);
 void SpawnHealer(int lvl);
 void MakeGoldStack(Item &goldItem, int value);

@@ -930,6 +930,8 @@ void WitchBookLevel(Item &bookItem)
 
 void StartWitchBuy()
 {
+	EnsureAdriaUnsealingEmber(MyPlayer->_pLevel);
+
 	stextsize = true;
 	stextscrl = true;
 	stextsval = 0;

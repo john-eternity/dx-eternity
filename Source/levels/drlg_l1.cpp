@@ -1623,6 +1623,34 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 
 	if (!setlevel && currlevel == 4 && leveltype == DTYPE_CATHEDRAL && !gbIsClosedRealm) {
 		ReliquaryCathedral4PortalPos = { -1, -1 };
+
+		auto isFloorMega = [](int mx, int my) -> bool {
+			if (mx < 0 || mx >= DMAXX || my < 0 || my >= DMAXY)
+				return false;
+			const uint8_t t = dungeon[mx][my];
+			return t < sizeof(BaseTypes) && BaseTypes[t] == Floor;
+		};
+
+		auto isMegaTraversable = [&](int mx, int my) -> bool {
+			if (mx < 0 || mx >= DMAXX || my < 0 || my >= DMAXY)
+				return false;
+			if (isFloorMega(mx, my))
+				return true;
+			const uint8_t t = dungeon[mx][my];
+			if ((t >= 57 && t <= 68) || (t >= 72 && t <= 78))
+				return true; // Stairs up / down
+			if (IsAnyOf(t, HFenceVWall, DFence, VFenceEnd, VFence, HFence, HWallVFence))
+				return false; // Solid fences
+			if (IsAnyOf(t, DArch, HArchEnd, VArchEnd, HArchVWall, VArch, HArch, HWallVArch,
+			        VDoor, HDoor, HDoorVDoor, VDoorEnd, HDoorEnd, VArchEnd2, HArchVWall2,
+			        HArchVFence, HArchVDoor, HArchVWall3, HWallVArch2, VArch5, HArchShadow, HArchShadow2))
+				return true;
+			if (t < sizeof(BaseTypes) && IsAnyOf(BaseTypes[t], DArch, HArchEnd, VArchEnd, HArchVWall,
+			        VArch, HArch, HWallVArch, VDoor, HDoor, HDoorVDoor, VDoorEnd, HDoorEnd))
+				return true;
+			return false;
+		};
+
 		std::vector<Point> stairTiles;
 		for (WorldTileCoord y = 0; y < MAXDUNY; ++y) {
 			for (WorldTileCoord x = 0; x < MAXDUNX; ++x) {
@@ -1631,33 +1659,53 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 					stairTiles.push_back({ x, y });
 			}
 		}
-
-		auto isWalkable = [](Point p) -> bool {
-			return InDungeonBounds(p) && !TileHasAny(dPiece[p.x][p.y], TileProperties::Solid);
-		};
-
-		Point bfsStart = ViewPosition;
-		if (!isWalkable(bfsStart)) {
-			for (WorldTileCoord y = 0; y < MAXDUNY && !isWalkable(bfsStart); ++y) {
-				for (WorldTileCoord x = 0; x < MAXDUNX && !isWalkable(bfsStart); ++x) {
-					if (isWalkable({ x, y }))
-						bfsStart = { x, y };
+		if (stairTiles.empty()) {
+			for (int my = 0; my < DMAXY; ++my) {
+				for (int mx = 0; mx < DMAXX; ++mx) {
+					const uint8_t t = dungeon[mx][my];
+					if ((t >= 57 && t <= 68) || (t >= 72 && t <= 78))
+						stairTiles.push_back(Point { mx, my }.megaToWorld());
 				}
 			}
 		}
 
-		std::array<std::array<bool, MAXDUNY>, MAXDUNX> visited {};
+		Point bfsStartMega { -1, -1 };
+		for (int my = 0; my < DMAXY && bfsStartMega.x < 0; ++my) {
+			for (int mx = 0; mx < DMAXX; ++mx) {
+				if (dungeon[mx][my] == EntranceStairs) {
+					bfsStartMega = { mx, my };
+					break;
+				}
+			}
+		}
+		if (bfsStartMega.x < 0) {
+			const Point vm = ViewPosition.worldToMega();
+			if (isMegaTraversable(vm.x, vm.y))
+				bfsStartMega = vm;
+		}
+		if (bfsStartMega.x < 0) {
+			for (int my = 0; my < DMAXY && bfsStartMega.x < 0; ++my) {
+				for (int mx = 0; mx < DMAXX; ++mx) {
+					if (isMegaTraversable(mx, my)) {
+						bfsStartMega = { mx, my };
+						break;
+					}
+				}
+			}
+		}
+
+		std::array<std::array<bool, DMAXY>, DMAXX> visited {};
 		std::vector<Point> queue;
-		if (isWalkable(bfsStart)) {
-			visited[bfsStart.x][bfsStart.y] = true;
-			queue.push_back(bfsStart);
+		if (bfsStartMega.x >= 0 && bfsStartMega.x < DMAXX && bfsStartMega.y >= 0 && bfsStartMega.y < DMAXY) {
+			visited[bfsStartMega.x][bfsStartMega.y] = true;
+			queue.push_back(bfsStartMega);
 		}
 		for (size_t head = 0; head < queue.size(); ++head) {
 			const Point cur = queue[head];
 			constexpr Displacement dirs[4] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 			for (const Displacement &d : dirs) {
 				const Point nxt = cur + d;
-				if (isWalkable(nxt) && !visited[nxt.x][nxt.y]) {
+				if (isMegaTraversable(nxt.x, nxt.y) && !visited[nxt.x][nxt.y]) {
 					visited[nxt.x][nxt.y] = true;
 					queue.push_back(nxt);
 				}
@@ -1674,34 +1722,65 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 			return best;
 		};
 
+		auto hasWalkableStepBack = [&](int mx, int my) -> bool {
+			return isFloorMega(mx + 1, my) || isFloorMega(mx, my + 1)
+			    || isFloorMega(mx - 1, my) || isFloorMega(mx, my - 1);
+		};
+
 		Point bestPos { -1, -1 };
 		int bestCheb = -1;
-		for (int my = 1; my < DMAXY - 1; ++my) {
-			for (int mx = 1; mx < DMAXX - 1; ++mx) {
-				if (dungeon[mx][my] != Floor || Protected.test(mx, my))
-					continue;
-				const Point wt = Point { mx, my }.megaToWorld();
-				if (!InDungeonBounds(wt) || !visited[wt.x][wt.y])
-					continue;
-				if (SetPieceRoom.contains(Point { mx, my }))
-					continue;
-				const int cheb = minStairCheb(wt);
-				if (cheb >= 6) {
-					bestPos = wt;
-					break;
-				}
-				if (cheb > bestCheb) {
-					bestCheb = cheb;
-					bestPos = wt;
+		bool foundIdeal = false;
+		for (int pass = 0; pass < 2 && !InDungeonBounds(bestPos); ++pass) {
+			const bool strictFloor = (pass == 0);
+			for (int my = 1; my < DMAXY - 1 && !foundIdeal; ++my) {
+				for (int mx = 1; mx < DMAXX - 1; ++mx) {
+					if (strictFloor ? (dungeon[mx][my] != Floor) : !isFloorMega(mx, my))
+						continue;
+					if (Protected.test(mx, my) || !visited[mx][my])
+						continue;
+					if (SetPieceRoom.contains(Point { mx, my }))
+						continue;
+					if (!hasWalkableStepBack(mx, my))
+						continue;
+					const Point wt = Point { mx, my }.megaToWorld();
+					if (!InDungeonBounds(wt))
+						continue;
+					const int cheb = minStairCheb(wt);
+					if (cheb >= 6) {
+						bestPos = wt;
+						foundIdeal = true;
+						break;
+					}
+					if (cheb > bestCheb) {
+						bestCheb = cheb;
+						bestPos = wt;
+					}
 				}
 			}
-			if (bestCheb == -1 && InDungeonBounds(bestPos))
-				break;
 		}
+
+		// Guaranteed deterministic walkable fallback if all rooms failed cheb >= 6 or step-back checks.
+		if (!InDungeonBounds(bestPos)) {
+			for (int my = 1; my < DMAXY - 1 && !InDungeonBounds(bestPos); ++my) {
+				for (int mx = 1; mx < DMAXX - 1; ++mx) {
+					if (!isFloorMega(mx, my) || Protected.test(mx, my) || SetPieceRoom.contains(Point { mx, my }))
+						continue;
+					if (!visited[mx][my])
+						continue;
+					const Point wt = Point { mx, my }.megaToWorld();
+					if (InDungeonBounds(wt)) {
+						bestPos = wt;
+						break;
+					}
+				}
+			}
+		}
+
 		ReliquaryCathedral4PortalPos = bestPos;
 		if (entry == ENTRY_TWARPUP && InDungeonBounds(ReliquaryCathedral4PortalPos)) {
 			const Point adj = ReliquaryCathedral4PortalPos + Displacement { 1, 1 };
-			ViewPosition = isWalkable(adj) ? adj : ReliquaryCathedral4PortalPos;
+			const bool adjWalkable = InDungeonBounds(adj) && !TileHasAny(dPiece[adj.x][adj.y], TileProperties::Solid);
+			ViewPosition = adjWalkable ? adj : ReliquaryCathedral4PortalPos;
 		}
 	}
 

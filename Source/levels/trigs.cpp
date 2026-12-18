@@ -1218,7 +1218,18 @@ void CheckTriggers()
 							PlaySFX(sfx);
 					}
 					EventPlrMsg(_("The Horadric Reliquary is sealed. Bring an Unsealing Ember from Adria."), UiFlags::ColorWhitegold);
-					NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, { myPlayer.position.tile.x + 1, myPlayer.position.tile.y + 1 });
+					Point stepBack = myPlayer.position.tile + Displacement { 1, 1 };
+					constexpr Displacement stepOffsets[] = {
+						{ 1, 1 }, { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }
+					};
+					for (const Displacement &off : stepOffsets) {
+						const Point cand = myPlayer.position.tile + off;
+						if (InDungeonBounds(cand) && cand != ReliquaryCathedral4PortalPos && !TileHasAny(dPiece[cand.x][cand.y], TileProperties::Solid)) {
+							stepBack = cand;
+							break;
+						}
+					}
+					NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, stepBack);
 					return;
 				}
 				gReliquaryPendingEntranceSpeech = true;

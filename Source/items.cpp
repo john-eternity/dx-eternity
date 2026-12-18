@@ -2703,7 +2703,7 @@ bool IsItemAvailable(int i)
 		return false;
 	}
 
-	return IsAnyOf(i, IDI_SORCERER_DIABLO, IDI_BARBARIAN, IDI_SHORTSTAFF)
+	return IsAnyOf(i, IDI_SORCERER_DIABLO, IDI_BARBARIAN, IDI_SHORTSTAFF, IDI_UNSEALING_EMBER)
 	    || (
 	           i != IDI_MAPOFDOOM                   // Cathedral Map
 	           && i != IDI_LGTFORGE                 // Bovine Plate
@@ -3386,7 +3386,7 @@ void InitializeItem(Item &item, _item_indexes itemData)
 	item._iMinStr = pAllItem.iMinStr;
 	item._iMinMag = pAllItem.iMinMag;
 	item._iMinDex = pAllItem.iMinDex;
-	item._ivalue = (itemData == IDI_UNSEALING_EMBER) ? 75000 : pAllItem.iValue;
+	item._ivalue = (itemData == IDI_UNSEALING_EMBER) ? 1 : pAllItem.iValue; // TODO(post-1.0): restore to 75000 before release
 	item._iIvalue = item._ivalue;
 	item._iPrePower = IPL_INVALID;
 	item._iSufPower = IPL_INVALID;
@@ -3618,7 +3618,7 @@ void GetItemAttrs(Item &item, _item_indexes itemData, int lvl)
 	item._iMiscId = baseItemData.iMiscId;
 	item._iSpell = baseItemData.iSpell;
 	item._iMagical = ITEM_QUALITY_NORMAL;
-	item._ivalue = (itemData == IDI_UNSEALING_EMBER) ? 75000 : baseItemData.iValue;
+	item._ivalue = (itemData == IDI_UNSEALING_EMBER) ? 1 : baseItemData.iValue; // TODO(post-1.0): restore to 75000 before release
 	item._iIvalue = item._ivalue;
 	item._iDurability = baseItemData.iDurability;
 	item._iMaxDur = baseItemData.iDurability;
@@ -4241,6 +4241,16 @@ void RecreateItem(const Player &player, Item &item, _item_indexes idx, uint16_t 
 		item._iCreateInfo = icreateinfo;
 		item._ivalue = ivalue;
 		SetPlrHandGoldCurs(item);
+		gbIsHellfire = tmpIsHellfire;
+		return;
+	}
+
+	if (idx == IDI_UNSEALING_EMBER) {
+		InitializeItem(item, IDI_UNSEALING_EMBER);
+		item._iSeed = iseed;
+		item._iCreateInfo = icreateinfo;
+		item._iIdentified = true;
+		item._iStatFlag = true;
 		gbIsHellfire = tmpIsHellfire;
 		return;
 	}
@@ -5338,19 +5348,31 @@ void SpawnWitch(int lvl)
 
 	SortVendor(witchitem + PinnedItemCount);
 
-	if (!gbIsClosedRealm && (sgGameInitInfo.nDifficulty == DIFF_HELL || sgGameInitInfo.nDifficulty == DIFF_TORMENT)) {
-		for (int i = WITCH_ITEMS - 1; i > PinnedItemCount; --i) {
-			witchitem[i] = std::move(witchitem[i - 1]);
-		}
-		Item &ember = witchitem[PinnedItemCount];
-		ember = {};
-		const uint32_t savedRngState = GetLCGEngineState();
-		GetItemAttrs(ember, IDI_UNSEALING_EMBER, 1);
-		SetRndSeed(savedRngState);
-		ember._iCreateInfo = lvl;
-		ember._iStatFlag = true;
-		ember._iIdentified = true;
+	EnsureAdriaUnsealingEmber(lvl);
+}
+
+void EnsureAdriaUnsealingEmber(int lvl)
+{
+	if (gbIsClosedRealm || (sgGameInitInfo.nDifficulty != DIFF_HELL && sgGameInitInfo.nDifficulty != DIFF_TORMENT))
+		return;
+
+	constexpr int PinnedItemCount = 3;
+	for (const Item &item : witchitem) {
+		if (!item.isEmpty() && item.IDidx == IDI_UNSEALING_EMBER)
+			return;
 	}
+
+	for (int i = WITCH_ITEMS - 1; i > PinnedItemCount; --i) {
+		witchitem[i] = std::move(witchitem[i - 1]);
+	}
+	Item &ember = witchitem[PinnedItemCount];
+	ember = {};
+	const uint32_t savedRngState = GetLCGEngineState();
+	GetItemAttrs(ember, IDI_UNSEALING_EMBER, 1);
+	SetRndSeed(savedRngState);
+	ember._iCreateInfo = lvl;
+	ember._iStatFlag = true;
+	ember._iIdentified = true;
 }
 
 void SpawnBoy(int lvl)
