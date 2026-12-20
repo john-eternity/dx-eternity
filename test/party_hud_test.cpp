@@ -408,7 +408,7 @@ TEST_F(PartyHudTest, ToggleVisibilityAndNoOpWhenHidden)
 TEST_F(PartyHudTest, ZeroProtocolOrTablePinDrift)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000912U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000913U);
 	EXPECT_EQ(MAX_SPELLS, 52);
 }
 

@@ -444,7 +444,7 @@ TEST_F(CryptCorpseTest, GuardHashedTableAndProtocolPinInvariants)
 {
 	// Verify zero mutation to Guard/Warden-hashed MonstersData table or client build pin.
 	EXPECT_EQ(static_cast<int>(NUM_MTYPES), 138);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000912U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000913U);
 	EXPECT_EQ(MaxCorpses, 31U);
 
 	const MonsterData &satyr = MonstersData[MT_LRDSAYTR];

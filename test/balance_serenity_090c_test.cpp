@@ -190,7 +190,7 @@ protected:
 TEST_F(BalanceSerenity090cTest, BuildPinFrozenTablesAndMonsterParity)
 {
 	EXPECT_EQ(realm::ProtocolVersion, 2U);
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000912U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000913U);
 	EXPECT_FALSE(gbIsHellfire);
 
 	// Frozen table counts (AllItemsList == 170 and UniqueItems == 115 are also static_asserted in itemdat.cpp)
@@ -1100,7 +1100,7 @@ TEST_F(BalanceSerenity090cTest, Crypt2SkullwingRenamedToDreadskull)
 	EXPECT_EQ(UniqueMonstersData[107].mtype, MT_SKLWING);
 	EXPECT_EQ(UniqueMonstersData[107].mlevel, 22);
 	EXPECT_EQ(std::string(UniqueMonstersData[107].mName), "Dreadskull");
-	EXPECT_EQ(realm::kClientBuildVersion, 0x00000912U);
+	EXPECT_EQ(realm::kClientBuildVersion, 0x00000913U);
 
 	EXPECT_EQ(static_cast<int>(IDI_LAST), 167);
 	size_t activeUniqueCount = 0;
