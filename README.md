@@ -6,13 +6,11 @@
 
 
 # What is Eternity?
-_Eternity_ is a **Diablo** expansion built for long-term replayability, bringing the good parts of _Hellfire_ into vanilla and adding original content. It filters out the silly stuff and reworks what's left, keeping the dark atmosphere intact.
-
+**Eternity** is a fan Diablo I expansion built for long-term replayability, pairing original content with the best of _Hellfire_.
 
 Built on the [DevilutionX](https://github.com/diasurgical/devilutionX) engine.
 
 ---
-
 
 ### Installation
 
