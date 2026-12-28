@@ -3580,5 +3580,46 @@ TEST_F(AndarielCrypt4Test, AndarielKillSpeechSfxMapping)
 	EXPECT_EQ(GetAndarielKillSpeechSfx(HeroClass::Monk), std::nullopt);
 }
 
+TEST_F(AndarielCrypt4Test, AndarielPoisonLaunchSfxResolution)
+{
+	// Frozen table invariant: MissilesData[] entries themselves remain untouched.
+	const _sfx_id acidSfx = GetMissileData(MissileID::Acid).mlSFX;
+	const _sfx_id succubusMissileSfx = GetMissileData(MissileID::BloodStar).mlSFX;
+	EXPECT_EQ(acidSfx, LS_ACID);
+	EXPECT_EQ(succubusMissileSfx, SFX_NONE);
+	EXPECT_NE(succubusMissileSfx, acidSfx);
+
+	// Positive: Andariel firing MissileID::Acid resolves to default Succubus missile launch SFX.
+	constexpr int kAndarielId = 4;
+	Monsters[kAndarielId] = {};
+	Monsters[kAndarielId].uniqueType = UniqueMonsterType::Andariel;
+	EXPECT_EQ(ResolveMissileLaunchSfx(MissileID::Acid, TARGET_PLAYERS, kAndarielId), succubusMissileSfx);
+	EXPECT_NE(ResolveMissileLaunchSfx(MissileID::Acid, TARGET_PLAYERS, kAndarielId), acidSfx);
+
+	// Non-Acid missile from Andariel keeps its own launch SFX unchanged.
+	EXPECT_EQ(
+	    ResolveMissileLaunchSfx(MissileID::FireWall, TARGET_PLAYERS, kAndarielId),
+	    GetMissileData(MissileID::FireWall).mlSFX);
+
+	// Negative / Isolation: regular Acid Spitter keeps original MissileID::Acid launch SFX.
+	constexpr int kSpitterId = 5;
+	Monsters[kSpitterId] = {};
+	Monsters[kSpitterId].uniqueType = UniqueMonsterType::None;
+	EXPECT_EQ(ResolveMissileLaunchSfx(MissileID::Acid, TARGET_PLAYERS, kSpitterId), acidSfx);
+
+	// Negative / Isolation: Defiler keeps original MissileID::Acid launch SFX.
+	constexpr int kDefilerId = 6;
+	Monsters[kDefilerId] = {};
+	Monsters[kDefilerId].uniqueType = UniqueMonsterType::Defiler;
+	EXPECT_EQ(ResolveMissileLaunchSfx(MissileID::Acid, TARGET_PLAYERS, kDefilerId), acidSfx);
+
+	// Negative / Isolation: player caster (TARGET_MONSTERS) keeps original launch SFX even if id matches Andariel slot.
+	EXPECT_EQ(ResolveMissileLaunchSfx(MissileID::Acid, TARGET_MONSTERS, kAndarielId), acidSfx);
+
+	// Bounds safety: trap/negative source ID and OOB source ID resolve cleanly with zero OOB reads.
+	EXPECT_EQ(ResolveMissileLaunchSfx(MissileID::Acid, TARGET_PLAYERS, -1), acidSfx);
+	EXPECT_EQ(ResolveMissileLaunchSfx(MissileID::Acid, TARGET_PLAYERS, static_cast<int>(MaxMonsters)), acidSfx);
+}
+
 } // namespace
 } // namespace devilution
