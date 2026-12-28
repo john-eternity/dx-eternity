@@ -1112,5 +1112,118 @@ TEST_F(BalanceSerenity090cTest, Crypt2SkullwingRenamedToDreadskull)
 	EXPECT_EQ(NUM_MTYPES, 138);
 }
 
+TEST_F(BalanceSerenity090cTest, LoxleyAcidPuddleDoubledPlayerDamagePerTick)
+{
+	struct LevelCase {
+		int8_t level;
+		int expectedMidam;
+	};
+	constexpr std::array<LevelCase, 4> kCases = { {
+	    { 1, 4 },
+	    { 30, 34 },
+	    { 35, 38 },
+	    { 50, 54 },
+	} };
+
+	for (const auto &tc : kCases) {
+		InitMissiles();
+		MyPlayer->_pLevel = tc.level;
+		Missile *puddle = AddMissile({ 42, 42 }, { 42, 42 }, Direction::South, MissileID::AcidPuddle, TARGET_MONSTERS, MyPlayerId, 0, 0);
+		ASSERT_NE(puddle, nullptr) << "level=" << static_cast<int>(tc.level);
+		EXPECT_EQ(puddle->_midam, tc.expectedMidam) << "level=" << static_cast<int>(tc.level);
+		EXPECT_LT(puddle->_midam, 1400);
+		EXPECT_FALSE(puddle->isDefilerFirePuddle);
+		EXPECT_GE(puddle->_mirange, 120);
+		EXPECT_LE(puddle->_mirange, 134);
+	}
+
+	// Verify exact acid damage per 5-tick interval at Lv 50: normal (100%), acid-immune broken by Arcane Surge (25%), acid-immune without Arcane Surge (0%).
+	MyPlayer->_pLevel = 50;
+
+	auto runSingleTickDamage = [&](uint16_t resistanceFlags, bool arcaneSurgeActive) -> int {
+		InitMissiles();
+		InitLevelMonsters();
+		std::memset(dMonster, 0, sizeof(dMonster));
+
+		MyPlayer->_pClass = arcaneSurgeActive ? HeroClass::Sorcerer : HeroClass::Rogue;
+		MyPlayer->classSkillActiveTicks = arcaneSurgeActive ? 20 : 0;
+
+		LevelMonsterTypes[0] = {};
+		LevelMonsterTypes[0].type = MT_YZOMBIE;
+		LevelMonsterTypes[0].data = &MonstersData[MT_YZOMBIE];
+		LevelMonsterTypeCount = 1;
+
+		Monster *mon = AddMonster({ 42, 42 }, Direction::South, 0, true);
+		if (mon == nullptr) {
+			return -1;
+		}
+		mon->mode = MonsterMode::Stand;
+		mon->hitPoints = 5000 << 6;
+		mon->maxHitPoints = 5000 << 6;
+		mon->resistance = resistanceFlags;
+
+		Missile *puddle = AddMissile({ 42, 42 }, { 42, 42 }, Direction::South, MissileID::AcidPuddle, TARGET_MONSTERS, MyPlayerId, 0, 0);
+		if (puddle == nullptr) {
+			return -1;
+		}
+		// Set _mirange so after _mirange-- in ProcessAcidPuddle, (range % 5) == 0 triggers immediately.
+		puddle->_mirange = 101;
+		puddle->_mimfnum = 0;
+		const int hpBefore = mon->hitPoints;
+		ProcessAcidPuddle(*puddle);
+		return hpBefore - mon->hitPoints;
+	};
+
+	const int expectedNormalDam = 54 << 6;
+	EXPECT_EQ(runSingleTickDamage(0, false), expectedNormalDam);
+	EXPECT_EQ(runSingleTickDamage(IMMUNE_ACID, true), expectedNormalDam >> 2);
+	EXPECT_EQ(runSingleTickDamage(IMMUNE_ACID, false), 0);
+}
+
+TEST_F(BalanceSerenity090cTest, LoxleyAcidPuddleIsolationMonsterDefilerAndUniqueTableUnchanged)
+{
+	InitMissiles();
+	InitLevelMonsters();
+
+	// Acid Spitter (monster-sourced TARGET_PLAYERS): _midam must remain exactly as passed.
+	Monster &spitter = Monsters[0];
+	spitter = {};
+	spitter.intelligence = 2;
+	spitter.uniqueType = UniqueMonsterType::None;
+	Missile *spitterPuddle = AddMissile({ 45, 45 }, { 0, 0 }, Direction::South, MissileID::AcidPuddle, TARGET_PLAYERS, 0, 3, 0);
+	ASSERT_NE(spitterPuddle, nullptr);
+	EXPECT_EQ(spitterPuddle->_midam, 3);
+	EXPECT_FALSE(spitterPuddle->isDefilerFirePuddle);
+
+	// Andariel (monster-sourced TARGET_PLAYERS): _midam must remain exactly as passed.
+	Monster &andariel = Monsters[1];
+	andariel = {};
+	andariel.intelligence = 3;
+	andariel.uniqueType = UniqueMonsterType::Andariel;
+	Missile *andarielPuddle = AddMissile({ 46, 46 }, { 0, 0 }, Direction::South, MissileID::AcidPuddle, TARGET_PLAYERS, 1, 4, 0);
+	ASSERT_NE(andarielPuddle, nullptr);
+	EXPECT_EQ(andarielPuddle->_midam, 4);
+	EXPECT_FALSE(andarielPuddle->isDefilerFirePuddle);
+
+	// Defiler fiery AcidPuddle (2/3/4/5): _midam must remain exactly 2/3/4/5 and isDefilerFirePuddle == true.
+	Monster &defiler = Monsters[2];
+	defiler = {};
+	defiler.intelligence = 3;
+	defiler.uniqueType = UniqueMonsterType::Defiler;
+	for (int dam : { 2, 3, 4, 5 }) {
+		InitMissiles();
+		Missile *defilerPuddle = AddMissile({ 47, 47 }, { 0, 0 }, Direction::South, MissileID::AcidPuddle, TARGET_PLAYERS, 2, dam, 0);
+		ASSERT_NE(defilerPuddle, nullptr);
+		EXPECT_EQ(defilerPuddle->_midam, dam);
+		EXPECT_TRUE(defilerPuddle->isDefilerFirePuddle);
+	}
+
+	// UniqueItems[112] (Loxley) table entry stays untouched.
+	EXPECT_EQ(static_cast<int>(UITEM_LOXLEYSBEND), 112);
+	EXPECT_STREQ(UniqueItems[112].UIName, "Loxley");
+	EXPECT_EQ(UniqueItems[112].UIItemId, UITYPE_WARBOW);
+	EXPECT_EQ(UniqueItems[112].UIValue, 35000);
+}
+
 } // namespace
 } // namespace devilution

@@ -2517,7 +2517,7 @@ void AddAcidPuddle(Missile &missile, AddMissileParameter &parameter)
 	if (missile._micaster == TARGET_MONSTERS) {
 		missile._mirange = GenerateRnd(15) + 120;
 		if (missile._misource >= 0 && missile._misource < MAX_PLRS) {
-			missile._midam = 2 + Players[missile._misource]._pLevel / 2;
+			missile._midam = 2 * (2 + Players[missile._misource]._pLevel / 2);
 		} else {
 			missile._midam = 2;
 		}
