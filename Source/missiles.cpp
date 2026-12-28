@@ -2939,6 +2939,18 @@ void AddDiabloApocalypse(Missile &missile, AddMissileParameter & /*parameter*/)
 	missile._miDelFlag = true;
 }
 
+_sfx_id ResolveMissileLaunchSfx(MissileID mitype, mienemy_type micaster, int id)
+{
+	if (mitype == MissileID::Acid
+	    && micaster == TARGET_PLAYERS
+	    && id >= 0
+	    && static_cast<size_t>(id) < MaxMonsters
+	    && Monsters[id].uniqueType == UniqueMonsterType::Andariel) {
+		return GetMissileData(MissileID::BloodStar).mlSFX;
+	}
+	return GetMissileData(mitype).mlSFX;
+}
+
 Missile *AddMissile(Point src, Point dst, Direction midir, MissileID mitype,
     mienemy_type micaster, int id, int midam, int spllvl,
     Missile *parent, std::optional<_sfx_id> lSFX)
@@ -2978,7 +2990,7 @@ Missile *AddMissile(Point src, Point dst, Direction midir, MissileID mitype,
 		SetMissDir(missile, midir);
 
 	if (!lSFX) {
-		lSFX = missileData.mlSFX;
+		lSFX = ResolveMissileLaunchSfx(mitype, micaster, id);
 	}
 
 	if (*lSFX != SFX_NONE) {
