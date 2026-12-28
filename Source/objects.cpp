@@ -704,7 +704,7 @@ void AddDiabObjs()
 {
 	LoadMapObjects("levels\\l4data\\diab1.dun", DiabloQuad1.megaToWorld(), { DiabloQuad2, { 11, 12 } }, 1);
 	LoadMapObjects("levels\\l4data\\diab2a.dun", DiabloQuad2.megaToWorld(), { DiabloQuad3, { 11, 11 } }, 2);
-	LoadMapObjects("levels\\l4data\\diab3a.dun", DiabloQuad4.megaToWorld(), { DiabloQuad4, { 9, 9 } }, 3);
+	LoadMapObjects("levels\\l4data\\diab3a.dun", DiabloQuad3.megaToWorld(), { DiabloQuad4, { 9, 9 } }, 3);
 }
 
 void SetupObject(Object &object, Point position, _object_id ot)
