@@ -538,6 +538,15 @@ void SpawnItem(Monster &monster, Point position, bool sendmsg, bool spawn = fals
 int RollSpBossSuperiorDropCount(_difficulty difficulty);
 bool IsSpBossSuperiorDropEligible(const Monster &monster, uint8_t level);
 int SpawnSpBossSuperiorDrops(Monster &monster, Point position, bool sendmsg = false, const Player *killer = nullptr);
+enum class SpMpBossUniquePool : uint8_t {
+	None = 0,
+	Diablo,
+	Andariel,
+};
+SpMpBossUniquePool GetSpMpBossUniquePool(const Monster &monster, uint8_t level);
+_unique_items SelectSpMpBossUniqueWeapon(SpMpBossUniquePool pool, HeroClass killerClass);
+_unique_items RollSpMpBossUniqueDrop(SpMpBossUniquePool pool, _difficulty difficulty, HeroClass killerClass);
+Item *SpawnSpMpBossUniqueDrop(const Monster &monster, Point position, bool sendmsg = false, const Player *killer = nullptr);
 inline constexpr std::array<_unique_items, 16> DefilerCuratedUniquePool = {
 	// Weapons
 	UITEM_GRANDFATHER,  // The Grandfather (35)
