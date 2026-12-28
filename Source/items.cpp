@@ -3880,6 +3880,120 @@ int SpawnSpBossSuperiorDrops(Monster &monster, Point position, bool sendmsg, con
 	return spawned;
 }
 
+SpMpBossUniquePool GetSpMpBossUniquePool(const Monster &monster, uint8_t level)
+{
+	if (gbIsClosedRealm || monster.isPlayerMinion())
+		return SpMpBossUniquePool::None;
+
+	if (monster.type().type == MT_DIABLO && level == 16)
+		return SpMpBossUniquePool::Diablo;
+	if (monster.uniqueType == UniqueMonsterType::Andariel && level == 24)
+		return SpMpBossUniquePool::Andariel;
+
+	return SpMpBossUniquePool::None;
+}
+
+_unique_items SelectSpMpBossUniqueWeapon(SpMpBossUniquePool pool, HeroClass killerClass)
+{
+	constexpr int kBossUniqueClassWeightPermille = 650;
+
+	if (pool == SpMpBossUniquePool::Diablo) {
+		constexpr std::array<_unique_items, 3> kDiabloPool = {
+			UITEM_KADISFURY,      // Warrior
+			UITEM_APOSTATESCROOK, // Sorcerer
+			UITEM_LOXLEYSBEND,    // Rogue
+		};
+		int preferredIdx = -1;
+		if (killerClass == HeroClass::Warrior) {
+			preferredIdx = 0;
+		} else if (killerClass == HeroClass::Sorcerer) {
+			preferredIdx = 1;
+		} else if (killerClass == HeroClass::Rogue) {
+			preferredIdx = 2;
+		}
+
+		if (preferredIdx >= 0) {
+			// 65.0% designated class weapon, 17.5% each for the other two (650 + 175 + 175 = 1000).
+			const int roll = GenerateRnd(1000);
+			if (roll < kBossUniqueClassWeightPermille) {
+				return kDiabloPool[static_cast<size_t>(preferredIdx)];
+			}
+			const _unique_items other0 = kDiabloPool[static_cast<size_t>((preferredIdx + 1) % 3)];
+			const _unique_items other1 = kDiabloPool[static_cast<size_t>((preferredIdx + 2) % 3)];
+			constexpr int kRemainingSplit = (1000 - kBossUniqueClassWeightPermille) / 2; // 175
+			return (roll < kBossUniqueClassWeightPermille + kRemainingSplit) ? other0 : other1;
+		}
+
+		// Off-pool killer (Barbarian/Slayer, Monk, Bard): uniform 1/3 across Diablo's pool.
+		return kDiabloPool[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(kDiabloPool.size())))];
+	}
+
+	if (pool == SpMpBossUniquePool::Andariel) {
+		constexpr std::array<_unique_items, 2> kAndarielPool = {
+			UITEM_WORLDBREAKER, // Barbarian / Slayer
+			UITEM_SERENITY,     // Monk
+		};
+		int preferredIdx = -1;
+		if (killerClass == HeroClass::Barbarian) {
+			preferredIdx = 0;
+		} else if (killerClass == HeroClass::Monk) {
+			preferredIdx = 1;
+		}
+
+		if (preferredIdx >= 0) {
+			// 65.0% designated class weapon, 35.0% other weapon (650 + 350 = 1000).
+			const int roll = GenerateRnd(1000);
+			if (roll < kBossUniqueClassWeightPermille) {
+				return kAndarielPool[static_cast<size_t>(preferredIdx)];
+			}
+			return kAndarielPool[static_cast<size_t>(1 - preferredIdx)];
+		}
+
+		// Off-pool killer (Warrior, Rogue, Sorcerer, Bard): uniform 1/2 across Andariel's pool.
+		return kAndarielPool[static_cast<size_t>(GenerateRnd(static_cast<int32_t>(kAndarielPool.size())))];
+	}
+
+	return UITEM_INVALID;
+}
+
+_unique_items RollSpMpBossUniqueDrop(SpMpBossUniquePool pool, _difficulty difficulty, HeroClass killerClass)
+{
+	if (gbIsClosedRealm)
+		return UITEM_INVALID;
+	if (pool == SpMpBossUniquePool::None)
+		return UITEM_INVALID;
+	if (!IsAnyOf(difficulty, DIFF_HELL, DIFF_TORMENT))
+		return UITEM_INVALID;
+
+	constexpr int kSpMpBossUniqueDropPermille = 80; // 8.0% flat (~12.5 avg kills)
+	if (GenerateRnd(1000) >= kSpMpBossUniqueDropPermille)
+		return UITEM_INVALID;
+
+	return SelectSpMpBossUniqueWeapon(pool, killerClass);
+}
+
+Item *SpawnSpMpBossUniqueDrop(const Monster &monster, Point position, bool sendmsg, const Player *killer)
+{
+	if (gbIsClosedRealm)
+		return nullptr;
+
+	const SpMpBossUniquePool pool = GetSpMpBossUniquePool(monster, currlevel);
+	if (pool == SpMpBossUniquePool::None)
+		return nullptr;
+	if (!IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT))
+		return nullptr;
+
+	const Player *targetPlayer = (killer != nullptr) ? killer : MyPlayer;
+	if (targetPlayer == nullptr || MyPlayer == nullptr)
+		return nullptr;
+
+	const _unique_items uid = RollSpMpBossUniqueDrop(pool, sgGameInitInfo.nDifficulty, targetPlayer->_pClass);
+	if (uid == UITEM_INVALID)
+		return nullptr;
+
+	return SpawnUnique(uid, position, std::nullopt, sendmsg);
+}
+
 namespace {
 
 struct ScopedUniqueFlagsReset {

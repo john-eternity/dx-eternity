@@ -1819,18 +1819,7 @@ bool SpawnLoot(Monster &monster, bool sendmsg, const Player *killer = nullptr)
 		SpawnItem(monster, monster.position.tile, sendmsg);
 		if (!gbIsClosedRealm) {
 			SpawnSpBossSuperiorDrops(monster, monster.position.tile, sendmsg, killer);
-		}
-		if (!gbIsClosedRealm && monster.type().type == MT_DIABLO && IsAnyOf(sgGameInitInfo.nDifficulty, DIFF_HELL, DIFF_TORMENT)) {
-			if (GenerateRnd(50) == 0)
-				SpawnUnique(UITEM_KADISFURY, monster.position.tile + Displacement { 1, 1 }, std::nullopt, sendmsg);
-			if (GenerateRnd(50) == 0)
-				SpawnUnique(UITEM_APOSTATESCROOK, monster.position.tile + Displacement { -1, 1 }, std::nullopt, sendmsg);
-			if (GenerateRnd(50) == 0)
-				SpawnUnique(UITEM_LOXLEYSBEND, monster.position.tile + Displacement { 1, -1 }, std::nullopt, sendmsg);
-			if (GenerateRnd(50) == 0)
-				SpawnUnique(UITEM_WORLDBREAKER, monster.position.tile + Displacement { -1, -1 }, std::nullopt, sendmsg);
-			if (GenerateRnd(50) == 0)
-				SpawnUnique(UITEM_SERENITY, monster.position.tile + Displacement { 0, 1 }, std::nullopt, sendmsg);
+			SpawnSpMpBossUniqueDrop(monster, monster.position.tile, sendmsg, killer);
 		}
 	}
 	return true;
