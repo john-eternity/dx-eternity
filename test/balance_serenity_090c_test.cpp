@@ -461,7 +461,7 @@ TEST_F(BalanceSerenity090cTest, WorldbreakerVit25And50PctCleaveDamage)
 	const UniqueItem &wb = UniqueItems[UITEM_WORLDBREAKER];
 	EXPECT_STREQ(wb.UIName, "Worldbreaker");
 	EXPECT_EQ(wb.UIItemId, UITYPE_GREATAXE);
-	EXPECT_EQ(wb.UINumPL, 6);
+	EXPECT_EQ(wb.UINumPL, 7);
 	EXPECT_EQ(wb.UIValue, 30000);
 	EXPECT_EQ(wb.powers[2].type, IPL_VIT);
 	EXPECT_EQ(wb.powers[2].param1, 25);
@@ -853,7 +853,7 @@ TEST_F(BalanceSerenity090cTest, SerenityTableLockstepAndDropAvailabilityGating)
 	EXPECT_STREQ(ser.UIName, "Serenity");
 	EXPECT_EQ(ser.UIItemId, UITYPE_WARSTAFF);
 	EXPECT_EQ(ser.UIMinLvl, 1);
-	EXPECT_EQ(ser.UINumPL, 6);
+	EXPECT_EQ(ser.UINumPL, 7);
 	EXPECT_EQ(ser.UIValue, 30000);
 
 	EXPECT_EQ(ser.powers[0].type, IPL_TOHIT);
@@ -879,6 +879,10 @@ TEST_F(BalanceSerenity090cTest, SerenityTableLockstepAndDropAvailabilityGating)
 	EXPECT_EQ(ser.powers[5].type, IPL_ALLRES);
 	EXPECT_EQ(ser.powers[5].param1, -30);
 	EXPECT_EQ(ser.powers[5].param2, -30);
+
+	EXPECT_EQ(ser.powers[6].type, IPL_FASTWALK);
+	EXPECT_EQ(ser.powers[6].param1, 1);
+	EXPECT_EQ(ser.powers[6].param2, 1);
 
 	// CheckUnique(..., recreate=false) MUST NEVER return UITEM_SERENITY for random War Staff drops
 	const _item_indexes warStaffIdx = FindBaseItemByUniqueType(UITYPE_WARSTAFF);
