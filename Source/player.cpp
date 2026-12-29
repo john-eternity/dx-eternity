@@ -172,14 +172,7 @@ void StartWalkAnimation(Player &player, Direction dir, bool pmWillBeCalled)
 		if (sgGameInitInfo.bRunInTown != 0)
 			skippedFrames = 2;
 	} else {
-		int walkTier = 0; // 0 = base, 1 = FastWalk (+20%), 2 = FasterWalk (+35%), 3 = FastestWalk (+60%)
-		if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestWalk) || HasAnyOf(player.pDamAcFlags, ItemSpecialEffectHf::FastWalk)) {
-			walkTier = 3;
-		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterWalk) || player.IsInnerFocusActive() || player.IsAdrenalineActive()) {
-			walkTier = 2;
-		} else if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastWalk)) {
-			walkTier = 1;
-		}
+		const int walkTier = GetPlayerWalkSpeedTier(player);
 		if (walkTier == 3) {
 			// Fastest Walk: 5 ticks/tile (8 / 5 = 1.60x = +60% speed)
 			skippedFrames += 3;
@@ -3893,6 +3886,22 @@ bool HasUniqueEquipped(const Player &player, _unique_items uid)
 	    || HasUniqueItem(player.InvBody[INVLOC_HAND_RIGHT], uid);
 }
 
+int GetPlayerWalkSpeedTier(const Player &player)
+{
+	// Non-additive walk speed tiers (highest tier strictly wins, clamped <= 3):
+	// 0 = base, 1 = FastWalk (+20%), 2 = FasterWalk (+35%), 3 = FastestWalk (+60%)
+	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastestWalk) || HasAnyOf(player.pDamAcFlags, ItemSpecialEffectHf::FastWalk)) {
+		return 3;
+	}
+	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FasterWalk) || player.IsInnerFocusActive() || player.IsAdrenalineActive()) {
+		return 2;
+	}
+	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastWalk)) {
+		return 1;
+	}
+	return 0;
+}
+
 #ifdef BUILD_TESTING
 bool TestPlayerDoGotHit(Player &player)
 {
@@ -3912,6 +3921,11 @@ void TestPlayerStartAttack(Player &player, Direction d, bool includesFirstFrame)
 void TestPlayerStartRangeAttack(Player &player, Direction d, WorldTileCoord cx, WorldTileCoord cy, bool includesFirstFrame)
 {
 	StartRangeAttack(player, d, cx, cy, includesFirstFrame);
+}
+
+void TestPlayerStartWalkAnimation(Player &player, Direction dir, bool pmWillBeCalled)
+{
+	StartWalkAnimation(player, dir, pmWillBeCalled);
 }
 #endif
 

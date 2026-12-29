@@ -1100,12 +1100,14 @@ void PlayDungMsgs();
 bool HasUniqueItem(const Item &item, _unique_items uid);
 bool HasUniqueEquipped(const Player &player, _unique_items uid);
 HeroClass GetPlayerSpriteClass(HeroClass cls);
+[[nodiscard]] int GetPlayerWalkSpeedTier(const Player &player);
 
 #ifdef BUILD_TESTING
 struct Monster;
 bool TestPlayerHitMonst(Player &player, Monster &monster, bool adjacentDamage = false, bool isCleaveHit = false);
 void TestPlayerStartAttack(Player &player, Direction d, bool includesFirstFrame);
 void TestPlayerStartRangeAttack(Player &player, Direction d, WorldTileCoord cx, WorldTileCoord cy, bool includesFirstFrame);
+void TestPlayerStartWalkAnimation(Player &player, Direction dir, bool pmWillBeCalled);
 #endif
 
 } // namespace devilution
